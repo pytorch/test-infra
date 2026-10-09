@@ -113,6 +113,8 @@ jobs:
       PACKAGE_TYPE: wheel
       REPOSITORY: ${{ inputs.repository }}
       REF: ${{ inputs.ref }}
+      # Only for the commit of the run: a re-run of any other ref can build newer code.
+      NIGHTLY_DATE: ${{ inputs.ref == '' && inputs.repository == github.repository && matrix.nightly_date || '' }}
       CU_VERSION: ${{ matrix.desired_cuda }}
     name: build-${{ matrix.build_name }}
     runs-on: ${{ inputs.runner-type }}

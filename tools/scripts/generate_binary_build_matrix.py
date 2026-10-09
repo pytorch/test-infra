@@ -878,6 +878,13 @@ def main(args: List[str]) -> None:
         default=os.getenv("PYTHON_ABI3", DISABLE),
     )
 
+    parser.add_argument(
+        "--nightly-date",
+        help="UTC day the nightly set belongs to, as YYYYMMDD. Unset leaves it off.",
+        type=str,
+        default=os.getenv("NIGHTLY_DATE", ""),
+    )
+
     options = parser.parse_args(args)
     try:
         python_versions = json.loads(options.python_versions)
@@ -903,6 +910,10 @@ def main(args: List[str]) -> None:
         python_versions,
         options.python_abi3,
     )
+    # Rows for the getting started page are never built.
+    if options.nightly_date and options.getting_started != "true":
+        for row in build_matrix["include"]:
+            row["nightly_date"] = options.nightly_date
 
     print(json.dumps(build_matrix))
 

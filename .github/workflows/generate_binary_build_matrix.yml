@@ -70,6 +70,20 @@ on:
         required: false
         type: boolean
         default: false
+      pin-nightly-date:
+        description: |
+          Name nightly wheels after the UTC day of the pushed commit (without one, of
+          the matrix job), so that a re-run keeps the date and replaces the published
+          wheel. Works only if:
+          - the build workflow gets an empty ref for the calling repository,
+          - the build workflow, and the test-infra-ref given to both workflows, include
+            this input,
+          - a custom build workflow sets NIGHTLY_DATE from matrix.nightly_date,
+          - the wheel takes its version from BUILD_VERSION.
+          Not for Windows arm64 or wheels that require an exact torch nightly.
+        required: false
+        type: boolean
+        default: false
 
     outputs:
       matrix:
@@ -117,8 +131,15 @@ jobs:
           GETTING_STARTED: ${{ inputs.getting-started }}
           PYTHON_VERSIONS: ${{ inputs.python-versions }}
           PYTHON_ABI3: ${{ inputs.python-abi3 }}
+          PIN_NIGHTLY_DATE: ${{ inputs.pin-nightly-date }}
+          COMMIT_TIME: ${{ github.event.head_commit.timestamp }}
         run: |
           set -eou pipefail
+          # Not the clock for a push: this job can itself be re-run on a later day.
+          if [[ "${PIN_NIGHTLY_DATE}" == "true" ]]; then
+            NIGHTLY_DATE="$(date -u -d "${COMMIT_TIME:-now}" +%Y%m%d)"
+            export NIGHTLY_DATE
+          fi
           MATRIX_BLOB="$(python3 tools/scripts/generate_binary_build_matrix.py)"
           echo "${MATRIX_BLOB}"
           echo "matrix=${MATRIX_BLOB}" >> "${GITHUB_OUTPUT}"
