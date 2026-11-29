@@ -1456,6 +1456,48 @@
       "linux"
     ]
   ],
+  "test_sdpa_broadcast_inputs_unbatched_kv_False_case_3d_gqa_xpu (__main__.TestVmapBatchedGradientDeviceXPU)": [
+    "207045",
+    "https://github.com/pytorch/pytorch/issues/207045",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sdpa_broadcast_inputs_unbatched_kv_False_case_mask_B1LS_xpu (__main__.TestVmapBatchedGradientDeviceXPU)": [
+    "207046",
+    "https://github.com/pytorch/pytorch/issues/207046",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sdpa_broadcast_inputs_unbatched_kv_False_case_mask_LS_xpu (__main__.TestVmapBatchedGradientDeviceXPU)": [
+    "207047",
+    "https://github.com/pytorch/pytorch/issues/207047",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sdpa_broadcast_inputs_unbatched_kv_True_case_3d_gqa_xpu (__main__.TestVmapBatchedGradientDeviceXPU)": [
+    "207048",
+    "https://github.com/pytorch/pytorch/issues/207048",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sdpa_broadcast_inputs_unbatched_kv_True_case_mask_B1LS_xpu (__main__.TestVmapBatchedGradientDeviceXPU)": [
+    "207049",
+    "https://github.com/pytorch/pytorch/issues/207049",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sdpa_broadcast_inputs_unbatched_kv_True_case_mask_LS_xpu (__main__.TestVmapBatchedGradientDeviceXPU)": [
+    "207050",
+    "https://github.com/pytorch/pytorch/issues/207050",
+    [
+      "xpu"
+    ]
+  ],
   "test_sdpa_dynamic_shapes_xpu (__main__.ReproTestsDeviceXPU)": [
     "203902",
     "https://github.com/pytorch/pytorch/issues/203902",
