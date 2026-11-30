@@ -252,22 +252,6 @@
       "rocm"
     ]
   ],
-  "test_constants_pinned_async_parallel_copy_tasks_cuda (__main__.AOTInductorTestABICompatibleGpu)": [
-    "199423",
-    "https://github.com/pytorch/pytorch/issues/199423",
-    [
-      "inductor",
-      "linux"
-    ]
-  ],
-  "test_constants_pinned_async_parallel_copy_tasks_cuda (__main__.AOTInductorTestDualWrapper)": [
-    "199424",
-    "https://github.com/pytorch/pytorch/issues/199424",
-    [
-      "inductor",
-      "linux"
-    ]
-  ],
   "test_conv2d_unary_cpu_cpp_wrapper (__main__.TestCppWrapper)": [
     "158331",
     "https://github.com/pytorch/pytorch/issues/158331",
@@ -1151,14 +1135,6 @@
       "inductor"
     ]
   ],
-  "test_non_blocking_d2h_event_sync_cuda (__main__.GPUTests)": [
-    "195219",
-    "https://github.com/pytorch/pytorch/issues/195219",
-    [
-      "linux",
-      "rocm"
-    ]
-  ],
   "test_non_strict_export_distribution_validation_cpp_serdes (__main__.CppSerdesTestExport)": [
     "198149",
     "https://github.com/pytorch/pytorch/issues/198149",
@@ -1356,42 +1332,6 @@
     "https://github.com/pytorch/pytorch/issues/205205",
     [
       "xpu"
-    ]
-  ],
-  "test_remove_noop_slice_negative_start_cpu (__main__.CpuTests)": [
-    "205105",
-    "https://github.com/pytorch/pytorch/issues/205105",
-    [
-      "asan",
-      "linux",
-      "mac",
-      "macos"
-    ]
-  ],
-  "test_remove_noop_slice_negative_start_cuda (__main__.GPUTests)": [
-    "205131",
-    "https://github.com/pytorch/pytorch/issues/205131",
-    [
-      "linux",
-      "rocm"
-    ]
-  ],
-  "test_remove_noop_slice_scatter_negative_start_cpu (__main__.CpuTests)": [
-    "205106",
-    "https://github.com/pytorch/pytorch/issues/205106",
-    [
-      "asan",
-      "linux",
-      "mac",
-      "macos"
-    ]
-  ],
-  "test_remove_noop_slice_scatter_negative_start_cuda (__main__.GPUTests)": [
-    "205132",
-    "https://github.com/pytorch/pytorch/issues/205132",
-    [
-      "linux",
-      "rocm"
     ]
   ],
   "test_rerun_then_pass (__main__.TestJunitOutcomes)": [
