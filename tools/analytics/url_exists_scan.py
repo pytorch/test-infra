@@ -147,25 +147,28 @@ def render(template: str, values: Dict[str, Any]) -> Optional[str]:
 def link_values(links: Dict[str, Any]) -> Dict[str, Any]:
     """The discovery fields accepted in URL-check templates.
 
-    Match the board's effectiveLinks: discoveries are objects, while release-file
-    overrides can be numbers or HTTPS URLs.
+    Discoveries are objects. Release-file overrides may also be numbers, HTTPS
+    URLs, or plain strings such as a milestone title. A plain string is a
+    template value, but does not identify a link URL.
     """
     values = {}
     for kind in ("milestone", "tracker_issue", "validation_issue"):
         link = links.get(kind)
         if isinstance(link, dict):
-            number, url = link["number"], link["url"]
+            value, url = link["number"], link["url"]
         elif isinstance(link, int) and not isinstance(link, bool):
-            number = link
+            value = link
             path = "milestone" if kind == "milestone" else "issues"
             url = f"https://github.com/pytorch/pytorch/{path}/{link}"
         elif isinstance(link, str) and link.startswith("https://"):
             url = link
             tail = link.rsplit("/", 1)[-1]
-            number = int(tail) if tail.isdecimal() else 0
+            value = int(tail) if tail.isdecimal() else 0
+        elif isinstance(link, str) and link:
+            value, url = link, None
         else:
-            number, url = None, None
-        values[kind] = number
+            value, url = None, None
+        values[kind] = value
         if kind != "milestone":
             values[f"{kind}_url"] = url
     return values

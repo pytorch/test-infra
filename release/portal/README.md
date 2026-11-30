@@ -284,6 +284,8 @@ milestone exists and whose tracker does not yet.
 The planned **dates** are the one thing GitHub does not have: milestones carry no due
 date. Actual dates come from the history of the branch and the tags. A link set in the
 release file is used as is, for the case where a rule picks the wrong object.
+For URL checks, a plain string such as `milestone: "2.16.0"` fills `{milestone}`
+literally. Use a numeric override for a GitHub milestone URL that requires an ID.
 
 ### Versions
 
