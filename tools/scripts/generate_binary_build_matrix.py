@@ -31,11 +31,6 @@ PYTHON_ARCHES_DICT = {
     "release": ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"],
 }
 
-# Python versions for which only torch is validated (no torchvision). torchvision
-# wheels are not published for these versions yet, so the install command must
-# request torch alone.
-TORCH_ONLY_PYTHON_ARCHES = ["3.15", "3.15t"]
-
 # Python versions with no torch wheels on PyPI. The release channel normally
 # validates via a bare `pip3 install torch`, which resolves against PyPI; for
 # these it must use --index-url download.pytorch.org instead. Empty while every
@@ -48,6 +43,7 @@ MACOS_PYTHON_POINT_VERSIONS = {
     "3.12": "3.12.12",
     "3.13": "3.13",
     "3.14": "3.14.3",
+    "3.15": "3.15.2",
 }
 CUDA_ARCHES_DICT = {
     # 13.0 is gone: CUDA 13.2.2 fixes a compiler bug present since 12.8 that can
@@ -60,7 +56,7 @@ CUDA_ARCHES_DICT = {
 
 ROCM_ARCHES_DICT = {
     "nightly": ["10.1", "10.2"],
-    "test": ["7.14", "10.0"],
+    "test": ["10.1", "10.2"],
     "release": ["7.14", "10.0"],
 }
 
@@ -116,7 +112,7 @@ XPU = "xpu"
 
 
 CURRENT_NIGHTLY_VERSION = "2.16.0"
-CURRENT_CANDIDATE_VERSION = "2.15.0"
+CURRENT_CANDIDATE_VERSION = "2.16.0"
 CURRENT_STABLE_VERSION = "2.15.0"
 CURRENT_VERSION = CURRENT_STABLE_VERSION
 
@@ -425,11 +421,6 @@ def get_wheel_install_command(
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_WHL
     else:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_WHL
-
-    # Validate torch only (no torchvision) for versions without published
-    # torchvision wheels, e.g. 3.15 / 3.15t.
-    if python_version in TORCH_ONLY_PYTHON_ARCHES:
-        PACKAGES_TO_INSTALL = "torch"
 
     if (
         channel == RELEASE

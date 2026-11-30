@@ -9,8 +9,9 @@ import re
 import sys
 import traceback
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
@@ -1035,6 +1036,7 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                     repo, release, config, milestone_idx, write
                 )
             )
+            scans.append(lambda: record_github_steps(release, config, write))
             for scan in scans:
                 try:
                     scan()
@@ -1530,6 +1532,243 @@ def record_release_only_changes_steps(
         insert_clickhouse_rows("misc.release_event", rows)
         print(f"Inserted {len(rows)} rows into misc.release_event")
     write_step_summary(f"{release}: release-only changes", rows, write and bool(rows))
+
+
+# ---------------------------------------------------------------- GitHub refs, issues, versions
+# The release portal steps whose check is one of these are recorded by
+# record_github_steps: a branch or tag exists (github_ref_exists), the tracker or the
+# validation issue is open or closed (github_issue_state), and the version on the
+# default branch is past the release (version_bumped).
+GITHUB_STEP_CHECK_TYPES = ("github_ref_exists", "github_issue_state", "version_bumped")
+
+
+def fill_step_template(
+    template: str, release: str, branch: str, rc: Optional[str] = None
+) -> str:
+    """{version}, {minor}, {branch} and {rc} of a check parameter filled in."""
+    values = {
+        "version": release,
+        "minor": ".".join(release.split(".")[:2]),
+        "branch": branch,
+        "rc": rc or "",
+    }
+    return re.sub(r"\{(version|minor|branch|rc)\}", lambda m: values[m[1]], template)
+
+
+def _minor_tuple(version: str) -> Optional[Tuple[int, int]]:
+    match = re.match(r"^(\d+)\.(\d+)", version.strip())
+    return (int(match[1]), int(match[2])) if match else None
+
+
+def github_step_rows(
+    release: str,
+    config: Dict[str, Any],
+    ref_exists: Callable[[str, str, str], bool],
+    issue_for: Callable[[str], Optional[Dict[str, Any]]],
+    version_on: Callable[[str, str, str], Optional[str]],
+    rc: Optional[str],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """
+    The misc.release_event rows of one scan of the release's github_ref_exists,
+    github_issue_state and version_bumped steps. The GitHub lookups are parameters:
+    ref_exists(repo, ref, kind), issue_for(placeholder or number) -> {number, title, url,
+    state} or None, version_on(repo, branch, path) -> the file's first line or None.
+    rc is the release's newest release candidate (e.g. "rc1"), or None before the first.
+    """
+    branch = config["branch"]
+    rows: List[Dict[str, Any]] = []
+    for step in config["steps"]:
+        check = step["check"]
+        ctype = check["type"]
+        if ctype not in GITHUB_STEP_CHECK_TYPES:
+            continue
+        step_rc = rc if step.get("rc_scoped") else None
+        details: Dict[str, Any] = {}
+        if ctype == "github_ref_exists":
+            kind = check["kind"]
+            if "{rc}" in check["ref"] and step_rc is None:
+                status, evidence = "todo", "no release candidate tag yet"
+                url = f"https://github.com/{check['repos'][0]}/tags"
+            else:
+                ref = fill_step_template(check["ref"], release, branch, step_rc)
+                missing = [r for r in check["repos"] if not ref_exists(r, ref, kind)]
+                details = {"ref": ref, "kind": kind, "missing": missing}
+                if not missing:
+                    status = "done"
+                    evidence = f"{kind} {ref} exists in {', '.join(check['repos'])}"
+                    url = f"https://github.com/{check['repos'][0]}/tree/{ref}"
+                else:
+                    status = (
+                        "todo" if len(missing) == len(check["repos"]) else "in_progress"
+                    )
+                    evidence = f"{kind} {ref} is not in {', '.join(missing)} yet"
+                    page = "branches/all" if kind == "branch" else "tags"
+                    url = f"https://github.com/{missing[0]}/{page}"
+        elif ctype == "github_issue_state":
+            issue = issue_for(str(check["issue"]))
+            expect = check["expect"]
+            if issue is None:
+                status = "todo"
+                what = str(check["issue"]).strip("{}").replace("_", " ")
+                evidence = f"no {what} found yet"
+                url = f"https://github.com/{check['repo']}/issues"
+            else:
+                details = {"issue": issue["number"], "state": issue["state"]}
+                met = expect == "exists" or issue["state"] == expect
+                status = "done" if met else "in_progress"
+                evidence = f"#{issue['number']} {issue['title']} is {issue['state']}"
+                if status != "done":
+                    evidence += f", not {expect} yet"
+                url = issue["url"]
+        else:  # version_bumped
+            repo_name, ref, path = check["repo"], check["branch"], check["path"]
+            found = version_on(repo_name, ref, path)
+            url = f"https://github.com/{repo_name}/blob/{ref}/{path}"
+            release_minor = _minor_tuple(release) or (0, 0)
+            found_minor = _minor_tuple(found) if found is not None else None
+            if found is None or found_minor is None:
+                status = "todo"
+                evidence = f"cannot read a version from {path} on {repo_name}@{ref}"
+            else:
+                details = {"version": found.strip()}
+                bumped = found_minor > release_minor
+                status = "done" if bumped else "in_progress"
+                evidence = f"{path} on {ref} is {found.strip()}" + (
+                    "" if bumped else f", not past {release} yet"
+                )
+        rows.append(
+            {
+                "release": release,
+                "step_id": step["id"],
+                "rc": step_rc or "",
+                "status": status,
+                "blocking": 0,
+                "evidence_text": evidence,
+                "evidence_url": url,
+                "check_type": ctype,
+                "source": "collector",
+                "run_id": run_id,
+                "run_url": run_url,
+                "config_sha": config_sha,
+                "details": json.dumps(details),
+                "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            }
+        )
+    return rows
+
+
+def _fetch_or_none(url: str) -> Optional[Any]:
+    try:
+        return fetch_json(url)
+    except HTTPError as err:
+        if err.code == 404:
+            return None
+        raise
+
+
+def gh_ref_exists(repo_name: str, ref: str, kind: str) -> bool:
+    """Whether the branch or tag (an exact name) exists in the GitHub repo."""
+    prefix = "heads" if kind == "branch" else "tags"
+    found = _fetch_or_none(
+        f"https://api.github.com/repos/{repo_name}/git/ref/{prefix}/{quote(ref, safe='/')}"
+    )
+    return isinstance(found, dict) and found.get("ref") == f"refs/{prefix}/{ref}"
+
+
+def gh_file_first_line(repo_name: str, ref: str, path: str) -> Optional[str]:
+    """The first line of a file at a ref of a GitHub repo, or None if it is not there."""
+    import base64
+
+    found = _fetch_or_none(
+        f"https://api.github.com/repos/{repo_name}/contents/{quote(path)}"
+        f"?ref={quote(ref, safe='')}"
+    )
+    if not isinstance(found, dict) or "content" not in found:
+        return None
+    text = base64.b64decode(found["content"]).decode("utf-8")
+    return text.splitlines()[0] if text else None
+
+
+def gh_latest_rc(repo_name: str, release: str) -> Optional[str]:
+    """The newest release candidate of the release, from its tags (e.g. "rc2")."""
+    refs = _fetch_or_none(
+        f"https://api.github.com/repos/{repo_name}/git/matching-refs/tags/v{release}-rc"
+    )
+    pattern = re.compile(rf"refs/tags/v{re.escape(release)}-rc(\d+)")
+    numbers = [
+        int(m[1]) for m in (pattern.fullmatch(r["ref"]) for r in refs or []) if m
+    ]
+    return f"rc{max(numbers)}" if numbers else None
+
+
+def record_github_steps(release: str, config: Dict[str, Any], write: bool) -> None:
+    """
+    Check the release's github_ref_exists, github_issue_state and version_bumped steps
+    on GitHub and print the state of each. With write, record those rows in
+    misc.release_event.
+    """
+    from torchci.release_portal_config import discover_links
+
+    steps = [
+        s for s in config["steps"] if s["check"]["type"] in GITHUB_STEP_CHECK_TYPES
+    ]
+    if not steps:
+        print(
+            f"{release} has no github_ref_exists, github_issue_state or version_bumped step"
+        )
+        return
+    links: Optional[Dict[str, Any]] = None
+    issue_repo = config["discovery"]["tracker_issue"]["repo"]
+
+    def issue_for(issue: str) -> Optional[Dict[str, Any]]:
+        nonlocal links
+        number: Optional[int] = int(issue) if issue.isdigit() else None
+        if number is None:
+            if links is None:
+                links = discover_links(config)
+            found = links.get(issue.strip("{}"))
+            if not found:
+                return None
+            number = found["number"]
+        data = fetch_json(f"https://api.github.com/repos/{issue_repo}/issues/{number}")
+        return {
+            "number": data["number"],
+            "title": data["title"],
+            "url": data["html_url"],
+            "state": data["state"],
+        }
+
+    rc = (
+        gh_latest_rc("pytorch/pytorch", release)
+        if any(s.get("rc_scoped") for s in steps)
+        else None
+    )
+    run_id, run_url = workflow_run_info()
+    rows = github_step_rows(
+        release,
+        config,
+        gh_ref_exists,
+        issue_for,
+        gh_file_first_line,
+        rc,
+        os.environ.get("GITHUB_SHA", "0" * 40),
+        run_id,
+        run_url,
+        datetime.now(timezone.utc),
+    )
+    for row in rows:
+        suffix = f" {row['rc']}" if row["rc"] else ""
+        print(f"step {row['step_id']}{suffix}: {row['status']}: {row['evidence_text']}")
+    if write and rows:
+        insert_clickhouse_rows("misc.release_event", rows)
+        print(f"Inserted {len(rows)} rows into misc.release_event")
+    write_step_summary(
+        f"{release}: branches, tags, issues and versions", rows, write and bool(rows)
+    )
 
 
 def parse_arguments():
