@@ -19,6 +19,11 @@ do {
     $i++
 } while ((([string]::IsNullOrEmpty($config)) -or ($config -eq "null")) -and ($i -lt 30))
 
+if (([string]::IsNullOrEmpty($config)) -or ($config -eq "null")) {
+    Write-Error "Timeout waiting for configuration in SSM parameter ${environment}-$InstanceId"
+    exit 1
+}
+
 aws ssm delete-parameter --name "${environment}-$InstanceId" --region $REGION
 
 # Create or update user

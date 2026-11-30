@@ -26,7 +26,7 @@ resource "aws_iam_role_policy" "ssm_parameters" {
   policy = templatefile("${path.module}/policies/instance-ssm-parameters-policy.json",
     {
       arn_ssm_runner_config_parameters     = "arn:aws:ssm:*:${data.aws_caller_identity.current.account_id}:parameter/${var.environment}-i-*"
-      arn_ssm_cloudwatch_config_parameters = "arn:aws:ssm:*:${data.aws_caller_identity.current.account_id}:parameter/${var.environment}-cloudwatch_agent_config_runner_*"
+      arn_ssm_cloudwatch_config_parameters = "arn:aws:ssm:*:${data.aws_caller_identity.current.account_id}:parameter/${local.cloudwatch_agent_config_parameter_prefix}_*"
     }
   )
 }
