@@ -145,13 +145,29 @@ def render(template: str, values: Dict[str, Any]) -> Optional[str]:
 
 
 def link_values(links: Dict[str, Any]) -> Dict[str, Any]:
-    """The discovery fields accepted in URL-check templates."""
+    """The discovery fields accepted in URL-check templates.
+
+    Match the board's effectiveLinks: discoveries are objects, while release-file
+    overrides can be numbers or HTTPS URLs.
+    """
     values = {}
     for kind in ("milestone", "tracker_issue", "validation_issue"):
         link = links.get(kind)
-        values[kind] = link["number"] if link else None
+        if isinstance(link, dict):
+            number, url = link["number"], link["url"]
+        elif isinstance(link, int) and not isinstance(link, bool):
+            number = link
+            path = "milestone" if kind == "milestone" else "issues"
+            url = f"https://github.com/pytorch/pytorch/{path}/{link}"
+        elif isinstance(link, str) and link.startswith("https://"):
+            url = link
+            tail = link.rsplit("/", 1)[-1]
+            number = int(tail) if tail.isdecimal() else 0
+        else:
+            number, url = None, None
+        values[kind] = number
         if kind != "milestone":
-            values[f"{kind}_url"] = link["url"] if link else None
+            values[f"{kind}_url"] = url
     return values
 
 
