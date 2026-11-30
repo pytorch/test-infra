@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analytics"))
 
 from analytics.url_exists_scan import probe_url, release_refs, step_rows  # noqa: E402
+from torchci.release_portal_config import discover_links, load_resolved  # noqa: E402
 
 
 RELEASE = "2.16.0"
@@ -323,6 +324,47 @@ class TestRows(TestCase):
         )
         self.assertEqual([row["step_id"] for row in rows], ["1.2"])
         self.assertEqual(observed, ["https://example.test/ready"])
+
+    def test_release_file_scalar_link_overrides_render(self):
+        config = load_resolved("2.15.1")
+        config["links"].update({
+            "milestone": 72,
+            "tracker_issue": 123456,
+            "validation_issue": "https://github.com/pytorch/pytorch/issues/123457",
+        })
+        config["steps"] = [{
+            "id": "1.99",
+            "check": {
+                "type": "url_exists",
+                "url": "https://example.test/{milestone}/{tracker_issue}/{validation_issue}",
+                "contains": "{tracker_issue_url}",
+            },
+        }]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200"
+
+        def links(resolved):
+            return discover_links(
+                resolved,
+                milestones=lambda _repo: [],
+                search=lambda _repo, _query: [],
+            )
+
+        rows = step_rows(
+            "2.15.1", config, [], False, None, False, None,
+            {}, date(2026, 11, 30), check, links,
+        )
+        self.assertEqual(
+            observed,
+            [(
+                "https://example.test/72/123456/123457",
+                "https://github.com/pytorch/pytorch/issues/123456",
+            )],
+        )
+        self.assertEqual(rows[0]["status"], "done")
 
     def test_patch_docs_shared_minor_url_does_not_complete(self):
         config = deepcopy(CONFIG)
