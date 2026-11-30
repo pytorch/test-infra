@@ -429,7 +429,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15-cpu",
       "validation_runner": "linux.2xlarge",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cpu",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -443,7 +443,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15-cuda13_2",
       "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu132",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu132",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -457,7 +457,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15-cuda13_4",
       "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu134",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu134",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -471,7 +471,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15-cuda13_5",
       "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu135",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu135",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -485,7 +485,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15-rocm10_1",
       "validation_runner": "linux.2xlarge",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.1",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/rocm10.1",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -499,7 +499,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15-rocm10_2",
       "validation_runner": "linux.2xlarge",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.2",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/rocm10.2",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -513,7 +513,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15t-cpu",
       "validation_runner": "linux.2xlarge",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cpu",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -527,7 +527,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15t-cuda13_2",
       "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu132",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu132",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -541,7 +541,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15t-cuda13_4",
       "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu134",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu134",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -555,7 +555,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15t-cuda13_5",
       "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu135",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu135",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -569,7 +569,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15t-rocm10_1",
       "validation_runner": "linux.2xlarge",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.1",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/rocm10.1",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
@@ -583,7 +583,7 @@
       "package_type": "manywheel",
       "build_name": "manywheel-py3_15t-rocm10_2",
       "validation_runner": "linux.2xlarge",
-      "installation": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.2",
+      "installation": "pip3 install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/rocm10.2",
       "channel": "nightly",
       "upload_to_base_bucket": "no",
       "stable_version": "2.15.0"
