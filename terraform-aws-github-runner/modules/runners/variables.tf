@@ -73,8 +73,8 @@ variable "redis_endpoint" {
   type        = string
 }
 
-variable "redis_login" {
-  description = "Redis password"
+variable "redis_secret_arn" {
+  description = "ARN of the Secrets Manager secret holding the Redis username and password as JSON."
   type        = string
 }
 

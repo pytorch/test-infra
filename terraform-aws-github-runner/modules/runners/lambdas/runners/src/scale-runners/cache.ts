@@ -1,9 +1,10 @@
 import { Mutex } from 'async-mutex';
 import { Pool, createPool } from 'generic-pool';
-import { RedisClientType, createClient } from 'redis';
+import { RedisClientType } from 'redis';
 import { mapReplacer, mapReviver } from './utils';
 
 import { Config } from './config';
+import { createRedisClient } from './redis-client';
 import LRU from 'lru-cache';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -57,9 +58,7 @@ export async function startupRedisPool() {
       {
         create: async () => {
           console.debug('Creating redis client');
-          const client = createClient({
-            url: `redis://${Config.Instance.redisEndpoint}:6379`,
-          });
+          const client = await createRedisClient();
           client.on('error', (err) => {
             /* istanbul ignore next */
             throw new Error(err);

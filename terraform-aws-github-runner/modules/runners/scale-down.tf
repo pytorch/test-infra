@@ -54,7 +54,7 @@ resource "aws_lambda_function" "scale_down" {
       MIN_AVAILABLE_RUNNERS           = var.min_available_runners
       MINIMUM_RUNNING_TIME_IN_MINUTES = var.minimum_running_time_in_minutes
       REDIS_ENDPOINT                  = var.redis_endpoint
-      REDIS_LOGIN                     = var.redis_login
+      REDIS_SECRET_ID                 = var.redis_secret_arn
       SCALE_CONFIG_ORG                = var.scale_config_org
       SCALE_CONFIG_REPO               = var.scale_config_repo
       SCALE_CONFIG_REPO_PATH          = var.scale_config_repo_path
@@ -170,5 +170,13 @@ resource "aws_iam_role_policy" "scale_down_secretsmanager_access" {
   role  = aws_iam_role.scale_down.name
   policy = templatefile("${path.module}/policies/lambda-secretsmanager.json", {
     secretsmanager_arn = data.aws_secretsmanager_secret_version.app_creds.arn
+  })
+}
+
+resource "aws_iam_role_policy" "scale_down_redis_secret" {
+  name = "${var.environment}-lambda-redis-secret"
+  role = aws_iam_role.scale_down.name
+  policy = templatefile("${path.module}/policies/lambda-redis-secret.json", {
+    secret_arn = var.redis_secret_arn
   })
 }
