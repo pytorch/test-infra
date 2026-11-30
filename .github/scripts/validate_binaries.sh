@@ -290,11 +290,10 @@ write_build_report() {
 
 handle_aarch64_cuda_override
 
-# torchvision wheels are not published for Python 3.15 / 3.15t yet, so validate
-# torch only: skip the torchvision install and its smoke-test module check.
-# Guard with :- since libtorch builds run this before the libtorch exit below
-# and do not set MATRIX_PYTHON_VERSION (set -u would abort otherwise).
-if [[ ${MATRIX_PYTHON_VERSION:-} == "3.15" || ${MATRIX_PYTHON_VERSION:-} == "3.15t" ]]; then
+# The matrix requests torch alone where torchvision has no wheels (e.g. an
+# accelerator in TORCH_ONLY_DESIRED_CUDA); validate torch only there too, so the
+# smoke test does not look for torchvision. Libtorch exits below before using it.
+if [[ ${MATRIX_INSTALLATION:-} != *torchvision* ]]; then
     export TORCH_ONLY=true
 fi
 

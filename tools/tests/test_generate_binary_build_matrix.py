@@ -9,6 +9,7 @@ from tools.scripts.generate_binary_build_matrix import (
     OSDC_RUNNERS,
     parse_version,
     ROCM_ARCHES_DICT,
+    TORCH_ONLY_DESIRED_CUDA,
     validation_runner,
 )
 
@@ -156,6 +157,11 @@ class GenerateBuildMatrixTest(TestCase):
         )
         return {entry["python_version"] for entry in out["include"]}
 
+    @staticmethod
+    def _py315(operating_system: str) -> str:
+        # macOS pins a point version, see MACOS_PYTHON_POINT_VERSIONS.
+        return "3.15.2" if operating_system == "macos-arm64" else "3.15"
+
     def test_python_3_15_enabled_by_default(self):
         # 3.15 / 3.15t are in the default matrix for the nightly and test
         # channels, on every operating system.
@@ -169,7 +175,7 @@ class GenerateBuildMatrixTest(TestCase):
                 versions = self._test_channel_python_versions(
                     operating_system, channel=channel
                 )
-                self.assertIn("3.15", versions)
+                self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
     def test_python_3_15_enabled_on_release_channel(self):
@@ -178,7 +184,7 @@ class GenerateBuildMatrixTest(TestCase):
             versions = self._test_channel_python_versions(
                 operating_system, channel="release"
             )
-            self.assertIn("3.15", versions)
+            self.assertIn(self._py315(operating_system), versions)
             self.assertIn("3.15t", versions)
 
     def test_python_3_15_offered_on_getting_started(self):
@@ -194,7 +200,7 @@ class GenerateBuildMatrixTest(TestCase):
                 versions = self._test_channel_python_versions(
                     operating_system, channel=channel, getting_started=True
                 )
-                self.assertIn("3.15", versions)
+                self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
     def _install_commands(self, channel: str, getting_started: bool) -> set:
@@ -215,12 +221,7 @@ class GenerateBuildMatrixTest(TestCase):
                 None,
                 "disable",
             )
-            # 3.15 / 3.15t are torch-only on every channel (TORCH_ONLY_PYTHON_ARCHES)
-            commands |= {
-                entry["installation"]
-                for entry in out["include"]
-                if entry["python_version"] not in ("3.15", "3.15t")
-            }
+            commands |= {entry["installation"] for entry in out["include"]}
         return commands
 
     def test_getting_started_nightly_installs_torch_only(self):
@@ -233,6 +234,9 @@ class GenerateBuildMatrixTest(TestCase):
     def test_getting_started_test_and_release_still_install_torchvision(self):
         for channel in ("test", "release"):
             for command in self._install_commands(channel, getting_started=True):
+                # TORCH_ONLY_DESIRED_CUDA accelerators install torch alone
+                if command.rsplit("/", 1)[-1] in TORCH_ONLY_DESIRED_CUDA[channel]:
+                    continue
                 self.assertIn("torch torchvision", command)
 
     def test_nightly_validation_matrix_still_installs_torchvision(self):
@@ -291,26 +295,62 @@ class GenerateBuildMatrixTest(TestCase):
                 "3.10", self._test_channel_python_versions("linux", channel=channel)
             )
 
-    def test_torch_only_install_command_for_torch_only_arches(self):
-        out = generate_build_matrix(
-            "wheel",
-            "linux",
-            "test",
-            "enable",
-            "enable",
-            "enable",
-            "enable",
-            "false",
-            "false",
-            "disable",
-            "false",
-            None,
-        )
-        for entry in out["include"]:
-            if entry["python_version"] in ("3.15", "3.15t"):
-                # torchvision is not published for these versions yet.
-                self.assertNotIn("torchvision", entry["installation"])
-                self.assertIn("torch", entry["installation"])
+    def test_python_315_installs_torchvision_like_every_other_version(self):
+        # torchvision publishes 3.15 / 3.15t wheels now, so they are validated with
+        # torchvision too.
+        for channel in ("nightly", "test", "release"):
+            out = generate_build_matrix(
+                "wheel",
+                "linux",
+                channel,
+                "enable",
+                "enable",
+                "enable",
+                "enable",
+                "false",
+                "false",
+                "disable",
+                "false",
+                None,
+            )
+            versions = {entry["python_version"] for entry in out["include"]}
+            self.assertTrue({"3.15", "3.15t"} <= versions)
+            for entry in out["include"]:
+                if entry["desired_cuda"] in TORCH_ONLY_DESIRED_CUDA[channel]:
+                    continue
+                self.assertIn("torch torchvision", entry["installation"])
+
+    def test_accelerators_without_torchvision_install_torch_alone(self):
+        # 2.16 ships no new torchvision: the test channel's CUDA 13.5 and ROCm 10.2
+        # validate torch alone, and every other accelerator keeps torchvision.
+        self.assertEqual(TORCH_ONLY_DESIRED_CUDA["test"], ["cu135", "rocm10.2"])
+        for operating_system in ("linux", "windows", "linux-aarch64"):
+            out = generate_build_matrix(
+                "wheel",
+                operating_system,
+                "test",
+                "enable",
+                "enable" if operating_system == "linux" else "disable",
+                "enable",
+                "disable",
+                "false",
+                "false",
+                "disable",
+                "false",
+                None,
+            )
+            seen = set()
+            for entry in out["include"]:
+                seen.add(entry["desired_cuda"])
+                command = entry["installation"]
+                if entry["desired_cuda"] in ("cu135", "rocm10.2"):
+                    self.assertNotIn("torchvision", command)
+                    self.assertIn("pip3 install torch --index-url", command)
+                else:
+                    self.assertIn("torch torchvision", command)
+            self.assertIn("cu135", seen, operating_system)
+            if operating_system == "linux":
+                self.assertIn("rocm10.2", seen)
 
     def _rocm_versions(self, channel: str, getting_started: str) -> set:
         out = generate_build_matrix(
