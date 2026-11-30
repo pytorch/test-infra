@@ -478,7 +478,7 @@ steps:
     tier: M
     owner: release-manager
     due: {anchor: ga, offset_days: 1}
-    check: {type: url_exists, url: "https://pytorch.org/get-started/locally/"}
+    check: {type: url_exists, url: "https://pytorch.org/get-started/locally/", contains: "{version}"}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

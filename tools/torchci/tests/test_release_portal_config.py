@@ -293,6 +293,14 @@ class TestChecks(TestCase):
             self.errors({"type": "url_exists", "url": "https://x/{minor}/{rc}"}), []
         )
 
+    def test_url_exists_contains(self):
+        self.assertEqual(
+            self.errors({"type": "url_exists", "url": "https://x", "contains": "{version}"}),
+            [],
+        )
+        errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
+        self.assertTrue(any("non-empty string" in error for error in errors), errors)
+
     def test_enumerated_parameters(self):
         bad = [
             {
