@@ -241,7 +241,7 @@ while CONFIG=$(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with
 done
 retry aws ssm delete-parameter --name ${environment}-$INSTANCE_ID --region $REGION
 
-echo "Configuration received: '$(sed -E 's/(--token[= ])[^ ]+/\1***/g' <<< "$CONFIG")'"
+echo "Configuration received: '$(sed -E 's/(--token[= ]+)[^ ]+/\1***/g' <<< "$CONFIG")'"
 if echo "$CONFIG" | grep -q "#ON_AMI_EXPERIMENT"; then
   CONFIG=$(echo "$CONFIG" | sed 's/ #ON_AMI_EXPERIMENT//g')
   touch /home/$USER_NAME/on-ami-experiment
