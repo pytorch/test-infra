@@ -233,6 +233,42 @@ describe('list instances', () => {
     });
   });
 
+  it('keeps only past or clock-skew EphemeralRunnerFinished tag values', async () => {
+    const nowSeconds = Math.floor(new Date().getTime() / 1000);
+    const tagValues: Record<string, string> = {
+      'i-past': `${nowSeconds - 600}`,
+      'i-skew': `${nowSeconds + 120}`,
+      'i-future': `${nowSeconds + 3600}`,
+      'i-garbage': 'not-a-number',
+      'i-partial': `${nowSeconds - 600}abc`,
+    };
+    mockDescribeInstances.mockResolvedValue({
+      Reservations: [
+        {
+          Instances: Object.entries(tagValues).map(([instanceId, value]) => ({
+            InstanceId: instanceId,
+            Tags: [
+              { Key: 'Application', Value: 'github-action-runner' },
+              { Key: 'EphemeralRunnerFinished', Value: value },
+            ],
+          })),
+        },
+      ],
+      $metadata: {},
+    });
+
+    const resp = await listRunners(metrics);
+    const finished = Object.fromEntries(resp.map((r) => [r.instanceId, r.ephemeralRunnerFinished]));
+
+    expect(finished).toEqual({
+      'i-past': nowSeconds - 600,
+      'i-skew': nowSeconds + 120,
+      'i-future': undefined,
+      'i-garbage': undefined,
+      'i-partial': undefined,
+    });
+  });
+
   it('calls EC2 describe instances', async () => {
     await listRunners(metrics);
     expect(mockEC2.describeInstances).toBeCalled();

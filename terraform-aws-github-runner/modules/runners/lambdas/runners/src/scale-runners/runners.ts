@@ -145,6 +145,19 @@ function sortByCreationDate(data: DescribeImagesCommandOutput): void {
   images.reverse();
 }
 
+const EPHEMERAL_RUNNER_FINISHED_MAX_CLOCK_SKEW_SECONDS = 5 * 60;
+
+// The runner host writes this tag on its own instance, so a future or malformed value must not pin it forever.
+function parseEphemeralRunnerFinished(value: string | undefined, instanceId: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const latestAccepted = Math.floor(new Date().getTime() / 1000) + EPHEMERAL_RUNNER_FINISHED_MAX_CLOCK_SKEW_SECONDS;
+  if (!/^\d+$/.test(value) || Number(value) > latestAccepted) {
+    console.warn(`[listRunners]: Ignoring invalid EphemeralRunnerFinished tag '${value}' on ${instanceId}`);
+    return undefined;
+  }
+  return Number(value);
+}
+
 export async function listRunners(
   metrics: Metrics,
   filters: ListRunnerFilters | undefined = undefined,
@@ -241,7 +254,7 @@ export async function listRunners(
                   ? parseInt(ebsVolumeReplacementRequestTimestamp)
                   : undefined,
                 environment: instance.Tags?.find((e) => e.Key === 'Environment')?.Value,
-                ephemeralRunnerFinished: ephemeralRunnerFinished ? parseInt(ephemeralRunnerFinished) : undefined,
+                ephemeralRunnerFinished: parseEphemeralRunnerFinished(ephemeralRunnerFinished, instance.InstanceId),
                 ghRunnerId: instance.Tags?.find((e) => e.Key === 'GithubRunnerID')?.Value,
                 instanceId: instance.InstanceId as string,
                 instanceManagement: instance.Tags?.find((e) => e.Key == 'InstanceManagement')?.Value,

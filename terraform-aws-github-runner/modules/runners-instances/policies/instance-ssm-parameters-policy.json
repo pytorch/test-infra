@@ -17,11 +17,21 @@
       }
     },
     {
+      "Sid": "CloudWatchAgentConfig",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Resource": "${arn_ssm_cloudwatch_config_parameters}"
+    },
+    {
       "Sid": "DenyOtherRunnerConfigs",
       "Effect": "Deny",
       "Action": [
         "ssm:GetParameters",
         "ssm:GetParameter",
+        "ssm:GetParameterHistory",
+        "ssm:GetParametersByPath",
         "ssm:DeleteParameter"
       ],
       "Resource": "${arn_ssm_runner_config_parameters}",
@@ -36,7 +46,9 @@
       "Effect": "Deny",
       "Action": [
         "ssm:GetParameters",
-        "ssm:GetParameter"
+        "ssm:GetParameter",
+        "ssm:GetParameterHistory",
+        "ssm:GetParametersByPath"
       ],
       "NotResource": [
         "${arn_ssm_runner_config_parameters}",
