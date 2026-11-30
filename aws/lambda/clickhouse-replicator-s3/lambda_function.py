@@ -6,7 +6,10 @@ import time
 # `import urllib` alone does not bind the `parse` submodule. encode_url_component
 # works today only because clickhouse_connect imports urllib.parse first.
 import urllib.parse
+import urllib.request
+import zlib
 from collections import defaultdict
+from datetime import datetime, timezone
 from enum import Enum
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
@@ -59,7 +62,7 @@ def encode_url_component(url):
     return urllib.parse.quote(url)
 
 
-def handle_test_run_s3_small(table, bucket, key) -> List[Dict[str, Any]]:
+def insert_all_test_runs_from_s3(table, bucket, key) -> None:
     def clean_up_query(query):
         return " ".join([line.strip() for line in query.split("\n")])
 
@@ -165,6 +168,207 @@ def handle_test_run_s3_small(table, bucket, key) -> List[Dict[str, Any]]:
         get_clickhouse_client().query(query)
     except Exception as e:
         log_failure_to_clickhouse(table, bucket, key, e)
+
+
+# One INSERT ... SELECT from s3() per test file writes one part each, hitting
+# TOO_MANY_PARTS (252) at peak. Async inserts with the same query and settings
+# share a buffer that flushes ~1 part/s/replica (fixed 1 s; adaptive flushes
+# nearly every insert alone). INSERT ... SELECT can't be async, so the lambda
+# sends the rows. Nothing per key may go in the query or settings.
+ALL_TEST_RUNS_ASYNC_PERCENT = 5
+# Larger objects take s3(), so the 128 MB lambda doesn't run out of memory and
+# drop the file without an errors.gen_errors row.
+ALL_TEST_RUNS_ASYNC_MAX_COMPRESSED_BYTES = 512 * 1024
+ALL_TEST_RUNS_ASYNC_MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024
+# In table order, without the MATERIALIZED *_count columns.
+ALL_TEST_RUNS_COLUMNS = [
+    "classname",
+    "duration",
+    "error",
+    "failure",
+    "file",
+    "invoking_file",
+    "job_id",
+    "line",
+    "name",
+    "rerun",
+    "result",
+    "skipped",
+    "status",
+    "time",
+    "time_inserted",
+    "workflow_id",
+    "workflow_run_attempt",
+    "meta",
+]
+ALL_TEST_RUNS_ASYNC_SETTINGS = {
+    "async_insert": 1,
+    "wait_for_async_insert": 1,
+    "async_insert_use_adaptive_busy_timeout": 0,
+    "async_insert_busy_timeout_ms": 1000,
+    "materialized_views_ignore_errors": 1,
+    "input_format_json_named_tuples_as_objects": 1,
+}
+ALL_TEST_RUNS_STRINGS = [
+    "classname",
+    "file",
+    "invoking_file",
+    "name",
+    "result",
+    "status",
+]
+ALL_TEST_RUNS_NUMBERS = [
+    "duration",
+    "job_id",
+    "time",
+    "workflow_id",
+    "workflow_run_attempt",
+]
+# The Tuple fields insert_all_test_runs_from_s3 extracts.
+ALL_TEST_RUNS_TUPLES = {
+    "error": ["message", "text", "type"],
+    "failure": ["message", "text", "type"],
+    "rerun": ["message", "text"],
+    "skipped": ["message", "text", "type"],
+}
+
+
+def all_test_runs_async_sampled(key) -> bool:
+    # By job id, so a job's files all take one path. Keys look like
+    # test_jsons_while_running/<run id>/<job id>/<file>.
+    try:
+        percent = os.getenv("ALL_TEST_RUNS_ASYNC_PERCENT", ALL_TEST_RUNS_ASYNC_PERCENT)
+        return int(key.split("/")[2]) % 100 < int(percent)
+    except (IndexError, ValueError):
+        return False
+
+
+def read_all_test_runs_object(bucket, key) -> bytes:
+    """The object's decompressed bytes. Raises ValueError if Content-Length is
+    missing or a size cap is exceeded."""
+    # The URL s3() reads. urllib, unlike requests, leaves the gzip body as is.
+    url = f"https://{bucket}.s3.amazonaws.com/{encode_url_component(key)}"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        size = response.headers.get("Content-Length")
+        if size is None or int(size) > ALL_TEST_RUNS_ASYNC_MAX_COMPRESSED_BYTES:
+            raise ValueError(f"Content-Length missing or over the cap: {size}")
+        body = response.read()
+    gunzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    data = gunzip.decompress(body, ALL_TEST_RUNS_ASYNC_MAX_DECOMPRESSED_BYTES + 1)
+    if len(data) > ALL_TEST_RUNS_ASYNC_MAX_DECOMPRESSED_BYTES:
+        raise ValueError("decompresses past the cap")
+    if not gunzip.eof or gunzip.unused_data:
+        raise ValueError("truncated gzip stream, or more than one member")
+    return data
+
+
+def all_test_run_tuples(value, fields) -> List[Dict[str, str]]:
+    """Mirrors get_skipped_failure_parser_helper: a JSON array keeps every
+    element, an object counts only if it has a message, anything else is empty."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        # s3() reads the field as a String and would parse JSON text in it.
+        if value.lstrip().startswith(("[", "{")):
+            raise ValueError(f"JSON in a string: {value[:50]!r}")
+        return []
+    if isinstance(value, dict):
+        items = [value] if "message" in value else []
+    elif isinstance(value, list):
+        items = value
+    else:
+        raise ValueError(f"unexpected {type(value).__name__}: {value!r}")
+    tuples = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(f"not an object: {item!r}")
+        entry = {}
+        for field in fields:
+            text = item.get(field)
+            if text is not None and not isinstance(text, str):
+                raise ValueError(f"{field} is not a string: {text!r}")
+            entry[field] = text or ""
+        tuples.append(entry)
+    return tuples
+
+
+def normalize_all_test_run(src, bucket, key, time_inserted) -> Dict[str, Any]:
+    """One row as insert_all_test_runs_from_s3 writes it. Raises ValueError for
+    anything it cannot mirror exactly, so the caller takes the s3() insert."""
+    if not isinstance(src, dict):
+        raise ValueError(f"not an object: {src!r}")
+    row: Dict[str, Any] = {}
+    for name in (*ALL_TEST_RUNS_STRINGS, *ALL_TEST_RUNS_NUMBERS):
+        if name not in src:
+            continue
+        value = src[name]
+        # Re-serialized JSON may not match the text s3() would read.
+        if isinstance(value, (dict, list)):
+            raise ValueError(f"{name} is not a scalar: {value!r}")
+        # A String column stores a number's source text, which json.dumps may
+        # not reproduce for a float (1.50 -> 1.5).
+        if isinstance(value, float) and name in ALL_TEST_RUNS_STRINGS:
+            raise ValueError(f"{name} is a float: {value!r}")
+        # Not rounded to Float32 here: Python's rounding is 1 ulp off
+        # ClickHouse's text parse for some values (1.274).
+        row[name] = value
+    line = src.get("line")
+    if line is not None:
+        # s3() reads it as Float32, then casts to Int64.
+        try:
+            number = float(line)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"line is not a number: {line!r}") from e
+        if not number.is_integer():
+            raise ValueError(f"line is not an integer: {line!r}")
+        row["line"] = int(number)
+    for name, fields in ALL_TEST_RUNS_TUPLES.items():
+        row[name] = all_test_run_tuples(src.get(name), fields)
+    # No DEFAULT: leaving it out writes 1970.
+    row["time_inserted"] = time_inserted
+    row["meta"] = {"bucket": bucket, "key": key}
+    return row
+
+
+def all_test_runs_rows(bucket, key, time_inserted) -> List[Dict[str, Any]]:
+    """The object's rows. Raises for anything the s3() insert should take."""
+    data = read_all_test_runs_object(bucket, key)
+    return [
+        normalize_all_test_run(json.loads(line), bucket, key, time_inserted)
+        for line in data.decode().split("\n")
+        # Skip lines of JSON whitespace; json.loads rejects any other blank line.
+        if line.strip(" \t\r")
+    ]
+
+
+def insert_all_test_runs_async(table, rows) -> None:
+    get_clickhouse_client().raw_insert(
+        table=table,
+        column_names=ALL_TEST_RUNS_COLUMNS,
+        insert_block=b"\n".join(json.dumps(row).encode() for row in rows),
+        settings=ALL_TEST_RUNS_ASYNC_SETTINGS,
+        fmt="JSONEachRow",
+    )
+
+
+def handle_test_run_s3_small(table, bucket, key) -> None:
+    if not all_test_runs_async_sampled(key):
+        insert_all_test_runs_from_s3(table, bucket, key)
+        return
+    # Second precision, like the s3() insert's now()::DateTime64(9).
+    time_inserted = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        rows = all_test_runs_rows(bucket, key, time_inserted)
+    except Exception as e:
+        warn(f"Taking the s3() insert for {key}: {e!r}")
+        insert_all_test_runs_from_s3(table, bucket, key)
+        return
+    if rows:
+        try:
+            insert_all_test_runs_async(table, rows)
+        except Exception as e:
+            # Not retried through s3(): that would add the parts this avoids.
+            log_failure_to_clickhouse(table, bucket, key, e)
 
 
 def handle_test_run_s3(table, bucket, key) -> List[Dict[str, Any]]:
