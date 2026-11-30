@@ -1,24 +1,24 @@
 """Scan pytorch/pytorch PRs from the evaluation cohort and dispatch the AI review workflow.
 
-Each scan lists the open PRs from ``cohort.evaluation_cohort`` (the merge_rules approvers), reads
-their latest recorded state from ClickHouse, fingerprints each PR whose author is eligible for it,
-and asks ``decision.decide`` whether to dispatch a review, skip it, or wait. A PR is eligible when a
-valid merge rule names its author, whatever files it changes, and it is based on ``main``, is a
-ghstack PR or is in a GitHub-native stack whose trunk is ``main`` (see
-``authority`` and TRUSTED_AUTHORS.md). The scan never fingerprints or dispatches any other PR; when
-a recent one is ineligible and its latest recorded row is a LAND, the scan dismisses greenlight's
-approval on it instead, writing no row. The ``shadow`` stamp marks an ineligible ``--pr`` target
-reviewed under the local-only ``--allow-untrusted-author`` -- never approved, never rendered, no Dr.
-CI poke -- and the REVERTED row of an ineligible PR with no recorded row; on a recorded PR the
-REVERTED row is always non-shadow, since it can only deny. State is re-read from ClickHouse every
-scan. ``memory`` decides how much a listing scan lists: a full tick lists every open PR, on every
-tick until one completes, and again ``FULL_TICK_INTERVAL`` (less ``FULL_TICK_TOLERANCE``) after the
-start of the last full tick that completed; the fast ticks in between list the recently updated PRs
-plus the open Reverted-labelled ones (``pr_listing``). ``memory=None`` makes every tick full. A fast
-tick also reuses a PR's cached fingerprint result while its listed ``updated_at`` and head and the
-approver set are unchanged, but fingerprints afresh any PR it would dispatch (``scan_memory``);
-``--pr`` and ``--force`` never touch the cache. All GitHub, ClickHouse, and dispatch I/O sits behind
-injectable keyword seams so the loop is testable without any of them.
+Each scan lists the open PRs from ``cohort.evaluation_cohort`` (the merge_rules approvers), reads their
+latest recorded state from ClickHouse, fingerprints each PR whose author is eligible for it, and asks
+``decision.decide`` whether to dispatch a review, skip it, or wait. The scan treats a PR as eligible
+when a valid merge rule names its author and it is based on ``main``, is a ghstack PR or is in a
+GitHub-native stack whose trunk is ``main`` (see ``authority`` and TRUSTED_AUTHORS.md); the verdict and
+the ``--pr`` gate also require one such rule to cover every file the PR changes. The scan never
+fingerprints or dispatches any other PR; when a recent one is ineligible and its latest recorded row is
+a LAND, the scan dismisses greenlight's approval on it instead, writing no row. The ``shadow`` stamp
+marks an ineligible ``--pr`` target reviewed under the local-only ``--allow-untrusted-author`` -- never
+approved, never rendered, no Dr. CI poke -- and the REVERTED row of an ineligible PR with no recorded
+row; on a recorded PR the REVERTED row is always non-shadow, since it can only deny. State is re-read
+from ClickHouse every scan. ``memory`` decides how much a listing scan lists: a full tick lists every
+open PR, on every tick until one completes, and again ``FULL_TICK_INTERVAL`` (less
+``FULL_TICK_TOLERANCE``) after the start of the last full tick that completed; the fast ticks in between
+list the recently updated PRs plus the open Reverted-labelled ones (``pr_listing``). ``memory=None``
+makes every tick full. A fast tick also reuses a PR's cached fingerprint result while its listed
+``updated_at`` and head and the approver set are unchanged, but fingerprints afresh any PR it would
+dispatch (``scan_memory``); ``--pr`` and ``--force`` never touch the cache. All GitHub, ClickHouse, and
+dispatch I/O sits behind injectable keyword seams so the loop is testable without any of them.
 
 Both authz gates (``authz_gates``) run once the merge rules resolve.
 

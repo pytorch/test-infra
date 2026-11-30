@@ -28,6 +28,10 @@ re-submit, or a newer in-flight, `FAILED` or `CANCELLED` row at the same head en
 | Reverted, with the verdict on another head | `GL/superseded` only |
 | Only shadow verdicts, or none | none written; a hand-added one is left alone |
 
+*Eligible* here is the scan's answer, a pre-filter: a valid merge rule names the author, whatever
+files the PR changes, on a base the listing shows trymerge accepts. Whether one such rule covers
+every changed file is checked only by the verdict and the `--pr` gate (TRUSTED_AUTHORS.md).
+
 *Will not review again* means the tick itself found a reason for which the gate refuses at once
 rather than waiting: a human has decided the PR (a merge-authorized approval, or changes requested
 by a non-bot reviewer), or the scan skipped it as `Stale`. Two departures from the gate are

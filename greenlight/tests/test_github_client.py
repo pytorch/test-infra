@@ -784,6 +784,7 @@ class _FakeVerdictComment:
 class _FakeVerdictFile:
     def __init__(self, filename: str) -> None:
         self.filename = filename
+        self.previous_filename: str | None = None
 
 
 class _FakePRPart:
@@ -808,6 +809,7 @@ class _FakeVerdictPR:
         self.head = _FakePRPart("feature", head_sha)
         self.base = _FakePRPart("main", "base")
         self.raw_data: dict[str, object] = {}
+        self.changed_files = 0
         self.user = _FakeActor(author) if author is not None else None
         self.labels: list[_FakeVerdictLabel] = []
         self.state = "open"

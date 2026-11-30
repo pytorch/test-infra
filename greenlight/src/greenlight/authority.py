@@ -1,10 +1,12 @@
-"""Whose evaluation in one scan carries authority, judged from the merge rules and the listing alone.
+"""The scan's pre-filter on whose evaluation carries authority, judged from the merge rules and the listing.
 
 ``eligible_rule`` asks ``cohort.assess_rules`` about one PR and logs the answer. ``Authority``
 answers ``shadow_for_pr`` for one pass from what the listing already holds, so it makes no GitHub
 call: a listed PR is shadow unless a valid merge rule names its author and the listing did not show
-a base trymerge refuses. It also answers the stamp for a REVERTED row, the one row that denies, keeping it visible on
-every recorded PR.
+a base trymerge refuses. That answer never reads files, so it only pre-filters: the verdict
+(``verdict.has_eligible_author``) decides authority, at the reviewed head and with the PR's changed
+files. ``Authority`` also answers the stamp for a REVERTED row, the one row that denies, keeping it
+visible on every recorded PR.
 """
 
 from __future__ import annotations

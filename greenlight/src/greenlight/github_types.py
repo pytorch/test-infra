@@ -119,6 +119,8 @@ if TYPE_CHECKING:
     class _PRFile(Protocol):
         @property
         def filename(self) -> str: ...
+        @property
+        def previous_filename(self) -> str | None: ...
 
     class _BasedPR(Protocol):
         @property
@@ -129,6 +131,8 @@ if TYPE_CHECKING:
         def raw_data(self) -> Mapping[str, object]: ...
 
     class _FilesPR(_BasedPR, Protocol):
+        @property
+        def changed_files(self) -> int: ...
         def get_files(self) -> Iterable[_PRFile]: ...
 
     class _LabelledPR(Protocol):
