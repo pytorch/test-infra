@@ -227,7 +227,8 @@ ${arm_patch}
 
 echo wait for configuration
 RETRY_LEFT=1200  # 20 minutes
-while [[ $(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with-decryption --region $REGION | jq -r ".Parameters | .[0] | .Value") == null ]]; do
+# Empty output means the parameter is not readable yet: missing, or denied until it carries this instance's tag.
+while [[ $(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with-decryption --region $REGION | jq -r ".Parameters | .[0] | .Value") =~ ^(null)?$ ]]; do
     echo Waiting for configuration ...
     sleep 1
     RETRY_LEFT=$((RETRY_LEFT-1))

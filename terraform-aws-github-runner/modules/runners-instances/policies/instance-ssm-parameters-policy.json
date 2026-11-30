@@ -2,22 +2,46 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "OwnRunnerConfig",
       "Effect": "Allow",
-      "Action": ["ssm:DescribeParameters"],
-      "Resource": ["*"]
+      "Action": [
+        "ssm:GetParameters",
+        "ssm:GetParameter",
+        "ssm:DeleteParameter"
+      ],
+      "Resource": "${arn_ssm_runner_config_parameters}",
+      "Condition": {
+        "StringLike": {
+          "aws:userid": "*:$${aws:ResourceTag/RunnerInstanceId}"
+        }
+      }
     },
     {
-      "Effect": "Allow",
-      "Action": ["ssm:DeleteParameter"],
-      "Resource": "${arn_ssm_parameters}"
+      "Sid": "DenyOtherRunnerConfigs",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:GetParameters",
+        "ssm:GetParameter",
+        "ssm:DeleteParameter"
+      ],
+      "Resource": "${arn_ssm_runner_config_parameters}",
+      "Condition": {
+        "StringNotLike": {
+          "aws:userid": "*:$${aws:ResourceTag/RunnerInstanceId}"
+        }
+      }
     },
     {
-      "Effect": "Allow",
+      "Sid": "DenyParametersRunnersDoNotRead",
+      "Effect": "Deny",
       "Action": [
         "ssm:GetParameters",
         "ssm:GetParameter"
       ],
-      "Resource": "${arn_ssm_parameters}"
+      "NotResource": [
+        "${arn_ssm_runner_config_parameters}",
+        "${arn_ssm_cloudwatch_config_parameters}"
+      ]
     }
   ]
 }

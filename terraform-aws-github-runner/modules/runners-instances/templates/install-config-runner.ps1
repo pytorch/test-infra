@@ -17,7 +17,7 @@ do {
     Write-Host "Waiting for configuration... ($i/30)"
     Start-Sleep 1
     $i++
-} while (($config -eq "null") -and ($i -lt 30))
+} while ((([string]::IsNullOrEmpty($config)) -or ($config -eq "null")) -and ($i -lt 30))
 
 aws ssm delete-parameter --name "${environment}-$InstanceId" --region $REGION
 

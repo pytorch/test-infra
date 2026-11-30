@@ -846,6 +846,13 @@ describe('tryReuseRunner', () => {
         DeleteReplacedRootVolume: true,
         InstanceId: 'i-0113',
       });
+      expect(mockSSM.putParameter).toBeCalledWith({
+        Name: 'wg113-i-0113',
+        Value: expect.any(String),
+        Type: 'SecureString',
+        Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-0113' }],
+      });
     });
 
     it('has a runner, and fail', async () => {
@@ -1050,6 +1057,13 @@ describe('tryReuseRunner', () => {
       expect(mockEC2.createReplaceRootVolumeTask).toBeCalledWith({
         DeleteReplacedRootVolume: true,
         InstanceId: 'i-0113',
+      });
+      expect(mockSSM.putParameter).toBeCalledWith({
+        Name: 'wg113-i-0113',
+        Value: expect.any(String),
+        Type: 'SecureString',
+        Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-0113' }],
       });
     });
 
@@ -1365,6 +1379,7 @@ describe('createRunner', () => {
         Value: 'us-east-1-BLAH',
         Type: 'SecureString',
         Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-1234' }],
       });
       // Verify the Policies parameter contains the correct expiration policy structure
       const putParameterCall = mockSSM.putParameter.mock.calls[0][0];
@@ -1429,6 +1444,7 @@ describe('createRunner', () => {
         Value: 'us-east-1-BLAH #ON_AMI_EXPERIMENT',
         Type: 'SecureString',
         Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-1234' }],
       });
       expect(mockEC2.runInstances).toBeCalledTimes(1);
       expect(mockEC2.runInstances).toBeCalledWith(

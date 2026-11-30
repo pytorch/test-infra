@@ -453,6 +453,7 @@ async function addSSMParameterRunnerConfig(
                   },
                 },
               ]),
+              Tags: [{ Key: 'RunnerInstanceId', Value: instanceId }],
             });
             return parameterName;
           },
