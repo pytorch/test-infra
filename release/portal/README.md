@@ -100,9 +100,17 @@ run (or run the "GitHub Analytics Daily" workflow by hand once the post is up).
 | `triton_release_branch` | none | `triton-lang/triton` has the release branch `release/X.Y.x` of `versions.triton`, and the triton pin of pytorch is on it (below) |
 | `pypi_release` | `package`, `version` | `version` of the package is on PyPI |
 | `dev_discuss_post` | `title_regex` (one pattern, or one per release type), `carries_dates` (optional) | a post whose title matches exists in the Release Announcements category of dev-discuss (below) |
+| `version_bumped` | `repo`, `branch`, `path` | the version in `path` on `branch` (e.g. `version.txt` on `main`) is past the release's minor, e.g. 2.17.0a0 for 2.16.0 |
 
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
+
+`github_ref_exists`, `github_issue_state` and `version_bumped` are collected by
+`record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
+scan. A `github_issue_state` step whose `issue` is `{tracker_issue}` or
+`{validation_issue}` finds the issue by the `discovery` rules below; its evidence links to
+the issue, which is also where HUD takes the release's tracker and validation links from.
+A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
 outstanding item is an open issue or PR in the milestone. After the cut, it is also a closed

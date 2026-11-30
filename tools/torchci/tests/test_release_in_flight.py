@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from analytics.github_analyze import (  # noqa: E402
     find_missing_reverts,
     find_release_only_changes_prs,
+    github_step_rows,
     GitRepo,
     milestone_issue_statuses,
     milestone_pr_step_rows,
@@ -662,6 +663,144 @@ class ReleaseOnlyChanges(TestCase):
         self.assertEqual(url, "https://api.github.com/repos/pytorch/pytorch/pulls")
         self.assertEqual(params["base"], "release/2.15")
         self.assertEqual(params["state"], "all")
+
+
+def _check_step(step_id, check_type, **check):
+    return {"id": step_id, "check": {"type": check_type, **check}}
+
+
+class GithubStepRows(TestCase):
+    """Steps 1.6, 1.8, 1.10, 1.12, 2.1, 2.7, 4.5 and 5.1 of 2.16.0, as in steps.yml."""
+
+    PT, TI = "pytorch/pytorch", "pytorch/test-infra"
+    CONFIG = {
+        "branch": "release/2.16",
+        "steps": [
+            _check_step(
+                "1.6",
+                "github_issue_state",
+                repo=PT,
+                issue="{tracker_issue}",
+                expect="open",
+            ),
+            _check_step(
+                "1.8", "github_ref_exists", repos=[PT], ref="{branch}", kind="branch"
+            ),
+            _check_step(
+                "1.10", "github_ref_exists", repos=[TI], ref="{branch}", kind="branch"
+            ),
+            _check_step("1.11", "release_only_changes", repo=PT, title_regex="x"),
+            _check_step(
+                "1.12", "version_bumped", repo=PT, branch="main", path="version.txt"
+            ),
+            dict(
+                _check_step(
+                    "2.1",
+                    "github_ref_exists",
+                    repos=[PT],
+                    ref="v{version}-{rc}",
+                    kind="tag",
+                ),
+                rc_scoped=True,
+            ),
+            _check_step(
+                "2.7",
+                "github_issue_state",
+                repo=PT,
+                issue="{validation_issue}",
+                expect="open",
+            ),
+            _check_step(
+                "4.5", "github_ref_exists", repos=[PT], ref="v{version}", kind="tag"
+            ),
+            _check_step(
+                "5.1",
+                "github_issue_state",
+                repo=PT,
+                issue="{tracker_issue}",
+                expect="closed",
+            ),
+        ],
+    }
+    TRACKER = {
+        "number": 207155,
+        "title": "[v.2.16.0] Release Tracker",
+        "url": "https://github.com/pytorch/pytorch/issues/207155",
+        "state": "open",
+    }
+
+    def rows(self, refs=(), issues=None, version="2.17.0a0", rc=None):
+        issues = issues if issues is not None else {"{tracker_issue}": self.TRACKER}
+        rows = github_step_rows(
+            "2.16.0",
+            self.CONFIG,
+            lambda repo, ref, kind: (repo, ref, kind) in refs,
+            lambda issue: issues.get(issue),
+            lambda repo, branch, path: version,
+            rc,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 11, 30, tzinfo=timezone.utc),
+        )
+        return {row["step_id"]: row for row in rows}
+
+    CUT = {
+        ("pytorch/pytorch", "release/2.16", "branch"),
+        ("pytorch/test-infra", "release/2.16", "branch"),
+    }
+
+    def test_after_the_cut_the_branches_tracker_and_version_are_done(self):
+        rows = self.rows(refs=self.CUT)
+        for step in ("1.6", "1.8", "1.10", "1.12"):
+            self.assertEqual(rows[step]["status"], "done", step)
+        self.assertEqual(
+            rows["1.8"]["evidence_url"],
+            "https://github.com/pytorch/pytorch/tree/release/2.16",
+        )
+        self.assertEqual(rows["1.10"]["check_type"], "github_ref_exists")
+        # HUD takes the tracker link from this evidence
+        self.assertEqual(rows["1.6"]["evidence_url"], self.TRACKER["url"])
+        self.assertIn("version.txt on main is 2.17.0a0", rows["1.12"]["evidence_text"])
+
+    def test_only_its_own_check_types_get_rows(self):
+        self.assertNotIn("1.11", self.rows(refs=self.CUT))
+
+    def test_before_the_cut_nothing_is_done(self):
+        rows = self.rows(issues={}, version="2.16.0a0")
+        self.assertEqual(rows["1.8"]["status"], "todo")
+        self.assertIn("is not in pytorch/pytorch yet", rows["1.8"]["evidence_text"])
+        self.assertEqual(rows["1.6"]["status"], "todo")
+        self.assertEqual(rows["1.6"]["evidence_text"], "no tracker issue found yet")
+        self.assertEqual(rows["1.12"]["status"], "in_progress")
+        self.assertIn("not past 2.16.0 yet", rows["1.12"]["evidence_text"])
+
+    def test_an_open_tracker_is_not_closed_yet(self):
+        row = self.rows(refs=self.CUT)["5.1"]
+        self.assertEqual(row["status"], "in_progress")
+        self.assertIn("is open, not closed yet", row["evidence_text"])
+        closed = dict(self.TRACKER, state="closed")
+        rows = self.rows(refs=self.CUT, issues={"{tracker_issue}": closed})
+        self.assertEqual(rows["5.1"]["status"], "done")
+
+    def test_the_rc_tag_step_is_scoped_to_the_newest_rc(self):
+        rows = self.rows(refs=self.CUT)
+        self.assertEqual((rows["2.1"]["status"], rows["2.1"]["rc"]), ("todo", ""))
+        refs = self.CUT | {("pytorch/pytorch", "v2.16.0-rc2", "tag")}
+        row = self.rows(refs=refs, rc="rc2")["2.1"]
+        self.assertEqual((row["status"], row["rc"]), ("done", "rc2"))
+        self.assertIn("tag v2.16.0-rc2 exists", row["evidence_text"])
+        # an unscoped step keeps rc ""
+        self.assertEqual(self.rows(refs=refs, rc="rc2")["1.8"]["rc"], "")
+
+    def test_the_release_tag_marks_4_5_done(self):
+        self.assertEqual(self.rows(refs=self.CUT)["4.5"]["status"], "todo")
+        refs = self.CUT | {("pytorch/pytorch", "v2.16.0", "tag")}
+        self.assertEqual(self.rows(refs=refs)["4.5"]["status"], "done")
+
+    def test_an_unreadable_version_file_is_todo(self):
+        row = self.rows(refs=self.CUT, version=None)["1.12"]
+        self.assertEqual(row["status"], "todo")
 
 
 if __name__ == "__main__":

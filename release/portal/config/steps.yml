@@ -195,7 +195,7 @@ steps:
     owner: release-manager
     due: {anchor: branch_cut, offset_days: 2}
     depends_on: ["1.8"]
-    check: {type: manual_link, what_to_check: "version.txt in pytorch and the domain libraries on the default branch is the next minor", link: "https://github.com/pytorch/pytorch/blob/main/version.txt"}
+    check: {type: version_bumped, repo: pytorch/pytorch, branch: main, path: version.txt}
   - id: "1.13"
     phase: 1
     name: Key dates posted on dev-discuss

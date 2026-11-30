@@ -107,6 +107,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"title_regex"},
         "optional": {"carries_dates"},
     },
+    "version_bumped": {"required": {"repo", "branch", "path"}, "optional": set()},
 }
 ISSUE_EXPECT = ("open", "closed")
 REF_KINDS = ("branch", "tag")
