@@ -298,7 +298,9 @@ class TestChecks(TestCase):
 
     def test_url_exists_contains(self):
         self.assertEqual(
-            self.errors({"type": "url_exists", "url": "https://x", "contains": "{version}"}),
+            self.errors(
+                {"type": "url_exists", "url": "https://x", "contains": "{version}"}
+            ),
             [],
         )
         errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})

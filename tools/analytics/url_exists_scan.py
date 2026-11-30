@@ -13,10 +13,12 @@ import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
+from email.message import Message
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,10 +30,11 @@ from github_analyze import (  # noqa: E402
     write_step_summary,
 )
 from torchci.release_portal_config import (  # noqa: E402
-    RELEASES_DIR,
     discover_links,
     load_resolved,
+    RELEASES_DIR,
 )
+
 
 RC_TAG = re.compile(r"^refs/tags/v\d+\.\d+\.\d+-(rc\d+)$")
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
@@ -73,10 +76,13 @@ FORMAT JSONEachRow"""
 
 def release_refs(release: str) -> Tuple[List[str], bool, Optional[date]]:
     """The RC tags, GA tag, and GA publication date from pytorch/pytorch."""
-    tags = github_get(
-        f"repos/pytorch/pytorch/git/matching-refs/tags/v{release}-rc",
-        allow_404=True,
-    ) or []
+    tags = (
+        github_get(
+            f"repos/pytorch/pytorch/git/matching-refs/tags/v{release}-rc",
+            allow_404=True,
+        )
+        or []
+    )
     rcs = {
         match.group(1)
         for tag in tags
@@ -114,7 +120,9 @@ def probe_url(
                 code = response.getcode()
                 if code != 200:
                     if code >= 500 or code == 429:
-                        raise HTTPError(url, code, "transient HTTP response", {}, None)
+                        raise HTTPError(
+                            url, code, "transient HTTP response", Message(), None
+                        )
                     return False, f"HTTP {code}"
                 if contains is None:
                     return True, "HTTP 200"
@@ -175,8 +183,11 @@ def link_values(links: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def depends_on_done(
-    step: Dict[str, Any], rc: str, states: Dict[Tuple[str, str], str],
-    rcs: List[str], steps_by_id: Dict[str, Dict[str, Any]],
+    step: Dict[str, Any],
+    rc: str,
+    states: Dict[Tuple[str, str], str],
+    rcs: List[str],
+    steps_by_id: Dict[str, Dict[str, Any]],
 ) -> bool:
     for dependency in step.get("depends_on", []):
         # The RC tag is the actual signal checked by step 2.1. Its collector may not
@@ -262,9 +273,7 @@ def step_rows(
                 values.update(found_links)
             url = render(check["url"], values)
             contains = (
-                render(check["contains"], values)
-                if "contains" in check
-                else None
+                render(check["contains"], values) if "contains" in check else None
             )
             if url is None or ("contains" in check and contains is None):
                 missing = sorted(name for name in needed if values.get(name) is None)
@@ -291,22 +300,24 @@ def step_rows(
                 if contains is None or release not in contains:
                     exists = False
                     evidence += "; docs check does not identify this patch release"
-            rows.append({
-                "release": release,
-                "step_id": step["id"],
-                "rc": rc,
-                "status": "done" if exists else "todo",
-                "blocking": 0,
-                "evidence_text": evidence,
-                "evidence_url": url,
-                "check_type": "url_exists",
-                "source": "collector",
-                "run_id": run_id,
-                "run_url": run_url,
-                "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
-                "details": json.dumps({"http_check": evidence}),
-                "observed_at": observed_at,
-            })
+            rows.append(
+                {
+                    "release": release,
+                    "step_id": step["id"],
+                    "rc": rc,
+                    "status": "done" if exists else "todo",
+                    "blocking": 0,
+                    "evidence_text": evidence,
+                    "evidence_url": url,
+                    "check_type": "url_exists",
+                    "source": "collector",
+                    "run_id": run_id,
+                    "run_url": run_url,
+                    "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
+                    "details": json.dumps({"http_check": evidence}),
+                    "observed_at": observed_at,
+                }
+            )
     return rows
 
 
@@ -364,14 +375,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             branch_cut = bool(refs[release][0])
             if needs_branch and not branch_cut:
-                branch_cut = github_get(
-                    f"repos/pytorch/pytorch/git/ref/heads/{quote(config['branch'], safe='/')}",
-                    allow_404=True,
-                ) is not None
+                branch_cut = (
+                    github_get(
+                        f"repos/pytorch/pytorch/git/ref/heads/{quote(config['branch'], safe='/')}",
+                        allow_404=True,
+                    )
+                    is not None
+                )
             states = latest_states(release) if args.write_to_clickhouse else {}
             rows = step_rows(
-                release, config, *refs[release], branch_cut, latest_ga, states,
-                datetime.now(timezone.utc).date(), probe_url,
+                release,
+                config,
+                *refs[release],
+                branch_cut,
+                latest_ga,
+                states,
+                datetime.now(timezone.utc).date(),
+                probe_url,
             )
             scanned_rows.extend(rows)
             for row in rows:

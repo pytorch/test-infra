@@ -241,7 +241,9 @@ def _check_errors(where: str, check: Any) -> List[str]:
         if "contains" in check and not (
             isinstance(check["contains"], str) and check["contains"]
         ):
-            errors.append(f"{where}: check url_exists `contains` must be a non-empty string")
+            errors.append(
+                f"{where}: check url_exists `contains` must be a non-empty string"
+            )
     elif ctype == "github_issue_state":
         one_of("expect", ISSUE_EXPECT)
     elif ctype == "github_ref_exists":
