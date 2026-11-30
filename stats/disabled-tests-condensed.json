@@ -858,13 +858,6 @@
       "xpu"
     ]
   ],
-  "test_graph_rng_distributions (__main__.TestXpu)": [
-    "205617",
-    "https://github.com/pytorch/pytorch/issues/205617",
-    [
-      "xpu"
-    ]
-  ],
   "test_group_norm_backward_large_input_bfloat16_trigger_32bit_overflow_True_mps_bfloat16 (__main__.TestConsistencyMPS)": [
     "186866",
     "https://github.com/pytorch/pytorch/issues/186866",
