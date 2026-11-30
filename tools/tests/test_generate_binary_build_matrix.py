@@ -156,6 +156,11 @@ class GenerateBuildMatrixTest(TestCase):
         )
         return {entry["python_version"] for entry in out["include"]}
 
+    @staticmethod
+    def _py315(operating_system: str) -> str:
+        # macOS pins a point version, see MACOS_PYTHON_POINT_VERSIONS.
+        return "3.15.2" if operating_system == "macos-arm64" else "3.15"
+
     def test_python_3_15_enabled_by_default(self):
         # 3.15 / 3.15t are in the default matrix for the nightly and test
         # channels, on every operating system.
@@ -169,7 +174,7 @@ class GenerateBuildMatrixTest(TestCase):
                 versions = self._test_channel_python_versions(
                     operating_system, channel=channel
                 )
-                self.assertIn("3.15", versions)
+                self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
     def test_python_3_15_enabled_on_release_channel(self):
@@ -178,7 +183,7 @@ class GenerateBuildMatrixTest(TestCase):
             versions = self._test_channel_python_versions(
                 operating_system, channel="release"
             )
-            self.assertIn("3.15", versions)
+            self.assertIn(self._py315(operating_system), versions)
             self.assertIn("3.15t", versions)
 
     def test_python_3_15_offered_on_getting_started(self):
@@ -194,7 +199,7 @@ class GenerateBuildMatrixTest(TestCase):
                 versions = self._test_channel_python_versions(
                     operating_system, channel=channel, getting_started=True
                 )
-                self.assertIn("3.15", versions)
+                self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
     def _install_commands(self, channel: str, getting_started: bool) -> set:

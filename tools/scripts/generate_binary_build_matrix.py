@@ -43,6 +43,7 @@ MACOS_PYTHON_POINT_VERSIONS = {
     "3.12": "3.12.12",
     "3.13": "3.13",
     "3.14": "3.14.3",
+    "3.15": "3.15.2",
 }
 CUDA_ARCHES_DICT = {
     # 13.0 is gone: CUDA 13.2.2 fixes a compiler bug present since 12.8 that can

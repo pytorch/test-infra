@@ -1093,7 +1093,7 @@
         "stable_version": "2.15.0"
       },
       {
-        "python_version": "3.15",
+        "python_version": "3.15.2",
         "gpu_arch_type": "cpu",
         "gpu_arch_version": "",
         "desired_cuda": "cpu",
@@ -2005,7 +2005,7 @@
         "stable_version": "2.15.0"
       },
       {
-        "python_version": "3.15",
+        "python_version": "3.15.2",
         "gpu_arch_type": "cpu",
         "gpu_arch_version": "",
         "desired_cuda": "cpu",
