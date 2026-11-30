@@ -109,7 +109,9 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "version_bumped": {"required": {"repo", "branch", "path"}, "optional": set()},
 }
-ISSUE_EXPECT = ("open", "closed")
+# "exists": the issue was created, whatever its state now (a tracker is closed when the
+# release is over, and "created" must stay done)
+ISSUE_EXPECT = ("open", "closed", "exists")
 REF_KINDS = ("branch", "tag")
 INDEXES = ("download.pytorch.org", "pypi", "dockerhub")
 CHANNELS = ("test", "release")

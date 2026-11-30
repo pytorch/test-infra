@@ -681,7 +681,7 @@ class GithubStepRows(TestCase):
                 "github_issue_state",
                 repo=PT,
                 issue="{tracker_issue}",
-                expect="open",
+                expect="exists",
             ),
             _check_step(
                 "1.8", "github_ref_exists", repos=[PT], ref="{branch}", kind="branch"
@@ -708,7 +708,7 @@ class GithubStepRows(TestCase):
                 "github_issue_state",
                 repo=PT,
                 issue="{validation_issue}",
-                expect="open",
+                expect="exists",
             ),
             _check_step(
                 "4.5", "github_ref_exists", repos=[PT], ref="v{version}", kind="tag"
@@ -774,6 +774,26 @@ class GithubStepRows(TestCase):
         self.assertEqual(rows["1.6"]["evidence_text"], "no tracker issue found yet")
         self.assertEqual(rows["1.12"]["status"], "in_progress")
         self.assertIn("not past 2.16.0 yet", rows["1.12"]["evidence_text"])
+
+    def test_a_closed_tracker_and_validation_issue_stay_created(self):
+        # 1.6 / 2.7 expect "exists": closing the issues when the release is over
+        # must not undo "created"
+        closed = dict(self.TRACKER, state="closed")
+        validation = {
+            "number": 201644,
+            "title": "Release 2.16 validations checklist and cherry-picks",
+            "url": "https://github.com/pytorch/pytorch/issues/201644",
+            "state": "closed",
+        }
+        rows = self.rows(
+            refs=self.CUT,
+            issues={"{tracker_issue}": closed, "{validation_issue}": validation},
+        )
+        for step in ("1.6", "2.7", "5.1"):
+            self.assertEqual(rows[step]["status"], "done", step)
+        self.assertEqual(
+            rows["1.6"]["evidence_text"], "#207155 [v.2.16.0] Release Tracker is closed"
+        )
 
     def test_an_open_tracker_is_not_closed_yet(self):
         row = self.rows(refs=self.CUT)["5.1"]

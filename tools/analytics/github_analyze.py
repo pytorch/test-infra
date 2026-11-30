@@ -1618,7 +1618,8 @@ def github_step_rows(
                 url = f"https://github.com/{check['repo']}/issues"
             else:
                 details = {"issue": issue["number"], "state": issue["state"]}
-                status = "done" if issue["state"] == expect else "in_progress"
+                met = expect == "exists" or issue["state"] == expect
+                status = "done" if met else "in_progress"
                 evidence = f"#{issue['number']} {issue['title']} is {issue['state']}"
                 if status != "done":
                     evidence += f", not {expect} yet"

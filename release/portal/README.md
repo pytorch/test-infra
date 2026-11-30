@@ -85,7 +85,7 @@ run (or run the "GitHub Analytics Daily" workflow by hand once the post is up).
 | --- | --- | --- |
 | `manual_link` | `what_to_check`, `link` | never observed; the board shows what to check and where |
 | `url_exists` | `url` | the URL answers 200 |
-| `github_issue_state` | `repo`, `issue`, `expect` (`open` or `closed`) | the issue is in that state |
+| `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |

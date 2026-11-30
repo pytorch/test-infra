@@ -149,7 +149,7 @@ steps:
     tier: M
     owner: release-manager
     due: {anchor: branch_cut, offset_days: -7}
-    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{tracker_issue}", expect: open}
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{tracker_issue}", expect: exists}
   - id: "1.7"
     phase: 1
     name: Core XFN sync held
@@ -268,7 +268,7 @@ steps:
     tier: M
     owner: release-manager
     depends_on: ["2.1"]
-    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: open}
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: exists}
   - id: "2.8"
     phase: 2
     name: Run manual tests
