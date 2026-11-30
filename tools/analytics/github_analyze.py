@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import traceback
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from urllib.error import HTTPError
@@ -229,10 +230,14 @@ class GitRepo:
             "--",
             ".",
             *additional_args,
-        ).split("\n")
+        )
+        # An empty range has no commits: a release branch just cut from main has none
+        # of its own, and splitting "" would hand parse_fuller_format an empty commit.
+        if not log.strip():
+            return []
         rc: List[GitCommit] = []
         cur_msg: List[str] = []
-        for line in log:
+        for line in log.split("\n"):
             if line.startswith("commit"):
                 if len(cur_msg) > 0:
                     rc.append(parse_fuller_format(cur_msg))
@@ -1034,10 +1039,12 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 try:
                     scan()
                 except Exception as err:
-                    print(f"::error::{release}: {err}")
+                    print(f"::error::{release}: {err!r}")
+                    traceback.print_exc(file=sys.stdout)
                     ok = False
         except Exception as err:
-            print(f"::error::{release}: {err}")
+            print(f"::error::{release}: {err!r}")
+            traceback.print_exc(file=sys.stdout)
             ok = False
         finally:
             print("::endgroup::")

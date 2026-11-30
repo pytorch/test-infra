@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from datetime import datetime, timezone
 
 from analytics.github_analyze import (  # noqa: E402
+    find_missing_reverts,
     find_release_only_changes_prs,
     GitRepo,
     milestone_issue_statuses,
@@ -161,6 +162,35 @@ class ReleasesInFlight(TestCase):
             releases_just_shipped(GitRepo(self.tmp.name, "origin"), ["2.15.0"]),
             [],
         )
+
+
+class JustCutBranch(TestCase):
+    """A release branch just cut from main has no commits of its own yet."""
+
+    setUp = ReleasesInFlight.setUp
+    tearDown = ReleasesInFlight.tearDown
+    branch = ReleasesInFlight.branch
+    has = ReleasesInFlight.has
+    repo = ReleasesInFlight.repo
+
+    def cut(self, name):
+        git(self.work, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+
+    def test_an_empty_range_has_no_commits(self):
+        self.cut("release/2.16")
+        self.cut("orig/release/2.16")
+        self.assertEqual(self.repo().get_commit_list("main", "release/2.16"), [])
+        self.assertEqual(
+            self.repo().get_commit_list("orig/release/2.16", "release/2.16"), []
+        )
+
+    def test_the_reverts_of_a_branch_with_no_commits_of_its_own(self):
+        self.cut("release/2.16")
+        self.branch("main", "main", "2.17.0a0")
+        found = find_missing_reverts(self.repo(), "release/2.16")
+        self.assertEqual(found["main_only"], 1)
+        self.assertEqual(found["branch_only"], 0)
+        self.assertEqual(found["reverts"], [])
 
 
 class _Commit:
