@@ -11,6 +11,7 @@ on:
       - tools/analytics/dev_discuss_scan.py
       - tools/analytics/triton_scan.py
       - tools/analytics/nightly_scan.py
+      - tools/analytics/url_exists_scan.py
       - release/portal/config/**
   workflow_call:
   workflow_dispatch:
@@ -174,3 +175,35 @@ jobs:
           write="--write-to-clickhouse"
         fi
         python3 tools/analytics/nightly_scan.py ${write}
+
+  # Check release docs and the get-started page for configured releases, including
+  # releases after GA. PR runs print proposed rows; scheduled runs record them.
+  url-exists-scan:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout test-infra
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      run: python3 -m pip install PyYAML==6.0.3
+
+    - name: Check the release URLs
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        WRITE_TO_CLICKHOUSE: ${{ github.event_name != 'pull_request' }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+      run: |
+        set -eu
+        write=""
+        if [ "${WRITE_TO_CLICKHOUSE}" = "true" ]; then
+          write="--write-to-clickhouse"
+        fi
+        python3 tools/analytics/url_exists_scan.py ${write}

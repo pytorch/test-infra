@@ -84,7 +84,7 @@ run (or run the "GitHub Analytics Daily" workflow by hand once the post is up).
 | Type | Parameters | The step is done when |
 | --- | --- | --- |
 | `manual_link` | `what_to_check`, `link` | never observed; the board shows what to check and where |
-| `url_exists` | `url` | the URL answers 200 |
+| `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
@@ -210,6 +210,18 @@ branch is `release/<major>.<minor>.x` of the triton version (`release/3.9.x` for
 is `.ci/docker/ci_commit_pins/triton.txt` of pytorch's release branch, or of `main` before the
 branch is cut; the step is done when the pin is on the triton release branch, and in progress
 while the branch exists without it.
+
+`url_exists` is checked by `tools/analytics/url_exists_scan.py` in the daily workflow for
+every configured release, including releases after GA. It follows redirects and checks for
+HTTP 200; `contains` also requires the rendered text in the response body. The get-started
+step starts one calendar day after the GitHub release is published, and stops being checked
+when a newer configured release ships. A previously completed step is not rechecked. A
+timeout or server error writes no row, preserving the prior state. The RC docs step remains
+to do with the current preview URL: it does not identify an RC, so even HTTP 200 cannot
+establish that the docs for a particular RC were built. The docs team must supply an
+RC-specific signal before that step can complete automatically.
+Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
+proposed rows without ClickHouse credentials.
 
 ### Steps that apply only some of the time
 
