@@ -76,7 +76,7 @@ jobs:
             type=sha,prefix=${{ matrix.tag }}-,format=short
 
       - name: Build and push
-        uses: pytorch/test-infra/.github/actions/docker-build-remote-buildkit@main
+        uses: pytorch/test-infra/.github/actions/docker-build-remote-buildkit@release/2.16
         with:
           context: ./docker/osdc-cuda
           file: ./docker/osdc-cuda/Dockerfile
