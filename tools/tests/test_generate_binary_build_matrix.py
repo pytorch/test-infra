@@ -215,12 +215,7 @@ class GenerateBuildMatrixTest(TestCase):
                 None,
                 "disable",
             )
-            # 3.15 / 3.15t are torch-only on every channel (TORCH_ONLY_PYTHON_ARCHES)
-            commands |= {
-                entry["installation"]
-                for entry in out["include"]
-                if entry["python_version"] not in ("3.15", "3.15t")
-            }
+            commands |= {entry["installation"] for entry in out["include"]}
         return commands
 
     def test_getting_started_nightly_installs_torch_only(self):
@@ -291,26 +286,28 @@ class GenerateBuildMatrixTest(TestCase):
                 "3.10", self._test_channel_python_versions("linux", channel=channel)
             )
 
-    def test_torch_only_install_command_for_torch_only_arches(self):
-        out = generate_build_matrix(
-            "wheel",
-            "linux",
-            "test",
-            "enable",
-            "enable",
-            "enable",
-            "enable",
-            "false",
-            "false",
-            "disable",
-            "false",
-            None,
-        )
-        for entry in out["include"]:
-            if entry["python_version"] in ("3.15", "3.15t"):
-                # torchvision is not published for these versions yet.
-                self.assertNotIn("torchvision", entry["installation"])
-                self.assertIn("torch", entry["installation"])
+    def test_python_315_installs_torchvision_like_every_other_version(self):
+        # torchvision publishes 3.15 / 3.15t wheels now, so they are validated with
+        # torchvision too.
+        for channel in ("nightly", "test", "release"):
+            out = generate_build_matrix(
+                "wheel",
+                "linux",
+                channel,
+                "enable",
+                "enable",
+                "enable",
+                "enable",
+                "false",
+                "false",
+                "disable",
+                "false",
+                None,
+            )
+            versions = {entry["python_version"] for entry in out["include"]}
+            self.assertTrue({"3.15", "3.15t"} <= versions)
+            for entry in out["include"]:
+                self.assertIn("torch torchvision", entry["installation"])
 
     def _rocm_versions(self, channel: str, getting_started: str) -> set:
         out = generate_build_matrix(

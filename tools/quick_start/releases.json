@@ -1428,7 +1428,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15-cpu",
         "validation_runner": "linux.2xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cpu",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cpu",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1442,7 +1442,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15-cuda13_2",
         "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-        "installation": "pip3 install torch",
+        "installation": "pip3 install torch torchvision",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1456,7 +1456,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15-cuda13_4",
         "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cu134",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu134",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1470,7 +1470,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15-rocm10_0",
         "validation_runner": "linux.2xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/rocm10.0",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/rocm10.0",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1484,7 +1484,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15t-cpu",
         "validation_runner": "linux.2xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cpu",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cpu",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1498,7 +1498,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15t-cuda13_2",
         "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-        "installation": "pip3 install torch",
+        "installation": "pip3 install torch torchvision",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1512,7 +1512,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15t-cuda13_4",
         "validation_runner": "linux.g5.4xlarge.nvidia.gpu",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cu134",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu134",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1526,7 +1526,7 @@
         "package_type": "manywheel",
         "build_name": "manywheel-py3_15t-rocm10_0",
         "validation_runner": "linux.2xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/rocm10.0",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/rocm10.0",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1812,7 +1812,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15-cpu",
         "validation_runner": "windows.4xlarge",
-        "installation": "pip3 install torch",
+        "installation": "pip3 install torch torchvision",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1826,7 +1826,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15-cuda13_2",
         "validation_runner": "windows.g4dn.xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cu132",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu132",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1840,7 +1840,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15-cuda13_4",
         "validation_runner": "windows.g4dn.xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cu134",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu134",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1854,7 +1854,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15t-cpu",
         "validation_runner": "windows.4xlarge",
-        "installation": "pip3 install torch",
+        "installation": "pip3 install torch torchvision",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1868,7 +1868,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15t-cuda13_2",
         "validation_runner": "windows.g4dn.xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cu132",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu132",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -1882,7 +1882,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15t-cuda13_4",
         "validation_runner": "windows.g4dn.xlarge",
-        "installation": "pip3 install torch --index-url https://download.pytorch.org/whl/cu134",
+        "installation": "pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu134",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -2013,7 +2013,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15-cpu",
         "validation_runner": "macos-m1-stable",
-        "installation": "pip3 install torch",
+        "installation": "pip3 install torch torchvision",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
@@ -2027,7 +2027,7 @@
         "package_type": "wheel",
         "build_name": "wheel-py3_15t-cpu",
         "validation_runner": "macos-m1-stable",
-        "installation": "pip3 install torch",
+        "installation": "pip3 install torch torchvision",
         "channel": "release",
         "upload_to_base_bucket": "no",
         "stable_version": "2.15.0"
