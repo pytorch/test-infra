@@ -226,8 +226,11 @@ install_hooks
 ${arm_patch}
 
 echo wait for configuration
+# The config carries the runner registration token: keep it out of the xtrace output in the boot logs.
+set +x
 RETRY_LEFT=1200  # 20 minutes
-while [[ $(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with-decryption --region $REGION | jq -r ".Parameters | .[0] | .Value") == null ]]; do
+# get-parameters prints nothing on AccessDenied, which is what a missing parameter, or one not tagged with this instance's id, returns.
+while CONFIG=$(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with-decryption --region $REGION | jq -r ".Parameters | .[0] | .Value"); [[ "$CONFIG" =~ ^(null)?$ ]]; do
     echo Waiting for configuration ...
     sleep 1
     RETRY_LEFT=$((RETRY_LEFT-1))
@@ -236,10 +239,9 @@ while [[ $(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with-dec
         false  # the script should fail when a command returns non-zero, and then send logs about it
     fi
 done
-CONFIG=$(aws ssm get-parameters --names ${environment}-$INSTANCE_ID --with-decryption --region $REGION | jq -r ".Parameters | .[0] | .Value")
 retry aws ssm delete-parameter --name ${environment}-$INSTANCE_ID --region $REGION
 
-echo "Configuration received: '$CONFIG'"
+echo "Configuration received: '$(sed -E 's/(--token[= ]+)[^ ]+/\1***/g' <<< "$CONFIG")'"
 if echo "$CONFIG" | grep -q "#ON_AMI_EXPERIMENT"; then
   CONFIG=$(echo "$CONFIG" | sed 's/ #ON_AMI_EXPERIMENT//g')
   touch /home/$USER_NAME/on-ami-experiment
@@ -249,7 +251,7 @@ get_labels_from_config $CONFIG > /home/$USER_NAME/runner-labels
 
 # We add a tag to the instance to signal that the ephemeral runner has finished
 # this is useful to hint the scale up lambda that this instance might be reused
-if grep "ephemeral" <<< $CONFIG; then
+if grep -q "ephemeral" <<< $CONFIG; then
   echo "Ephemeral runner detected"
   echo "aws ec2 create-tags --region $REGION --resource $INSTANCE_ID --tags \"Key=EphemeralRunnerFinished,Value=\$(date +%s )\""  >> $AFTER_JOB_SCRIPT
 fi
@@ -264,6 +266,7 @@ elif uname -a | grep 'amzn2023' > /dev/null; then
 fi
 
 ./config.sh --unattended --name $INSTANCE_ID --work "_work" $CONFIG
+set -x
 
 # Set tag as runner id for scale down later
 GH_RUNNER_ID=$(jq '.agentId' .runner)
