@@ -205,10 +205,10 @@ jobs:
             echo "#!/usr/bin/env bash";
             echo "set -eou pipefail";
             # Source conda so it's available to the script environment
-            echo 'eval "$(conda shell.bash hook)"';
+            echo "eval \"\$(conda shell.bash hook)\"";
             echo "${SCRIPT}";
           } > "${RUNNER_TEMP}/exec_script"
-          while read line; do
+          while read -r line; do
             eval "export ${line}"
           done < "${RUNNER_TEMP}/github_env_${GITHUB_RUN_ID}"
           python3 "${{ github.workspace }}/test-infra/.github/scripts/run_with_env_secrets.py" "${{ inputs.secrets-env }}"
