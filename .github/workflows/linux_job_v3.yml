@@ -70,7 +70,7 @@ on:
         type: string
       test-infra-ref:
         description: "Test infra reference to use"
-        default: "main"
+        default: "release/2.16"
         type: string
       use-custom-docker-registry:
         description: "[Ignored on OSDC] Kept for compatibility with linux_job_v2.yml."
@@ -200,7 +200,7 @@ jobs:
           done
 
       - name: Checkout repository (${{ inputs.repository || github.repository }}@${{ inputs.ref }})
-        uses: pytorch/test-infra/.github/actions/checkout@main
+        uses: pytorch/test-infra/.github/actions/checkout@release/2.16
         with:
           # Support the use case where we need to checkout someone's fork
           repository: ${{ inputs.repository || github.repository }}
@@ -224,7 +224,7 @@ jobs:
           path: ${{ runner.temp }}/artifacts/
 
       - name: Export matrix variables (if any)
-        uses: pytorch/test-infra/.github/actions/export-matrix-variables@main
+        uses: pytorch/test-infra/.github/actions/export-matrix-variables@release/2.16
         if: ${{ inputs.binary-matrix != '' }}
         with:
           binary-matrix: ${{ inputs.binary-matrix }}
@@ -325,7 +325,7 @@ jobs:
 
       - name: Install uv to provide one
         if: steps.job-python.outputs.found == 'false'
-        uses: pytorch/test-infra/.github/actions/setup-uv@main
+        uses: pytorch/test-infra/.github/actions/setup-uv@release/2.16
 
       - name: Prepare test run reports
         if: ${{ inputs.upload-test-run-reports }}
@@ -392,7 +392,7 @@ jobs:
       - name: Upload test run reports
         if: ${{ always() && inputs.upload-test-run-reports && job.check_run_id && steps.aws-creds.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
         continue-on-error: true
-        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@main
+        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@release/2.16
         with:
           s3-bucket: gha-artifacts
           s3-prefix: torchci-reports/${{ github.repository }}/${{ github.run_id }}/${{ job.check_run_id }}
@@ -441,7 +441,7 @@ jobs:
           path: ${{ runner.temp }}/artifacts/
 
       - name: Upload artifacts to S3 (if any)
-        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@main
+        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@release/2.16
         if: ${{ always() && inputs.upload-artifact != '' && inputs.upload-artifact-to-s3 }}
         with:
           retention-days: 14
@@ -451,7 +451,7 @@ jobs:
           path: ${{ runner.temp }}/artifacts/
 
       - name: Upload documentation to S3 (if any)
-        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@main
+        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@release/2.16
         if: ${{ steps.check-artifacts.outputs.upload-docs == 1 && github.event.pull_request.number != '' }}
         with:
           retention-days: 14
