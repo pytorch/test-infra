@@ -80,6 +80,17 @@ on:
         required: false
         type: string
         default: "3.9"
+      upload-test-run-reports:
+        description: |
+          Upload *.report.jsonl files produced in RUNNER_TEST_RUN_REPORTS_DIR to torchci.
+          Enable only for trusted job scripts, repository/ref and test-infra-repository/test-infra-ref
+          checkouts, and trusted AWS runners with existing S3 credentials; does not configure credentials.
+          RUNNER_TEST_RUN_REPORTS_DIR is an absolute native host path for non-container scripts.
+          The shared script helper runs on the host only when docker is absent from PATH;
+          report prep skips when docker is found. Upload stages only top-level regular, non-symlink reports.
+          Disabled for fork pull_request runs and all pull_request_target runs.
+        type: boolean
+        default: false
       default-packages:
         description: |
           Default packages to pre-install in the conda env. Forwarded to
@@ -159,6 +170,30 @@ jobs:
           binary-matrix: ${{ inputs.binary-matrix }}
           target-os: "macos"
 
+      - name: Prepare test run reports
+        id: test-run-reports
+        if: ${{ inputs.upload-test-run-reports && github.event_name != 'pull_request_target' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        continue-on-error: true
+        shell: bash -l {0}
+        env:
+          REPORT_JOB_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          # Match run_with_env_secrets.py: it selects Docker when shutil.which finds it.
+          if python3 -c 'import shutil, sys; sys.exit(not bool(shutil.which("docker")))'; then
+            echo '::warning::Test reporting skipped: only native host scripts are supported'
+            exit 0
+          fi
+          if [[ ! "${REPORT_JOB_ID}" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::warning::Test reporting skipped: job check-run ID unavailable'
+            exit 0
+          fi
+          report_dir="${RUNNER_TEMP}/test-run-reports"
+          rm -rf "${report_dir}"
+          mkdir -p "${report_dir}"
+          printf 'JOB_ID=%s\nRUNNER_TEST_RUN_REPORTS_DIR=%s\n' "${REPORT_JOB_ID}" "${report_dir}" >> "${GITHUB_ENV}"
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+
       - name: Run script
         shell: bash -l {0}
         continue-on-error: ${{ inputs.continue-on-error }}
@@ -184,6 +219,43 @@ jobs:
         with:
           path: ${{ env.RUNNER_TEST_RESULTS_DIR }}
           fail-on-empty: false
+
+      # The uploader expands descendants of matching directories and follows symlinks.
+      # Stage only flat regular reports to prevent unrelated files from being included.
+      - name: Stage test run reports
+        id: stage-test-run-reports
+        if: ${{ always() && inputs.upload-test-run-reports && github.event_name != 'pull_request_target' && job.check_run_id && steps.test-run-reports.outputs.ready == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          report_dir="${RUNNER_TEMP}/test-run-reports"
+          upload_dir="${RUNNER_TEMP}/test-run-reports-upload"
+          rm -rf "${upload_dir}"
+          mkdir -p "${upload_dir}"
+          if [[ ! -d "${report_dir}" || -L "${report_dir}" ]]; then
+            echo '::warning::Test reporting skipped: report directory unavailable or symlinked'
+            exit 0
+          fi
+          for report in "${report_dir}/"*.report.jsonl; do
+            if [[ -f "${report}" && ! -L "${report}" ]]; then
+              cp "${report}" "${upload_dir}/"
+            fi
+          done
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+
+      # Reuse runner credentials, just like the existing S3 artifact upload below.
+      # GitHub-hosted runners have none: a failed upload must not fail the tests.
+      - name: Upload test run reports
+        if: ${{ always() && inputs.upload-test-run-reports && github.event_name != 'pull_request_target' && job.check_run_id && steps.test-run-reports.outputs.ready == 'true' && steps.stage-test-run-reports.outputs.ready == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        continue-on-error: true
+        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@main
+        with:
+          s3-bucket: gha-artifacts
+          s3-prefix: torchci-reports/${{ github.repository }}/${{ github.run_id }}/${{ job.check_run_id }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/test-run-reports-upload/*.report.jsonl
 
       - name: Check if there are potential artifacts and move them to the correct artifact location
         shell: bash -l {0}
