@@ -292,6 +292,9 @@ class TestChecks(TestCase):
         self.assertEqual(
             self.errors({"type": "url_exists", "url": "https://x/{minor}/{rc}"}), []
         )
+        self.assertEqual(
+            self.errors({"type": "url_exists", "url": "https://x/{triton_version}"}), []
+        )
 
     def test_url_exists_contains(self):
         self.assertEqual(

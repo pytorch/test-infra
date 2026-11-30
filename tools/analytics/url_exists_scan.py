@@ -27,11 +27,23 @@ from github_analyze import (  # noqa: E402
     workflow_run_info,
     write_step_summary,
 )
-from torchci.release_portal_config import RELEASES_DIR, load_resolved  # noqa: E402
+from torchci.release_portal_config import (  # noqa: E402
+    RELEASES_DIR,
+    discover_links,
+    load_resolved,
+)
 
 RC_TAG = re.compile(r"^refs/tags/v\d+\.\d+\.\d+-(rc\d+)$")
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 MAX_BODY_BYTES = 2_000_000
+PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+LINK_PLACEHOLDERS = {
+    "milestone",
+    "tracker_issue",
+    "tracker_issue_url",
+    "validation_issue",
+    "validation_issue_url",
+}
 
 
 def latest_states(release: str) -> Dict[Tuple[str, str], str]:
@@ -124,14 +136,23 @@ def probe_url(
     return None, reason
 
 
-def render(template: str, release: str, rc: str, branch: str) -> str:
-    values = {
-        "version": release,
-        "minor": ".".join(release.split(".")[:2]),
-        "branch": branch,
-        "rc": rc,
-    }
-    return re.sub(r"\{([^{}]+)\}", lambda match: values[match.group(1)], template)
+def render(template: str, values: Dict[str, Any]) -> Optional[str]:
+    """Fill a valid config template; return None when an optional value is unknown."""
+    names = set(PLACEHOLDER.findall(template))
+    if any(values.get(name) is None for name in names):
+        return None
+    return PLACEHOLDER.sub(lambda match: str(values[match.group(1)]), template)
+
+
+def link_values(links: Dict[str, Any]) -> Dict[str, Any]:
+    """The discovery fields accepted in URL-check templates."""
+    values = {}
+    for kind in ("milestone", "tracker_issue", "validation_issue"):
+        link = links.get(kind)
+        values[kind] = link["number"] if link else None
+        if kind != "milestone":
+            values[f"{kind}_url"] = link["url"] if link else None
+    return values
 
 
 def depends_on_done(
@@ -165,11 +186,13 @@ def step_rows(
     states: Dict[Tuple[str, str], str],
     today: date,
     check_url: Callable[[str, Optional[str]], Tuple[Optional[bool], str]],
+    find_links: Callable[[Dict[str, Any]], Dict[str, Any]] = discover_links,
 ) -> List[Dict[str, Any]]:
     rows = []
     run_id, run_url = workflow_run_info()
     observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     steps_by_id = {step["id"]: step for step in config["steps"]}
+    found_links: Optional[Dict[str, Any]] = None
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != "url_exists":
@@ -196,12 +219,41 @@ def step_rows(
                 continue
             if not depends_on_done(step, rc, states, rcs, steps_by_id):
                 continue
-            url = render(check["url"], release, rc, config["branch"])
+            values: Dict[str, Any] = {
+                "version": release,
+                "minor": ".".join(release.split(".")[:2]),
+                "branch": config["branch"],
+                "rc": rc or None,
+                "triton_version": (config.get("versions") or {}).get("triton"),
+            }
+            templates = [check["url"], check.get("contains", "")]
+            needed = {
+                name for template in templates for name in PLACEHOLDER.findall(template)
+            }
+            if needed & LINK_PLACEHOLDERS:
+                if found_links is None:
+                    try:
+                        found_links = link_values(find_links(config))
+                    except Exception as error:
+                        print(
+                            f"::warning::{release} step {step['id']}: "
+                            f"link discovery failed: {error}"
+                        )
+                        continue
+                values.update(found_links)
+            url = render(check["url"], values)
             contains = (
-                render(check["contains"], release, rc, config["branch"])
+                render(check["contains"], values)
                 if "contains" in check
                 else None
             )
+            if url is None or ("contains" in check and contains is None):
+                missing = sorted(name for name in needed if values.get(name) is None)
+                print(
+                    f"::warning::{release} step {step['id']}: "
+                    f"missing template values {missing}; leaving prior state unchanged"
+                )
+                continue
             exists, evidence = check_url(url, contains)
             if exists is None:
                 print(
@@ -214,6 +266,12 @@ def step_rows(
             if step["id"] == "2.12" and "{rc}" not in check["url"]:
                 exists = False
                 evidence += "; preview URL does not identify this RC"
+            # Patch releases share their minor line's docs URL. HTTP 200 can
+            # describe the previous minor release, so require full-version text.
+            if step["id"] == "4.6" and config.get("type") == "patch":
+                if contains is None or release not in contains:
+                    exists = False
+                    evidence += "; docs check does not identify this patch release"
             rows.append({
                 "release": release,
                 "step_id": step["id"],

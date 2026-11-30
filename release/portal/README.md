@@ -220,6 +220,11 @@ timeout or server error writes no row, preserving the prior state. The RC docs s
 to do with the current preview URL: it does not identify an RC, so even HTTP 200 cannot
 establish that the docs for a particular RC were built. The docs team must supply an
 RC-specific signal before that step can complete automatically.
+
+Patch release docs share their minor release's URL. Step 4.6 stays to do for a patch
+unless its check includes a `contains` value with the full patch version; a 200 from
+the shared minor docs page does not prove that patch docs were published.
+
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
 
