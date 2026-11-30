@@ -290,6 +290,13 @@ write_build_report() {
 
 handle_aarch64_cuda_override
 
+# The matrix requests torch alone where torchvision has no wheels (e.g. an
+# accelerator in TORCH_ONLY_DESIRED_CUDA); validate torch only there too, so the
+# smoke test does not look for torchvision. Libtorch exits below before using it.
+if [[ ${MATRIX_INSTALLATION:-} != *torchvision* ]]; then
+    export TORCH_ONLY=true
+fi
+
 install_uv
 
 # Libtorch only needs some Python to run validate_libtorch.py; wheels are
