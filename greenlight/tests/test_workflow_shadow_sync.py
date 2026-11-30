@@ -356,8 +356,8 @@ def test_size_gate_file_cap_matches_max_diff_files() -> None:
     cap = gate.get("env", {}).get(_FILE_CAP_ENV)
     assert str(cap) == str(constants.MAX_DIFF_FILES), _file_cap_drift(
         f"the {_SIZECHECK_STEP_ID} step sets {_FILE_CAP_ENV} to {cap!r}, but constants.MAX_DIFF_FILES is "
-        f"{constants.MAX_DIFF_FILES}. They are one cap, and this gate is the only file cap a review has: "
-        f"eligibility never lists a PR's files, for any author."
+        f"{constants.MAX_DIFF_FILES}. They are one cap: past it the verdict cannot list a path-scoped author's "
+        f"files, and for an author a catch-all rule names this gate is the only file cap."
     )
     assert _FILE_CAP_COMPARISON in _field(gate, "run"), _file_cap_drift(
         f"the {_SIZECHECK_STEP_ID} step's run: body no longer contains `{_FILE_CAP_COMPARISON}`, so the cap pinned "

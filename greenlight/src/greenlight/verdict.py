@@ -15,11 +15,12 @@ marker and restricted to greenlight's own account (``bot_login``); LAND addition
 approving review unless the verdict is shadow or greenlight already holds a live approval on the PR,
 and NO_LAND additionally dismisses greenlight's own prior approval (both matched by ``bot_login``).
 A LAND or NO_LAND is shadow when ``--shadow`` is passed or ``has_eligible_author`` finds no valid
-merge rule naming its author, or finds the PR off the reviewed head or on a base trymerge refuses;
-a failed check fails the command before the row is written, after a NO_LAND has already dismissed. A
-shadow verdict carries no authority, and that is absolute rather than forward-looking: no approving
-review is ever posted for one, any prior greenlight approval is dismissed on the LAND path as well
-as the NO_LAND one, and the row is stamped ``shadow`` so neither Dr. CI nor the merge gate reads it.
+merge rule that names its author and covers every changed file, or finds the PR off the reviewed head
+or on a base trymerge refuses; a failed check fails the command before the row is written, after a
+NO_LAND has already dismissed. A shadow verdict carries no authority, and that is absolute rather
+than forward-looking: no approving review is ever posted for one, any prior greenlight approval is
+dismissed on the LAND path as well as the NO_LAND one, and the row is stamped ``shadow`` so neither
+Dr. CI nor the merge gate reads it.
 Withholding a new approval would not take back one collected while the PR was eligible, and a live
 approval is authority whatever the row says. The row is authoritative, so the comment upsert is
 best-effort on every path (a failed write is logged and swallowed); the LAND approving review and
@@ -218,21 +219,45 @@ def _dismiss_prior_approvals(request: VerdictRequest, pr: VerdictPR) -> None:
 
 
 def has_eligible_author(token: str, repo: str, pr_number: int, head_sha: str, author: str | None) -> bool:
-    """True when a valid merge rule names ``author`` and the PR is still as reviewed. Every failure raises.
+    """True when one valid merge rule names ``author`` and covers the PR as reviewed. Every failure raises.
 
-    ``cohort.assess_rules`` decides on the author. One fresh read of the PR must then find its head still
-    at ``head_sha``, the reviewed commit, on a base ``merge_authz.accepts_base`` accepts, so a PR reviewed
-    for its native stack on main must still be in one. A push to the base branch is not caught.
+    ``cohort.assess_rules`` decides on the author first. One fresh read of the PR must then find its head
+    still at ``head_sha``, the reviewed commit, on a base ``merge_authz.accepts_base`` accepts, so a PR
+    reviewed for its native stack on main must still be in one. ``cohort.assess_coverage`` then decides on
+    the files: for an author no ``covers_all`` rule names, ``merge_authz.changed_files`` lists them from
+    that read, and a second read must find the same head commit and base branch name on a base
+    ``accepts_base`` still accepts; ``changed_files`` leaves them unknown past ``constants.MAX_DIFF_FILES``.
+    A push to the base branch is not caught.
     """
     client = github_client.build_authz_client(token)
+    moved: str | None = None
     try:
-        rule, reason = cohort.assess_rules(author, merge_authz.resolve_merge_rules(client).rules)
+        rules = merge_authz.resolve_merge_rules(client).rules
+        rule, reason = cohort.assess_rules(author, rules)
         if rule is not None:
             pull = client.get_repo(repo).get_pull(pr_number)
+
+            def files() -> tuple[str, ...] | None:
+                nonlocal moved
+                listing = merge_authz.changed_files(pull)
+                if listing is None:
+                    return None
+                fresh = client.get_repo(repo).get_pull(pr_number)
+                if (
+                    fresh.head.sha != pull.head.sha
+                    or fresh.base.ref != pull.base.ref
+                    or not merge_authz.accepts_base(fresh)
+                ):
+                    moved = "head or base moved"
+                    return None
+                return listing
+
             if pull.head.sha != head_sha:
                 rule, reason = None, "head moved"
             elif not merge_authz.accepts_base(pull):
                 rule, reason = None, "base not accepted"
+            else:
+                rule, reason = cohort.assess_coverage(author, rules, files)
     finally:
         github_client.close_client(client)
     # The record job's log is public: the reason names no rule, team or file, and none may be added.
@@ -241,7 +266,7 @@ def has_eligible_author(token: str, repo: str, pr_number: int, head_sha: str, au
         repo,
         pr_number,
         author,
-        "eligible" if rule is not None else f"not eligible: {reason}",
+        "eligible" if rule is not None else f"not eligible: {moved or reason}",
     )
     return rule is not None
 
@@ -282,7 +307,9 @@ def _run_full(
     # means the approval was withheld. Stamping the row non-shadow anyway would render a LAND in
     # Dr. CI and offer the merge gate an authorization that no review backs. The short circuit also
     # keeps a shadow request from resolving eligibility at all. The lookup is handed the reviewed
-    # head, not the live one.
+    # head, not the live one, but its file listing is not pinned to a SHA: a push and a push-back
+    # (A->B->A) inside the listing window, seconds for a large PR, pass both head checks while the
+    # listing may reflect B.
     shadow = request.shadow or not has_eligible_author(token, request.repo, request.pr_number, request.head_sha, author)
     key = _emit_payload(request, status, reason, message, shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s verdict payload for %s#%d -> %s", status, request.repo, request.pr_number, key)

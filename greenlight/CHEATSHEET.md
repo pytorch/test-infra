@@ -54,7 +54,10 @@ one-shot `verdict` and `drci-poke` subcommands:
   `PYTORCH_GREENLIGHT_GITHUB_TOKEN`; any scan with at least one PR also reads ClickHouse
   (`CLICKHOUSE_*`). Only a PR whose author a valid `merge_rules.yaml` rule names, whatever files it
   changes, on a base trymerge accepts by branch name — `main`, a ghstack PR's, or a GitHub-native
-  stack's whose trunk is `main` — is fingerprinted and dispatched. Every other listed PR is still
+  stack's whose trunk is `main` — is fingerprinted and dispatched; that is the scan's pre-filter. A
+  verdict carries authority only when one such rule also covers every file the PR changes, and the
+  `--pr` gate admits only such a PR; a review the scan dispatches for files the author's rules do
+  not cover is recorded in shadow. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
   latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —
@@ -148,7 +151,7 @@ approved) while an eligible one behaves exactly as in production. It is never a 
 recheck skips a PR already reviewed at its current fingerprint. Eligibility is not part of the
 fingerprint, so a PR already reviewed in shadow, or one whose approval the scan dismissed while it
 was ineligible, is not re-reviewed when it becomes eligible, whatever the cause: a rule naming its
-author, a retarget to `main`, or a change to the eligibility check. A push, a comment the
+author or covering its files, a retarget to `main`, or a change to the eligibility check. A push, a comment the
 fingerprint covers, or a local `just review --pr N --force` re-reviews it. Unlike the listing scan, `--pr` ignores an existing approval and reviews anyway; if the PR
 has a changes-requested review it does not review but posts a single comment that it will not
 re-review while a reviewer's requested changes stand, reconsidering once the reviewer dismisses or

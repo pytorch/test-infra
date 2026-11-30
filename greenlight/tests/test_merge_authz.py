@@ -275,8 +275,9 @@ def test_patterns_follow_trymerge_semantics(patterns: list[str], files: list[str
 
 
 class _FakePRFile:
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, previous_filename: str | None = None) -> None:
         self.filename = filename
+        self.previous_filename = previous_filename
 
 
 class _FakePRPart:
@@ -286,10 +287,21 @@ class _FakePRPart:
 
 
 class _FakeFilesPR:
-    def __init__(self, files: Iterable[_FakePRFile], *, head_ref: str = "feature", base_ref: str = "main") -> None:
+    def __init__(
+        self,
+        files: Iterable[_FakePRFile],
+        *,
+        head_ref: str = "feature",
+        base_ref: str = "main",
+        changed_files: int | None = None,
+    ) -> None:
         self.head = _FakePRPart(head_ref)
         self.base = _FakePRPart(base_ref)
         self.raw_data: dict[str, object] = {}
+        if changed_files is None:
+            files = list(files)
+            changed_files = len(files)
+        self.changed_files = changed_files
         self._files = files
         self.get_files_calls = 0
 
@@ -298,8 +310,8 @@ class _FakeFilesPR:
         return self._files
 
 
-def _files_pr(*filenames: str, **refs: str) -> _FakeFilesPR:
-    return _FakeFilesPR([_FakePRFile(name) for name in filenames], **refs)
+def _files_pr(*filenames: str, head_ref: str = "feature", base_ref: str = "main") -> _FakeFilesPR:
+    return _FakeFilesPR([_FakePRFile(name) for name in filenames], head_ref=head_ref, base_ref=base_ref)
 
 
 def _stack(trunk: object) -> dict[str, object]:
@@ -425,7 +437,7 @@ def test_changed_files_lists_every_filename_of_a_listing_at_the_file_cap():
 def test_changed_files_of_a_listing_over_the_file_cap_is_none_after_reading_one_entry_past_it():
     listing = iter([_FakePRFile(f"f{index}.py") for index in range(3000)])
 
-    assert merge_authz.changed_files(_FakeFilesPR(listing)) is None
+    assert merge_authz.changed_files(_FakeFilesPR(listing, changed_files=3000)) is None
     assert len(list(listing)) == 3000 - constants.MAX_DIFF_FILES - 1
 
 
@@ -433,6 +445,52 @@ def test_changed_files_counts_a_repeated_path_toward_the_file_cap():
     filenames = [f"f{index}.py" for index in range(constants.MAX_DIFF_FILES)]
 
     assert merge_authz.changed_files(_files_pr(*filenames, filenames[-1], "a.py")) is None
+
+
+def test_changed_files_includes_the_previous_path_of_a_rename():
+    pr = _FakeFilesPR([_FakePRFile("docs/foo.py", previous_filename="torch/foo.py"), _FakePRFile("docs/a.md")])
+
+    # A rename deletes its previous path, so a docs-only rule must not cover a move out of torch/.
+    assert merge_authz.changed_files(pr) == ("docs/foo.py", "torch/foo.py", "docs/a.md")
+    rule = merge_authz.compile_rule("docs", ["docs/**"], frozenset())
+    assert not rule.covers(merge_authz.changed_files(pr) or ())
+
+
+def test_changed_files_caps_listed_entries_not_the_paths_renames_expand_to():
+    entries = [
+        _FakePRFile(f"new{index}.py", previous_filename=f"old{index}.py") for index in range(constants.MAX_DIFF_FILES)
+    ]
+
+    paths = merge_authz.changed_files(_FakeFilesPR(entries))
+
+    assert paths is not None
+    assert len(paths) == 2 * constants.MAX_DIFF_FILES
+
+
+def test_changed_files_of_an_empty_listing_is_none(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert merge_authz.changed_files(_files_pr()) is None
+
+    assert "PR lists no changed files" in caplog.text
+
+
+@pytest.mark.parametrize("reported", [1, 3, 0])
+def test_changed_files_of_a_listing_whose_count_differs_from_the_prs_is_none(
+    caplog: pytest.LogCaptureFixture, reported: int
+) -> None:
+    pr = _FakeFilesPR([_FakePRFile("a.py"), _FakePRFile("b.py")], changed_files=reported)
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert merge_authz.changed_files(pr) is None
+
+    assert f"PR lists 2 files but reports {reported} changed" in caplog.text
+
+
+def test_changed_files_counts_a_filename_listed_twice_once_against_the_prs_count() -> None:
+    # A file replaced by a symlink is listed as removed and added, but GitHub counts it once.
+    pr = _FakeFilesPR([_FakePRFile("pin.txt"), _FakePRFile("pin.txt"), _FakePRFile("b.py")], changed_files=2)
+
+    assert merge_authz.changed_files(pr) == ("pin.txt", "pin.txt", "b.py")
 
 
 def _snapshot(*logins: str) -> merge_authz.MergeRulesSnapshot:

@@ -4,6 +4,7 @@ import gzip
 import json
 import logging
 import textwrap
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NoReturn
 
@@ -98,8 +99,9 @@ class _FakeComment:
 
 
 class _FakeFile:
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, previous_filename: str | None = None) -> None:
         self.filename = filename
+        self.previous_filename = previous_filename
 
 
 class _FakeLabel:
@@ -119,6 +121,7 @@ class _FakePR:
         self.head = _FakeHead(head_sha)
         self.base = _FakeRef(constants.TARGET_BRANCH)
         self.raw_data: dict[str, object] = {}
+        self.changed_files = 0
         self.user = _FakeUser(author) if author is not None else None
         self.labels: list[_FakeLabel] = []
         self.state = "open"
@@ -1965,12 +1968,16 @@ _MERGE_RULES = textwrap.dedent(
     - name: Docs Maintainers
       patterns: ["docs/**"]
       approved_by: [Scoped, pytorch/doc-writers]
+    - name: Tools Maintainers
+      patterns: ["tools/**"]
+      approved_by: [Scoped]
     - name: Broken
       patterns: ["docs/{a,b}/**"]
       approved_by: [OnlyBroken]
     """
 )
 _UNEXPECTED_PR_READ = AssertionError("the PR was read")
+_DOCS_FILES = ["docs/index.md"]
 
 
 class _FakeContent:
@@ -1994,19 +2001,40 @@ class _FakeOrg:
 
 
 class _FakeLivePR:
-    def __init__(self, head_sha: str, head_ref: str, base_ref: str, trunk: str | None) -> None:
-        self.head = _FakeHead(head_sha, head_ref)
+    def __init__(
+        self,
+        client: _FakeRulesClient,
+        *,
+        live_head: str,
+        head_ref: str,
+        base_ref: str,
+        trunk: str | None,
+    ) -> None:
+        self._client = client
+        listed = client.files if isinstance(client.files, Sequence) else ()
+        self.changed_files = len(listed) if client.changed_files is None else client.changed_files
+        self.head = _FakeHead(live_head, head_ref)
         self.base = _FakeRef(base_ref)
         self.raw_data: dict[str, object] = {} if trunk is None else {"stack": {"base": {"ref": trunk}}}
 
     def get_files(self) -> list[_FakeFile]:
-        raise AssertionError("eligibility never lists the PR's files")
+        files = self._client.files
+        if files is None:
+            raise AssertionError("the PR's files were listed")
+        self._client.files_reads += 1
+        if isinstance(files, Exception):
+            raise files
+        return [_FakeFile(*entry) if isinstance(entry, tuple) else _FakeFile(entry) for entry in files]
 
 
 class _FakeRulesClient:
     """Serves merge_rules.yaml, one team and PR #7 as it reads live: ``live_head``, its refs and stack trunk.
 
-    A ``None`` trunk is a PR in no native stack. ``pull_error`` replaces the PR read with that failure.
+    A ``None`` trunk is a PR in no native stack. ``then`` overrides that state for every read after the
+    first, and ``reread_error`` fails them; ``pull_error`` fails every PR read. ``files`` is what a file
+    listing returns or raises, a ``(path, previous path)`` pair being a rename; ``None`` makes any
+    listing fail the test. ``changed_files`` overrides the PR's reported count, which defaults to the
+    listing's length.
     """
 
     def __init__(
@@ -2014,15 +2042,29 @@ class _FakeRulesClient:
         *,
         merge_rules: str | Exception = _MERGE_RULES,
         pull_error: Exception | None = None,
+        reread_error: Exception | None = None,
+        files: Sequence[str | tuple[str, str]] | Exception | None = None,
+        changed_files: int | None = None,
         live_head: str = _REVIEWED,
         head_ref: str = "feature",
         base_ref: str = constants.TARGET_BRANCH,
         trunk: str | None = None,
+        then: dict[str, str | None] | None = None,
     ) -> None:
         self.merge_rules = merge_rules
         self.pull_error = pull_error
-        self.live = _FakeLivePR(live_head, head_ref, base_ref, trunk)
+        self.reread_error = reread_error
+        self.files = files
+        self.changed_files = changed_files
+        self.first: dict[str, str | None] = {
+            "live_head": live_head,
+            "head_ref": head_ref,
+            "base_ref": base_ref,
+            "trunk": trunk,
+        }
+        self.then = then or {}
         self.pull_reads = 0
+        self.files_reads = 0
 
     def get_repo(self, full_name_or_id: str) -> _FakeRulesClient:
         return self
@@ -2036,7 +2078,19 @@ class _FakeRulesClient:
         self.pull_reads += 1
         if self.pull_error is not None:
             raise self.pull_error
-        return self.live
+        if self.pull_reads == 1:
+            state = self.first
+        elif self.reread_error is not None:
+            raise self.reread_error
+        else:
+            state = {**self.first, **self.then}
+        return _FakeLivePR(
+            self,
+            live_head=str(state["live_head"]),
+            head_ref=str(state["head_ref"]),
+            base_ref=str(state["base_ref"]),
+            trunk=state["trunk"],
+        )
 
     def get_organization(self, login: str) -> _FakeOrg:
         return _FakeOrg()
@@ -2051,12 +2105,62 @@ def eligible(monkeypatch):
     return check
 
 
-@pytest.mark.parametrize("author", ["CatchAll", "Scoped", "TeamMember"])
-def test_has_eligible_author_passes_any_author_a_valid_rule_names_with_one_pr_read(eligible, author):
+def test_has_eligible_author_passes_a_catch_all_author_with_one_pr_read_and_no_file_listing(eligible):
     client = _FakeRulesClient()
 
-    assert eligible(client, author) is True
+    assert eligible(client, "CatchAll") is True
     assert client.pull_reads == 1
+    assert client.files_reads == 0
+
+
+@pytest.mark.parametrize("author", ["Scoped", "TeamMember"])
+def test_has_eligible_author_passes_a_path_scoped_author_whose_rule_covers_every_file(eligible, author):
+    client = _FakeRulesClient(files=_DOCS_FILES)
+
+    assert eligible(client, author) is True
+    # One read for the head and base, one listing, and one re-read after it.
+    assert client.pull_reads == 2
+    assert client.files_reads == 1
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        pytest.param(
+            ["docs/index.md", "setup.py"],
+            "no single merge rule naming this login covers all changed files (2)",
+            id="file-outside-every-rule",
+        ),
+        pytest.param(
+            ["docs/index.md", "tools/build.py"],
+            "no single merge rule naming this login covers all changed files (2)",
+            id="covered-only-by-two-rules-together",
+        ),
+        pytest.param(
+            [("docs/functional.py", "torch/functional.py")],
+            "no single merge rule naming this login covers all changed files (2)",
+            id="rename-out-of-another-path",
+        ),
+        pytest.param(
+            [f"docs/page{index}.md" for index in range(constants.MAX_DIFF_FILES + 1)],
+            "file listing unavailable",
+            id="over-the-file-cap",
+        ),
+        pytest.param([], "file listing unavailable", id="empty-listing"),
+    ],
+)
+def test_has_eligible_author_refuses_a_path_scoped_author_no_single_rule_covers(eligible, caplog, files, reason):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert eligible(_FakeRulesClient(files=files), "Scoped") is False
+
+    assert f"author 'Scoped' is not eligible: {reason}" in caplog.text
+
+
+def test_has_eligible_author_refuses_a_listing_whose_count_differs_from_the_prs(eligible, caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert eligible(_FakeRulesClient(files=_DOCS_FILES, changed_files=2), "Scoped") is False
+
+    assert "author 'Scoped' is not eligible: file listing unavailable" in caplog.text
 
 
 @pytest.mark.parametrize("author", ["mallory", "catchall", "OnlyBroken", None])
@@ -2077,7 +2181,7 @@ def test_has_eligible_author_refuses_an_author_no_valid_rule_names_without_readi
 )
 @pytest.mark.parametrize("author", ["CatchAll", "Scoped"])
 def test_has_eligible_author_passes_a_pr_on_any_base_trymerge_accepts(eligible, live, author):
-    assert eligible(_FakeRulesClient(**live), author) is True
+    assert eligible(_FakeRulesClient(files=_DOCS_FILES, **live), author) is True
 
 
 @pytest.mark.parametrize(
@@ -2093,10 +2197,66 @@ def test_has_eligible_author_passes_a_pr_on_any_base_trymerge_accepts(eligible, 
 def test_has_eligible_author_refuses_any_author_off_the_reviewed_head_or_on_a_refused_base(
     eligible, caplog, live, reason, author
 ):
+    # files=None: a refusal before the listing never lists the files.
     with caplog.at_level(logging.INFO, logger="greenlight"):
         assert eligible(_FakeRulesClient(**live), author) is False
 
     assert f"author {author!r} is not eligible: {reason}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("live", "then"),
+    [
+        pytest.param({}, {"live_head": "c" * 40}, id="head-moved"),
+        pytest.param({}, {"base_ref": "release/2.9"}, id="base-moved"),
+        pytest.param(
+            {"head_ref": "gh/scoped/1/head", "base_ref": "gh/scoped/1/base"},
+            {"base_ref": "gh/scoped/2/base"},
+            id="ghstack-base-renamed",
+        ),
+        pytest.param(
+            {"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH},
+            {"base_ref": "scoped/part-2"},
+            id="native-stack-base-renamed",
+        ),
+        pytest.param(
+            {"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH}, {"trunk": None}, id="stack-unstacked"
+        ),
+        pytest.param(
+            {"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH},
+            {"trunk": "release/2.9"},
+            id="stack-trunk-changed",
+        ),
+    ],
+)
+def test_has_eligible_author_refuses_a_path_scoped_author_whose_head_or_base_moved_during_the_listing(
+    eligible, caplog, live, then
+):
+    client = _FakeRulesClient(files=_DOCS_FILES, then=then, **live)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert eligible(client, "Scoped") is False
+
+    assert client.pull_reads == 2
+    assert "author 'Scoped' is not eligible: head or base moved" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("head_ref", "base", "trunks"),
+    [
+        pytest.param("feature", constants.TARGET_BRANCH, (None, constants.TARGET_BRANCH), id="main-based-stacked"),
+        pytest.param("feature", constants.TARGET_BRANCH, (constants.TARGET_BRANCH, None), id="main-based-unstacked"),
+        pytest.param("gh/scoped/1/head", "gh/scoped/1/base", (None, constants.TARGET_BRANCH), id="ghstack-stacked"),
+        pytest.param("gh/scoped/1/head", "gh/scoped/1/base", ("release/2.9", None), id="ghstack-unstacked"),
+    ],
+)
+def test_has_eligible_author_ignores_a_stack_trunk_change_on_a_main_based_or_ghstack_pr(
+    eligible, head_ref, base, trunks
+):
+    first, then = trunks
+    client = _FakeRulesClient(files=_DOCS_FILES, head_ref=head_ref, base_ref=base, trunk=first, then={"trunk": then})
+
+    assert eligible(client, "Scoped") is True
 
 
 @pytest.mark.parametrize(
@@ -2111,15 +2271,32 @@ def test_has_eligible_author_raises_a_read_failure(eligible, client):
         eligible(client, "CatchAll")
 
 
-def test_has_eligible_author_logs_its_decision_without_naming_a_rule_or_a_team_member(eligible, caplog):
+@pytest.mark.parametrize(
+    "client",
+    [
+        pytest.param(_FakeRulesClient(files=GithubException(502)), id="file-listing"),
+        pytest.param(_FakeRulesClient(files=_DOCS_FILES, reread_error=GithubException(502)), id="re-read"),
+    ],
+)
+def test_has_eligible_author_raises_a_read_failure_of_a_path_scoped_author(eligible, client):
+    with pytest.raises(GithubException):
+        eligible(client, "Scoped")
+
+
+def test_has_eligible_author_logs_its_decision_without_naming_a_rule_a_team_member_or_a_file(eligible, caplog):
     with caplog.at_level(logging.DEBUG, logger="greenlight"):
-        assert eligible(_FakeRulesClient(), "TeamMember") is True
+        assert eligible(_FakeRulesClient(files=_DOCS_FILES), "TeamMember") is True
         assert eligible(_FakeRulesClient(base_ref="release/2.9"), "Concealed") is False
+        assert eligible(_FakeRulesClient(files=["docs/index.md", "secret/plan.py"]), "Concealed") is False
 
     # The record job's log is public: a rule name can imply a team membership, and Concealed reaches
-    # greenlight through the team alone, so only its login, never the team or rule, may appear.
+    # greenlight through the team alone, so only its login, never the team, rule or a file, may appear.
     assert "merge-rule eligibility" in caplog.text
-    assert not [word for word in ("Superusers", "Docs Maintainers", "doc-writers") if word in caplog.text]
+    assert not [
+        word
+        for word in ("Superusers", "Docs Maintainers", "Tools Maintainers", "doc-writers", "secret/plan.py")
+        if word in caplog.text
+    ]
 
 
 def _record_land(

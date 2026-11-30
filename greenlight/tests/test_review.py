@@ -31,6 +31,7 @@ from greenlight.constants import (
     FINGERPRINT_QUIET,
     FULL_TICK_INTERVAL,
     FULL_TICK_TOLERANCE,
+    MAX_DIFF_FILES,
     STATUS_AI_REVIEW_STARTED,
     STATUS_CANCELLED,
     STATUS_FAILED,
@@ -58,9 +59,12 @@ _CLIENT = cast("Github", object())
 
 _HASH_A = "a" * 64
 _HASH_B = "b" * 64
-# albanD and huydhn are named by a catch-all rule, alice, bob and carol only by a docs rule: either
-# makes their PRs on a base trymerge accepts authoritative, whatever files they change.
+# albanD and huydhn are named by a catch-all rule, alice, bob and carol only by a docs rule: the scan
+# lists and dispatches the PRs of either on a base trymerge accepts, whatever files they change, but
+# the --pr gate admits a docs-rule author's PR only when the docs rule covers every file it changes.
 _SCOPED_AUTHOR = "carol"
+_DOCS_FILE = "docs/source/index.rst"
+_TORCH_FILE = "torch/nn/functional.py"
 # GitHub's casing of the approver the catch-all rule names as albanD: in the evaluation cohort, but
 # rule membership is exact-case, so no rule names this login and its PRs are shadow.
 _MISCASED_AUTHOR = "AlbanD"
@@ -145,6 +149,7 @@ class _FakeUser:
 @dataclass(frozen=True)
 class _FakeFile:
     filename: str
+    previous_filename: str | None = None
 
 
 @dataclass
@@ -156,6 +161,11 @@ class _FakePR:
     files_read: list[int] = field(default_factory=list)
     base: _FakeRef = field(default_factory=lambda: _FakeRef("main"))
     raw_data: dict[str, object] = field(default_factory=dict)
+    changed_files: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.changed_files is None:
+            self.changed_files = len(self.files)
 
     def get_files(self) -> list[_FakeFile]:
         self.files_read.append(self.number)
@@ -339,9 +349,9 @@ def _run_scan(
 
     def fake_get_pr(_client, _repo, number):
         # The comment upsert and the review dismissal are both faked, so the "PR" object need only
-        # carry back its number, the head_sha the reverted-PR row is written from, the author the
-        # --pr gate reads, and the head, base and stack its eligibility check reads; it records any
-        # files read, which no eligibility check makes.
+        # carry back its number, the head_sha the reverted-PR row is written from, and the author,
+        # head, base, stack and files the --pr gate's eligibility check reads; it records each files
+        # read.
         pr_fetches.append(number)
         trunk = stack_trunks.get(number)
         return _FakePR(
@@ -2281,26 +2291,92 @@ def test_pr_target_gate_admits_exactly_the_prs_the_listing_scan_dispatches(make_
         listed=[_open_pr(5, author=author, base_accepted=base == "main")],
         fingerprints={5: ("headsha5", _HASH_A)},
     )
-    target = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=author, base_refs={5: base})
+    target = _run_scan(
+        make_config,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=author,
+        base_refs={5: base},
+        files={5: (_DOCS_FILE,)},
+    )
 
-    # Both paths ask the same merge-rule and base question of the same author and base, so --pr
-    # reviews exactly what the scheduled scan would, and refuses every PR the scan leaves undispatched.
+    # On a PR whose files its author's rule covers, both paths ask the same merge-rule and base question
+    # of the same author and base, so --pr reviews exactly what the scheduled scan would, and refuses
+    # every PR the scan leaves undispatched.
     expected = [] if shadow else [(5, False)]
     assert listing.dispatch_shadow == expected
     assert target.dispatch_shadow == expected
 
 
-def test_pr_target_gate_admits_a_path_scoped_authors_pr_whatever_files_it_changes(make_config):
-    # Outside the docs rule's paths and past the 200-file cap: the size gate declines such a diff
-    # after dispatch, but eligibility never looks at the files.
-    many = tuple(f"torch/module{index}.py" for index in range(201))
-    scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, files={5: many})
+def test_pr_target_gate_admits_a_catch_all_authors_pr_without_reading_its_files(make_config):
+    scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, files={5: (_TORCH_FILE,)})
 
-    # One GET yields the author, head and base, and no files are read: the gate's answer seeds the
-    # pass, so nothing downstream reads the PR again.
+    # One GET yields the author, head and base, and a catch-all rule needs no files: the gate's answer
+    # seeds the pass, so nothing downstream reads the PR again.
     assert scan.pr_fetches == [5]
     assert scan.files_fetched == []
     assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_pr_target_gate_admits_a_path_scoped_author_whose_rule_covers_every_file(make_config, caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, files={5: (_DOCS_FILE,)}
+        )
+
+    # The files are read once, from the PR the gate already fetched.
+    assert scan.pr_fetches == [5]
+    assert scan.files_fetched == [5]
+    assert scan.dispatch_shadow == [(5, False)]
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: eligible" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        pytest.param(
+            (_DOCS_FILE, _TORCH_FILE),
+            "no single merge rule naming this login covers all changed files (2)",
+            id="one-file-outside-the-rule",
+        ),
+        pytest.param(
+            tuple(f"docs/page{index}.md" for index in range(MAX_DIFF_FILES + 1)),
+            "file listing unavailable",
+            id="over-the-file-cap",
+        ),
+        pytest.param((), "file listing unavailable", id="empty-listing"),
+    ],
+)
+def test_pr_target_gate_refuses_a_path_scoped_author_whose_rule_does_not_cover_the_pr(
+    make_config, caplog, changed, reason
+):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, files={5: changed}
+        )
+
+    # Being named by a rule is not enough: greenlight's approval would let trymerge merge files the
+    # author's own rule does not cover, so greenlight must not be pointed at the PR either.
+    assert scan.files_fetched == [5]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: {reason}" in caplog.text
+    assert "refusing --pr 5" in caplog.text
+
+
+def test_allow_untrusted_author_reviews_an_uncovered_path_scoped_pr_in_shadow(make_config):
+    scan = _run_scan(
+        make_config,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_TORCH_FILE,)},
+        allow_untrusted_author=True,
+    )
+
+    # The local override waives the refusal, never the coverage check that makes the review shadow.
+    assert scan.files_fetched == [5]
+    assert scan.dispatch_shadow == [(5, True)]
 
 
 @pytest.mark.parametrize(
@@ -2311,7 +2387,14 @@ def test_pr_target_gate_admits_a_path_scoped_authors_pr_whatever_files_it_change
     ],
 )
 def test_pr_target_gate_admits_a_stacked_pr_off_main_that_trymerge_accepts(make_config, pr_refs):
-    scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, **pr_refs)
+    scan = _run_scan(
+        make_config,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+        **pr_refs,
+    )
 
     assert scan.dispatch_shadow == [(5, False)]
 
@@ -2329,7 +2412,8 @@ def test_pr_target_gate_refuses_any_author_on_a_base_trymerge_refuses(make_confi
         scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=author, **pr_refs)
 
     # Being named by a rule is not enough: trymerge would refuse this PR's merge, so greenlight must
-    # not be pointed at it either.
+    # not be pointed at it either, and its files are never read.
+    assert scan.files_fetched == []
     assert scan.fingerprinted == []
     assert scan.dispatched == []
     assert f"--pr 5 by {author}: trymerge refuses its base" in caplog.text

@@ -93,12 +93,15 @@ PyTorch Green Light has one unit of work — the `review` phase:
   Requires `PYTORCH_GREENLIGHT_GITHUB_TOKEN` (PR write, for the revocation and the `GL/*` labels),
   `BOT_LOGIN`, and `CLICKHOUSE_*` read access.
 
-`cohort.assess_rules` answers a different question, per PR: whose evaluation carries authority. A
-valid merge rule must name the author, whatever files the PR changes, and the PR must be on a base
-`merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a GitHub-native stack's whose trunk
-is `main`, matched by branch names. The scan judges the base from the listing (`pr_listing`), the
-`--pr` gate and the verdict (`verdict.has_eligible_author`, which also requires the reviewed head)
-from a PR read. Any other non-draft PR the scan lists is state-read and revert-guarded but not dispatched;
+`cohort.assess_coverage` answers a different question, per PR: whose evaluation carries authority.
+One valid merge rule must name the author and cover every file the PR changes, and the PR must be
+on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a GitHub-native stack's
+whose trunk is `main`, matched by branch names. The `--pr` gate and the verdict
+(`verdict.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
+scan only pre-filters with `cohort.assess_rules` (a valid rule names the author, whatever files the
+PR changes) and the base it judges from the listing (`pr_listing`); it never reads files, so a review
+it dispatches for files the author's rules do not cover is recorded in shadow. Any other non-draft
+PR the scan lists is state-read and revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a
 `LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** only by the verdict's
 record-time downgrade, `verdict --shadow`, a local `--allow-untrusted-author` run, or the revert

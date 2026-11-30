@@ -249,13 +249,16 @@ def accepts_base(pr: _BasedPR) -> bool:
 
 
 def changed_files(pr: _FilesPR) -> tuple[str, ...] | None:
-    """Return the PR's changed paths, or None for a PR trymerge refuses on its base or too many files.
+    """Return the paths the PR changes, or None when its listing cannot be checked.
 
-    trymerge refuses a PR on any base ``accepts_base`` rejects, and checks each PR of a ghstack or
+    None for a PR trymerge refuses on its base, for more than ``MAX_DIFF_FILES`` listed entries (a cap
+    kept below the 3000 at which GitHub's file listing stops silently; it counts entries, not the paths
+    they expand to), for an empty listing, and for a listing whose number of distinct filenames differs
+    from the PR's own ``changed_files`` count, which trymerge refuses too (GitHub lists a file replaced by
+    a symlink twice but counts it once). trymerge checks each PR of a ghstack or
     GitHub-native stack against that PR's own file list; this mirrors it. That list does not bound what
-    trymerge lands from a stack (greenlight/TRUSTED_AUTHORS.md, "Accepted risks"). Too many is more than
-    ``MAX_DIFF_FILES``, a cap kept below the 3000 at which GitHub's file listing stops silently. Only
-    ``filename`` (the new path) is read, so, as in trymerge, a rename's source path is never checked.
+    trymerge lands from a stack (greenlight/TRUSTED_AUTHORS.md, "Accepted risks"). An entry contributes
+    its path and, when GitHub reports one (a rename or copy), its previous path, which a rename deletes.
     """
     if not accepts_base(pr):
         logger.warning(
@@ -267,11 +270,25 @@ def changed_files(pr: _FilesPR) -> tuple[str, ...] | None:
             native_stack_trunk(pr),
         )
         return None
-    files = tuple(file.filename for file in itertools.islice(pr.get_files(), constants.MAX_DIFF_FILES + 1))
-    if len(files) > constants.MAX_DIFF_FILES:
+    entries = list(itertools.islice(pr.get_files(), constants.MAX_DIFF_FILES + 1))
+    if len(entries) > constants.MAX_DIFF_FILES:
         logger.warning("PR changes more than %d files; its file listing is not checked", constants.MAX_DIFF_FILES)
         return None
-    return files
+    if not entries:
+        logger.warning("PR lists no changed files; its file listing is not checked")
+        return None
+    distinct = len({entry.filename for entry in entries})
+    if distinct != pr.changed_files:
+        logger.warning(
+            "PR lists %d files but reports %d changed; its file listing is not checked", distinct, pr.changed_files
+        )
+        return None
+    paths: list[str] = []
+    for entry in entries:
+        paths.append(entry.filename)
+        if entry.previous_filename:
+            paths.append(entry.previous_filename)
+    return tuple(paths)
 
 
 class AuthorizedLoginsCache:
