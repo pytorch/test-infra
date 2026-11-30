@@ -220,6 +220,140 @@ class TestRows(TestCase):
         )
         self.assertEqual([row["step_id"] for row in rows], ["4.9"])
 
+    def test_valid_triton_template_renders(self):
+        config = deepcopy(CONFIG)
+        config["versions"] = {"triton": "3.9.0"}
+        config["steps"] = [{
+            "id": "1.1",
+            "check": {"type": "url_exists", "url": "https://example.test/{triton_version}"},
+        }]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200"
+
+        rows = step_rows(
+            RELEASE, config, [], False, None, False, None,
+            {}, date(2026, 11, 30), check,
+        )
+        self.assertEqual(observed, [("https://example.test/3.9.0", None)])
+        self.assertEqual(rows[0]["status"], "done")
+
+    def test_missing_template_value_skips_only_affected_step(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [
+            {
+                "id": "1.1",
+                "check": {"type": "url_exists", "url": "https://example.test/{triton_version}"},
+            },
+            {
+                "id": "1.2",
+                "check": {"type": "url_exists", "url": "https://example.test/ready"},
+            },
+        ]
+        observed = []
+
+        def check(url, contains):
+            observed.append(url)
+            return True, "HTTP 200"
+
+        rows = step_rows(
+            RELEASE, config, [], False, None, False, None,
+            {}, date(2026, 11, 30), check,
+        )
+        self.assertEqual([row["step_id"] for row in rows], ["1.2"])
+        self.assertEqual(observed, ["https://example.test/ready"])
+
+    def test_discovered_link_templates_render(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [{
+            "id": "1.1",
+            "check": {
+                "type": "url_exists",
+                "url": "https://example.test/{milestone}/{tracker_issue}",
+                "contains": "{validation_issue_url}",
+            },
+        }]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200"
+
+        def links(_config):
+            return {
+                "milestone": {"number": 72, "url": "https://github.com/milestone/72"},
+                "tracker_issue": {"number": 123, "url": "https://github.com/issues/123"},
+                "validation_issue": {"number": 456, "url": "https://github.com/issues/456"},
+            }
+
+        rows = step_rows(
+            RELEASE, config, [], False, None, False, None,
+            {}, date(2026, 11, 30), check, links,
+        )
+        self.assertEqual(
+            observed,
+            [("https://example.test/72/123", "https://github.com/issues/456")],
+        )
+        self.assertEqual(rows[0]["status"], "done")
+
+    def test_unavailable_discovered_link_skips_only_affected_step(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [
+            {
+                "id": "1.1",
+                "check": {"type": "url_exists", "url": "https://example.test/{tracker_issue}"},
+            },
+            {
+                "id": "1.2",
+                "check": {"type": "url_exists", "url": "https://example.test/ready"},
+            },
+        ]
+        observed = []
+
+        def check(url, _contains):
+            observed.append(url)
+            return True, "HTTP 200"
+
+        rows = step_rows(
+            RELEASE, config, [], False, None, False, None,
+            {}, date(2026, 11, 30), check,
+            lambda _config: {"milestone": None, "tracker_issue": None, "validation_issue": None},
+        )
+        self.assertEqual([row["step_id"] for row in rows], ["1.2"])
+        self.assertEqual(observed, ["https://example.test/ready"])
+
+    def test_patch_docs_shared_minor_url_does_not_complete(self):
+        config = deepcopy(CONFIG)
+        config["type"] = "patch"
+        rows = step_rows(
+            "2.15.1", config, [], True, date(2026, 11, 20), False,
+            "2.15.1", {}, date(2026, 11, 21),
+            lambda _url, _contains: (True, "HTTP 200"),
+        )
+        docs_row = next(row for row in rows if row["step_id"] == "4.6")
+        self.assertEqual(docs_row["status"], "todo")
+        self.assertIn("does not identify this patch release", docs_row["evidence_text"])
+
+    def test_patch_docs_full_version_content_can_complete(self):
+        config = deepcopy(CONFIG)
+        config["type"] = "patch"
+        config["steps"][2]["check"]["contains"] = "{version}"
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200; page contains 2.15.1"
+
+        rows = step_rows(
+            "2.15.1", config, [], True, date(2026, 11, 20), False,
+            "2.15.1", {}, date(2026, 11, 21), check,
+        )
+        docs_row = next(row for row in rows if row["step_id"] == "4.6")
+        self.assertEqual(docs_row["status"], "done")
+        self.assertEqual(observed[0], ("https://docs.pytorch.org/docs/2.15/", "2.15.1"))
+
 
 class TestRefs(TestCase):
     def test_rc_discovery(self):
