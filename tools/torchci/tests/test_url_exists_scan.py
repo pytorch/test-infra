@@ -366,6 +366,34 @@ class TestRows(TestCase):
         )
         self.assertEqual(rows[0]["status"], "done")
 
+    def test_release_file_milestone_title_renders_literally(self):
+        config = load_resolved("2.16.0")
+        config["links"]["milestone"] = "2.16.0"
+        config["steps"] = [{
+            "id": "1.99",
+            "check": {
+                "type": "url_exists",
+                "url": "https://example.test/releases/{milestone}/plan",
+            },
+        }]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200"
+
+        rows = step_rows(
+            "2.16.0", config, [], False, None, False, None,
+            {}, date(2026, 11, 30), check,
+            lambda resolved: discover_links(
+                resolved,
+                milestones=lambda _repo: [],
+                search=lambda _repo, _query: [],
+            ),
+        )
+        self.assertEqual(observed, [("https://example.test/releases/2.16.0/plan", None)])
+        self.assertEqual(rows[0]["status"], "done")
+
     def test_patch_docs_shared_minor_url_does_not_complete(self):
         config = deepcopy(CONFIG)
         config["type"] = "patch"
