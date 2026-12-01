@@ -444,37 +444,16 @@ def run_started_at(run: Dict[str, Any]) -> datetime:
     return parse_time(run.get("run_started_at") or run["created_at"])
 
 
-def binary_runs_finished_at(
-    runs: List[Dict[str, Any]], result: Tuple[str, str, str, Dict[str, Any]]
-) -> Optional[datetime]:
-    """When a candidate's green binary builds finished, if they have."""
-    if result[0] != "done" or not runs:
-        return None
-    completed: List[str] = []
-    for run in runs:
-        updated_at = run.get("updated_at")
-        if not isinstance(updated_at, str):
-            return None
-        completed.append(updated_at)
-    return max(parse_time(value) for value in completed)
-
-
 def workflow_run_result(
     check: Dict[str, Any],
     runs: List[Dict[str, Any]],
-    after: Optional[datetime] = None,
-    before: Optional[datetime] = None,
 ) -> Tuple[str, str, str, Dict[str, Any]]:
-    """The latest completed, non-cancelled workflow run in an optional time range."""
+    """The latest completed, non-cancelled workflow run on a release branch."""
     qualifying = []
     for run in runs:
         if run.get("status") != "completed":
             continue
         started = run_started_at(run)
-        if (after is not None and started <= after) or (
-            before is not None and started >= before
-        ):
-            continue
         if run.get("conclusion") in WORKFLOW_IGNORED:
             continue
         qualifying.append((started, run))
@@ -484,17 +463,10 @@ def workflow_run_result(
         "workflow": check["workflow"],
         "ref": check["ref"],
     }
-    if after is not None:
-        details["after"] = after.isoformat()
-    if before is not None:
-        details["before"] = before.isoformat()
     if not qualifying:
-        requirement = ""
-        if after is not None:
-            requirement = f" after {after.isoformat()}"
         return (
             "todo",
-            f"no qualifying {check['workflow']} run on {check['ref']}{requirement}",
+            f"no qualifying {check['workflow']} run on {check['ref']}",
             "",
             details,
         )
@@ -529,13 +501,13 @@ def workflow_step_rows(
     run_url: str,
     observed_at: datetime,
 ) -> List[Dict[str, Any]]:
-    """Rows for the RC-scoped workflow checks in the release portal."""
+    """Rows for workflow checks against the newest release candidate."""
     rows = []
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != WORKFLOW_RUN_CHECK_TYPE:
             continue
-        for index, candidate in enumerate(candidates):
+        for candidate in candidates[-1:]:
             window = step.get("window", {})
             if window.get("opens") == "branch_cut" and not branch_cut:
                 result = (
@@ -552,26 +524,7 @@ def workflow_step_rows(
                     {"window": "after"},
                 )
             else:
-                after = None
-                before = None
-                if check["workflow"] == "validate-binaries.yml":
-                    after = candidate["binaries_finished_at"]
-                    if index + 1 < len(candidates):
-                        # A run during the next candidate's binary build still belongs here.
-                        before = candidates[index + 1]["binaries_finished_at"]
-                    if after is None:
-                        result = (
-                            "todo",
-                            f"waiting for green binaries of {candidate['tag']}",
-                            "",
-                            {"binaries": "not_ready"},
-                        )
-                    else:
-                        result = workflow_run_result(
-                            check, runs_for(check), after, before
-                        )
-                else:
-                    result = workflow_run_result(check, runs_for(check))
+                result = workflow_run_result(check, runs_for(check))
             status, evidence, url, details = result
             details = dict(details)
             details["rc"] = candidate["rc"]
@@ -774,9 +727,6 @@ def scan_release(
                     "rc": rc,
                     "tag": tag,
                     "result": result,
-                    "binaries_finished_at": binary_runs_finished_at(
-                        binary_runs, result
-                    ),
                 }
             )
         candidate_cache[key] = candidates

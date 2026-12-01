@@ -614,9 +614,7 @@ class TestWorkflowRunResult(TestCase):
         )
         self.assertEqual((details["run_id"], details["conclusion"]), (2, "failure"))
 
-    def test_only_runs_between_the_binary_finish_and_next_tag_count(self):
-        after = datetime(2026, 11, 17, 7, 15, tzinfo=timezone.utc)
-        before = datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc)
+    def test_the_latest_run_is_not_limited_to_a_binary_build_window(self):
         status, _, _, details = workflow_run_result(
             self.check,
             [
@@ -624,13 +622,9 @@ class TestWorkflowRunResult(TestCase):
                 workflow_run(2, "2026-11-17T07:30:00Z", "neutral"),
                 workflow_run(3, "2026-11-17T08:10:00Z", "failure"),
             ],
-            after,
-            before,
         )
-        self.assertEqual(status, "done")
-        self.assertEqual((details["run_id"], details["conclusion"]), (2, "neutral"))
-        self.assertEqual(details["after"], "2026-11-17T07:15:00+00:00")
-        self.assertEqual(details["before"], "2026-11-17T08:00:00+00:00")
+        self.assertEqual(status, "blocked")
+        self.assertEqual((details["run_id"], details["conclusion"]), (3, "failure"))
 
     def test_no_qualifying_run_is_todo(self):
         status, text, url, _ = workflow_run_result(
@@ -670,12 +664,10 @@ class TestWorkflowStepRows(TestCase):
         {
             "rc": "rc1",
             "tag": "v2.16.0-rc1",
-            "binaries_finished_at": datetime(2026, 11, 17, 7, 15, tzinfo=timezone.utc),
         },
         {
             "rc": "rc2",
             "tag": "v2.16.0-rc2",
-            "binaries_finished_at": datetime(2026, 11, 17, 9, 15, tzinfo=timezone.utc),
         },
     ]
 
@@ -684,7 +676,6 @@ class TestWorkflowStepRows(TestCase):
             if check["workflow"] == "validate-binaries.yml":
                 return [
                     workflow_run(1, "2026-11-17T07:30:00Z", "success"),
-                    # rc2's tag was pushed at 09:00, but its binaries finish at 09:15.
                     workflow_run(2, "2026-11-17T09:10:00Z", "success"),
                     workflow_run(3, "2026-11-17T09:30:00Z", "failure"),
                 ]
@@ -703,33 +694,25 @@ class TestWorkflowStepRows(TestCase):
             NOW,
         )
 
-    def test_a_row_is_written_for_each_workflow_step_and_candidate(self):
+    def test_a_row_is_written_for_each_workflow_step_for_the_newest_candidate(self):
         rows = self.rows()
         self.assertEqual(
             [(row["step_id"], row["rc"], row["status"]) for row in rows],
             [
-                ("2.5", "rc1", "done"),
                 ("2.5", "rc2", "blocked"),
-                ("2.6", "rc1", "blocked"),
                 ("2.6", "rc2", "blocked"),
             ],
         )
         self.assertEqual(
-            [row["check_type"] for row in rows], ["github_workflow_run"] * 4
+            [row["check_type"] for row in rows], ["github_workflow_run"] * 2
         )
-        self.assertEqual([row["blocking"] for row in rows], [0, 1, 1, 1])
-        self.assertEqual(json.loads(rows[0]["details"])["run_id"], 2)
+        self.assertEqual([row["blocking"] for row in rows], [1, 1])
         self.assertEqual(
-            json.loads(rows[0]["details"])["before"],
-            "2026-11-17T09:15:00+00:00",
-        )
-        self.assertEqual(
-            json.loads(rows[1]["details"]),
+            json.loads(rows[0]["details"]),
             {
                 "repo": "pytorch/test-infra",
                 "workflow": "validate-binaries.yml",
                 "ref": "release/2.16",
-                "after": "2026-11-17T09:15:00+00:00",
                 "run_id": 3,
                 "conclusion": "failure",
                 "started_at": "2026-11-17T09:30:00Z",
@@ -740,13 +723,12 @@ class TestWorkflowStepRows(TestCase):
             },
         )
 
-    def test_validate_binaries_waits_for_green_binaries(self):
-        candidate = dict(self.candidates[0], binaries_finished_at=None)
+    def test_validate_binaries_can_complete_before_binary_builds_finish(self):
         rows = workflow_step_rows(
             "2.16.0",
             {"steps": [self.config["steps"][0]]},
-            [candidate],
-            lambda check: self.fail("workflow runs should not be queried yet"),
+            self.candidates,
+            lambda check: [workflow_run(1, "2026-11-17T07:00:00Z", "success")],
             False,
             False,
             "0" * 40,
@@ -754,18 +736,13 @@ class TestWorkflowStepRows(TestCase):
             "https://run",
             NOW,
         )
-        self.assertEqual((rows[0]["status"], rows[0]["blocking"]), ("todo", 0))
-        self.assertIn("waiting for green binaries", rows[0]["evidence_text"])
+        self.assertEqual((rows[0]["rc"], rows[0]["status"]), ("rc2", "done"))
 
-    def test_runs_waiting_for_the_next_candidate_belong_to_the_prior_rc(self):
-        candidates = [
-            self.candidates[0],
-            dict(self.candidates[1], binaries_finished_at=None),
-        ]
+    def test_only_the_newest_candidate_is_written(self):
         rows = workflow_step_rows(
             "2.16.0",
             {"steps": [self.config["steps"][0]]},
-            candidates,
+            self.candidates,
             lambda check: [workflow_run(1, "2026-11-17T09:10:00Z", "success")],
             False,
             False,
@@ -776,7 +753,7 @@ class TestWorkflowStepRows(TestCase):
         )
         self.assertEqual(
             [(row["rc"], row["status"]) for row in rows],
-            [("rc1", "done"), ("rc2", "todo")],
+            [("rc2", "done")],
         )
         self.assertEqual(json.loads(rows[0]["details"])["run_id"], 1)
 
