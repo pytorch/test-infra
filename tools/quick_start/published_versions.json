@@ -25,7 +25,7 @@
             "note": null,
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.2"
           },
-          "rocm.alpha": {
+          "rocm.preview": {
             "note": null,
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm-preview"
           }
@@ -61,7 +61,7 @@
               "Download here (cxx11 ABI):": "https://download.pytorch.org/libtorch/nightly/rocm10.2/libtorch-shared-with-deps-latest.zip"
             }
           },
-          "rocm.alpha": {
+          "rocm.preview": {
             "note": "<b>NOTE:</b> Not available for this build",
             "versions": null
           }
@@ -89,7 +89,7 @@
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu",
             "default": true
           },
-          "rocm.alpha": {
+          "rocm.preview": {
             "note": "# ROCm is not available on MacOS, please use default package",
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu",
             "default": true
@@ -134,7 +134,7 @@
               "Download arm64 libtorch here (ROCm and CUDA are not supported):": "https://download.pytorch.org/libtorch/nightly/cpu/libtorch-macos-arm64-latest.zip"
             }
           },
-          "rocm.alpha": {
+          "rocm.preview": {
             "note": null,
             "default": true,
             "versions": {
@@ -165,7 +165,7 @@
             "note": "<b>NOTE:</b> ROCm is not available on Windows",
             "command": null
           },
-          "rocm.alpha": {
+          "rocm.preview": {
             "note": "<b>NOTE:</b> ROCm is not available on Windows",
             "command": null
           }
@@ -199,7 +199,7 @@
             "note": "<b>NOTE:</b> ROCm is not available on Windows",
             "versions": null
           },
-          "rocm.alpha": {
+          "rocm.preview": {
             "note": "<b>NOTE:</b> ROCm is not available on Windows",
             "versions": null
           }

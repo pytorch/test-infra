@@ -544,8 +544,8 @@ class GenerateBuildMatrixTest(TestCase):
         )
         self.assertNotIn("rocm5.x", linter.acc_arch_ver_map["nightly"])
         self.assertEqual(
-            linter.acc_arch_ver_map["nightly"]["rocm.alpha"],
-            ("rocm", ROCM_PREVIEW_VERSION, "alpha"),
+            linter.acc_arch_ver_map["nightly"]["rocm.preview"],
+            ("rocm", ROCM_PREVIEW_VERSION, "preview"),
         )
 
 

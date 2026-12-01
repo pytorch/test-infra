@@ -60,7 +60,7 @@ ROCM_ARCHES_DICT = {
     "release": ["7.14", "10.0"],
 }
 
-# ROCm preview (TheRock alpha) publishes torch-only nightly wheels to
+# ROCm preview publishes torch-only nightly wheels to
 # whl/nightly/rocm-preview. Only the getting-started page lists it; keep the
 # version in sync with pytorch/pytorch .ci/docker/ci_commit_pins/rocm-preview.txt.
 ROCM_PREVIEW_VERSION = "10.3"
