@@ -59,6 +59,49 @@ exclude_targets() {
     done
 }
 
+# PROMOTE_MANIFEST: a file of S3 keys, relative to the source channel (whl/test/),
+# one per line, written by release/preview_promotion.py --manifest from the list the
+# reviewer approved. When set, only those keys and the .metadata file next to each
+# are promoted, to S3 and to R2; anything else matching the package and version is
+# left behind and listed. Unset (local runs, libtorch): everything that matches.
+# Prints the allowed keys; exits on an entry that is not a plain key, so it can
+# never widen into a glob.
+approved_keys() {
+    local manifest="${PROMOTE_MANIFEST:-}"
+    [[ -z "${manifest}" ]] && return 0
+    if [[ ! -f "${manifest}" ]]; then
+        >&2 echo "- ERROR: PROMOTE_MANIFEST=${manifest} does not exist"
+        exit 1
+    fi
+    local key
+    while IFS= read -r key || [[ -n "${key}" ]]; do
+        [[ -z "${key}" ]] && continue
+        if [[ ! "${key}" =~ ^[A-Za-z0-9._+%-]+(/[A-Za-z0-9._+%-]+)*$ || "/${key}/" == */../* ]]; then
+            >&2 echo "- ERROR: invalid PROMOTE_MANIFEST entry '${key}'"
+            exit 1
+        fi
+        echo "${key}"
+        echo "${key}.metadata"
+    done < "${manifest}"
+}
+
+# Keeps the input lines whose last field is "<prefix>/<approved key>". Passes every
+# line through when no manifest is set. Call approved_keys once outside a pipeline
+# first: its exit on a bad entry only leaves the subshell here.
+filter_approved() {
+    local prefix="$1"
+    if [[ -z "${PROMOTE_MANIFEST:-}" ]]; then
+        cat
+        return 0
+    fi
+    # The allowed keys are read in BEGIN rather than with the NR == FNR idiom, which
+    # treats the input as the key list when the manifest is empty.
+    awk -v prefix="${prefix%/}/" -v keys=<(approved_keys) '
+        BEGIN { while ((getline key < keys) > 0) ok[key] = 1 }
+        index($NF, prefix) == 1 && (substr($NF, length(prefix) + 1) in ok)
+    '
+}
+
 aws_promote() {
     package_name=$1
     pytorch_version=$(get_pytorch_version)
@@ -93,6 +136,44 @@ aws_promote() {
         "${PYTORCH_S3_FROM/\/$//}"
         "${PYTORCH_S3_TO/\/$//}"
     )
+
+    # With a manifest, copy only what matches the pattern above AND was approved:
+    # list the matches, keep the approved ones, and pass those as exact --include
+    # keys instead of the pattern.
+    if [[ -n "${PROMOTE_MANIFEST:-}" ]]; then
+        approved_keys >/dev/null
+        local from="${PYTORCH_S3_FROM%/}"
+        local matched approved
+        matched=$(${AWS} s3 cp --dryrun "${cp_args[@]}" \
+            | sed -nE 's/^\(dryrun\) copy: (s3:\/\/[^ ]+) to .*$/\1/p')
+        approved=$(filter_approved "${from}" <<<"${matched}")
+        local not_approved
+        not_approved=$(grep -vxF -f <(printf '%s\n' "${approved}") <<<"${matched}" | grep . || true)
+        echo "+ Manifest ${PROMOTE_MANIFEST}: $(grep -c . <<<"${approved}" || true) of $(grep -c . <<<"${matched}" || true) matching objects were approved"
+        if [[ -n "${not_approved}" ]]; then
+            echo "- WARNING: not in the approved preview, so not promoted:"
+            sed 's/^/-   /' <<<"${not_approved}"
+        fi
+        if [[ -z "${approved}" ]]; then
+            echo "- WARNING: no approved binaries for ${package_name}-${pytorch_version}; nothing will be promoted"
+            return 0
+        fi
+        local include_args=()
+        local src
+        while IFS= read -r src; do
+            include_args+=(--include "${src#"${from}"/}")
+        done <<<"${approved}"
+        cp_args=(
+            --acl public-read
+            --recursive
+            --metadata-directive COPY
+            --exclude '*'
+            "${include_args[@]}"
+            ${exclude_args[@]+"${exclude_args[@]}"}
+            "${PYTORCH_S3_FROM/\/$//}"
+            "${PYTORCH_S3_TO/\/$//}"
+        )
+    fi
 
     # A real run lists every binary first. The dry run below already is that list,
     # so only a real run needs the extra pass. The lines are reworded so the job
@@ -222,13 +303,20 @@ r2_promote() {
         echo "+ R2: excluding targets: $(exclude_targets | paste -sd, -)"
     fi
 
+    # Validated here, outside the pipelines below, so a bad entry stops the run.
+    approved_keys >/dev/null
+    if [[ -n "${PROMOTE_MANIFEST:-}" ]]; then
+        echo "+ R2: only the keys approved in ${PROMOTE_MANIFEST}"
+    fi
+
     if [[ $DRY_RUN = "enabled" ]]; then
         echo "+ DRY RUN: Would copy matching files from ${PYTORCH_S3_FROM} to R2 ${r2_dest}"
         # List what would be copied
         ${AWS} s3 ls "${s3_from_path}/" --recursive \
             | grep -E "${match_pattern}" \
             | grep -Ev "${sub_channel_exclude}" \
-            | "${target_filter[@]}" || true
+            | "${target_filter[@]}" \
+            | filter_approved "${s3_from_prefix}" || true
         return 0
     fi
 
@@ -266,6 +354,7 @@ CFG
         | grep -E "${match_pattern}" \
         | grep -Ev "${sub_channel_exclude}" \
         | "${target_filter[@]}" \
+        | filter_approved "${s3_from_prefix}" \
         | sort -k3 -nr \
         | awk '{print $NF}' > "${file_list}" || true
 

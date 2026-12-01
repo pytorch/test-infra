@@ -76,19 +76,30 @@ jobs:
               echo "| requested by | ${GITHUB_ACTOR} |"
               echo
               if [[ "${DRY_RUN}" == "disabled" ]]; then
-                echo "> **Not a dry run.** Approving copies the wheels from \`whl/test\` to \`whl/\` on S3 and to R2."
+                echo "> **Not a dry run.** Approving copies the wheels listed below from \`whl/test\` to \`whl/\` on S3 and to R2."
               else
                 echo "> Dry run: approving only prints what would be copied."
               fi
               echo
               # Every binary the approval would promote, so the reviewer reads the
-              # list before approving instead of after.
+              # list before approving instead of after. The manifests hold the same
+              # list as S3 keys; `trigger` copies only those (libtorch has no index
+              # to list, so no manifest).
+              mkdir -p promote-manifests
+              echo "${packages}" > promote-manifests/packages.txt
               read -ra pkgs <<<"${packages}"
               for pkg in "${pkgs[@]}"; do
-                python3 release/preview_promotion.py "${pkg}" "${!version}" "${skip_targets}"
+                python3 release/preview_promotion.py "${pkg}" "${!version}" "${skip_targets}" \
+                  --manifest "promote-manifests/${pkg}.txt"
                 echo
               done
             } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload the approved file lists
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promote-manifests
+          path: promote-manifests/
+          if-no-files-found: error
 
   trigger:
     needs: preview
@@ -99,6 +110,11 @@ jobs:
       image: pytorch/almalinux-builder:cpu
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Download the approved file lists
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: promote-manifests
+          path: ${{ runner.temp }}/promote-manifests
       - name: Configure aws credentials (pytorch account)
         uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
         with:
@@ -156,8 +172,27 @@ jobs:
 
             # Tee the transfer output so the next step can list what moved.
             # A failure in one package stops the run, before the next one is copied.
+            # Each package copies only the files the preview showed the approver
+            # (PROMOTE_MANIFEST, read by release/promote/common_utils.sh).
+            manifests="${RUNNER_TEMP}/promote-manifests"
+            if [[ "$(cat "${manifests}/packages.txt")" != "${packages}" ]]; then
+              echo "- ERROR: the preview listed '$(cat "${manifests}/packages.txt")', this job promotes '${packages}'"
+              exit 1
+            fi
             read -ra pkgs <<<"${packages}"
+            # Checked for every package before anything is copied.
             for pkg in "${pkgs[@]}"; do
+              if [[ "${pkg}" != libtorch* && ! -f "${manifests}/${pkg}.txt" ]]; then
+                echo "- ERROR: no approved file list for ${pkg}"
+                exit 1
+              fi
+            done
+            for pkg in "${pkgs[@]}"; do
+              if [[ "${pkg}" == libtorch* ]]; then
+                unset PROMOTE_MANIFEST
+              else
+                export PROMOTE_MANIFEST="${manifests}/${pkg}.txt"
+              fi
               promote_s3 "${pkg}" "${package_type}" "${!version}" 2>&1 | tee -a "${RUNNER_TEMP}/promote.log"
             done
 
