@@ -73,8 +73,8 @@ SELECT
     suite,
     backend,
     round(total, 3) AS total,
-    round(greatest(compile_inner - backend_compile, 0), 3) AS dynamo,
-    round(greatest(backend_compile + lazy_backward - inductor, 0), 3) AS aot_autograd,
+    round(compile_inner - backend_compile, 3) AS dynamo,
+    round(backend_compile + lazy_backward - inductor, 3) AS aot_autograd,
     round(inductor, 3) AS inductor,
     round(greatest(total - dynamo - aot_autograd - inductor, 0), 3) AS other
 FROM per_model
