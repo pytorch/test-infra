@@ -2,8 +2,8 @@
 """Observe release-portal URL checks and append their state to misc.release_event.
 
 Run without --write-to-clickhouse to print proposed rows. The daily job checks the
-configured releases, including those that have shipped, because docs and the get-started
-page may be updated after the GA tag is pushed.
+configured releases, including those that have shipped, because the get-started page
+may be updated after the GA tag is pushed.
 """
 
 import argparse
@@ -225,7 +225,7 @@ def step_rows(
     found_links: Optional[Dict[str, Any]] = None
     for step in config["steps"]:
         check = step["check"]
-        if check["type"] != "url_exists":
+        if check["type"] != "url_exists" or step.get("informational"):
             continue
         window = step.get("window") or {}
         if window.get("opens") == "branch_cut" and not branch_cut:
@@ -234,14 +234,13 @@ def step_rows(
             continue
         if step.get("rc_scoped") and ga:
             continue
-        if step["id"] in ("4.6", "4.9") and not ga:
-            continue
         # The get-started page displays one current release. An older release must
         # stop being checked when a newer one ships.
-        if step["id"] == "4.9" and release != latest_ga:
-            continue
         if step["id"] == "4.9" and (
-            ga_date is None or today < ga_date + timedelta(days=1)
+            not ga
+            or release != latest_ga
+            or ga_date is None
+            or today < ga_date + timedelta(days=1)
         ):
             continue
         for rc in rcs if step.get("rc_scoped") else [""]:
@@ -289,17 +288,6 @@ def step_rows(
                     "leaving prior state unchanged"
                 )
                 continue
-            # This URL has no RC in it. Its response cannot establish which RC's
-            # docs were built, even if it answers 200.
-            if step["id"] == "2.12" and "{rc}" not in check["url"]:
-                exists = False
-                evidence += "; preview URL does not identify this RC"
-            # Patch releases share their minor line's docs URL. HTTP 200 can
-            # describe the previous minor release, so require full-version text.
-            if step["id"] == "4.6" and config.get("type") == "patch":
-                if contains is None or release not in contains:
-                    exists = False
-                    evidence += "; docs check does not identify this patch release"
             rows.append(
                 {
                     "release": release,

@@ -176,7 +176,7 @@ jobs:
         fi
         python3 tools/analytics/nightly_scan.py ${write}
 
-  # Check release docs and the get-started page for configured releases, including
+  # Check configured release URLs, such as the get-started page, including
   # releases after GA. PR runs print proposed rows; scheduled runs record them.
   url-exists-scan:
     runs-on: ubuntu-latest

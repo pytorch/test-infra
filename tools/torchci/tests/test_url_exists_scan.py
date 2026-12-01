@@ -15,41 +15,11 @@ from torchci.release_portal_config import discover_links, load_resolved  # noqa:
 
 RELEASE = "2.16.0"
 DOCS = "https://docs.pytorch.org/docs/2.16/"
-PREVIEW = "https://docs-preview.pytorch.org/pytorch/pytorch/2.16"
 START = "https://pytorch.org/get-started/locally/"
-CONFIG = {
-    "branch": "release/2.16",
-    "dates": {"ga": "2026-12-17"},
-    "steps": [
-        {
-            "id": "2.1",
-            "rc_scoped": True,
-            "check": {"type": "github_ref_exists", "ref": "v{version}-{rc}"},
-        },
-        {
-            "id": "2.12",
-            "rc_scoped": True,
-            "depends_on": ["2.1"],
-            "check": {
-                "type": "url_exists",
-                "url": "https://docs-preview.pytorch.org/pytorch/pytorch/{minor}",
-            },
-        },
-        {
-            "id": "4.6",
-            "due": {"anchor": "ga", "offset_days": 0},
-            "check": {
-                "type": "url_exists",
-                "url": "https://docs.pytorch.org/docs/{minor}/",
-            },
-        },
-        {
-            "id": "4.9",
-            "due": {"anchor": "ga", "offset_days": 1},
-            "check": {"type": "url_exists", "url": START, "contains": "{version}"},
-        },
-    ],
-}
+CONFIG = load_resolved(RELEASE)
+CONFIG["steps"] = [
+    step for step in CONFIG["steps"] if step["id"] in {"2.1", "2.12", "4.6", "4.9"}
+]
 
 
 class Response:
@@ -146,58 +116,92 @@ class TestRows(TestCase):
         )
         return rows, observed
 
-    def test_before_ga_only_rc_is_checked_and_cannot_finish(self):
+    def test_informational_rc_docs_are_not_checked(self):
         rows, observed = self.rows(["rc3"], False, date(2026, 12, 10))
+        self.assertEqual((rows, observed), ([], []))
+
+    def test_rc_url_check_can_complete_when_enabled_in_config(self):
+        config = deepcopy(CONFIG)
+        config["steps"][1]["informational"] = False
+        config["steps"][1]["check"]["url"] = "https://example.test/docs/{version}/{rc}"
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200"
+
+        rows = step_rows(
+            RELEASE,
+            config,
+            ["rc1", "rc3"],
+            False,
+            None,
+            True,
+            None,
+            {},
+            date(2026, 12, 10),
+            check,
+        )
         self.assertEqual(
             [(row["step_id"], row["rc"], row["status"]) for row in rows],
-            [("2.12", "rc3", "todo")],
+            [("2.12", "rc1", "done"), ("2.12", "rc3", "done")],
         )
-        self.assertEqual(observed, [(PREVIEW, None)])
-        self.assertIn("does not identify this RC", rows[0]["evidence_text"])
+        self.assertEqual(
+            observed,
+            [
+                ("https://example.test/docs/2.16.0/rc1", None),
+                ("https://example.test/docs/2.16.0/rc3", None),
+            ],
+        )
 
-    def test_no_rc_tag_leaves_dependency_unmet(self):
+    def test_before_first_rc_no_url_checks_run(self):
         rows, observed = self.rows([], False, date(2026, 12, 10))
         self.assertEqual((rows, observed), ([], []))
 
     def test_ga_publication_gates_post_release_steps(self):
         rows, observed = self.rows(["rc3"], True, date(2026, 12, 17))
-        self.assertEqual(
-            [(row["step_id"], row["status"]) for row in rows], [("4.6", "done")]
-        )
-        self.assertEqual(observed, [(DOCS, None)])
+        self.assertEqual((rows, observed), ([], []))
         rows, observed = self.rows(["rc3"], True, date(2026, 12, 18))
         self.assertEqual(
             [(row["step_id"], row["status"]) for row in rows],
-            [("4.6", "done"), ("4.9", "done")],
+            [("4.9", "done")],
         )
-        self.assertEqual(observed[1], (START, RELEASE))
+        self.assertEqual(observed, [(START, RELEASE)])
 
     def test_late_actual_ga_delays_get_started(self):
         rows, observed = self.rows(
             [], True, date(2026, 12, 20), ga_date=date(2026, 12, 20)
         )
-        self.assertEqual([row["step_id"] for row in rows], ["4.6"])
-        self.assertEqual(observed, [(DOCS, None)])
+        self.assertEqual((rows, observed), ([], []))
 
     def test_early_actual_ga_uses_publication_date(self):
         rows, _ = self.rows([], True, date(2026, 12, 16), ga_date=date(2026, 12, 15))
-        self.assertEqual([row["step_id"] for row in rows], ["4.6", "4.9"])
+        self.assertEqual([row["step_id"] for row in rows], ["4.9"])
 
-    def test_done_state_and_newer_ga_prevent_regression(self):
+    def test_done_state_prevents_rechecking(self):
         rows, observed = self.rows(
             ["rc3"],
             True,
             date(2026, 12, 19),
-            states={("4.6", ""): "done"},
+            states={("4.9", ""): "done"},
+        )
+        self.assertEqual((rows, observed), ([], []))
+
+    def test_newer_ga_stops_get_started_check(self):
+        rows, observed = self.rows(
+            ["rc3"],
+            True,
+            date(2026, 12, 19),
             latest_ga="2.17.0",
         )
         self.assertEqual((rows, observed), ([], []))
 
     def test_timeout_writes_no_row(self):
-        rows, _ = self.rows(
-            ["rc3"], False, date(2026, 12, 10), result=(None, "HTTP 503")
+        rows, observed = self.rows(
+            ["rc3"], True, date(2026, 12, 18), result=(None, "HTTP 503")
         )
         self.assertEqual(rows, [])
+        self.assertEqual(observed, [(START, RELEASE)])
 
     def test_missing_version_is_todo(self):
         rows, _ = self.rows(
@@ -206,7 +210,7 @@ class TestRows(TestCase):
             date(2026, 12, 18),
             result=(False, "HTTP 200; page does not contain 2.16.0"),
         )
-        self.assertEqual([row["status"] for row in rows], ["todo", "todo"])
+        self.assertEqual([row["status"] for row in rows], ["todo"])
 
     def test_branch_window_opens_before_first_rc(self):
         config = deepcopy(CONFIG)
@@ -265,7 +269,7 @@ class TestRows(TestCase):
             date(2026, 12, 18),
             check,
         )
-        self.assertEqual([row["step_id"] for row in rows], ["4.6"])
+        self.assertEqual(rows, [])
         rows = step_rows(
             RELEASE,
             config,
@@ -315,6 +319,7 @@ class TestRows(TestCase):
 
     def test_missing_template_value_skips_only_affected_step(self):
         config = deepcopy(CONFIG)
+        config["versions"]["triton"] = None
         config["steps"] = [
             {
                 "id": "1.1",
@@ -536,50 +541,32 @@ class TestRows(TestCase):
         )
         self.assertEqual(rows[0]["status"], "done")
 
-    def test_patch_docs_shared_minor_url_does_not_complete(self):
-        config = deepcopy(CONFIG)
-        config["type"] = "patch"
-        rows = step_rows(
-            "2.15.1",
-            config,
-            [],
-            True,
-            date(2026, 11, 20),
-            False,
-            "2.15.1",
-            {},
-            date(2026, 11, 21),
-            lambda _url, _contains: (True, "HTTP 200"),
-        )
-        docs_row = next(row for row in rows if row["step_id"] == "4.6")
-        self.assertEqual(docs_row["status"], "todo")
-        self.assertIn("does not identify this patch release", docs_row["evidence_text"])
+    def test_minor_docs_remain_manual_even_when_urls_answer_200_after_ga(self):
+        for release in ("2.15.0", "2.16.0"):
+            with self.subTest(release=release):
+                config = load_resolved(release)
+                config["steps"] = [
+                    step for step in config["steps"] if step["id"] == "4.6"
+                ]
+                self.assertEqual(config["steps"][0]["check"]["type"], "manual_link")
+                observed = []
+                rows = step_rows(
+                    release,
+                    config,
+                    [],
+                    True,
+                    date(2026, 12, 17),
+                    True,
+                    release,
+                    {},
+                    date(2026, 12, 18),
+                    lambda url, _contains: (observed.append(url) or True, "HTTP 200"),
+                )
+                self.assertEqual((rows, observed), ([], []))
 
-    def test_patch_docs_full_version_content_can_complete(self):
-        config = deepcopy(CONFIG)
-        config["type"] = "patch"
-        config["steps"][2]["check"]["contains"] = "{version}"
-        observed = []
-
-        def check(url, contains):
-            observed.append((url, contains))
-            return True, "HTTP 200; page contains 2.15.1"
-
-        rows = step_rows(
-            "2.15.1",
-            config,
-            [],
-            True,
-            date(2026, 11, 20),
-            False,
-            "2.15.1",
-            {},
-            date(2026, 11, 21),
-            check,
-        )
-        docs_row = next(row for row in rows if row["step_id"] == "4.6")
-        self.assertEqual(docs_row["status"], "done")
-        self.assertEqual(observed[0], ("https://docs.pytorch.org/docs/2.15/", "2.15.1"))
+    def test_patch_release_excludes_docs_publication_step(self):
+        config = load_resolved("2.15.1")
+        self.assertNotIn("4.6", [step["id"] for step in config["steps"]])
 
 
 class TestRefs(TestCase):

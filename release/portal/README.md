@@ -216,14 +216,14 @@ every configured release, including releases after GA. It follows redirects and 
 HTTP 200; `contains` also requires the rendered text in the response body. The get-started
 step starts one calendar day after the GitHub release is published, and stops being checked
 when a newer configured release ships. A previously completed step is not rechecked. A
-timeout or server error writes no row, preserving the prior state. The RC docs step remains
-to do with the current preview URL: it does not identify an RC, so even HTTP 200 cannot
-establish that the docs for a particular RC were built. The docs team must supply an
-RC-specific signal before that step can complete automatically.
+timeout or server error writes no row, preserving the prior state. Informational checks
+are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
+signal: the current preview URL cannot establish which RC's docs were built.
 
-Patch release docs share their minor release's URL. Step 4.6 stays to do for a patch
-unless its check includes a `contains` value with the full patch version; a 200 from
-the shared minor docs page does not prove that patch docs were published.
+Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
+that GA docs are published and the stable documentation points to the release. A versioned
+docs page can answer 200 before GA, so its availability does not establish publication.
+Patch releases share the minor's docs URL and do not include this step.
 
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.

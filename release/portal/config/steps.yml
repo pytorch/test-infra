@@ -306,6 +306,8 @@ steps:
     name: Docs build for the RC
     tier: A
     owner: docs-team
+    # The preview URL is shared across RCs and cannot identify a particular build.
+    informational: true
     rc_scoped: true
     depends_on: ["2.1"]
     check: {type: url_exists, url: "https://docs-preview.pytorch.org/pytorch/pytorch/{minor}"}
@@ -452,10 +454,12 @@ steps:
   - id: "4.6"
     phase: 4
     name: Docs published to the stable site
-    tier: A
+    types: [minor]
+    tier: M
     owner: docs-team
     due: {anchor: ga, offset_days: 0}
-    check: {type: url_exists, url: "https://docs.pytorch.org/docs/{minor}/"}
+    # Versioned docs exist before GA; their availability does not prove publication.
+    check: {type: manual_link, what_to_check: "The docs team confirms GA docs are published and the stable documentation points to this release", link: "https://docs.pytorch.org/docs/stable/"}
   - id: "4.7"
     phase: 4
     name: Announcement posted on dev-discuss
