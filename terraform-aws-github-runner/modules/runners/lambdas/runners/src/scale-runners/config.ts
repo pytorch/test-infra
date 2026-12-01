@@ -97,7 +97,6 @@ export class Config {
     this.mustHaveIssuesLabels = process.env.MUST_HAVE_ISSUES_LABELS?.split(',').filter((w) => w.length > 0) || [];
     /* istanbul ignore next */
     this.redisEndpoint = process.env.REDIS_ENDPOINT || '';
-    /* istanbul ignore next */
     this.redisSecretId = process.env.REDIS_SECRET_ID || '';
     /* istanbul ignore next */
     this.retryScaleUpRecordDelayS = Number(process.env.RETRY_SCALE_UP_RECORD_DELAY_S || '0');

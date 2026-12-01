@@ -1,7 +1,7 @@
 import { RedisClientType, createClient } from 'redis';
 import { SecretsManager } from '@aws-sdk/client-secrets-manager';
 import { Config } from './config';
-import { expBackOff } from './utils';
+import { expBackOff, sleep } from './utils';
 
 interface RedisCredentials {
   username: string;
@@ -74,20 +74,41 @@ function memoizedRedisCredentials(secretId: string): Promise<RedisCredentials> {
   return memo.promise;
 }
 
-export async function createRedisClient(): Promise<RedisClientType> {
-  let credentials: RedisCredentials;
+function isAuthError(e: unknown): boolean {
+  return /\b(WRONGPASS|NOAUTH)\b/.test(String(e));
+}
+
+export async function connectRedisClient(): Promise<RedisClientType> {
   try {
-    credentials = await memoizedRedisCredentials(Config.Instance.redisSecretId);
+    const { username, password } = await memoizedRedisCredentials(Config.Instance.redisSecretId);
+    if (!Config.Instance.redisEndpoint) {
+      throw Error('Redis endpoint is not set (REDIS_ENDPOINT)');
+    }
+    const client = createClient({
+      url: `rediss://${Config.Instance.redisEndpoint}:6379`,
+      username,
+      password,
+    }) as RedisClientType;
+    client.on('error', (err) => {
+      /* istanbul ignore next */
+      throw new Error(err);
+    });
+    client.on('ready', () => {
+      /* istanbul ignore next */
+      console.debug('Redis client ready');
+    });
+    console.debug('Redis client connecting');
+    await client.connect();
+    console.debug('Redis client connected');
+    return client;
   } catch (e) {
-    // A memoized rejection settles in a microtask, so without a timer the pool's retry loop never
-    // yields to the event loop.
-    await new Promise((resolve) => setTimeout(resolve, FAILED_CREATE_DELAY_MS));
+    console.error(`[connectRedisClient]: ${e}`);
+    if (isAuthError(e) && credentialsMemo) {
+      credentialsMemo.expiresAt = Math.min(credentialsMemo.expiresAt, Date.now() + FAILED_CREDENTIALS_TTL_MS);
+    }
+    // The pool retries a failed create immediately, and a memoized rejection or a bad endpoint fails
+    // without waiting on any timer, so without this the retry loop never yields to the event loop.
+    await sleep(FAILED_CREATE_DELAY_MS);
     throw e;
   }
-  const { username, password } = credentials;
-  return createClient({
-    url: `rediss://${Config.Instance.redisEndpoint}:6379`,
-    username,
-    password,
-  }) as RedisClientType;
 }

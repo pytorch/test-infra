@@ -124,6 +124,8 @@ resource "aws_lambda_function" "scale_up" {
     )
     subnet_ids = var.lambda_subnet_ids
   }
+
+  depends_on = [aws_iam_role_policy.scale_up_redis_secret]
 }
 
 resource "aws_lambda_alias" "scale_up_lambda_alias" {

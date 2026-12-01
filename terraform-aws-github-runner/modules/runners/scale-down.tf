@@ -108,6 +108,8 @@ resource "aws_lambda_function" "scale_down" {
     )
     subnet_ids = var.lambda_subnet_ids
   }
+
+  depends_on = [aws_iam_role_policy.scale_down_redis_secret]
 }
 
 resource "aws_cloudwatch_log_group" "scale_down" {

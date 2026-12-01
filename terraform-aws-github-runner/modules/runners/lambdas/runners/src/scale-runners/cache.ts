@@ -4,7 +4,7 @@ import { RedisClientType } from 'redis';
 import { mapReplacer, mapReviver } from './utils';
 
 import { Config } from './config';
-import { createRedisClient } from './redis-client';
+import { connectRedisClient } from './redis-client';
 import LRU from 'lru-cache';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -58,19 +58,7 @@ export async function startupRedisPool() {
       {
         create: async () => {
           console.debug('Creating redis client');
-          const client = await createRedisClient();
-          client.on('error', (err) => {
-            /* istanbul ignore next */
-            throw new Error(err);
-          });
-          client.on('ready', () => {
-            /* istanbul ignore next */
-            console.debug('Redis client ready');
-          });
-          console.debug('Redis client connecting');
-          await client.connect();
-          console.debug('Redis client connected');
-          return client as RedisClientType;
+          return await connectRedisClient();
         },
         destroy: async (client) => {
           console.debug('Redis client destroy');

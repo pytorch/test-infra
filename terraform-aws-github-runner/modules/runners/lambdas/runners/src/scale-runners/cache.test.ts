@@ -11,7 +11,7 @@ import { mocked } from 'jest-mock';
 import { v4 as uuidv4 } from 'uuid';
 import nock from 'nock';
 import { RedisClientType } from 'redis';
-import { createRedisClient } from './redis-client';
+import { connectRedisClient } from './redis-client';
 import { Config } from './config';
 
 jest.mock('uuid', () => ({
@@ -24,7 +24,6 @@ const mockedRedisClient = {
   sendCommand: jest.fn(),
   eval: jest.fn(),
   on: jest.fn(),
-  connect: jest.fn(),
   scanIterator: jest.fn(),
 };
 
@@ -48,7 +47,7 @@ beforeEach(() => {
   jest.restoreAllMocks();
   nock.disableNetConnect();
 
-  mocked(createRedisClient).mockImplementation(async () => produceMockedRedis());
+  mocked(connectRedisClient).mockImplementation(async () => produceMockedRedis());
 
   jest.spyOn(Config, 'Instance', 'get').mockImplementation(() => config as unknown as Config);
 });
@@ -150,13 +149,13 @@ describe('redis pool', () => {
     await shutdownRedisPool();
   });
 
-  it('creates pool clients with createRedisClient and connects them', async () => {
+  it('creates pool clients with connectRedisClient', async () => {
     mockedRedisClient.get.mockResolvedValueOnce(null);
 
     await getExperimentValue('pool-experiment', 'default');
 
-    expect(createRedisClient).toBeCalled();
-    expect(mockedRedisClient.connect).toBeCalled();
+    expect(connectRedisClient).toBeCalled();
+    expect(mockedRedisClient.get).toBeCalled();
   });
 });
 
