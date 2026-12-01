@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+set -euo pipefail
+
 make_wheel_record() {
     FPATH=$1
     if echo $FPATH | grep RECORD >/dev/null 2>&1; then
@@ -13,7 +15,7 @@ make_wheel_record() {
 }
 
 # Check if a filename argument is provided
-if [ -z "$1" ]; then
+if [ -z "${1:-}" ]; then
   echo "Usage: $0 <filename>"
   exit 1
 fi
@@ -28,12 +30,19 @@ cp $pkg .
 unzip -q $(basename $pkg)
 rm -f $(basename $pkg)
 
+dist_info_dirs=(*.dist-info)
+if [[ ${#dist_info_dirs[@]} -ne 1 || ! -d ${dist_info_dirs[0]} ]]; then
+  echo "Expected exactly one .dist-info directory in $pkg, found: ${dist_info_dirs[*]}"
+  exit 1
+fi
+dist_info="${dist_info_dirs[0]}"
+
 echo "Changing WHEEL tag"
-wheel_file=$(echo $(basename $pkg) | sed -e 's/-cp.*$/.dist-info\/WHEEL/g')
+wheel_file="${dist_info}/WHEEL"
 sed -i -e s#-linux_#-manylinux_2_28_# $wheel_file;
 
 # regenerate the RECORD file with new hashes
-record_file=$(echo $(basename $pkg) | sed -e 's/-cp.*$/.dist-info\/RECORD/g')
+record_file="${dist_info}/RECORD"
 if [[ -e $record_file ]]; then
     echo "Generating new record file $record_file"
     : > "$record_file"
