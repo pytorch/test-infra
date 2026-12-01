@@ -25,7 +25,21 @@ for whl_file in "$@"; do
         set -x
         unzip -q "${whl_file}" -d "${whl_dir}"
     )
+    # unzip keeps every entry inside the directory, but it restores symlinks, and
+    # `zip -r` below would store what they point at (any file on this machine) in
+    # the repacked wheel. Real wheels have none, so refuse the wheel.
+    if [[ -n "$(find "${whl_dir}" -type l -print -quit)" ]]; then
+        echo "ERROR: symlink in ${whl_file}" >&2
+        exit 1
+    fi
     version_with_suffix=$(grep '^Version:' "${whl_dir}"/*/METADATA | cut -d' ' -f2)
+    # The version goes into the sed expression and file name patterns below, so
+    # accept only the characters of a version with a local suffix (no "!" epoch:
+    # "!" is the sed delimiter).
+    if [[ ! "${version_with_suffix}" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]]; then
+        echo "ERROR: unexpected Version '${version_with_suffix}' in ${whl_file}" >&2
+        exit 1
+    fi
     version_with_suffix_escaped=${version_with_suffix/+/%2B}
     # Remove all suffixed +bleh versions
     version_no_suffix=${version_with_suffix/+*/}
