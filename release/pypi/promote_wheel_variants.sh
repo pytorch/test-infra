@@ -57,7 +57,6 @@ fi
 # Configuration
 PYTORCH_RELEASE=${PYTORCH_RELEASE:-2.10}
 VARIANT_REPACK_DIR=${VARIANT_REPACK_DIR:-./variant-repack}
-DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 OUTPUT_BUCKET=${OUTPUT_BUCKET:-s3://pytorch/whl/test/variant/}
 DRY_RUN=${DRY_RUN:-enabled}
 
@@ -252,13 +251,19 @@ for variant in "${VARIANTS[@]}"; do
         echo "  Repacking..."
         pushd "${tmp_dir}" > /dev/null
         mkdir -p unpacked
-        # Not unzip: it restores symlinks, which can write outside the directory.
-        if ! python3 "${DIR}/../safe_unzip.py" "${orig_pkg}" unpacked; then
+        if ! unzip -q "${orig_pkg}" -d unpacked 2>/dev/null; then
             echo "  FAIL: Unzip failed"
             rm -rf unpacked "${orig_pkg}"
             popd > /dev/null
             ((fail_count++))
             continue
+        fi
+        # unzip keeps every entry inside the directory, but it restores symlinks, and
+        # `wheel pack` would copy what they point at (any file on the runner) into the
+        # repacked wheel. Real wheels have none, so refuse the wheel.
+        if [[ -n "$(find unpacked -type l -print -quit)" ]]; then
+            echo "ERROR: symlink in ${orig_pkg}"
+            exit 1
         fi
         rm "${orig_pkg}"
         wheel pack unpacked -d "${tmp_dir}" > /dev/null 2>&1
