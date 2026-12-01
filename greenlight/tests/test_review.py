@@ -2925,6 +2925,23 @@ def test_an_inconclusive_listing_is_neither_dispatched_nor_dismissed(make_config
     assert scan.dispatched == []
 
 
+def test_a_pr_pushed_past_the_file_cap_has_greenlights_approval_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: tuple(f"docs/page{index}.rst" for index in range(201))},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # Past MAX_DIFF_FILES greenlight can never approve the PR, so the approval it gave before the push
+    # goes, as it does for an uncovered file; the PR is not reviewed.
+    assert [number for number, _login, _message in scan.dismissals] == [1]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
 def test_an_undetermined_pr_is_never_dismissed_when_its_files_read_fails(make_config):
     scan = _run_scan(
         make_config,
