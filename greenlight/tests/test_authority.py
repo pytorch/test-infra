@@ -120,7 +120,8 @@ def test_authority_is_shadow_unless_one_rule_naming_the_author_covers_every_file
     assert [judge.shadow(number) for number in (1, 2, 3, 4, 5, 6)] == [False, False, True, True, True, True]
     # Only the path-scoped author's PRs cost a read; a catch-all author and an unnamed one cost none.
     assert reads == [2, 3]
-    assert judge.undetermined == frozenset()
+    # Every shadow answer here is conclusive, so each may lose a standing approval.
+    assert [judge.revocable(number) for number in (1, 2, 3, 4, 5, 6)] == [False, False, True, True, True, True]
 
 
 def test_authority_judges_each_pr_once_per_pass(caplog):
@@ -161,7 +162,7 @@ def test_a_failed_files_read_is_shadow_undetermined_and_failed(caplog):
     with caplog.at_level(logging.ERROR, logger="greenlight"):
         assert judge.shadow(1) is True
 
-    assert judge.undetermined == frozenset({1})
+    assert judge.revocable(1) is False
     assert judge.abandoned == frozenset()
     assert failed == [1]
     assert not cancel_event.is_set()
@@ -187,7 +188,8 @@ def test_a_rate_limited_files_read_trips_the_cancel_event_and_later_reads_are_sk
 
     assert reads == [1]
     assert failed == [1]
-    assert judge.undetermined == frozenset({1, 2})
+    assert not judge.revocable(1)
+    assert not judge.revocable(2)
     assert judge.abandoned == frozenset({2})
 
 

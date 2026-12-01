@@ -2,9 +2,9 @@
 
 greenlight lists the open PRs from the evaluation cohort — every one on a full tick; on a fast tick,
 the recently updated ones plus the open `Reverted`-labelled ones (see the README's "Usage" and "Who
-is evaluated, and whose verdict carries authority") — but reviews only those whose author a valid
-merge rule names, and only the review of a PR its author is eligible for carries authority: only it
-can approve the PR, render in Dr. CI, or satisfy the land-time merge gate. For a listed PR whose
+is evaluated, and whose verdict carries authority") — but reviews only those its author is eligible
+for, and only such a review carries authority: only it can approve the PR, render in Dr. CI, or
+satisfy the land-time merge gate. For a listed PR whose
 author is not eligible for it, Dr. CI says its changes can't be reviewed due to `merge_rules.yaml`
 restrictions, or are too big to review when the PR is oversized. Either line also replaces
 a greenlight verdict on an older commit, but never one on the PR's current head; in every other case
@@ -72,15 +72,15 @@ check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: trymerg
 for a refused base), the verdict `merge-rule eligibility on <repo>#<n>: author '<login>' is eligible`
 or `... is not eligible: <reason>`. Besides `eligible`, a reason is one of `no author`,
 `excluded (bot or greenlight)` and `no merge rule names '<login>' in exact case` (followed by
-`; a rule names '<Variant>'` when a valid rule names a case variant); the `--pr` gate and the verdict
-add `file listing unavailable` (more than 200 listed files, none, or a count that differs from the
-PR's) and `no single merge rule naming this login covers all changed files (<N>)`, and the verdict
+`; a rule names '<Variant>'` when a valid rule names a case variant); the scan, the `--pr` gate and
+the verdict add `file listing unavailable` (more than 200 listed files, none, or a count that differs
+from the PR's) and `no single merge rule naming this login covers all changed files (<N>)`, and the verdict
 adds `head moved`, `base not accepted` and `head or base moved`. The scan's lines are in the
 `greenlight-scan` Lambda's CloudWatch logs; for one PR, a `pytorch/test-infra` writer can dispatch
 `greenlight-review.yml` with its `pr` input and read the run's log.
 
 A `REVERTED` row can only deny, so on a PR with a recorded row it is stamped non-shadow whatever its
-author or base show; on a PR with none it follows the PR's authority. A PR whose recorded rows are
+author, base or files show; on a PR with none it follows the PR's authority. A PR whose recorded rows are
 all shadow therefore also gets a non-shadow `REVERTED` row and a Dr. CI poke.
 
 ## Onboarding and offboarding
@@ -97,8 +97,8 @@ whatever the cause: a rule naming its author or covering its files, a retarget t
 change to the eligibility check. A push, a comment the fingerprint covers, or a local
 `just run review --pr <N> --force` re-reviews it.
 
-Removing an author from a rule stops greenlight reviewing their PRs once no remaining valid rule
-names them. On its next pass that lists such a PR inside the review window and not labelled `Stale`,
+Removing an author from a rule stops greenlight reviewing each of their PRs that no remaining valid
+rule naming them covers. On its next pass that lists such a PR inside the review window and not labelled `Stale`,
 the scan dismisses greenlight's approval when the PR's latest recorded row is a `LAND`, and a review
 already in flight is recorded in shadow, which dismisses it too. A PR outside the window or labelled
 `Stale` keeps its approval, and so does every PR of an author no rule names, since the scan does not

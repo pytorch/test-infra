@@ -99,16 +99,11 @@ class Authority:
         self._recorded = recorded
         self._memo: dict[int, bool] = {}
         self._heads: dict[int, str] = {}
-        self._undetermined: set[int] = set()
-        self._inconclusive: set[int] = set()
+        self._unrevocable: set[int] = set()
         self._abandoned: set[int] = set()
         if target is not None:
             self._authors[target.number] = target.author
             self._memo[target.number] = target.shadow
-
-    @property
-    def undetermined(self) -> frozenset[int]:
-        return frozenset(self._undetermined)
 
     @property
     def abandoned(self) -> frozenset[int]:
@@ -131,7 +126,7 @@ class Authority:
         mid-read leaves it) decides nothing about the author, and a dismissal is never restored
         without a push.
         """
-        return self.shadow(number) and number not in self._undetermined and number not in self._inconclusive
+        return self.shadow(number) and number not in self._unrevocable
 
     def assessed_head(self, number: int) -> str | None:
         """The head the PR's files were judged at, or None when no files decided it."""
@@ -179,7 +174,7 @@ class Authority:
             # Past MAX_DIFF_FILES or on a refused base the PR is firmly ineligible; only an empty
             # listing or one that disagrees with GitHub's own count leaves its files unknown.
             if changed is None and pr.changed_files <= MAX_DIFF_FILES and accepts_base(pr):
-                self._inconclusive.add(number)
+                self._unrevocable.add(number)
             return changed
 
         try:
@@ -201,5 +196,5 @@ class Authority:
             self._failed.append(number)
         else:
             return rule is None
-        self._undetermined.add(number)
+        self._unrevocable.add(number)
         return True
