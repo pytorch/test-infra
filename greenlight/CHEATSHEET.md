@@ -56,7 +56,7 @@ one-shot `verdict` and `drci-poke` subcommands:
   a GitHub-native stack's whose trunk is `main` — and whose author is named by one valid
   `merge_rules.yaml` rule that covers every file it changes is fingerprinted and dispatched: the same
   rule the verdict and the `--pr` gate apply, so the scan never dispatches a review that would be
-  recorded in shadow. An author no catch-all rule names costs one files read per PR. Every other listed PR is still
+  recorded in shadow. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
   latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —

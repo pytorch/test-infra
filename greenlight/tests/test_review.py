@@ -2677,14 +2677,15 @@ def test_a_recorded_reverted_pr_is_stamped_non_shadow_even_when_its_author_is_no
 
 
 @pytest.mark.parametrize(
-    ("changed", "shadow"),
+    ("changed", "base", "shadow"),
     [
-        pytest.param((_DOCS_FILE,), False, id="covered"),
-        pytest.param((_TORCH_FILE,), True, id="uncovered"),
+        pytest.param((_DOCS_FILE,), "main", False, id="covered"),
+        pytest.param((_TORCH_FILE,), "main", True, id="uncovered"),
+        pytest.param((_DOCS_FILE,), _REFUSED_BASE, True, id="covered-on-a-base-trymerge-refuses"),
     ],
 )
 def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_by_its_files(
-    make_config, changed, shadow
+    make_config, changed, base, shadow
 ):
     issues_copy = _open_pr(1, updated_at=_NEW, labels=("Reverted",), author=_SCOPED_AUTHOR, base_accepted=None)
     issues_copy = replace(issues_copy, head_sha=None)
@@ -2694,6 +2695,7 @@ def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_
         updated=[issues_copy],
         fingerprints={},
         files={1: changed},
+        base_refs={1: base},
         bot_login="greenlight-app[bot]",
         dismissed_ids={1: [901]},
         memory=_marked_memory(_NOW - timedelta(minutes=5)),

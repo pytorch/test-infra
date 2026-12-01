@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 class OpenPR:
     """One listed PR; ``head_sha`` and ``base_accepted`` are None when it came from the issues endpoint.
 
-    That endpoint carries no head and no base, so such a PR is judged by its author alone.
+    That endpoint carries no head and no base; the scan's files read checks the base of such a PR
+    whose author no catch-all rule names, and a catch-all author's is judged by the author alone.
     """
 
     repo: str
