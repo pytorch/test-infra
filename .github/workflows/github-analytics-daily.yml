@@ -33,6 +33,9 @@ jobs:
       id: targets
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
       run: |
         artifact_targets="$(python3 tools/analytics/index_listing_scan.py --list-targets)"
         echo "targets=${artifact_targets}" >> "${GITHUB_OUTPUT}"

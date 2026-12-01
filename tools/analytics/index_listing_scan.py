@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote, urlsplit
 
 
@@ -36,6 +36,7 @@ from analytics.artifact_listing import (  # noqa: E402
     ListedArtifact,
     PublishedFile,
     pypi_files,
+    PYPI_WARNING_SIZE_BYTES,
     reconcile,
     unrecognized_key,
     wheel_key,
@@ -51,10 +52,18 @@ from analytics.artifact_sources import (  # noqa: E402
 from dev_discuss_scan import github_get  # noqa: E402
 from github_analyze import (  # noqa: E402
     insert_clickhouse_rows,
+    release_outcome,
+    release_step_states,
     workflow_run_info,
     write_step_summary,
 )
-from nightly_scan import latest_rc, rc_runs  # noqa: E402
+from nightly_scan import (  # noqa: E402
+    BINARY_WORKFLOW,
+    DOCKER_WORKFLOW,
+    latest_rc,
+    rc_runs,
+    run_started_at,
+)
 from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E402
 
 
@@ -76,16 +85,63 @@ def release_target(release: str) -> Optional[Dict[str, str]]:
     return {"release": release, "ref": tag, "sha": sha, "rc": rc}
 
 
+def open_release_milestones() -> Set[str]:
+    releases: Set[str] = set()
+    page = 1
+    while True:
+        milestones = github_get(
+            f"repos/{REPO}/milestones?state=open&per_page=100&page={page}"
+        )
+        releases.update(milestone["title"] for milestone in milestones)
+        if len(milestones) < 100:
+            return releases
+        page += 1
+
+
+def collection_stop_reason(
+    target: Dict[str, str], milestones: Set[str]
+) -> Optional[str]:
+    release = target["release"]
+    if release not in milestones:
+        return "release milestone is closed or missing"
+    # PR/local discovery can run without database credentials. A writing run
+    # requires credentials and rechecks this guard before collecting anything.
+    if not os.environ.get("CLICKHOUSE_ENDPOINT"):
+        return None
+    config = load_resolved(release)
+    states = release_step_states(release)
+    if release_outcome(config, states) == "Cancelled":
+        return "release is cancelled"
+    final_steps = [
+        step
+        for step in config["steps"]
+        if not step.get("informational")
+        and step["check"]["type"] == "index_listing"
+        and step["check"]["channel"] == "release"
+    ]
+    # The portal's Released status alone is insufficient: publication is after GA.
+    if (
+        not target["rc"]
+        and final_steps
+        and all(states.get((step["id"], "")) == "done" for step in final_steps)
+    ):
+        return "final artifact publication is complete"
+    return None
+
+
 def scan_targets() -> List[Dict[str, str]]:
-    """Configured open milestones, including GA releases still finishing publication."""
-    milestones = github_get(f"repos/{REPO}/milestones?state=open&per_page=100")
-    releases = {milestone["title"] for milestone in milestones}
+    """Open configured releases whose artifact publication is not complete."""
+    releases = open_release_milestones()
     targets = []
     for path in sorted(RELEASES_DIR.glob("*.yml")):
         if path.stem in releases:
             target = release_target(path.stem)
             if target:
-                targets.append(target)
+                reason = collection_stop_reason(target, releases)
+                if reason:
+                    print(f"{path.stem}: {reason}; not scanned", file=sys.stderr)
+                else:
+                    targets.append(target)
     return targets
 
 
@@ -106,18 +162,43 @@ def previous_release(release: str) -> Optional[str]:
     return max(versions, key=lambda version: tuple(map(int, version.split("."))))
 
 
-def timestamp(value: str) -> datetime:
-    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if result.tzinfo is None:
-        raise ValueError(f"timestamp has no timezone: {value}")
-    return result
-
-
-def rc_started_at(target: Dict[str, str]) -> Optional[datetime]:
+def rc_workflow_evidence(
+    target: Dict[str, str], pytorch_path: Path
+) -> Optional[Dict[str, Any]]:
+    required = {
+        path.relative_to(pytorch_path).as_posix()
+        for path in (pytorch_path / ".github/workflows").glob("*.yml")
+        if BINARY_WORKFLOW.fullmatch(path.relative_to(pytorch_path).as_posix())
+    }
+    if not required or not (pytorch_path / DOCKER_WORKFLOW).is_file():
+        raise ValueError(
+            "pinned checkout does not define the required RC binary workflows"
+        )
+    required.add(DOCKER_WORKFLOW)
     runs = rc_runs(REPO, target["ref"], target["sha"])
-    if not runs or any(run.get("conclusion") != "success" for run in runs):
+    latest = {
+        run["path"]: run
+        for run in sorted(runs, key=lambda run: (run_started_at(run), run["id"]))
+    }
+    if required - latest.keys() or any(
+        latest[path].get("status") != "completed"
+        or latest[path].get("conclusion") != "success"
+        for path in required
+    ):
         return None
-    return min(timestamp(run["created_at"]) for run in runs)
+    return {
+        "method": "successful_rc_workflows",
+        "ref": target["ref"],
+        "sha": target["sha"],
+        "runs": [
+            {
+                "workflow": path,
+                "id": latest[path]["id"],
+                "url": latest[path]["html_url"],
+            }
+            for path in sorted(required)
+        ],
+    }
 
 
 def observed_wheels(
@@ -230,9 +311,11 @@ def collect_step(
             warnings.append(
                 f"Linux/Windows CUDA matrix mismatch: {sorted(linux_cuda)} / {sorted(windows_cuda)}"
             )
+        pypi = pypi_expectations(
+            wheels, release, pypi_publication_cuda(published, release)
+        )
         if source == "pypi":
-            cuda = pypi_publication_cuda(published, release)
-            expected += pypi_expectations(wheels, release, cuda)
+            expected += pypi
             payload = read_json(f"https://pypi.org/pypi/torch/{release}/json")
             actual_cuda = pypi_cuda(payload)
             files = pypi_files(payload) if payload else []
@@ -242,7 +325,14 @@ def collect_step(
                 )
             observed += observed_wheels(files, release, source, actual_cuda or "cpu")
         else:
-            expected += wheels
+            limits = {
+                replace(artifact.key, source=source): artifact.max_size_bytes
+                for artifact in pypi
+            }
+            expected += [
+                replace(artifact, max_size_bytes=limits.get(artifact.key))
+                for artifact in wheels
+            ]
             files, listing_warnings = download_wheels(release, channel)
             observed += observed_wheels(files, release, source)
             warnings += listing_warnings
@@ -307,17 +397,24 @@ def observation_rows(
     observed: List[ListedArtifact],
     previous_sizes: Dict[ArtifactKey, int],
     details: Dict[str, Any],
-    started_at: Optional[datetime] = None,
+    rc_evidence: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    if rc:
-        if started_at is None or any(
-            artifact.uploaded_at is None or timestamp(artifact.uploaded_at) < started_at
-            for artifact in observed
-        ):
-            raise ValueError(
-                "some test artifacts cannot be attributed to the current RC by upload time; leaving prior observations unchanged"
-            )
+    if rc and rc_evidence is None:
+        raise ValueError(
+            "successful workflow evidence is required to attribute test artifacts to an RC"
+        )
     artifacts = reconcile(expected, observed, previous_sizes)
+    observed_by_key = {artifact.key: artifact for artifact in observed}
+    size_warnings = [
+        {
+            "url": seen.url,
+            "size_bytes": seen.size_bytes,
+            "limit_bytes": artifact.max_size_bytes,
+        }
+        for artifact in expected
+        if (seen := observed_by_key.get(artifact.key)) is not None
+        and artifact.exceeds_size_limit(seen.size_bytes)
+    ]
     counts = Counter(str(artifact["verdict"]) for artifact in artifacts)
     unavailable = sum(
         artifact["size_bytes"] is not None and artifact["vs_previous_pct"] is None
@@ -327,12 +424,10 @@ def observation_rows(
         **details,
         "counts": dict(counts),
         "size_comparison_unavailable": unavailable,
+        "size_warnings": size_warnings,
     }
-    if started_at is not None:
-        details["rc_evidence"] = {
-            "method": "successful_builds_and_upload_time",
-            "started_at": started_at.isoformat(),
-        }
+    if rc:
+        details["rc_evidence"] = rc_evidence
     run_id, run_url = workflow_run_info()
     observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     common = {
@@ -350,6 +445,8 @@ def observation_rows(
         if row["package_type"] == "libtorch" and row["verdict"] == "missing":
             row["http_status"] = 404
     evidence = f"{len(expected) - counts['missing']}/{len(expected)} expected present; {counts['missing']} missing; {counts['size_anomalous']} size anomalies; {counts['unexpected']} unexpected; {unavailable} size comparisons unavailable"
+    if size_warnings:
+        evidence += f"; {len(size_warnings)} exceed the {PYPI_WARNING_SIZE_BYTES // 1_000_000} MB PyPI warning size"
     event = {
         **common,
         "step_id": step["id"],
@@ -390,6 +487,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     if target is None:
         print(f"{args.release}: no RC or GA tag; no publication checks yet")
         return 0
+    if args.write_to_clickhouse:
+        try:
+            if not os.environ.get("CLICKHOUSE_ENDPOINT"):
+                raise ValueError(
+                    "ClickHouse credentials are required to check release completion"
+                )
+            reason = collection_stop_reason(target, open_release_milestones())
+        except Exception as error:
+            print(
+                f"::error::{args.release}: cannot verify collection is still active: {error}"
+            )
+            return 1
+        if reason:
+            print(f"{args.release}: {reason}; no data collected or written")
+            return 0
     sha = subprocess.check_output(
         ["git", "-C", str(args.pytorch_path), "rev-parse", "HEAD"], text=True
     ).strip()
@@ -407,6 +519,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     previous = previous_release(args.release)
     events = []
     ok = True
+    rc_evidence = (
+        rc_workflow_evidence(target, args.pytorch_path) if target["rc"] else None
+    )
+    if target["rc"] and rc_evidence is None:
+        print(
+            f"::warning::{args.release}: required RC build/test/upload workflows are missing or have not all succeeded; leaving prior observations unchanged"
+        )
+        return 0
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != "index_listing" or step.get("informational"):
@@ -414,26 +534,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if (check["channel"] == "test") != bool(target["rc"]):
             continue
         try:
-            started = rc_started_at(target) if target["rc"] else None
-            if target["rc"] and started is None:
-                print(
-                    f"::warning::{args.release}: current RC binary workflows have not all succeeded; leaving prior observations unchanged"
-                )
-                continue
             expected, observed, warnings = collect_step(
                 args.release, step, matrix, published
             )
             for warning in warnings:
                 print(f"::warning::{warning}")
-            if started is not None and any(
-                artifact.uploaded_at is None
-                or timestamp(artifact.uploaded_at) < started
-                for artifact in observed
-            ):
-                print(
-                    f"::warning::{args.release}: upload times cannot establish the current RC; leaving prior observations unchanged"
-                )
-                continue
             try:
                 sizes = baseline_sizes(previous, step, expected)
             except Exception as error:
@@ -449,7 +554,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 observed,
                 sizes,
                 {"matrix_sha": sha, "previous_release": previous, "warnings": warnings},
-                started,
+                rc_evidence,
             )
             if any(row["verdict"] in ("unexpected", "size_anomalous") for row in rows):
                 print(

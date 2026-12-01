@@ -471,7 +471,7 @@ export const ArtifactRowSchema = z
     verdict: z
       .enum(ARTIFACT_VERDICTS)
       .describe(
-        "present: found as expected. missing: expected and not found. size_anomalous: found, but its size differs from the same artifact of the previous release by more than 35%. unexpected: found and not expected."
+        "present: found as expected. missing: expected and not found. size_anomalous: found, but its size differs from the same artifact of the previous release by more than 35%, or a wheel selected for PyPI exceeds 850 MB. unexpected: found and not expected."
       ),
     size_bytes: z
       .number()

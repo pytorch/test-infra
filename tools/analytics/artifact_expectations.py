@@ -15,6 +15,7 @@ from analytics.artifact_listing import (
     ExpectedArtifact,
     libtorch_key,
     PublishedFile,
+    PYPI_WARNING_SIZE_BYTES,
 )
 from scripts import generate_binary_build_matrix as install_matrix
 
@@ -82,6 +83,7 @@ def pypi_expectations(
         ExpectedArtifact(
             replace(artifact.key, source="pypi"),
             f"https://pypi.org/pypi/torch/{release}/json",
+            PYPI_WARNING_SIZE_BYTES,
         )
         for artifact in wheels
         if (

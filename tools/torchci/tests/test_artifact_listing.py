@@ -14,6 +14,7 @@ from analytics.artifact_listing import (  # noqa: E402
     ListedArtifact,
     parse_simple_index,
     pypi_files,
+    PYPI_WARNING_SIZE_BYTES,
     reconcile,
     wheel_key,
 )
@@ -186,6 +187,48 @@ class TestWheelCoordinates(TestCase):
 class TestReconcile(TestCase):
     KEY = ArtifactKey("wheel", "torch", "cpu", "3.11", "linux", "x86_64")
     OTHER = ArtifactKey("wheel", "torch", "cpu", "3.12", "linux", "x86_64")
+
+    def test_pypi_size_warning_applies_with_or_without_a_previous_size(self):
+        expected = [
+            ExpectedArtifact(
+                self.KEY, "https://example.test/torch.whl", PYPI_WARNING_SIZE_BYTES
+            )
+        ]
+        for baseline in ({}, {self.KEY: 800_000_000}):
+            for size, verdict in (
+                (849_999_999, "present"),
+                (850_000_000, "present"),
+                (850_000_001, "size_anomalous"),
+            ):
+                with self.subTest(baseline=baseline, size=size):
+                    rows = reconcile(
+                        expected,
+                        [ListedArtifact(self.KEY, expected[0].url, size)],
+                        baseline,
+                    )
+                    self.assertEqual(rows[0]["verdict"], verdict)
+                    if not baseline:
+                        self.assertIsNone(rows[0]["vs_previous_pct"])
+        rows = reconcile(
+            expected,
+            [ListedArtifact(self.KEY, expected[0].url, 140_000_000)],
+            {self.KEY: 100_000_000},
+        )
+        self.assertEqual(rows[0]["verdict"], "size_anomalous")
+
+    def test_other_publications_do_not_inherit_the_pypi_size_limit(self):
+        for package, project, source in (
+            ("wheel", "torch", "download.pytorch.org"),
+            ("libtorch", "libtorch", "download.pytorch.org"),
+            ("docker", "pytorch", "dockerhub"),
+        ):
+            key = ArtifactKey(package, project, "cpu", "", "linux", "x86_64", source)
+            rows = reconcile(
+                [ExpectedArtifact(key, "https://example.test/artifact")],
+                [ListedArtifact(key, "https://example.test/artifact", 3_000_000_000)],
+                {},
+            )
+            self.assertEqual(rows[0]["verdict"], "present")
 
     def test_another_destination_cannot_satisfy_a_missing_artifact(self):
         pypi = ArtifactKey("wheel", "torch", "cpu", "3.11", "linux", "x86_64", "pypi")

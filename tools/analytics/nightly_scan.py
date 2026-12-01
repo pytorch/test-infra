@@ -394,12 +394,19 @@ def latest_rc(repo: str, version: str) -> Optional[Tuple[str, str, str]]:
 
 def rc_runs(repo: str, tag: str, sha: str) -> List[Dict[str, Any]]:
     """The binary build runs the push of a release candidate tag started."""
-    found = github_get(
-        f"repos/{repo}/actions/runs?head_sha={sha}&per_page={RUNS_PER_PAGE}"
-    )
+    runs = []
+    page = 1
+    while True:
+        found = github_get(
+            f"repos/{repo}/actions/runs?head_sha={sha}&per_page={RUNS_PER_PAGE}&page={page}"
+        )["workflow_runs"]
+        runs.extend(found)
+        if len(found) < RUNS_PER_PAGE:
+            break
+        page += 1
     return [
         r
-        for r in found["workflow_runs"]
+        for r in runs
         if r["event"] == "push"
         and r["head_branch"] == tag
         and (r["path"] == DOCKER_WORKFLOW or BINARY_WORKFLOW.match(r["path"]))

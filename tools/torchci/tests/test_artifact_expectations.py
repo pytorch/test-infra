@@ -65,6 +65,9 @@ class TestWheelExpectations(TestCase):
         expected = pypi_expectations(
             wheel_expectations(matrix, "release"), "2.16.0", "cu132"
         )
+        self.assertTrue(
+            all(artifact.max_size_bytes == 850_000_000 for artifact in expected)
+        )
         self.assertEqual(
             {
                 (artifact.key.os, artifact.key.arch, artifact.key.accelerator)

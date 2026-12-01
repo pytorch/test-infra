@@ -268,15 +268,30 @@ observations unchanged. When a libtorch directory denies listing, exact expected
 are checked and the limitation on discovering unexpected files is reported.
 
 Size anomalies are changes of **more than 35%** against the same coordinates, source and
-variant in the previous GA release. A missing comparison has null previous size and delta,
-is counted in the evidence, and displays as unavailable on the artifact page. New artifacts
-are accepted without a baseline; this collector does not infer a PyPI maximum-size policy.
+variant in the previous GA release. Wheels selected for PyPI also have an absolute warning
+size of **850 MB (850,000,000 bytes)**, checked both on download.pytorch.org before promotion
+and on PyPI. This warning applies even without a previous-size baseline. Other wheels,
+libtorch archives and Docker images retain the relative-size check. A missing comparison
+has null previous size and delta, is counted in the evidence, and displays as unavailable
+on the artifact page. Size warnings include the artifact URL, size and limit in event details.
 
-RC attribution initially requires successful binary workflows for the current tag and
-upload times at or after those workflows started. Unknown/older upload times leave the
-previous observations unchanged, including for files intentionally reused from an earlier
-RC. This is conservative timing evidence, not an explicit publication manifest. The event
-records the method, build/config revisions, previous release and comparison coverage.
+RC attribution requires a successful completed run of every generated binary workflow
+and the Docker release workflow in the pinned checkout, for the latest RC tag and commit.
+Those workflows contain the build, test and upload stages. Run discovery reads all pages
+and uses the latest run of each required workflow. A missing, pending or failed required
+workflow leaves prior observations unchanged. Upload timestamps are retained as metadata
+but do not gate attribution, so reused files and files without timestamps are accepted.
+The event records the workflow IDs/URLs, RC tag/commit, configuration/build revisions,
+previous release and comparison coverage. The separate Validate Binaries check (2.5)
+continues to depend on artifact availability (2.4).
+
+Scheduled collection stops when the milestone closes, the release is cancelled, or all
+applicable release-channel `index_listing` checks have recorded `done` after GA. A GA tag
+alone does not stop collection: download.pytorch.org, PyPI and Docker Hub publication must
+still be checked. Target discovery and explicit writing commands enforce this rule using
+the existing release-state reader. If completion state cannot be read, a writing run stops
+without collecting or writing data. Collected history is retained; no new configuration
+snapshot mechanism is introduced. Explicit dry runs remain available for historical releases.
 
 For a dry run of a shipped release, without ClickHouse credentials:
 

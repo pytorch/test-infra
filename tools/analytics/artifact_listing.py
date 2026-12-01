@@ -12,6 +12,7 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 
 SIZE_THRESHOLD_PCT = 35
+PYPI_WARNING_SIZE_BYTES = 850_000_000
 DOWNLOAD_HOSTS = {"download.pytorch.org", "download-r2.pytorch.org"}
 
 
@@ -31,6 +32,14 @@ class ArtifactKey:
 class ExpectedArtifact:
     key: ArtifactKey
     url: str
+    max_size_bytes: Optional[int] = None
+
+    def exceeds_size_limit(self, size: Optional[int]) -> bool:
+        return (
+            self.max_size_bytes is not None
+            and size is not None
+            and size > self.max_size_bytes
+        )
 
 
 @dataclass(frozen=True)
@@ -253,7 +262,9 @@ def reconcile(
             verdict = "unexpected"
         elif seen is None:
             verdict = "missing"
-        elif change is not None and abs(change) > size_threshold_pct:
+        elif (
+            change is not None and abs(change) > size_threshold_pct
+        ) or want.exceeds_size_limit(size):
             verdict = "size_anomalous"
         else:
             verdict = "present"

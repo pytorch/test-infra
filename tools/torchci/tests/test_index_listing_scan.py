@@ -1,10 +1,11 @@
 import io
 import json
 import sys
-from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -19,6 +20,7 @@ from analytics.artifact_listing import (  # noqa: E402
     ExpectedArtifact,
     ListedArtifact,
     PublishedFile,
+    PYPI_WARNING_SIZE_BYTES,
 )
 from analytics.artifact_sources import download_wheels  # noqa: E402
 
@@ -26,7 +28,13 @@ from analytics.artifact_sources import download_wheels  # noqa: E402
 RELEASE = "2.16.0"
 KEY = ArtifactKey("wheel", "torch", "cpu", "3.11", "linux", "x86_64")
 URL = "https://download.pytorch.org/whl/test/cpu/torch.whl"
-START = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+TARGET = {"release": RELEASE, "ref": "v2.16.0-rc1", "sha": "a" * 40, "rc": "rc1"}
+EVIDENCE = {
+    "method": "successful_rc_workflows",
+    "ref": TARGET["ref"],
+    "sha": TARGET["sha"],
+    "runs": [],
+}
 STEP = {
     "id": "2.4",
     "check": {
@@ -68,7 +76,7 @@ class TestObservations(TestCase):
                     scan.observed_wheels(files, RELEASE, "download.pytorch.org"),
                     {},
                     {"warnings": warnings},
-                    START,
+                    EVIDENCE,
                 )
                 self.assertEqual([row["verdict"] for row in rows], ["missing"])
                 self.assertEqual(event["status"], "todo")
@@ -120,7 +128,7 @@ class TestObservations(TestCase):
 
     def test_missing_rows_and_step_status_are_written_together(self):
         artifacts, event = scan.observation_rows(
-            RELEASE, "rc1", STEP, [ExpectedArtifact(KEY, URL)], [], {}, {}, START
+            RELEASE, "rc1", STEP, [ExpectedArtifact(KEY, URL)], [], {}, {}, EVIDENCE
         )
         self.assertEqual(artifacts[0]["verdict"], "missing")
         self.assertEqual(artifacts[0]["rc"], "rc1")
@@ -136,7 +144,7 @@ class TestObservations(TestCase):
             ListedArtifact(other, URL + "2", 200, "2026-12-01T11:00:00Z"),
         ]
         artifacts, event = scan.observation_rows(
-            RELEASE, "rc1", STEP, expected, observed, {KEY: 100}, {}, START
+            RELEASE, "rc1", STEP, expected, observed, {KEY: 100}, {}, EVIDENCE
         )
         self.assertEqual(
             {row["verdict"] for row in artifacts}, {"size_anomalous", "unexpected"}
@@ -148,24 +156,87 @@ class TestObservations(TestCase):
         self.assertEqual(details["size_comparison_unavailable"], 1)
         self.assertIn("1 unexpected", event["evidence_text"])
 
-    def test_older_or_unknown_upload_time_preserves_the_previous_rc_state(self):
+    def test_older_or_unknown_upload_time_is_accepted_after_successful_workflows(self):
         for upload in (None, "2026-11-30T10:00:00Z"):
             with self.subTest(upload=upload):
-                with self.assertRaisesRegex(
-                    ValueError, "leaving prior observations unchanged"
-                ):
-                    scan.observation_rows(
-                        RELEASE,
-                        "rc2",
-                        STEP,
-                        [ExpectedArtifact(KEY, URL)],
-                        [ListedArtifact(KEY, URL, 100, upload)],
-                        {},
-                        {},
-                        START,
-                    )
+                rows, event = scan.observation_rows(
+                    RELEASE,
+                    "rc1",
+                    STEP,
+                    [ExpectedArtifact(KEY, URL)],
+                    [ListedArtifact(KEY, URL, 100, upload)],
+                    {},
+                    {},
+                    EVIDENCE,
+                )
+                self.assertEqual(rows[0]["verdict"], "present")
+                self.assertEqual(event["status"], "done")
+                self.assertEqual(json.loads(event["details"])["rc_evidence"], EVIDENCE)
 
-    def test_final_artifacts_need_no_rc_time_evidence(self):
+    def test_test_artifacts_require_workflow_evidence(self):
+        with self.assertRaisesRegex(ValueError, "successful workflow evidence"):
+            scan.observation_rows(
+                RELEASE, "rc1", STEP, [ExpectedArtifact(KEY, URL)], [], {}, {}
+            )
+
+    def test_rc_size_limit_follows_only_the_pypi_publication_subset(self):
+        keys = [
+            replace(KEY, accelerator=accelerator)
+            for accelerator in ("cpu", "cu132", "cu134")
+        ]
+        keys.append(replace(KEY, os="windows"))
+        wheels = [
+            ExpectedArtifact(
+                key, f"https://download.pytorch.org/whl/test/{key.accelerator}/torch/"
+            )
+            for key in keys
+        ]
+        files = [
+            PublishedFile(
+                f"torch-{RELEASE}+{key.accelerator}-cp311-cp311-{'win_amd64' if key.os == 'windows' else 'linux_x86_64'}.whl",
+                f"https://example.test/{key.os}/{key.accelerator}.whl",
+                900_000_000,
+                None,
+            )
+            for key in keys
+        ]
+        step = {**STEP, "check": {**STEP["check"], "package_types": ["wheel"]}}
+        with patch.object(
+            scan, "wheel_expectations", return_value=wheels
+        ), patch.object(
+            scan, "pypi_publication_cuda", return_value="cu132"
+        ), patch.object(scan, "download_wheels", return_value=(files, [])):
+            expected, observed, warnings = scan.collect_step(
+                RELEASE, step, object(), {}
+            )
+        rows, event = scan.observation_rows(
+            RELEASE,
+            "rc1",
+            step,
+            expected,
+            observed,
+            {},
+            {"warnings": warnings},
+            EVIDENCE,
+        )
+        oversized = {
+            (row["os"], row["accelerator"])
+            for row in rows
+            if row["verdict"] == "size_anomalous"
+        }
+        self.assertEqual(oversized, {("linux", "cu132"), ("windows", "cpu")})
+        self.assertEqual(event["status"], "done")
+        details = json.loads(event["details"])
+        self.assertEqual(len(details["size_warnings"]), 2)
+        self.assertTrue(
+            all(
+                warning["limit_bytes"] == PYPI_WARNING_SIZE_BYTES
+                for warning in details["size_warnings"]
+            )
+        )
+        self.assertIn("850 MB", event["evidence_text"])
+
+    def test_final_artifacts_need_no_rc_workflow_evidence(self):
         artifacts, event = scan.observation_rows(
             RELEASE,
             "",
@@ -191,6 +262,31 @@ class TestObservations(TestCase):
 
 
 class TestRcEvidence(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.pytorch_path = Path(temp.name)
+        self.paths = (
+            ".github/workflows/generated-linux-binary-manywheel-nightly.yml",
+            ".github/workflows/generated-windows-binary-wheel-nightly.yml",
+            scan.DOCKER_WORKFLOW,
+        )
+        for name in self.paths:
+            path = self.pytorch_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("name: binary\n")
+        self.runs = [
+            {
+                "id": index,
+                "path": name,
+                "status": "completed",
+                "conclusion": "success",
+                "created_at": "2026-12-01T10:00:00Z",
+                "html_url": f"https://example.test/runs/{index}",
+            }
+            for index, name in enumerate(self.paths, 1)
+        ]
+
     def test_moving_selector_cannot_add_impossible_rc_requirements(self):
         step = {**STEP, "check": {**STEP["check"], "package_types": ["libtorch"]}}
         with patch.object(
@@ -206,21 +302,245 @@ class TestRcEvidence(TestCase):
 
     @patch.object(scan, "rc_runs")
     def test_incomplete_or_failed_workflows_are_inconclusive(self, runs):
-        for result in ([], [{"conclusion": "failure"}], [{"conclusion": None}]):
+        for result in (
+            [],
+            self.runs[:1],
+            self.runs[:-1],
+            [*self.runs[:-1], {**self.runs[-1], "conclusion": "failure"}],
+            [
+                *self.runs[:-1],
+                {**self.runs[-1], "conclusion": None, "status": "in_progress"},
+            ],
+            [*self.runs[:-1], {**self.runs[-1], "status": "in_progress"}],
+        ):
             runs.return_value = result
-            self.assertIsNone(
-                scan.rc_started_at({"ref": "v2.16.0-rc1", "sha": "a" * 40})
-            )
+            self.assertIsNone(scan.rc_workflow_evidence(TARGET, self.pytorch_path))
 
     @patch.object(scan, "rc_runs")
-    def test_successful_workflows_define_the_upload_window(self, runs):
-        runs.return_value = [
-            {"conclusion": "success", "created_at": "2026-12-01T10:00:00Z"},
-            {"conclusion": "success", "created_at": "2026-12-01T10:01:00Z"},
-        ]
+    def test_successful_workflows_record_the_rc_and_each_run(self, runs):
+        runs.return_value = self.runs
+        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertEqual(evidence["method"], "successful_rc_workflows")
+        self.assertEqual(evidence["sha"], TARGET["sha"])
         self.assertEqual(
-            scan.rc_started_at({"ref": "v2.16.0-rc1", "sha": "a" * 40}), START
+            {run["url"] for run in evidence["runs"]},
+            {run["html_url"] for run in self.runs},
         )
+        runs.assert_called_once_with(scan.REPO, TARGET["ref"], TARGET["sha"])
+
+    @patch.object(scan, "rc_runs")
+    def test_latest_run_of_each_required_workflow_decides_readiness(self, runs):
+        failed = {**self.runs[0], "id": 99, "conclusion": "failure"}
+        runs.return_value = [*self.runs, failed]
+        self.assertIsNone(scan.rc_workflow_evidence(TARGET, self.pytorch_path))
+        retry = {**failed, "id": 100, "conclusion": "success"}
+        runs.return_value.append(retry)
+        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertIn(100, [run["id"] for run in evidence["runs"]])
+
+    def test_missing_workflow_configuration_cannot_pass(self):
+        (self.pytorch_path / scan.DOCKER_WORKFLOW).unlink()
+        with self.assertRaisesRegex(ValueError, "required RC binary workflows"):
+            scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+
+    @patch.object(scan, "rc_runs")
+    def test_rerunning_an_older_run_uses_its_new_attempt_start_time(self, runs):
+        newer_failure = {
+            **self.runs[0],
+            "id": 99,
+            "conclusion": "failure",
+            "created_at": "2026-12-01T11:00:00Z",
+        }
+        retry = {**self.runs[0], "run_started_at": "2026-12-01T12:00:00Z"}
+        runs.return_value = [*self.runs[1:], newer_failure, retry]
+        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertIsNotNone(evidence)
+        self.assertIn(retry["id"], [run["id"] for run in evidence["runs"]])
+
+
+@patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+class TestCollectionLifetime(TestCase):
+    def setUp(self):
+        self.target = {**TARGET, "ref": "v2.16.0", "rc": ""}
+        self.final = [
+            {
+                "id": step_id,
+                "check": {
+                    "type": "index_listing",
+                    "index": source,
+                    "channel": "release",
+                    "package_types": packages,
+                },
+            }
+            for step_id, source, packages in (
+                ("4.1", "download.pytorch.org", ["wheel", "libtorch"]),
+                ("4.2", "pypi", ["wheel"]),
+                ("4.4", "dockerhub", ["docker"]),
+            )
+        ]
+        self.config = {
+            "steps": [
+                {
+                    "id": "ga",
+                    "check": {
+                        "type": "github_ref_exists",
+                        "kind": "tag",
+                        "ref": "v{version}",
+                    },
+                },
+                {
+                    "id": "cancel",
+                    "cancels_release": True,
+                    "check": {"type": "dev_discuss_post"},
+                },
+                *self.final,
+            ]
+        }
+        self.states = {("ga", ""): "done"}
+        for patcher in (
+            patch.object(scan, "load_resolved", return_value=self.config),
+            patch.object(scan, "release_step_states", return_value=self.states),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_ga_does_not_stop_collection_before_every_final_destination_is_done(self):
+        self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
+        for step in self.final[:-1]:
+            self.states[(step["id"], "")] = "done"
+        self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
+        self.states[(self.final[-1]["id"], "")] = "done"
+        self.assertEqual(
+            scan.collection_stop_reason(self.target, {RELEASE}),
+            "final artifact publication is complete",
+        )
+        self.assertIsNone(scan.collection_stop_reason(TARGET, {RELEASE}))
+
+    def test_cancelled_and_closed_releases_stop_collection(self):
+        self.assertIn("milestone", scan.collection_stop_reason(self.target, set()))
+        scan.release_step_states.assert_not_called()
+        self.states[("cancel", "")] = "done"
+        self.assertEqual(
+            scan.collection_stop_reason(TARGET, {RELEASE}), "release is cancelled"
+        )
+
+    def test_final_checks_are_derived_from_config_and_informational_ones_are_ignored(
+        self,
+    ):
+        self.states.update({(step["id"], ""): "done" for step in self.final})
+        extra = {**self.final[0], "id": "4.9"}
+        self.config["steps"].append(extra)
+        self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
+        extra["informational"] = True
+        self.assertEqual(
+            scan.collection_stop_reason(self.target, {RELEASE}),
+            "final artifact publication is complete",
+        )
+
+    def test_discovery_excludes_finished_releases_and_keeps_stdout_as_json(self):
+        self.states.update({(step["id"], ""): "done" for step in self.final})
+        with TemporaryDirectory() as directory:
+            for release in (RELEASE, "2.15.0", "2.15.1"):
+                (Path(directory) / f"{release}.yml").touch()
+            with patch.multiple(
+                scan,
+                RELEASES_DIR=Path(directory),
+                open_release_milestones=Mock(return_value={RELEASE, "2.15.0"}),
+                release_target=Mock(
+                    side_effect=lambda release: {**self.target, "release": release}
+                ),
+                release_step_states=Mock(
+                    side_effect=lambda release: self.states
+                    if release == "2.15.0"
+                    else {}
+                ),
+            ), redirect_stdout(io.StringIO()) as output, redirect_stderr(
+                io.StringIO()
+            ) as log:
+                result = scan.main(["--list-targets"])
+            self.assertEqual(result, 0)
+            self.assertEqual(json.loads(output.getvalue()), [self.target])
+            self.assertIn(
+                "2.15.0: final artifact publication is complete", log.getvalue()
+            )
+
+    def test_explicit_writes_stop_before_collection_when_publication_is_complete(self):
+        self.states.update({(step["id"], ""): "done" for step in self.final})
+        writer, collector = Mock(), Mock()
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=self.target),
+            open_release_milestones=Mock(return_value={RELEASE}),
+            collect_step=collector,
+            insert_clickhouse_rows=writer,
+        ), patch.object(scan.subprocess, "check_output") as checkout, redirect_stdout(
+            io.StringIO()
+        ) as output:
+            result = scan.main(
+                [
+                    "--release",
+                    RELEASE,
+                    "--pytorch-path",
+                    "/unused",
+                    "--write-to-clickhouse",
+                ]
+            )
+        self.assertEqual(result, 0)
+        self.assertIn("publication is complete", output.getvalue())
+        writer.assert_not_called()
+        collector.assert_not_called()
+        checkout.assert_not_called()
+
+    def test_unavailable_completion_state_prevents_writes(self):
+        writer = Mock()
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=self.target),
+            open_release_milestones=Mock(return_value={RELEASE}),
+            release_step_states=Mock(side_effect=OSError("state unavailable")),
+            insert_clickhouse_rows=writer,
+        ), redirect_stdout(io.StringIO()) as output:
+            result = scan.main(
+                [
+                    "--release",
+                    RELEASE,
+                    "--pytorch-path",
+                    "/unused",
+                    "--write-to-clickhouse",
+                ]
+            )
+        self.assertEqual(result, 1)
+        self.assertIn("cannot verify collection is still active", output.getvalue())
+        writer.assert_not_called()
+
+    def test_completed_releases_remain_available_for_historical_dry_runs(self):
+        writer = Mock()
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=self.target),
+            load_build_matrix=Mock(return_value=object()),
+            previous_release=Mock(return_value=None),
+            baseline_sizes=Mock(return_value={}),
+            collection_stop_reason=Mock(
+                side_effect=AssertionError("a historical dry run must remain available")
+            ),
+            collect_step=Mock(
+                return_value=(
+                    [ExpectedArtifact(KEY, URL)],
+                    [ListedArtifact(KEY, URL, 100)],
+                    [],
+                )
+            ),
+            insert_clickhouse_rows=writer,
+            write_step_summary=Mock(),
+        ), patch.object(
+            scan.subprocess, "check_output", return_value=TARGET["sha"]
+        ), redirect_stdout(io.StringIO()) as output:
+            result = scan.main(["--release", RELEASE, "--pytorch-path", "/unused"])
+        self.assertEqual(result, 0)
+        self.assertIn('"misc.release_artifact_observation"', output.getvalue())
+        scan.release_step_states.assert_not_called()
+        writer.assert_not_called()
 
 
 class TestCommand(TestCase):
@@ -261,7 +581,8 @@ class TestCommand(TestCase):
                     load_build_matrix=Mock(return_value=object()),
                     load_resolved=Mock(return_value={"steps": [step]}),
                     previous_release=Mock(return_value=None),
-                    rc_started_at=Mock(return_value=START),
+                    rc_workflow_evidence=Mock(return_value=EVIDENCE),
+                    pypi_expectations=Mock(return_value=[]),
                     wheel_expectations=Mock(return_value=[ExpectedArtifact(KEY, URL)]),
                     download_wheels=partial(download_wheels, read=read),
                     insert_clickhouse_rows=writer,
@@ -293,6 +614,7 @@ class TestCommand(TestCase):
                 self.assertIn(stray, warnings[0])
                 writer.assert_not_called()
 
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
     def test_explicit_write_appends_artifacts_before_the_step(self):
         sha = "a" * 40
         step = {**STEP, "check": {**STEP["check"], "channel": "release"}}
@@ -311,6 +633,8 @@ class TestCommand(TestCase):
             load_resolved=Mock(return_value={"steps": [step]}),
             previous_release=Mock(return_value=None),
             baseline_sizes=Mock(return_value={}),
+            open_release_milestones=Mock(return_value={RELEASE}),
+            collection_stop_reason=Mock(return_value=None),
             collect_step=Mock(
                 return_value=(
                     [ExpectedArtifact(KEY, URL)],
@@ -338,17 +662,22 @@ class TestCommand(TestCase):
             ["misc.release_artifact_observation", "misc.release_event"],
         )
 
-    def test_inconclusive_rc_evidence_never_refreshes_rows_or_fails_the_daily_scan(
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    def test_rc_writes_depend_on_workflows_instead_of_upload_timestamps(
         self,
     ):
         sha = "a" * 40
-        for started in (None, START):
-            with self.subTest(started=started):
+        for evidence, upload in (
+            (None, None),
+            (EVIDENCE, None),
+            (EVIDENCE, "2026-11-30T10:00:00Z"),
+        ):
+            with self.subTest(evidence=evidence, upload=upload):
                 writer = Mock()
                 collector = Mock(
                     return_value=(
                         [ExpectedArtifact(KEY, URL)],
-                        [ListedArtifact(KEY, URL, 100, "2026-11-30T10:00:00Z")],
+                        [ListedArtifact(KEY, URL, 100, upload)],
                         ["rejected wheel link from nightly"],
                     )
                 )
@@ -365,7 +694,9 @@ class TestCommand(TestCase):
                     load_build_matrix=Mock(return_value=object()),
                     load_resolved=Mock(return_value={"steps": [STEP]}),
                     previous_release=Mock(return_value=None),
-                    rc_started_at=Mock(return_value=started),
+                    rc_workflow_evidence=Mock(return_value=evidence),
+                    open_release_milestones=Mock(return_value={RELEASE}),
+                    collection_stop_reason=Mock(return_value=None),
                     collect_step=collector,
                     insert_clickhouse_rows=writer,
                     write_step_summary=Mock(),
@@ -382,11 +713,14 @@ class TestCommand(TestCase):
                         ]
                     )
                 self.assertEqual(result, 0)
-                self.assertIn("leaving prior observations unchanged", output.getvalue())
-                writer.assert_not_called()
-                if started is None:
+                if evidence is None:
+                    self.assertIn(
+                        "leaving prior observations unchanged", output.getvalue()
+                    )
+                    writer.assert_not_called()
                     collector.assert_not_called()
                 else:
+                    self.assertEqual(writer.call_count, 2)
                     self.assertIn(
                         "::warning::rejected wheel link from nightly", output.getvalue()
                     )
