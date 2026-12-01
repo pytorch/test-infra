@@ -6,9 +6,11 @@ Reads the package's published index on the test channel, which is public, so it
 runs in a job that has no AWS credentials. This is what the reviewer approves.
 
 With --manifest, it also writes the S3 key of every binary it lists, relative to
-whl/test/, one per line. The promote job copies only those keys (and their
-.metadata files), so approving cannot promote a file the reviewer did not see.
-A package whose index cannot be read gets an empty manifest: nothing is promoted.
+whl/test/, one per line. The promote job checks that every object it would copy is
+one of those keys (or the .metadata file next to one) and fails before copying
+anything otherwise, so approving can neither promote a file the reviewer did not
+see nor leave part of the release behind. A package whose index cannot be read
+gets an empty manifest, so its promotion fails if anything matches.
 
 Usage: preview_promotion.py <package> <version> [skip_targets] [--manifest FILE]
   skip_targets: comma-separated accelerator folders left out, e.g. "cu130".
@@ -114,9 +116,10 @@ def render(package, version, targets, binaries):
     out.append(
         "> From the published test-channel index, which can lag the bucket by up to "
         "an hour. Approving promotes exactly these files, plus the `.metadata` file "
-        "next to each wheel; anything else in the bucket is left behind and listed in "
-        "the job log. A file uploaded after the index was last updated is not promoted: "
-        "start a new run to include it."
+        "next to each wheel. If the bucket holds any other file matching the version "
+        "(for example one uploaded after the index was last updated), the promote job "
+        "fails before copying anything and lists it; start a new run once the index "
+        "shows it."
     )
     return "\n".join(out)
 
@@ -155,8 +158,8 @@ def main():
         write_manifest(manifest, [])
         print(f"### Binaries to promote: `{package}` {version}\n")
         print(
-            f"**Could not read `{url}` ({e}).** Approving promotes nothing for "
-            f"`{package}`; start a new run."
+            f"**Could not read `{url}` ({e}).** The promote job will fail for "
+            f"`{package}` without copying anything; start a new run."
         )
         return
 
