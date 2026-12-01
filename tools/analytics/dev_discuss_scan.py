@@ -279,14 +279,17 @@ def normalize_title(title: str) -> str:
 
 def title_prefixes(check: Dict[str, Any], version: str, release_type: str) -> List[str]:
     """The step's accepted title prefixes for the release, {version} and {minor} filled."""
-    prefixes = check["title_starts_with"]
-    if isinstance(prefixes, dict):
-        prefixes = prefixes[release_type]
-    if isinstance(prefixes, str):
-        prefixes = [prefixes]
+    configured = check["title_starts_with"]
+    if isinstance(configured, dict):
+        configured = configured[release_type]
+    prefixes: List[str] = [configured] if isinstance(configured, str) else configured
     minor = ".".join(version.split(".")[:2])
     values = {"version": version, "minor": minor}
-    return [re.sub(r"\{(\w+)\}", lambda m: values[m.group(1)], p) for p in prefixes]
+
+    def fill(match: "re.Match[str]") -> str:
+        return values[match.group(1)]
+
+    return [re.sub(r"\{(\w+)\}", fill, prefix) for prefix in prefixes]
 
 
 def title_matches(title: str, prefixes: Iterable[str]) -> bool:
