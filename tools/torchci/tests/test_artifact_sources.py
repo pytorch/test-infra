@@ -149,13 +149,14 @@ class TestDownloadIndex(TestCase):
                 else (200, {"content-length": "123"}, b"")
             )
 
-        files = download_wheels("2.16.0", "test", read)
+        files, warnings = download_wheels("2.16.0", "test", read)
         self.assertEqual(calls, [(index, "GET"), (wanted, "HEAD")])
         self.assertEqual(files[0].size_bytes, 123)
+        self.assertEqual(warnings, [])
 
     def test_stale_index_entry_is_absent_after_404(self):
         html = b'<a href="/whl/test/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl">current</a>'
-        files = download_wheels(
+        files, warnings = download_wheels(
             "2.16.0",
             "test",
             lambda _url, method="GET": (200, {}, html)
@@ -163,6 +164,7 @@ class TestDownloadIndex(TestCase):
             else (404, {}, b""),
         )
         self.assertEqual(files, [])
+        self.assertEqual(warnings, [])
 
     def test_wheels_outside_the_channel_or_accelerator_folder_are_not_probed(self):
         filename = "torch-2.16.0%2Bcu132-cp311-cp311-linux_x86_64.whl"
@@ -188,7 +190,12 @@ class TestDownloadIndex(TestCase):
                         f'<a href="{link_url}">torch</a>'.encode(),
                     )
 
-                self.assertEqual(download_wheels("2.16.0", channel, read), [])
+                files, warnings = download_wheels("2.16.0", channel, read)
+                self.assertEqual(files, [])
+                self.assertEqual(len(warnings), 1)
+                self.assertIn(link_url, warnings[0])
+                self.assertIn(f"channel {channel}", warnings[0])
+                self.assertIn("expected HTTPS in", warnings[0])
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0][1], "GET")
 
@@ -208,7 +215,7 @@ class TestDownloadIndex(TestCase):
             ]
             html = "".join(f'<a href="{url}">torch</a>' for url in urls).encode()
             with self.subTest(channel=channel):
-                files = download_wheels(
+                files, warnings = download_wheels(
                     "2.16.0",
                     channel,
                     lambda _url, method="GET": (
@@ -218,6 +225,7 @@ class TestDownloadIndex(TestCase):
                     ),
                 )
                 self.assertEqual({file.url for file in files}, set(urls))
+                self.assertEqual(warnings, [])
 
     def test_pypi_accelerator_matches_its_publication_selection(self):
         linux = PublishedFile(

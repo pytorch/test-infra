@@ -102,19 +102,21 @@ def download_wheels(
     release: str,
     channel: str,
     read: Callable[..., HttpResult] = read_url,
-) -> List[PublishedFile]:
+) -> Tuple[List[PublishedFile], List[str]]:
+    """Return accepted release wheels and warnings about misplaced index links."""
     index = "https://download.pytorch.org/whl"
     if channel != "release":
         index += f"/{channel}"
     index += "/torch/"
     status, _, body = read(index)
     if status == 404:
-        return []
+        return [], []
     if status != 200:
         raise ValueError(f"inconclusive HTTP {status} for {index}")
     links = parse_simple_index(body.decode("utf-8"), index)
     base_path = urlsplit(index).path.removesuffix("torch/")
     files = {}
+    warnings = []
     for link in links:
         if (
             not link.filename.startswith("torch-")
@@ -124,15 +126,18 @@ def download_wheels(
             continue
         file = PublishedFile(link.filename, link.url, None, link.uploaded_at)
         parsed = urlsplit(file.url)
+        directory = f"{base_path}{wheel_accelerator(file)}/"
         # A filename alone cannot establish publication to this channel/folder.
         if (
             parsed.scheme != "https"
-            or unquote(parsed.path)
-            != f"{base_path}{wheel_accelerator(file)}/{file.filename}"
+            or unquote(parsed.path) != f"{directory}{file.filename}"
         ):
+            warnings.append(
+                f"{index}: rejected wheel link {file.url}; expected HTTPS in {directory} for channel {channel}"
+            )
             continue
         files[file.filename] = file
-    return head_files(list(files.values()), read)
+    return head_files(list(files.values()), read), warnings
 
 
 def pypi_cuda(payload: Dict[str, Any]) -> Optional[str]:

@@ -260,11 +260,12 @@ architecture and variant. Expected files absent from a successful listing/check 
 `missing`; additional observed files are `unexpected`. The step is `done` when no expected
 files are missing. Unexpected files and size anomalies remain visible as warnings and
 are included in the step evidence. Wheel links must belong to the requested channel and
-accelerator directory. Unrecognized wheel filenames and Docker tags are retained as
-unexpected artifacts, with the full filename or tag in the variant field. Access errors
-and exhausted retries leave that check's prior observations unchanged. When a libtorch
-directory denies listing, exact expected URLs are checked and the limitation on
-discovering unexpected files is reported.
+accelerator directory. Rejected release-wheel links produce warnings with the URL and
+expected directory, in the workflow logs and event details. Unrecognized wheel filenames
+and Docker tags are retained as unexpected artifacts, with the full filename or tag in
+the variant field. Access errors and exhausted retries leave that check's prior
+observations unchanged. When a libtorch directory denies listing, exact expected URLs
+are checked and the limitation on discovering unexpected files is reported.
 
 Size anomalies are changes of **more than 35%** against the same coordinates, source and
 variant in the previous GA release. A missing comparison has null previous size and delta,

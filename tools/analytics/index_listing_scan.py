@@ -243,9 +243,9 @@ def collect_step(
             observed += observed_wheels(files, release, source, actual_cuda or "cpu")
         else:
             expected += wheels
-            observed += observed_wheels(
-                download_wheels(release, channel), release, source
-            )
+            files, listing_warnings = download_wheels(release, channel)
+            observed += observed_wheels(files, release, source)
+            warnings += listing_warnings
     if "libtorch" in check["package_types"]:
         directories = {
             artifact.url.rsplit("/", 1)[0] + "/": artifact.key.accelerator
@@ -281,9 +281,8 @@ def baseline_sizes(
         observed = observed_wheels(files, release, source, cuda or "cpu")
     else:
         if "wheel" in step["check"]["package_types"]:
-            observed += observed_wheels(
-                download_wheels(release, "release"), release, source
-            )
+            files, _ = download_wheels(release, "release")
+            observed += observed_wheels(files, release, source)
         libraries = []
         for artifact in expected:
             if artifact.key.package_type == "libtorch":
@@ -424,6 +423,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             expected, observed, warnings = collect_step(
                 args.release, step, matrix, published
             )
+            for warning in warnings:
+                print(f"::warning::{warning}")
             if started is not None and any(
                 artifact.uploaded_at is None
                 or timestamp(artifact.uploaded_at) < started
@@ -437,9 +438,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sizes = baseline_sizes(previous, step, expected)
             except Exception as error:
                 sizes = {}
-                warnings.append(
-                    f"previous-release size comparison unavailable: {error}"
-                )
+                warning = f"previous-release size comparison unavailable: {error}"
+                warnings.append(warning)
+                print(f"::warning::{warning}")
             rows, event = observation_rows(
                 args.release,
                 target["rc"],
@@ -450,8 +451,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                 {"matrix_sha": sha, "previous_release": previous, "warnings": warnings},
                 started,
             )
-            for warning in warnings:
-                print(f"::warning::{warning}")
             if any(row["verdict"] in ("unexpected", "size_anomalous") for row in rows):
                 print(
                     f"::warning::{args.release} step {step['id']}: {event['evidence_text']}"

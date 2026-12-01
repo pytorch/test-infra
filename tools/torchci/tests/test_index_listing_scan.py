@@ -48,7 +48,7 @@ class TestObservations(TestCase):
         for folder in ("nightly/cu132", "cu132", "test/cu134"):
             html = f'<a href="https://download.pytorch.org/whl/{folder}/{filename}">torch</a>'.encode()
             with self.subTest(folder=folder):
-                files = download_wheels(
+                files, warnings = download_wheels(
                     RELEASE,
                     "test",
                     lambda _url, method="GET": (
@@ -67,11 +67,12 @@ class TestObservations(TestCase):
                     expected,
                     scan.observed_wheels(files, RELEASE, "download.pytorch.org"),
                     {},
-                    {},
+                    {"warnings": warnings},
                     START,
                 )
                 self.assertEqual([row["verdict"] for row in rows], ["missing"])
                 self.assertEqual(event["status"], "todo")
+                self.assertIn(folder, json.loads(event["details"])["warnings"][0])
 
     def test_unfamiliar_wheels_and_docker_tags_produce_unexpected_rows(self):
         upload = "2026-12-01T11:00:00Z"
@@ -223,6 +224,75 @@ class TestRcEvidence(TestCase):
 
 
 class TestCommand(TestCase):
+    def test_stray_nightly_links_are_reported_with_and_without_the_correct_wheel(self):
+        sha = "a" * 40
+        filename = "torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl"
+        correct = f"https://download.pytorch.org/whl/test/cpu/{filename}"
+        stray = f"https://download.pytorch.org/whl/nightly/cpu/{filename}"
+        step = {**STEP, "check": {**STEP["check"], "package_types": ["wheel"]}}
+        for links in ((correct, stray), (stray, correct), (stray,)):
+            with self.subTest(links=links):
+                html = "".join(f'<a href="{link}">torch</a>' for link in links).encode()
+
+                def read(url, method="GET"):
+                    if method == "GET":
+                        return 200, {}, html
+                    self.assertEqual(url, correct)
+                    return (
+                        200,
+                        {
+                            "content-length": "100",
+                            "last-modified": "Tue, 01 Dec 2026 11:00:00 GMT",
+                        },
+                        b"",
+                    )
+
+                writer = Mock()
+                with patch.multiple(
+                    scan,
+                    release_target=Mock(
+                        return_value={
+                            "release": RELEASE,
+                            "ref": "v2.16.0-rc1",
+                            "sha": sha,
+                            "rc": "rc1",
+                        }
+                    ),
+                    load_build_matrix=Mock(return_value=object()),
+                    load_resolved=Mock(return_value={"steps": [step]}),
+                    previous_release=Mock(return_value=None),
+                    rc_started_at=Mock(return_value=START),
+                    wheel_expectations=Mock(return_value=[ExpectedArtifact(KEY, URL)]),
+                    download_wheels=partial(download_wheels, read=read),
+                    insert_clickhouse_rows=writer,
+                    write_step_summary=Mock(),
+                ), patch.object(
+                    scan.subprocess, "check_output", return_value=sha
+                ), redirect_stdout(io.StringIO()) as output:
+                    result = scan.main(
+                        ["--release", RELEASE, "--pytorch-path", "/unused"]
+                    )
+                self.assertEqual(result, 0)
+                self.assertIn("::warning::", output.getvalue())
+                self.assertIn(f"rejected wheel link {stray}", output.getvalue())
+                records = [
+                    json.loads(line)
+                    for line in output.getvalue().splitlines()
+                    if line.startswith("{")
+                ]
+                rows = records[0]["rows"]
+                event = records[1]["rows"][0]
+                present = correct in links
+                self.assertEqual(
+                    [row["verdict"] for row in rows],
+                    ["present" if present else "missing"],
+                )
+                self.assertEqual(event["status"], "done" if present else "todo")
+                warnings = json.loads(event["details"])["warnings"]
+                self.assertEqual(len(warnings), 1)
+                self.assertIn(stray, warnings[0])
+                writer.assert_not_called()
+
     def test_explicit_write_appends_artifacts_before_the_step(self):
         sha = "a" * 40
         step = {**STEP, "check": {**STEP["check"], "channel": "release"}}
@@ -279,7 +349,7 @@ class TestCommand(TestCase):
                     return_value=(
                         [ExpectedArtifact(KEY, URL)],
                         [ListedArtifact(KEY, URL, 100, "2026-11-30T10:00:00Z")],
-                        [],
+                        ["rejected wheel link from nightly"],
                     )
                 )
                 with patch.multiple(
@@ -316,6 +386,10 @@ class TestCommand(TestCase):
                 writer.assert_not_called()
                 if started is None:
                     collector.assert_not_called()
+                else:
+                    self.assertIn(
+                        "::warning::rejected wheel link from nightly", output.getvalue()
+                    )
 
     def test_dry_run_does_not_write_and_one_failed_index_does_not_hide_another(self):
         sha = "a" * 40
