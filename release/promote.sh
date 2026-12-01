@@ -37,6 +37,22 @@ promote_s3() {
     echo
 }
 
+promote_pypi() {
+    local package_name
+    package_name=$1
+    local promote_version
+    promote_version=$2
+    echo "=-=-=-= Promoting ${package_name}'s v${promote_version} to pypi' =-=-=-="
+    (
+        set -x
+        TEST_PYTORCH_PROMOTE_VERSION="${promote_version}" \
+            PACKAGE_NAME="${package_name}" \
+            TEST_WITHOUT_GIT_TAG=1 \
+            DRY_RUN="${DRY_RUN}" ${DIR}/promote/wheel_to_pypi.sh
+    )
+    echo
+}
+
 # Promote s3 dependencies
 # promote_s3 "certifi" whl "2022.12.7"
 # promote_s3 "charset_normalizer" whl "2.1.1"
@@ -75,3 +91,22 @@ promote_s3() {
 # promote_s3 "torch_tensorrt" whl "${TENSORRT_VERSION}"
 # promote_s3 "torch_tensorrt_rtx" whl "${TENSORRT_VERSION}"
 # promote_s3 "torchao" whl "${TORCHAO_VERSION}"
+
+
+# Uncomment these to promote to pypi
+LINUX_VERSION_SUFFIX="%2Bcu102"
+WIN_VERSION_SUFFIX="%2Bcpu"
+# PLATFORM="linux_x86_64" VERSION_SUFFIX="${LINUX_VERSION_SUFFIX}" promote_pypi torch "${PYTORCH_VERSION}"
+# PLATFORM="manylinux2014_aarch64" VERSION_SUFFIX="" promote_pypi torch "${PYTORCH_VERSION}"
+# PLATFORM="win_amd64"    VERSION_SUFFIX="${WIN_VERSION_SUFFIX}"   promote_pypi torch "${PYTORCH_VERSION}"
+# PLATFORM="macosx_11_0"  VERSION_SUFFIX=""                        promote_pypi torch "${PYTORCH_VERSION}" # m1 mac
+
+# PLATFORM="linux_x86_64" VERSION_SUFFIX="${LINUX_VERSION_SUFFIX}" promote_pypi torchvision "${TORCHVISION_VERSION}"
+# PLATFORM="manylinux2014_aarch64" VERSION_SUFFIX="" promote_pypi torchvision "${TORCHVISION_VERSION}"
+# PLATFORM="win_amd64"    VERSION_SUFFIX="${WIN_VERSION_SUFFIX}"   promote_pypi torchvision "${TORCHVISION_VERSION}"
+# PLATFORM="macosx_11_0"  VERSION_SUFFIX=""                        promote_pypi torchvision "${TORCHVISION_VERSION}"
+
+# PLATFORM="linux_x86_64" VERSION_SUFFIX="${LINUX_VERSION_SUFFIX}" promote_pypi torchaudio "${TORCHAUDIO_VERSION}"
+# PLATFORM="manylinux2014_aarch64" VERSION_SUFFIX="" promote_pypi torchaudio "${TORCHAUDIO_VERSION}"
+# PLATFORM="win_amd64"    VERSION_SUFFIX="${WIN_VERSION_SUFFIX}"   promote_pypi torchaudio "${TORCHAUDIO_VERSION}"
+# PLATFORM="macosx_11_0"  VERSION_SUFFIX=""                        promote_pypi torchaudio "${TORCHAUDIO_VERSION}"
