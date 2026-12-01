@@ -649,6 +649,27 @@
       "linux"
     ]
   ],
+  "test_dtypes_dot_xpu (__main__.TestCommonXPU)": [
+    "206913",
+    "https://github.com/pytorch/pytorch/issues/206913",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dtypes_inner_xpu (__main__.TestCommonXPU)": [
+    "206914",
+    "https://github.com/pytorch/pytorch/issues/206914",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dtypes_vdot_xpu (__main__.TestCommonXPU)": [
+    "206915",
+    "https://github.com/pytorch/pytorch/issues/206915",
+    [
+      "xpu"
+    ]
+  ],
   "test_effn_attn_uniform_zero_bias (__main__.CudaReproTests)": [
     "196552",
     "https://github.com/pytorch/pytorch/issues/196552",
@@ -1285,6 +1306,13 @@
   "test_power_draw_returns_float (__main__.TestXpu)": [
     "205324",
     "https://github.com/pytorch/pytorch/issues/205324",
+    [
+      "xpu"
+    ]
+  ],
+  "test_profiler_experimental_tree (__main__.TestProfilerTreeXPU)": [
+    "207274",
+    "https://github.com/pytorch/pytorch/issues/207274",
     [
       "xpu"
     ]
