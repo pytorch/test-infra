@@ -189,12 +189,12 @@ scan.
   the PR's own file list, or a base trymerge refuses, and only on a PR inside the review window and
   not labelled `Stale`. An eligible author's native-stack PR needs no human approval.
 - **A drifted PR loses its approval only on a conclusive read.** A push that takes a path-scoped
-  author's PR outside their rules changes the head; the scan reads the new head's files, dispatches
-  nothing, and dismisses greenlight's approval when the PR is inside the review window, not labelled
-  `Stale`, and still at that head when the dismissal runs. A push past 200 files, or a listing that
-  is empty or disagrees with its count, decides nothing: the PR is not reviewed and keeps its
-  approval. Either way the land-time gate holds or refuses the merge, since the standing `LAND` is
-  for an older commit.
+  author's PR outside their rules, or past 200 files, changes the head; the scan reads the new head's
+  files, dispatches nothing, and dismisses greenlight's approval when the PR is inside the review
+  window, not labelled `Stale`, and still at that head when the dismissal runs. A listing that is
+  empty or disagrees with its count decides nothing: the PR is not reviewed and keeps its approval.
+  Either way the land-time gate holds or refuses the merge, since the standing `LAND` is for an
+  older commit.
 - **One team fails every verdict.** The verdict resolves the merge rules on every run, so a single
   team whose members cannot be read fails every `LAND` and `NO_LAND` recorded without `--shadow`,
   with no row. It fails closed.

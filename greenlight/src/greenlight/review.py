@@ -67,7 +67,7 @@ from greenlight.authz_gates import admit_target, requester_allowed
 from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, EXCLUDED_LABELS, TARGET_REPO
 from greenlight.ineligible_approvals import revoke_ineligible_approvals
 from greenlight.pr_listing import candidate_numbers, default_fetch, default_fetch_updated
-from greenlight.scan_memory import FingerprintCache, coverage_cache
+from greenlight.scan_memory import FingerprintCache
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -201,8 +201,6 @@ def run(
         # is broader than a non-empty `abandoned` -- a rate limit on the last task leaves nothing to
         # cancel (abandoned stays empty) yet must still skip dispatch.
         cancel_event = threading.Event()
-        tick_memory = None if memory is None or pr is not None or force else memory
-        coverage = coverage_cache(tick_memory, reuse=not full_tick, rules=snapshot.rules, head_sha=head_sha_by_number)
         authority = Authority(
             rules=snapshot.rules,
             authors=authors_by_number,
@@ -211,7 +209,6 @@ def run(
             cancel_event=cancel_event,
             recorded=states.keys(),
             target=target,
-            cache=coverage,
         )
         # drci_poke's configured delay covers the verdict path's gap between writing the row to /tmp
         # and a later workflow step uploading it. Both emits below have already PUT the object to S3
@@ -283,9 +280,9 @@ def run(
             client_pool.put(worker_client)
         cache = (
             None
-            if tick_memory is None
+            if memory is None or pr is not None or force
             else FingerprintCache(
-                tick_memory,
+                memory,
                 reuse=not full_tick,
                 authorized_logins=authorized_logins,
                 updated_at=updated_at_by_number,
@@ -332,8 +329,6 @@ def run(
             )
         if cache is not None:
             cache.commit()
-        if coverage is not None:
-            coverage.commit()
         pending = authority.dispatchable(pending)
         dispatch_failed: list[int] = []
         if cancel_event.is_set():

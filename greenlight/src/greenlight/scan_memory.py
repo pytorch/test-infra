@@ -14,10 +14,9 @@ from typing import TYPE_CHECKING
 from greenlight.constants import FINGERPRINT_QUIET, FULL_TICK_INTERVAL, FULL_TICK_TOLERANCE
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
     from datetime import datetime
 
-    from greenlight.merge_authz import MergeRule
     from greenlight.scan_runner import FingerprintResult
 
 logger = logging.getLogger(__name__)
@@ -38,15 +37,6 @@ class _Entry:
     result: FingerprintResult
 
 
-@dataclass(frozen=True, slots=True)
-class Coverage:
-    """A files read's conclusive answer: whether the PR at ``head_sha`` is shadow under the rules it was read with."""
-
-    head_sha: str
-    rules_digest: str
-    shadow: bool
-
-
 class ScanMemory:
     """When the last full listing tick that completed started, and the fingerprint results to reuse.
 
@@ -59,7 +49,6 @@ class ScanMemory:
     def __init__(self) -> None:
         self._last_full_tick_started: datetime | None = None
         self._fingerprints: dict[int, _Entry] = {}
-        self._coverage: dict[int, Coverage] = {}
 
     def full_tick_due(self, now: datetime) -> bool:
         if self._last_full_tick_started is None:
@@ -137,51 +126,3 @@ class FingerprintCache:
         if updated_at is None or head_sha is None:
             return None
         return _Key(updated_at, head_sha, self._digest)
-
-
-class CoverageCache:
-    """One listing tick's view of the coverage answers its ``ScanMemory`` keeps.
-
-    A full tick passes ``reuse=False`` and reads no kept answer, so a change a head does not show (a
-    retarget) is read afresh at least once per full tick. An answer is reused only while the PR's
-    listed head and the merge rules are those it was read under, and kept only when it was read at the
-    listed head. ``commit`` leaves the memory holding only the answers this tick reused or stored.
-    """
-
-    def __init__(
-        self,
-        memory: ScanMemory,
-        *,
-        reuse: bool,
-        rules: Sequence[MergeRule],
-        head_sha: Mapping[int, str | None],
-    ) -> None:
-        self._memory = memory
-        self._previous = memory._coverage if reuse else {}
-        self._digest = hashlib.sha256(
-            repr([(rule.name, tuple(rule.patterns), sorted(rule.approvers)) for rule in rules]).encode()
-        ).hexdigest()
-        self._head_sha = head_sha
-        self._kept: dict[int, Coverage] = {}
-
-    def lookup(self, number: int) -> Coverage | None:
-        entry = self._previous.get(number)
-        listed = self._head_sha.get(number)
-        if entry is None or listed is None or entry.head_sha != listed or entry.rules_digest != self._digest:
-            return None
-        self._kept[number] = entry
-        return entry
-
-    def store(self, number: int, head_sha: str, *, shadow: bool) -> None:
-        if self._head_sha.get(number) == head_sha:
-            self._kept[number] = Coverage(head_sha, self._digest, shadow)
-
-    def commit(self) -> None:
-        self._memory._coverage = self._kept
-
-
-def coverage_cache(
-    memory: ScanMemory | None, *, reuse: bool, rules: Sequence[MergeRule], head_sha: Mapping[int, str | None]
-) -> CoverageCache | None:
-    """A ``CoverageCache`` over ``memory``, or None for a pass that keeps no memory (``--pr``, ``--force``)."""
-    return None if memory is None else CoverageCache(memory, reuse=reuse, rules=rules, head_sha=head_sha)

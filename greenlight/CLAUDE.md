@@ -99,11 +99,10 @@ on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a GitHu
 whose trunk is `main`, matched by branch names. The `--pr` gate and the verdict
 (`verdict.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
 scan checks the same rule before it dispatches (`authority.Authority`): the base from the listing
-(`pr_listing`) and, for an author no catch-all rule names, one files read per PR, kept across fast
-ticks while the listed head is unchanged (`scan_memory.CoverageCache`) and read again on full ticks.
-A review it dispatches is still recorded shadow after a retarget, a push past that head or a `--pr`
-race. A failed read leaves the PR undetermined and an inconclusive listing (empty, over 200 files, a
-count mismatch) decides nothing: neither is dispatched or dismissed, and a dismissal also needs the PR
+(`pr_listing`) and, for an author no catch-all rule names, one files read per PR per pass. A review it
+dispatches is still recorded shadow after a retarget, a push past that head or a `--pr` race. A failed
+read leaves the PR undetermined and an inconclusive listing (empty, or a count mismatch) decides
+nothing: neither is dispatched or dismissed. Over 200 files is ineligible. A dismissal also needs the PR
 still at the head its files were judged at. Any other non-draft PR the scan lists is state-read and
 revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a

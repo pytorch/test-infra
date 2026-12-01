@@ -511,8 +511,8 @@ every one of the 30 pokes to `drci_poke`'s full 40 s timeout, across 8 pool work
 At the slow end that leaves about 28 s of the 300 s function timeout for the rest of the pass — the
 PR listing, the ClickHouse state read, the revert guard, the files reads, and the fingerprint fan-out
 — so 30 is close to the practical ceiling there. The files reads run one at a time on the main client,
-about three GitHub requests per PR whose author no catch-all rule names: every such PR on a full tick
-(two or three dozen on a 24-hour window), and on a fast tick only those whose head changed since. At the fast end the same arithmetic puts the ceiling near 50.
+about three GitHub requests for every listed PR whose author no catch-all rule names, on every tick
+(two or three dozen on a 24-hour window). At the fast end the same arithmetic puts the ceiling near 50.
 `_max_dispatches_from_env` enforces neither: it validates non-negative and nothing more, so a cap
 set above that range buys extra dispatches at the price of a pass killed mid-flight.
 

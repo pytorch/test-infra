@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from github import RateLimitExceededException
 
-from greenlight import authority, cohort, merge_authz, scan_memory
+from greenlight import authority, cohort, merge_authz
 from greenlight.guards import IterationTimeout
 
 _CATCH_ALL_AUTHOR = "albanD"
@@ -86,7 +86,6 @@ def _authority(
     cancel_event: threading.Event | None = None,
     reads: list[int] | None = None,
     counts: dict[int, int] | None = None,
-    cache: scan_memory.CoverageCache | None = None,
 ) -> authority.Authority:
     def fetch_pr(number: int) -> Any:
         if reads is not None:
@@ -106,7 +105,6 @@ def _authority(
         cancel_event=threading.Event() if cancel_event is None else cancel_event,
         recorded=recorded,
         target=target,
-        cache=cache,
     )
 
 
@@ -244,50 +242,11 @@ def test_an_undetermined_pr_is_not_revocable():
     assert judge.revocable(1) is False
 
 
-def _cache(
-    memory: scan_memory.ScanMemory, heads: dict[int, str | None], *, reuse: bool = True
-) -> scan_memory.CoverageCache:
-    return scan_memory.CoverageCache(memory, reuse=reuse, rules=_RULES, head_sha=heads)
+def test_a_pr_past_the_file_cap_is_firmly_ineligible_and_revocable():
+    many = tuple(f"docs/page{index}.rst" for index in range(201))
+    judge = _authority({1: _SCOPED_AUTHOR}, files={1: many})
 
-
-def test_a_conclusive_answer_read_at_the_listed_head_is_reused_on_the_next_tick_without_a_read(caplog):
-    memory = scan_memory.ScanMemory()
-    heads: dict[int, str | None] = {1: "headsha1", 2: "headsha2", 3: "headsha3"}
-    first_tick = _cache(memory, heads)
-    first = _authority(
-        {1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR, 3: _SCOPED_AUTHOR},
-        files={1: (_DOCS_FILE,), 2: (_TORCH_FILE,), 3: (_DOCS_FILE,)},
-        counts={3: 5},
-        cache=first_tick,
-    )
-    assert [first.shadow(number) for number in (1, 2, 3)] == [False, True, True]
-    first_tick.commit()
-
-    reads: list[int] = []
-    second_tick = _cache(memory, heads)
-    second = _authority({1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR, 3: _SCOPED_AUTHOR}, cache=second_tick, reads=reads)
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert [second.shadow(number) for number in (1, 2, 3)] == [False, True, True]
-
-    # The inconclusive listing was never kept, so only PR 3 is read again; the reused answers keep
-    # their head for the dispatch and dismissal checks, and stay revocable as they were.
-    assert reads == [3]
-    assert second.assessed_head(2) == "headsha2"
-    assert second.revocable(2) is True
-    assert "PR #1 by carol: coverage at headsha1 reused from the cache" in caplog.text
-    assert _DOCS.name not in caplog.text
-
-
-def test_a_pushed_pr_is_read_again_despite_a_kept_answer():
-    memory = scan_memory.ScanMemory()
-    seed = _cache(memory, {1: "headsha1"})
-    seed.store(1, "headsha1", shadow=False)
-    seed.commit()
-
-    reads: list[int] = []
-    judge = _authority(
-        {1: _SCOPED_AUTHOR}, files={1: (_TORCH_FILE,)}, cache=_cache(memory, {1: "pushed1"}), reads=reads
-    )
-
+    # GitHub's own count says the PR changes more files than the scan checks; that is no glitch, and the
+    # verdict refuses it too, so an approval granted before the push must go.
     assert judge.shadow(1) is True
-    assert reads == [1]
+    assert judge.revocable(1) is True
