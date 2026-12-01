@@ -79,6 +79,15 @@ minor release is never cancelled this way. The post is found by the daily dev-di
 which only scans releases whose milestone is open, so close the milestone after that scan has
 run (or run the "GitHub Analytics Daily" workflow by hand once the post is up).
 
+**A release that is over is no longer scanned.** Once the board shows a release as Cancelled
+(its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
+done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
+RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
+`nightly_scan.py` and `triton_scan.py`) skip it, whether or not its milestone is still open.
+They read the state from `misc.release_event` as the board does (`finished_releases` in
+`tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
+cannot read the state, scans the release as before.
+
 ### Check types
 
 | Type | Parameters | The step is done when |

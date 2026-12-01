@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from github_analyze import (  # noqa: E402
+    finished_releases,
     insert_clickhouse_rows,
     workflow_run_info,
     write_step_summary,
@@ -96,7 +97,8 @@ def releases_in_flight(release_lines: int = 3) -> List[str]:
     exist. The latest lines are those of main's version.txt (2.16.0a0) and the two before
     it, like the releases github_analyze.py --in-flight scans. The milestone of a release
     that has shipped is often left open, which is why the tag decides, and an old
-    milestone of a release that never shipped (2.8.1) is not a release in flight.
+    milestone of a release that never shipped (2.8.1) is not a release in flight, and
+    neither is one the release portal shows as Cancelled or Done (finished_releases).
     """
     request = Request(
         "https://raw.githubusercontent.com/pytorch/pytorch/main/version.txt",
@@ -120,12 +122,14 @@ def releases_in_flight(release_lines: int = 3) -> List[str]:
         key=lambda v: tuple(int(p) for p in v.split(".")),
         reverse=True,
     )
-    return [
+    in_flight = [
         version
         for version in versions
         if github_get(f"repos/pytorch/pytorch/git/ref/tags/v{version}", allow_404=True)
         is None
     ]
+    finished = finished_releases(in_flight)
+    return [version for version in in_flight if version not in finished]
 
 
 def list_topics(pages: int = CATEGORY_PAGES) -> List[Dict[str, Any]]:

@@ -777,6 +777,104 @@ def insert_clickhouse_rows(table: str, rows: List[Dict[str, Any]]) -> None:
         raise
 
 
+RC_NAME = re.compile(r"rc(\d+)")
+
+
+def release_step_states(release: str) -> Dict[Tuple[str, str], str]:
+    """
+    The current status of each (step, rc) of a release on the release portal: the latest
+    row of misc.release_event for each, read with argMax as the board reads it.
+    """
+    from urllib.parse import urlencode
+
+    endpoint = os.environ["CLICKHOUSE_ENDPOINT"].rstrip("/")
+    if not endpoint.startswith("http"):
+        endpoint = f"https://{endpoint}"
+    query = """SELECT step_id, rc, argMax(toString(status), observed_at) AS status
+FROM misc.release_event
+WHERE release = {release:String}
+GROUP BY step_id, rc
+FORMAT JSONEachRow"""
+    request = Request(
+        f"{endpoint}/?{urlencode({'query': query, 'param_release': release})}",
+        headers={
+            "X-ClickHouse-User": os.environ["CLICKHOUSE_USERNAME"],
+            "X-ClickHouse-Key": os.environ["CLICKHOUSE_PASSWORD"],
+        },
+    )
+    with urlopen(request, timeout=30) as response:
+        rows = [json.loads(line) for line in response if line.strip()]
+    return {(row["step_id"], row["rc"]): row["status"] for row in rows}
+
+
+def release_outcome(
+    config: Dict[str, Any], states: Dict[Tuple[str, str], str]
+) -> Optional[str]:
+    """
+    Whether the release portal shows the release as over, as torchci/lib/api/releases/
+    board.ts decides it: "Cancelled" once a cancels_release step is done, "Released" once
+    the step that checks the v{version} tag is done, "Done" once every step that is not
+    informational is done (an rc_scoped step at the newest RC); None while it is not over.
+    """
+
+    def done(step: Dict[str, Any], rc: str = "") -> bool:
+        return states.get((step["id"], rc)) == "done"
+
+    steps = config["steps"]
+    if any(step.get("cancels_release") and done(step) for step in steps):
+        return "Cancelled"
+    counted = [step for step in steps if not step.get("informational")]
+    for step in counted:
+        check = step["check"]
+        if (
+            check["type"] == "github_ref_exists"
+            and check.get("kind") == "tag"
+            and check.get("ref") == "v{version}"
+            and done(step)
+        ):
+            return "Released"
+    numbered = [
+        (int(match[1]), rc) for (_, rc) in states if (match := RC_NAME.fullmatch(rc))
+    ]
+    rc = max(numbered)[1] if numbered else ""
+    if counted and all(
+        done(step, rc if step.get("rc_scoped") else "") for step in counted
+    ):
+        return "Done"
+    return None
+
+
+def finished_releases(releases: Iterable[str]) -> Dict[str, str]:
+    """
+    The releases the release portal shows as over (release_outcome), which the daily
+    collectors no longer scan. Without ClickHouse credentials (a local dry run) or when
+    the state cannot be read, a release is not treated as over: it is scanned as before.
+    """
+    if not os.environ.get("CLICKHOUSE_ENDPOINT"):
+        return {}
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from torchci.release_portal_config import load_resolved, RELEASES_DIR
+
+    finished = {}
+    for release in dict.fromkeys(releases):
+        if not (RELEASES_DIR / f"{release}.yml").exists():
+            continue
+        try:
+            outcome = release_outcome(
+                load_resolved(release), release_step_states(release)
+            )
+        except Exception as err:
+            print(
+                f"::warning::{release}: cannot read its release portal state "
+                f"({err!r}), so it is scanned"
+            )
+            continue
+        if outcome:
+            print(f"{release} is {outcome} on the release portal: not scanned")
+            finished[release] = outcome
+    return finished
+
+
 def workflow_run_info() -> Tuple[str, str]:
     """The id and URL of the GitHub Actions run this is part of ("" when it is not one)."""
     run_id = f"{os.environ.get('GITHUB_RUN_ID', '')}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
@@ -1032,6 +1130,11 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
         "Latest shipped releases: "
         f"{', '.join(recently_shipped) if recently_shipped else 'none'}"
     )
+    finished = finished_releases(releases + recently_shipped)
+    releases = [release for release in releases if release not in finished]
+    recently_shipped = [
+        release for release in recently_shipped if release not in finished
+    ]
     ok = True
     for release in releases:
         print(f"::group::{release}")
