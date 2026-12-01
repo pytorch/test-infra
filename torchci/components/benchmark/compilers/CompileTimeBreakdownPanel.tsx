@@ -84,7 +84,6 @@ function BreakdownGraph({
       groupByFieldName="phase"
       yAxisLabel="second"
       yAxisRenderer={(unit) => `${unit.toFixed(0)}`}
-      additionalOptions={{ tooltip: { trigger: "axis" } }}
     />
   );
 }
