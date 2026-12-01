@@ -1,6 +1,7 @@
 """Expected torch artifacts from the release build matrix and publishing inputs."""
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -218,29 +219,51 @@ def libtorch_expectations(
     return list(expected.values())
 
 
-def docker_expectations(
-    matrix: Any, libtorch: List[ExpectedArtifact], release: str
-) -> List[ExpectedArtifact]:
-    """The publisher sends CUDA runtime/devel images to Hub and skips CPU images."""
+def docker_expectations(release: str) -> List[ExpectedArtifact]:
+    """Use the Docker Hub promotion matrix, which skips its CPU image."""
+    promoted = install_matrix.CURRENT_STABLE_VERSION
+    if release.rsplit(".", 1)[0] != promoted.rsplit(".", 1)[0]:
+        raise ValueError(
+            f"Docker Hub promotion matrix is for {promoted}, not {release}"
+        )
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts/generate_docker_release_matrix.py"
+    )
+    rows = json.loads(
+        subprocess.check_output(
+            [
+                sys.executable,
+                str(script),
+                "--channel",
+                "release",
+                "--generate_dockerhub_images",
+                "true",
+            ],
+            text=True,
+        )
+    )["include"]
     expected = []
-    cuda_versions = {
-        ".".join((artifact.key.accelerator[2:4], artifact.key.accelerator[4:]))
-        for artifact in libtorch
-        if artifact.key.accelerator.startswith("cu")
-    }
-    for cuda in sorted(cuda_versions):
-        cudnn = matrix.CUDA_ARCHES_CUDNN_VERSION[cuda]
-        for variant in ("runtime", "devel"):
-            if variant == "devel" and cuda in getattr(
-                matrix, "CUDA_ARCHES_RUNTIME_IMAGE_ONLY", []
-            ):
-                continue
-            name = f"{release}-cuda{cuda}-cudnn{cudnn}-{variant}"
-            url = f"https://hub.docker.com/r/pytorch/pytorch/tags?name={name}"
-            key = docker_key(PublishedFile(name, url, None, None), release)
-            if key is None:
-                raise ValueError(f"unrecognized Docker tag {name}")
-            expected.append(ExpectedArtifact(key, url))
+    prefix = f"pytorch/pytorch:{promoted}-"
+    architectures = {"amd64": "x86_64", "arm64": "aarch64"}
+    for row in rows:
+        # release-docker.yml skips CPU rows before pulling or pushing to Docker Hub.
+        if row["cuda"] == "cpu":
+            continue
+        if not row["docker"].startswith(prefix):
+            raise ValueError(f"unexpected Docker Hub promotion tag: {row['docker']}")
+        os_name, architecture = row["platform"].split("/", 1)
+        if os_name != "linux" or architecture not in architectures:
+            raise ValueError(f"unsupported Docker Hub platform: {row['platform']}")
+        name = f"{release}-{row['docker'][len(prefix) :]}"
+        url = f"https://hub.docker.com/r/pytorch/pytorch/tags?name={name}"
+        key = docker_key(
+            PublishedFile(name, url, None, None, os_name, architectures[architecture]),
+            release,
+        )
+        if key is None:
+            raise ValueError(f"unrecognized Docker tag {name}")
+        expected.append(ExpectedArtifact(key, url))
     return expected
 
 

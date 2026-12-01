@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from analytics.artifact_expectations import (  # noqa: E402
+    docker_expectations,
     libtorch_expectations,
     promotion_exclusions,
     pypi_expectations,
@@ -189,3 +191,48 @@ class TestPromotionPolicy(TestCase):
         self.assertEqual(promotion_exclusions("2.15.0"), ["cu130"])
         self.assertEqual(promotion_exclusions("2.15.1"), ["cu130"])
         self.assertEqual(promotion_exclusions("2.16.0"), [])
+
+
+class TestDockerHubExpectations(TestCase):
+    def test_uses_promotion_rows_and_excludes_cpu_arm64(self):
+        rows = [
+            {
+                "cuda": cuda,
+                "docker": f"pytorch/pytorch:2.15.0-cuda{cuda}-cudnn9-{image_type}",
+                "platform": "linux/amd64",
+            }
+            for cuda, image_type in (
+                ("13.2", "runtime"),
+                ("13.2", "devel"),
+                ("13.4", "runtime"),
+            )
+        ]
+        rows.append(
+            {
+                "cuda": "cpu",
+                "docker": "pytorch/pytorch:2.15.0-runtime",
+                "platform": "linux/arm64",
+            }
+        )
+        with patch.object(install_matrix, "CURRENT_STABLE_VERSION", "2.15.0"), patch(
+            "analytics.artifact_expectations.subprocess.check_output",
+            return_value=json.dumps({"include": rows}),
+        ):
+            expected = docker_expectations("2.15.1")
+        self.assertEqual(
+            {
+                (artifact.key.accelerator, artifact.key.variant, artifact.key.arch)
+                for artifact in expected
+            },
+            {
+                ("cu132", "cudnn9-runtime", "x86_64"),
+                ("cu132", "cudnn9-devel", "x86_64"),
+                ("cu134", "cudnn9-runtime", "x86_64"),
+            },
+        )
+        self.assertTrue(all("2.15.1-" in artifact.url for artifact in expected))
+
+    def test_other_release_line_does_not_inherit_current_promotion_policy(self):
+        with patch.object(install_matrix, "CURRENT_STABLE_VERSION", "2.15.0"):
+            with self.assertRaisesRegex(ValueError, "for 2.15.0, not 2.16.0"):
+                docker_expectations("2.16.0")

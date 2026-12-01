@@ -260,6 +260,42 @@ class TestObservations(TestCase):
         self.assertEqual(runtime.source, "dockerhub")
         self.assertEqual(runtime.variant, "cudnn9-runtime")
 
+    def test_docker_collection_does_not_use_libtorch_publication_policy(self):
+        step = {
+            "id": "4.4",
+            "check": {
+                "type": "index_listing",
+                "index": "dockerhub",
+                "channel": "release",
+                "package_types": ["docker"],
+            },
+        }
+        tag = f"{RELEASE}-cuda13.2-cudnn9-runtime"
+        url = f"https://hub.docker.com/r/pytorch/pytorch/tags?name={tag}"
+        expected = [
+            ExpectedArtifact(
+                docker_key(PublishedFile(tag, url, None, None), RELEASE), url
+            )
+        ]
+        with patch.object(
+            scan,
+            "promotion_exclusions",
+            side_effect=AssertionError("wheel policy used"),
+        ), patch.object(
+            scan,
+            "built_libtorch_expectations",
+            side_effect=AssertionError("libtorch used"),
+        ), patch.object(
+            scan, "libtorch_expectations", side_effect=AssertionError("libtorch used")
+        ), patch.object(
+            scan, "docker_expectations", return_value=expected
+        ) as policy, patch.object(scan, "docker_files", return_value=[]):
+            found, observed, warnings = scan.collect_step(RELEASE, step, object(), {})
+        self.assertEqual(found, expected)
+        self.assertEqual(observed, [])
+        self.assertEqual(warnings, [])
+        policy.assert_called_once_with(RELEASE)
+
 
 class TestRcEvidence(TestCase):
     def setUp(self):

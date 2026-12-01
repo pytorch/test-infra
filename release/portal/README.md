@@ -252,8 +252,10 @@ installation-selector URLs and planned extraction builds. The selector generator
 test URLs for the current candidate. Release-channel exclusions come from
 `release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
-default for the current candidate/stable release). Docker Hub publishes the selected CUDA
-runtime/devel images, without the generator's CPU image.
+default for the current candidate/stable release). Docker Hub expectations use the release
+rows of test-infra's Docker promotion matrix and the promotion workflow's CPU exclusion,
+independently of libtorch. The matrix must target the release's minor line; otherwise the
+check leaves prior observations unchanged until the promotion policy is updated.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are

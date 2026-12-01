@@ -259,10 +259,13 @@ def collect_step(
     check = step["check"]
     channel, source = check["channel"], check["index"]
     warnings: List[str] = []
+    if source == "dockerhub":
+        expected = docker_expectations(release)
+        return expected, observed_docker(docker_files(release), release), warnings
     excluded = promotion_exclusions(release) if channel == "release" else []
     libraries = []
     all_libraries = []
-    if source == "dockerhub" or "libtorch" in check["package_types"]:
+    if "libtorch" in check["package_types"]:
         built = {
             artifact.key: artifact
             for artifact in built_libtorch_expectations(matrix, release, channel)
@@ -282,10 +285,6 @@ def collect_step(
             for artifact in all_libraries
             if artifact.key.accelerator not in excluded
         ]
-    if source == "dockerhub":
-        expected = docker_expectations(matrix, libraries, release)
-        return expected, observed_docker(docker_files(release), release), warnings
-
     expected = []
     observed = []
     if "wheel" in check["package_types"]:
