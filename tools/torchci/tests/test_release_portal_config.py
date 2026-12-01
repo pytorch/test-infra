@@ -759,6 +759,28 @@ class TestDiscovery(TestCase):
         )
         return found, seen
 
+    def test_issue_discovery_does_not_look_up_the_milestone(self):
+        resolved = resolve(_shared(), _release(release="2.15.0"), "2.15.0.yml")
+        seen = []
+        found = cfg.discover_issue_links(
+            resolved,
+            search=lambda repo, query: (seen.append(query), ISSUES)[1],
+        )
+        self.assertEqual(found["tracker_issue"]["number"], 199813)
+        self.assertEqual(found["validation_issue"]["number"], 201644)
+        self.assertEqual(len(seen), 2)
+
+    def test_issue_discovery_preserves_a_numeric_or_url_override(self):
+        for link in (199813, "https://github.com/pytorch/pytorch/issues/199813"):
+            with self.subTest(link=link):
+                resolved = resolve(
+                    _shared(),
+                    _release(release="2.15.0", links={"tracker_issue": link}),
+                    "2.15.0.yml",
+                )
+                found = cfg.discover_issue_links(resolved, search=lambda repo, query: [])
+                self.assertEqual(found["tracker_issue"], link)
+
     def test_the_milestone_is_the_one_titled_with_the_version(self):
         found, _ = self.discover("2.16.0")
         self.assertEqual(
