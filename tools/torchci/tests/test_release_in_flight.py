@@ -462,9 +462,7 @@ class GithubIssueStateCli(TestCase):
         )
         with (
             patch.object(github_analyze, "parse_arguments", return_value=args),
-            patch(
-                "torchci.release_portal_config.load_resolved", return_value=config
-            ),
+            patch("torchci.release_portal_config.load_resolved", return_value=config),
             patch.object(github_analyze, "record_github_steps") as record,
             patch.object(github_analyze, "GitRepo") as repo,
         ):

@@ -778,7 +778,9 @@ class TestDiscovery(TestCase):
                     _release(release="2.15.0", links={"tracker_issue": link}),
                     "2.15.0.yml",
                 )
-                found = cfg.discover_issue_links(resolved, search=lambda repo, query: [])
+                found = cfg.discover_issue_links(
+                    resolved, search=lambda repo, query: []
+                )
                 self.assertEqual(found["tracker_issue"], link)
 
     def test_the_milestone_is_the_one_titled_with_the_version(self):
