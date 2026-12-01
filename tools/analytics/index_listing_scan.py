@@ -37,6 +37,7 @@ from analytics.artifact_listing import (  # noqa: E402
     PublishedFile,
     pypi_files,
     reconcile,
+    unrecognized_key,
     wheel_key,
 )
 from analytics.artifact_sources import (  # noqa: E402
@@ -126,9 +127,9 @@ def observed_wheels(
     for file in files:
         if not file.filename.endswith(".whl"):
             continue
-        key = wheel_key(file.filename, wheel_accelerator(file, cuda), release)
-        if key is None:
-            raise ValueError(f"unsupported wheel filename: {file.filename}")
+        key = wheel_key(
+            file.filename, wheel_accelerator(file, cuda), release
+        ) or unrecognized_key(file, "wheel", "torch", source)
         observed.append(
             ListedArtifact(
                 replace(key, source=source),
@@ -159,9 +160,9 @@ def observed_libtorch(files: List[PublishedFile], release: str) -> List[ListedAr
 def observed_docker(files: List[PublishedFile], release: str) -> List[ListedArtifact]:
     observed = []
     for file in files:
-        key = docker_key(file, release)
-        if key is None:
-            raise ValueError(f"unsupported Docker tag: {file.filename}")
+        key = docker_key(file, release) or unrecognized_key(
+            file, "docker", "pytorch", "dockerhub"
+        )
         observed.append(
             ListedArtifact(key, file.url, file.size_bytes, file.uploaded_at, 200)
         )

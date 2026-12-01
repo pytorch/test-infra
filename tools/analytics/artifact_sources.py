@@ -113,13 +113,25 @@ def download_wheels(
     if status != 200:
         raise ValueError(f"inconclusive HTTP {status} for {index}")
     links = parse_simple_index(body.decode("utf-8"), index)
-    files = {
-        link.filename: PublishedFile(link.filename, link.url, None, link.uploaded_at)
-        for link in links
-        if link.filename.startswith("torch-")
-        and link.filename.endswith(".whl")
-        and link.filename.split("-")[1].split("+", 1)[0] == release
-    }
+    base_path = urlsplit(index).path.removesuffix("torch/")
+    files = {}
+    for link in links:
+        if (
+            not link.filename.startswith("torch-")
+            or not link.filename.endswith(".whl")
+            or link.filename.split("-")[1].split("+", 1)[0] != release
+        ):
+            continue
+        file = PublishedFile(link.filename, link.url, None, link.uploaded_at)
+        parsed = urlsplit(file.url)
+        # A filename alone cannot establish publication to this channel/folder.
+        if (
+            parsed.scheme != "https"
+            or unquote(parsed.path)
+            != f"{base_path}{wheel_accelerator(file)}/{file.filename}"
+        ):
+            continue
+        files[file.filename] = file
     return head_files(list(files.values()), read)
 
 

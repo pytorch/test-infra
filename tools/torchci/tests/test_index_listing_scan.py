@@ -3,6 +3,7 @@ import json
 import sys
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -19,6 +20,7 @@ from analytics.artifact_listing import (  # noqa: E402
     ListedArtifact,
     PublishedFile,
 )
+from analytics.artifact_sources import download_wheels  # noqa: E402
 
 
 RELEASE = "2.16.0"
@@ -37,6 +39,84 @@ STEP = {
 
 
 class TestObservations(TestCase):
+    def test_wrong_channel_or_folder_cannot_complete_the_rc_publication_step(self):
+        filename = "torch-2.16.0%2Bcu132-cp311-cp311-linux_x86_64.whl"
+        key = ArtifactKey("wheel", "torch", "cu132", "3.11", "linux", "x86_64")
+        expected = [
+            ExpectedArtifact(key, "https://download.pytorch.org/whl/test/cu132/torch/")
+        ]
+        for folder in ("nightly/cu132", "cu132", "test/cu134"):
+            html = f'<a href="https://download.pytorch.org/whl/{folder}/{filename}">torch</a>'.encode()
+            with self.subTest(folder=folder):
+                files = download_wheels(
+                    RELEASE,
+                    "test",
+                    lambda _url, method="GET": (
+                        200,
+                        {
+                            "content-length": "100",
+                            "last-modified": "Tue, 01 Dec 2026 11:00:00 GMT",
+                        },
+                        html,
+                    ),
+                )
+                rows, event = scan.observation_rows(
+                    RELEASE,
+                    "rc1",
+                    STEP,
+                    expected,
+                    scan.observed_wheels(files, RELEASE, "download.pytorch.org"),
+                    {},
+                    {},
+                    START,
+                )
+                self.assertEqual([row["verdict"] for row in rows], ["missing"])
+                self.assertEqual(event["status"], "todo")
+
+    def test_unfamiliar_wheels_and_docker_tags_produce_unexpected_rows(self):
+        upload = "2026-12-01T11:00:00Z"
+        for source in ("download.pytorch.org", "pypi", "dockerhub"):
+            if source == "dockerhub":
+                known = "2.16.0-cuda13.2-cudnn9-runtime"
+                extras = ("2.16.0-debug", "2.16.0-debug-devel")
+                reader = partial(scan.observed_docker, release=RELEASE)
+            else:
+                known = "torch-2.16.0+cpu-cp311-cp311-linux_x86_64.whl"
+                extras = (
+                    "torch-2.16.0-py3-none-any.whl",
+                    "torch-2.16.0-1-py3-none-any.whl",
+                )
+                reader = partial(scan.observed_wheels, release=RELEASE, source=source)
+            files = [
+                PublishedFile(name, f"https://example.test/{name}", 100, upload)
+                for name in (known, *extras)
+            ]
+            with self.subTest(source=source):
+                expected = [ExpectedArtifact(reader(files[:1])[0].key, files[0].url)]
+                rows, event = scan.observation_rows(
+                    RELEASE, "", STEP, expected, reader(files), {}, {}
+                )
+                self.assertEqual(len(rows), 3)
+                self.assertEqual(
+                    [row["verdict"] for row in rows].count("unexpected"), 2
+                )
+                self.assertEqual(
+                    {row["variant"] for row in rows if row["verdict"] == "unexpected"},
+                    set(extras),
+                )
+                self.assertEqual(
+                    {row["observed_url"] for row in rows}, {file.url for file in files}
+                )
+                self.assertEqual({row["source"] for row in rows}, {source})
+                self.assertEqual(event["status"], "done")
+                missing, event = scan.observation_rows(
+                    RELEASE, "", STEP, expected, reader(files[1:]), {}, {}
+                )
+                self.assertEqual(
+                    [row["verdict"] for row in missing].count("missing"), 1
+                )
+                self.assertEqual(event["status"], "todo")
+
     def test_missing_rows_and_step_status_are_written_together(self):
         artifacts, event = scan.observation_rows(
             RELEASE, "rc1", STEP, [ExpectedArtifact(KEY, URL)], [], {}, {}, START

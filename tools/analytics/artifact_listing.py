@@ -59,6 +59,22 @@ class PublishedFile:
     arch: str = ""
 
 
+def unrecognized_key(
+    file: PublishedFile, package_type: str, project: str, source: str
+) -> ArtifactKey:
+    """Keep unfamiliar names distinct without matching planned coordinates."""
+    return ArtifactKey(
+        package_type,
+        project,
+        "unknown",
+        "",
+        file.os or "unknown",
+        file.arch or "unknown",
+        source,
+        file.filename,
+    )
+
+
 class _SimpleIndex(HTMLParser):
     def __init__(self, base_url: str) -> None:
         super().__init__()

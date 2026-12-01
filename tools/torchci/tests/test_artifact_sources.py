@@ -164,6 +164,61 @@ class TestDownloadIndex(TestCase):
         )
         self.assertEqual(files, [])
 
+    def test_wheels_outside_the_channel_or_accelerator_folder_are_not_probed(self):
+        filename = "torch-2.16.0%2Bcu132-cp311-cp311-linux_x86_64.whl"
+        for channel, folder in (
+            ("test", "nightly/cu132"),
+            ("test", "cu132"),
+            ("release", "test/cu132"),
+            ("release", "nightly/cu132"),
+            ("test", "testing/cu132"),
+            ("test", "test/cu134"),
+            ("test", "test/cu132-extra"),
+            ("test", "test/cu132/torch"),
+        ):
+            with self.subTest(channel=channel, folder=folder):
+                link_url = f"https://download.pytorch.org/whl/{folder}/{filename}"
+                calls = []
+
+                def read(url, method="GET"):
+                    calls.append((url, method))
+                    return (
+                        200,
+                        {"content-length": "100"},
+                        f'<a href="{link_url}">torch</a>'.encode(),
+                    )
+
+                self.assertEqual(download_wheels("2.16.0", channel, read), [])
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][1], "GET")
+
+    def test_correct_channel_mirror_links_and_cpu_wheels_without_local_suffix_work(
+        self,
+    ):
+        filenames = (
+            "torch-2.16.0%2Bcu132-cp311-cp311-linux_x86_64.whl",
+            "torch-2.16.0-cp311-cp311-macosx_14_0_arm64.whl",
+            "torch-2.16.0-py3-none-any.whl",
+        )
+        for channel in ("test", "release", "nightly"):
+            prefix = "/whl/" + (f"{channel}/" if channel != "release" else "")
+            urls = [
+                f"https://download-r2.pytorch.org{prefix}{folder}/{filename}"
+                for folder, filename in zip(("cu132", "cpu", "cpu"), filenames)
+            ]
+            html = "".join(f'<a href="{url}">torch</a>' for url in urls).encode()
+            with self.subTest(channel=channel):
+                files = download_wheels(
+                    "2.16.0",
+                    channel,
+                    lambda _url, method="GET": (
+                        200,
+                        {"content-length": "100"},
+                        html if method == "GET" else b"",
+                    ),
+                )
+                self.assertEqual({file.url for file in files}, set(urls))
+
     def test_pypi_accelerator_matches_its_publication_selection(self):
         linux = PublishedFile(
             "torch-2.16.0-cp311-cp311-manylinux_2_28_x86_64.whl",
