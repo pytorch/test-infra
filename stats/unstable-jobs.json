@@ -15,6 +15,14 @@
     "build-docker-cpu-s390x",
     ""
   ],
+  "Distributed RDMA / linux-jammy-aarch64-cuda13.4-py3.12-gcc13-sm100": [
+    "d4l3k",
+    "207365",
+    "https://github.com/pytorch/pytorch/issues/207365",
+    "Distributed RDMA",
+    "linux-jammy-aarch64-cuda13.4-py3.12-gcc13-sm100",
+    ""
+  ],
   "Lint / Link checks / Lint URLs / linux-job": [
     "huydhn",
     "152884",
