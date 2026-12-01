@@ -258,6 +258,13 @@ for variant in "${VARIANTS[@]}"; do
             ((fail_count++))
             continue
         fi
+        # unzip keeps every entry inside the directory, but it restores symlinks, and
+        # `wheel pack` would copy what they point at (any file on the runner) into the
+        # repacked wheel. Real wheels have none, so refuse the wheel.
+        if [[ -n "$(find unpacked -type l -print -quit)" ]]; then
+            echo "ERROR: symlink in ${orig_pkg}"
+            exit 1
+        fi
         rm "${orig_pkg}"
         wheel pack unpacked -d "${tmp_dir}" > /dev/null 2>&1
         rm -rf unpacked
