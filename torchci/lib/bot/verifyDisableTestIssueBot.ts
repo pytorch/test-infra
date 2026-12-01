@@ -58,8 +58,15 @@ export function formJobValidationComment(
   return body;
 }
 
+// reopened: an issue edited into a disable issue while closed is only seen when reopened
+const VALIDATED_EVENTS = [
+  "issues.opened",
+  "issues.edited",
+  "issues.reopened",
+] as const;
+
 export default function verifyDisableTestIssueBot(app: Probot): void {
-  app.on(["issues.opened", "issues.edited"], async (context) => {
+  app.on([...VALIDATED_EVENTS], async (context) => {
     const owner = context.payload.repository.owner.login;
     if (!isPyTorchbotSupportedOrg(owner)) {
       context.log(`${__filename} isn't enabled on ${owner}'s repos`);

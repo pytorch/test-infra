@@ -38,6 +38,9 @@ export const COMMIT_COLUMN_WIDTHS = {
     DURATION_WIDTH,
   owners: COLUMN_WIDTHS.owners,
 };
+// The Job filter's menu, wide enough for a job's name on one line, "build ·
+// config · shard 4 of 5"; a longer name wraps.
+export const JOB_MENU_WIDTH = 540;
 export const TABLE_BORDER = 1;
 // The table's width with every column at its width and the Name column at
 // its minimum. The page column is this wide, so at full width the table is
@@ -67,6 +70,10 @@ export const HEADER_TITLE_STYLE = {
   textTransform: "uppercase",
 } as const;
 export const HEADER_TITLE_TOOLTIP_DELAY_MS = 600;
+// A pill's height in pixels: a line of body2 text and its padding. The fact
+// pills of the hub's headers (FactPill) and the cost page's pills share it,
+// and the line above the tests table, which holds "Updated", keeps it.
+export const PILL_HEIGHT = 26;
 // A header's filter key (HeaderFilter): its side in pixels, the funnel with
 // its padding and edge, which the header leaves room for plus a gap; and
 // how far it sits in from the header's right edge.

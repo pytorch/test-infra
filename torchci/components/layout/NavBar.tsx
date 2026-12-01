@@ -19,18 +19,6 @@ function NavBar() {
       href: "/queue_time_analysis",
     },
     {
-      name: "Nightly Branch",
-      href: "/hud/pytorch/pytorch/nightly",
-    },
-    {
-      name: "Nightly Dashboard",
-      href: "/nightlies",
-    },
-    {
-      name: "Cancelled Jobs",
-      href: "/job_cancellation_dashboard",
-    },
-    {
       name: "Reliability Metrics",
       href: "/reliability",
     },
@@ -125,6 +113,10 @@ function NavBar() {
     {
       name: "AI Suppression Quality",
       href: "/metrics/ai_suppression",
+    },
+    {
+      name: "Module Triage",
+      href: "/triage/modules",
     },
   ].map((item) => ({
     label: item.name,

@@ -132,11 +132,13 @@ explicitly: `merge_rules.yaml` names bare logins, so its entry resolves to `pyto
 which is not bot-shaped and would otherwise put greenlight in its own cohort reviewing its own
 PRs.
 
-**Whose verdict carries authority** is decided per PR ([TRUSTED_AUTHORS.md](TRUSTED_AUTHORS.md)): a
-valid merge rule must name the author, whatever files the PR changes, on a base trymerge accepts by
-branch name: `main`, a ghstack PR's, or a GitHub-native stack's whose trunk is `main`.
-The listing scan fingerprints and dispatches only such eligible PRs, and applies that cut to the
-*fingerprint candidates*, after the revert guard and the state read, not to the listing. Every other
+**Whose verdict carries authority** is decided per PR ([TRUSTED_AUTHORS.md](TRUSTED_AUTHORS.md)): one
+valid merge rule must name the author and cover every file the PR changes, on a base trymerge accepts
+by branch name: `main`, a ghstack PR's, or a GitHub-native stack's whose trunk is `main`. The listing
+scan, the `--pr` gate and the verdict all check it, so a review the scan dispatches is recorded in
+shadow only after a retarget or a push past the head the scan read its files at.
+The listing scan fingerprints and dispatches only eligible PRs, and applies that cut
+to the *fingerprint candidates*, after the revert guard and the state read, not to the listing. Every other
 listed PR is therefore still state-read and still reaches `revert_guard` — so it still loses a
 greenlight approval it should no longer hold and still gets its permanent `REVERTED` row — but is
 never dispatched; when it is inside the review window and not labelled `Stale`, and its latest
@@ -507,8 +509,10 @@ every one of the 30 pokes to `drci_poke`'s full 40 s timeout, across 8 pool work
 | 8 s | never queues | 232 s | 40 s | 272 s |
 
 At the slow end that leaves about 28 s of the 300 s function timeout for the rest of the pass — the
-PR listing, the ClickHouse state read, the revert guard, and the fingerprint fan-out — so 30 is
-close to the practical ceiling there. At the fast end the same arithmetic puts the ceiling near 50.
+PR listing, the ClickHouse state read, the revert guard, the files reads, and the fingerprint fan-out
+— so 30 is close to the practical ceiling there. The files reads run one at a time on the main client,
+about three GitHub requests for every listed PR whose author no catch-all rule names, on every tick
+(two or three dozen on a 24-hour window). At the fast end the same arithmetic puts the ceiling near 50.
 `_max_dispatches_from_env` enforces neither: it validates non-negative and nothing more, so a cap
 set above that range buys extra dispatches at the price of a pass killed mid-flight.
 
@@ -739,8 +743,8 @@ src/greenlight/
   scan_runner.py   # the scan's fingerprint fan-out, which decides cache hits without a fingerprint, and recheck-refusal posting
   scan_dispatch.py # the scan's dispatch loop: the --max cap, the AI_REVIEW_DISPATCHED marker, and the Dr. CI poke
   authz_gates.py   # the scan's two authz gates: the --requester login and the --pr target
-  cohort.py        # who greenlight evaluates (evaluation_cohort) and whose verdict carries authority (assess_rules)
-  authority.py     # the scan's per-PR eligibility lookup from the listing, with no GitHub call, and the REVERTED-row stamp
+  cohort.py        # who greenlight evaluates (evaluation_cohort) and whose verdict carries authority (assess_coverage)
+  authority.py     # the scan's lazy per-PR eligibility lookup (one files read for a path-scoped author), REVERTED-row stamp and moved-head deferral
   candidate_filter.py # prune listed PRs the scan can leave alone this iteration (recency window, excluded labels)
   review_gate.py   # detect PRs a human already decided, so the scan skips fingerprint + dispatch
   revert_guard.py  # permanently exclude reverted PRs: revoke greenlight's approval, record the REVERTED row

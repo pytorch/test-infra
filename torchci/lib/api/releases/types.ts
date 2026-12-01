@@ -39,7 +39,7 @@ const NextMilestoneSchema = z
 const ReleaseStatusSchema = z
   .enum(STEP_STATUSES)
   .describe(
-    "done when every step is done; blocked when a step is blocking; in_progress when some step has started; otherwise todo."
+    "done when every step is done, the release tag v<version> exists (the release is completed) or the patch release is cancelled; blocked when a step is blocking; in_progress when some step has started; otherwise todo."
   );
 
 const ReleaseIndexEntrySchema = z
@@ -56,7 +56,7 @@ const ReleaseIndexEntrySchema = z
     ga_planned: z
       .boolean()
       .describe(
-        "True while the release is not out; false once every step is done."
+        "True while the release is not out; false once it is completed (every step is done or the release tag exists) or cancelled."
       ),
     progress: z
       .object({
@@ -70,7 +70,7 @@ const ReleaseIndexEntrySchema = z
     phase: z
       .string()
       .describe(
-        "The phase of the first step that is not done, or Released when every step is done."
+        "The phase of the first step that is not done, Released when every step is done or the release tag exists, or Cancelled when the dev-discuss post that there will be no patch release exists."
       ),
     status: ReleaseStatusSchema,
   })
@@ -148,6 +148,11 @@ export const ReleaseStepSchema = z
     status: z
       .enum(STEP_STATUSES)
       .describe("The step's state; todo before it was first checked."),
+    informational: z
+      .boolean()
+      .describe(
+        "True for a step that is shown for information only: it is not counted in the stats, never blocks and does not hold back the release; its status is not work to do."
+      ),
     blocking: z
       .boolean()
       .describe("Whether the step is blocking the go or no-go call."),
@@ -195,6 +200,11 @@ export const ReleaseBoardSchema = z
     version: VersionSchema,
     type: z.enum(RELEASE_TYPES).describe("minor or patch."),
     branch: z.string().describe("The release branch, release/X.Y."),
+    phase: z
+      .string()
+      .describe(
+        "The release's canonical current phase, or Released once the final version tag exists."
+      ),
     current_rc: z
       .string()
       .nullable()
@@ -226,6 +236,80 @@ export const ReleaseBoardSchema = z
   })
   .describe("A release's progress: its phases, steps and the state of each.");
 
+const MilestoneItemSchema = z
+  .object({
+    number: z
+      .number()
+      .int()
+      .positive()
+      .describe("GitHub issue or pull request number."),
+    kind: z
+      .enum(["issue", "pull_request"])
+      .describe("Whether the milestone item is an issue or pull request."),
+    title: z.string().describe("The GitHub item's title."),
+    url: z.string().describe("The GitHub item's canonical URL."),
+    state: z.string().describe("The state GitHub reported for the item."),
+    reason: z
+      .string()
+      .describe("Why the collector considers the item outstanding."),
+  })
+  .describe("One outstanding milestone issue or pull request.");
+
+// The collector persists this exact object in release_event.details. It remains
+// separate from the public response so the API can add its path identity and
+// observation time without making storage details part of the contract.
+export const CollectedMilestoneItemsSchema = z.object({
+  milestone: z.number().int().positive(),
+  branch: z.string(),
+  branch_cut: z.boolean(),
+  issues: z.number().int().nonnegative(),
+  by_reason: z.record(z.string(), z.number().int().nonnegative()),
+  outstanding: z.array(MilestoneItemSchema),
+});
+
+export const ReleaseMilestoneItemsSchema = z
+  .object({
+    version: VersionSchema,
+    milestone: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .describe("The release's GitHub milestone; null before the first scan."),
+    branch: z
+      .string()
+      .describe(
+        "The release branch the collector compared against, or the configured branch before the first scan."
+      ),
+    branch_cut: z
+      .boolean()
+      .nullable()
+      .describe(
+        "Whether that branch existed at the latest scan; null before it."
+      ),
+    issues: z
+      .number()
+      .int()
+      .nonnegative()
+      .nullable()
+      .describe(
+        "Items the collector found in the milestone; null before its first scan."
+      ),
+    by_reason: z
+      .record(z.string(), z.number().int().nonnegative())
+      .describe("Every milestone item counted by the collector's disposition."),
+    outstanding: z
+      .array(MilestoneItemSchema)
+      .describe("Items still open or not yet on the release branch."),
+    last_checked: z
+      .string()
+      .nullable()
+      .describe("When the collector last scanned the milestone, ISO 8601 UTC."),
+  })
+  .describe(
+    "The latest milestone scan for a release. A null milestone and last_checked mean the collector has not scanned it yet, not that it found no outstanding items."
+  );
+
 const ConfigStepSchema = z
   .object({
     id: z.string().describe("Step id."),
@@ -238,6 +322,24 @@ const ConfigStepSchema = z
       .optional()
       .describe(
         "Whether the step has a separate state for each release candidate."
+      ),
+    informational: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the step is for information only: not counted in the steps done, never blocking."
+      ),
+    cancels_release: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the step, once done, ends the release without a tag: it is shown as Cancelled. Only for steps of patch releases."
+      ),
+    blocks_until_branch_cut: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the step's blocking flag (shown in red) only counts until the release branch exists. Only for steps of minor releases."
       ),
     depends_on: z
       .array(z.string())
@@ -297,6 +399,15 @@ export const ReleaseConfigSchema = z
       .record(z.string(), z.union([z.string(), z.number()]).nullable())
       .describe(
         "Links set by hand in the release file; null means the link of the collector's evidence is used."
+      ),
+    versions: z
+      .object({
+        triton: z.string().nullable(),
+        torchvision: z.string().nullable(),
+        torchaudio: z.string().nullable(),
+      })
+      .describe(
+        "The versions that ship with the release. triton is null until the release file sets it; torchvision and torchaudio are null when the library is not part of the release."
       ),
     discovery: z
       .record(z.string(), z.unknown())
@@ -411,9 +522,135 @@ export const ArtifactPageSchema = z
   })
   .describe("A release's artifacts: the counts and one page of rows.");
 
+export const CRCR_RESULTS = ["passed", "failed", "no_result"] as const;
+export const CRCR_LEVELS = ["L2", "L3", "L4"] as const;
+
+const CrcrFailingJobSchema = z
+  .object({
+    name: z.string().describe("The downstream job's name."),
+    url: z
+      .string()
+      .nullable()
+      .describe(
+        "A link to the job's log; null when the downstream repo reported none."
+      ),
+  })
+  .describe("A downstream job that failed.");
+
+// One downstream repo's result for a release candidate, as the collector records it
+// for the crcr_summary step. hud_url is not recorded: the API derives it from repo.
+const CollectedCrcrRepoSchema = z.object({
+  repo: z
+    .string()
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, {
+      error: "repo must look like org/name",
+    })
+    .describe("The downstream repo, org/name, for example vllm-project/vllm."),
+  level: z
+    .enum(CRCR_LEVELS)
+    .describe(
+      "The repo's CRCR level. Only L2 and above are on the allowlist, so only these appear."
+    ),
+  rc: z
+    .string()
+    .regex(/^rc\d+$/, { error: "rc must look like rc1" })
+    .describe(
+      "The release candidate the run was triggered for, for example rc9."
+    ),
+  result: z
+    .enum(CRCR_RESULTS)
+    .describe(
+      "passed or failed once the repo's run has finished; no_result when the repo is opted in and has reported nothing for the release candidate, so a silent repo shows. There is no running state."
+    ),
+  summary: z
+    .string()
+    .describe(
+      "One line: how many of the run's jobs failed, or passed; for no_result, that nothing was reported."
+    ),
+  failing_jobs: z
+    .array(CrcrFailingJobSchema)
+    .describe("The jobs that failed; empty for a passed result."),
+  owner: z
+    .string()
+    .nullable()
+    .describe(
+      "Who owns the repo's failures (RFC-0050), for example its CI on-call; null when unknown."
+    ),
+  run_url: z
+    .string()
+    .nullable()
+    .describe(
+      "A link to the downstream workflow run; null when there is none."
+    ),
+  finished_at: z
+    .string()
+    .nullable()
+    .describe(
+      "When the run finished, ISO 8601 UTC: the repo's last run; null for no_result."
+    ),
+});
+
+export const CrcrRepoSchema = CollectedCrcrRepoSchema.extend({
+  hud_url: z
+    .string()
+    .nullable()
+    .describe(
+      "The repo's release view on HUD for this release, with its CRCR results in more detail. Null until HUD has that view: the repo page does not read a release yet."
+    ),
+}).describe("One downstream repo's result for the release candidate.");
+
+// The collector persists this object in release_event.details of the crcr_summary
+// step, one row per release candidate. The counts are not stored: the API computes
+// them from the repos, so they cannot disagree. A repo is listed once, as the contract
+// says: a duplicate record would show it twice and count it twice. GitHub names are
+// case-insensitive, so Ascend/pytorch and ascend/pytorch are the same repo.
+export const CollectedCrcrResultsSchema = z
+  .object({
+    repos: z.array(CollectedCrcrRepoSchema),
+  })
+  .refine(
+    ({ repos }) =>
+      new Set(repos.map(({ repo }) => repo.toLowerCase())).size ===
+      repos.length,
+    { error: "repos must list each repo once" }
+  );
+
+export const ReleaseCrcrSchema = z
+  .object({
+    rc: z
+      .string()
+      .regex(/^rc\d+$/, { error: "rc must look like rc1" })
+      .nullable()
+      .describe(
+        "The current release candidate: the newest one the collector has recorded a CRCR observation for, even when no repo has a result for it yet. null when it has recorded none."
+      ),
+    summary: z
+      .object({
+        repos: z.number().int().describe("Downstream repos in the list."),
+        passing: z.number().int().describe("Of them, passed."),
+        failing: z.number().int().describe("Of them, failed."),
+        no_result: z
+          .number()
+          .int()
+          .describe("Of them, with no result for the release candidate."),
+      })
+      .describe("Counts over repos."),
+    repos: z
+      .array(CrcrRepoSchema)
+      .describe(
+        "One entry per downstream repo the collector recorded for the release candidate: the opted-in repos that have a result and those that have none. Failed first, then no_result, then passed, each by repo name. A repo with several runs for the same release candidate shows its newest workflow run, with each job's final attempt."
+      ),
+  })
+  .describe(
+    "The CI results of the downstream repos in the CRCR allowlist (L2 and above) against the current release candidate. Informational: a downstream failure does not block the release, and the release manager makes the go or no-go call."
+  );
+
 export type ReleaseIndex = z.infer<typeof ReleaseIndexSchema>;
 export type ReleaseBoard = z.infer<typeof ReleaseBoardSchema>;
 export type ReleaseStep = z.infer<typeof ReleaseStepSchema>;
 export type ReleaseConfig = z.infer<typeof ReleaseConfigSchema>;
 export type ArtifactRow = z.infer<typeof ArtifactRowSchema>;
 export type ArtifactPage = z.infer<typeof ArtifactPageSchema>;
+export type ReleaseMilestoneItems = z.infer<typeof ReleaseMilestoneItemsSchema>;
+export type CrcrRepo = z.infer<typeof CrcrRepoSchema>;
+export type ReleaseCrcr = z.infer<typeof ReleaseCrcrSchema>;

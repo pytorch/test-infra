@@ -55,8 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Scan the open PRs from the evaluation cohort in pytorch/pytorch (every merge_rules.yaml "
             "approver, minus bots and greenlight itself), read each PR's latest recorded state, and "
             "dispatch the review workflow for new or changed PRs whose author is eligible under the "
-            "merge rules: named by a valid rule, whatever files the PR changes, on a base trymerge "
-            "accepts. Requires "
+            "merge rules: one valid rule naming the author covers every file the PR changes, on a base "
+            "trymerge accepts, the same rule a verdict needs to carry authority. Requires "
             "PYTORCH_GREENLIGHT_GITHUB_TOKEN and CLICKHOUSE_* read credentials."
         ),
     )
@@ -100,7 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "LOCAL USE ONLY: waive the eligibility requirement on the --pr target, reviewing it even "
-            "when no valid merge rule names its author or trymerge refuses its base. Eligibility is still "
+            "when no valid merge rule naming its author covers every file it changes, or trymerge refuses "
+            "its base. Eligibility is still "
             "resolved and still decides shadow, so such a PR is reviewed in shadow and never approved "
             "(never exposed as a workflow input)"
         ),

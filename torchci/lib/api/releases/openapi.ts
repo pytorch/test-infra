@@ -8,7 +8,9 @@ import {
   ArtifactRowSchema,
   ReleaseBoardSchema,
   ReleaseConfigSchema,
+  ReleaseCrcrSchema,
   ReleaseIndexSchema,
+  ReleaseMilestoneItemsSchema,
   ReleaseStepSchema,
 } from "lib/api/releases/types";
 import type { SchemaRef } from "lib/api/schema";
@@ -44,6 +46,8 @@ export const releasesApiOpenApi: ApiResource = {
     ReleaseConfig: ReleaseConfigSchema,
     ReleaseArtifact: ArtifactRowSchema,
     ReleaseArtifactPage: ArtifactPageSchema,
+    ReleaseMilestoneItems: ReleaseMilestoneItemsSchema,
+    ReleaseCrcr: ReleaseCrcrSchema,
   },
   paths: (ref) => ({
     "/api/releases": {
@@ -69,7 +73,7 @@ export const releasesApiOpenApi: ApiResource = {
         tags: [RELEASES_TAG],
         security: [],
         summary: "One release's board: its phases, steps and the state of each",
-        description: `The release's steps from its config, grouped by phase, each with the state the collector last recorded (done, blocked, in_progress or todo), whether it is blocking, the evidence behind it, when it was checked and, for a step the portal cannot observe, what to check and where. Steps scoped to a release candidate show the state for the newest candidate seen (\`current_rc\`). \`links\` has the release's milestone, tracker issue and validation issue, from the collector's evidence (null until it has recorded them), and the resources named in the config. The portal is read-only: nothing here records a person's answer. ${CACHE_NOTE}`,
+        description: `The release's steps from its config, grouped by phase, each with the state the collector last recorded (done, blocked, in_progress or todo), whether it is blocking, the evidence behind it, when it was checked and, for a step the portal cannot observe, what to check and where. Steps scoped to a release candidate show the state for the newest candidate seen (\`current_rc\`). A step with \`informational: true\` is shown for information only: it is not counted in \`stats\`, never blocks and does not hold back its phase or the release. \`links\` has the release's milestone, tracker issue and validation issue, from the collector's evidence (null until it has recorded them), and the resources named in the config. The portal is read-only: nothing here records a person's answer. ${CACHE_NOTE}`,
         parameters: releasePathParameters(),
         responses: {
           "200": jsonResponse("The release board.", ref(ReleaseBoardSchema)),
@@ -114,7 +118,51 @@ export const releasesApiOpenApi: ApiResource = {
           ),
           ...publicErrors(
             ref,
-            "A missing, malformed or unsupported parameter (invalid_parameters); a malformed or unsupported cursor (invalid_cursor); or a cursor issued for a different query (cursor_query_mismatch)."
+            "A missing, malformed or unsupported parameter (invalid_parameters); a malformed or unsupported cursor (invalid_cursor); or a cursor issued for a different query (cursor_query_mismatch).",
+            "No release has this version (not_found)."
+          ),
+        },
+      },
+    },
+    "/api/releases/{version}/crcr": {
+      get: {
+        operationId: "getReleaseCrcr",
+        tags: [RELEASES_TAG],
+        security: [],
+        summary:
+          "The downstream repos' CI results against the current release candidate",
+        description: `One entry per downstream repo in the CRCR allowlist (L2 and above) that is opted in to release validation, as the collector recorded it for the release candidate: its level, the release candidate, passed, failed or no_result (opted in, nothing reported), a one-line summary with the failing jobs and a link to each job's log, the run to look at and when it finished, and \`hud_url\`, the repo's release view on HUD, null until HUD has one. Failed repos come first, then repos with no result. \`rc\` is the current release candidate: the newest one the collector has recorded a CRCR observation for, even when no repo has a result for it yet, so a new release candidate replaces the previous one's results at once. \`summary\` counts the repos listed. A release the collector has recorded nothing for answers a null \`rc\`, zero counts and no repos. The results are informational: a downstream failure does not block the release, each downstream repo owns its failures (RFC-0050), and the release manager makes the go or no-go call. ${CACHE_NOTE}`,
+        parameters: releasePathParameters(),
+        responses: {
+          "200": jsonResponse(
+            "The downstream results.",
+            ref(ReleaseCrcrSchema)
+          ),
+          ...publicErrors(
+            ref,
+            "A malformed version (invalid_parameters).",
+            "No release has this version (not_found)."
+          ),
+        },
+      },
+    },
+    "/api/releases/{version}/milestone": {
+      get: {
+        operationId: "getReleaseMilestoneItems",
+        tags: [RELEASES_TAG],
+        security: [],
+        summary: "A release's outstanding milestone issues and pull requests",
+        description: `The latest collector scan of the release's GitHub milestone. Each outstanding item is either still open or was closed on main after branch cut but is not yet on the release branch. A null \`milestone\` and \`last_checked\` mean the collector has not scanned this release yet; they do not mean the milestone is empty. ${CACHE_NOTE}`,
+        parameters: releasePathParameters(),
+        responses: {
+          "200": jsonResponse(
+            "The latest milestone scan.",
+            ref(ReleaseMilestoneItemsSchema)
+          ),
+          ...publicErrors(
+            ref,
+            "A malformed version (invalid_parameters).",
+            "No release has this version (not_found)."
           ),
         },
       },

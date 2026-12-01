@@ -17,9 +17,13 @@
             "note": null,
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu134"
           },
+          "cuda.z": {
+            "note": null,
+            "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu135"
+          },
           "rocm5.x": {
             "note": null,
-            "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.1"
+            "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/rocm10.2"
           },
           "rocm.alpha": {
             "note": null,
@@ -45,10 +49,16 @@
               "Download here (cxx11 ABI):": "https://download.pytorch.org/libtorch/nightly/cu134/libtorch-shared-with-deps-latest.zip"
             }
           },
+          "cuda.z": {
+            "note": null,
+            "versions": {
+              "Download here (cxx11 ABI):": "https://download.pytorch.org/libtorch/nightly/cu135/libtorch-shared-with-deps-latest.zip"
+            }
+          },
           "rocm5.x": {
             "note": null,
             "versions": {
-              "Download here (cxx11 ABI):": "https://download.pytorch.org/libtorch/nightly/rocm10.1/libtorch-shared-with-deps-latest.zip"
+              "Download here (cxx11 ABI):": "https://download.pytorch.org/libtorch/nightly/rocm10.2/libtorch-shared-with-deps-latest.zip"
             }
           },
           "rocm.alpha": {
@@ -65,6 +75,11 @@
             "default": true
           },
           "cuda.y": {
+            "note": "# CUDA is not available on MacOS, please use default package",
+            "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu",
+            "default": true
+          },
+          "cuda.z": {
             "note": "# CUDA is not available on MacOS, please use default package",
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu",
             "default": true
@@ -99,6 +114,13 @@
             }
           },
           "cuda.y": {
+            "note": null,
+            "default": true,
+            "versions": {
+              "Download arm64 libtorch here (ROCm and CUDA are not supported):": "https://download.pytorch.org/libtorch/nightly/cpu/libtorch-macos-arm64-latest.zip"
+            }
+          },
+          "cuda.z": {
             "note": null,
             "default": true,
             "versions": {
@@ -135,6 +157,10 @@
             "note": null,
             "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu134"
           },
+          "cuda.z": {
+            "note": null,
+            "command": "pip3 install --pre torch --index-url https://download.pytorch.org/whl/nightly/cu135"
+          },
           "rocm5.x": {
             "note": "<b>NOTE:</b> ROCm is not available on Windows",
             "command": null
@@ -161,6 +187,12 @@
             "note": null,
             "versions": {
               "Download here (Release version):": "https://download.pytorch.org/libtorch/nightly/cu134/libtorch-win-shared-with-deps-latest.zip"
+            }
+          },
+          "cuda.z": {
+            "note": null,
+            "versions": {
+              "Download here (Release version):": "https://download.pytorch.org/libtorch/nightly/cu135/libtorch-win-shared-with-deps-latest.zip"
             }
           },
           "rocm5.x": {

@@ -210,6 +210,10 @@ describe("the pages in /api/openapi.json", () => {
     expect(operations.getTest.description).toMatch(/testPage/);
     expect(operations.listRuns.description).toMatch(/testPage/);
     expect(operations.testsPage.description).toMatch(/listTests/);
+    // The band above the tests table: the options' views and their figures.
+    expect(operations.testsPage.description).toMatch(/getTestOptions/);
+    expect(operations.testsPage.description).toMatch(/getTestSummary/);
+    expect(operations.getTestSummary.description).toMatch(/testsPage/);
     expect(operations.testPage.description).toMatch(/getTest/);
     expect(operations.testPage.description).toMatch(/listRuns/);
     expect(operations.commitPage.description).toMatch(/getCommitSummary/);
@@ -218,6 +222,20 @@ describe("the pages in /api/openapi.json", () => {
     expect(operations.pullPage.description).toMatch(/getPullRequest/);
     expect(operations.pullPage.description).toMatch(/commitPage/);
     expect(operations.getPullRequest.description).toMatch(/pullPage/);
+  });
+
+  test("the cost page names every cost endpoint it reads", () => {
+    expect(operations.testsCostPage.description).toMatch(/getTestsCost\b/);
+    expect(operations.testsCostPage.description).toMatch(/getTestsCostOwners/);
+    const paths = Object.keys(document.paths).filter((path) =>
+      path.startsWith("/api/tests/cost/")
+    );
+    expect(paths).toContain("/api/tests/cost/owners");
+    for (const path of paths) {
+      expect(operations.testsCostPage.description).toContain(
+        path.slice("/api/tests/cost".length)
+      );
+    }
   });
 
   test("every response that leads to a page says so", () => {
@@ -238,6 +256,16 @@ describe("the pages in /api/openapi.json", () => {
     expect(schemas.TestListPage.properties.hud_url.description).toMatch(
       /Null when/
     );
+    // The summary leads to the table it sits above, and each figure to the
+    // table showing its view.
+    for (const schema of [schemas.TestSummary, schemas.TestViewFigure]) {
+      expect(schema.properties.hud_url.anyOf).toEqual([
+        { type: "string", format: "uri" },
+        { type: "null" },
+      ]);
+      expect(schema.properties.hud_url.description).toMatch(/testsPage/);
+      expect(schema.required).toContain("hud_url");
+    }
     expect(schemas.RunGrid.properties.hud_url.anyOf).toEqual([
       { type: "string", format: "uri" },
       { type: "null" },

@@ -160,6 +160,11 @@ class GenerateBuildMatrixTest(TestCase):
         )
         return {entry["python_version"] for entry in out["include"]}
 
+    @staticmethod
+    def _py315(operating_system: str) -> str:
+        # macOS pins a point version, see MACOS_PYTHON_POINT_VERSIONS.
+        return "3.15.2" if operating_system == "macos-arm64" else "3.15"
+
     def test_python_3_15_enabled_by_default(self):
         # 3.15 / 3.15t are in the default matrix for the nightly and test
         # channels, on every operating system.
@@ -173,7 +178,7 @@ class GenerateBuildMatrixTest(TestCase):
                 versions = self._test_channel_python_versions(
                     operating_system, channel=channel
                 )
-                self.assertIn("3.15", versions)
+                self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
     def test_python_3_15_enabled_on_release_channel(self):
@@ -182,7 +187,7 @@ class GenerateBuildMatrixTest(TestCase):
             versions = self._test_channel_python_versions(
                 operating_system, channel="release"
             )
-            self.assertIn("3.15", versions)
+            self.assertIn(self._py315(operating_system), versions)
             self.assertIn("3.15t", versions)
 
     def test_python_3_15_offered_on_getting_started(self):
@@ -198,7 +203,7 @@ class GenerateBuildMatrixTest(TestCase):
                 versions = self._test_channel_python_versions(
                     operating_system, channel=channel, getting_started=True
                 )
-                self.assertIn("3.15", versions)
+                self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
     def _install_commands(self, channel: str, getting_started: bool) -> set:
@@ -219,12 +224,7 @@ class GenerateBuildMatrixTest(TestCase):
                 None,
                 "disable",
             )
-            # 3.15 / 3.15t are torch-only on every channel (TORCH_ONLY_PYTHON_ARCHES)
-            commands |= {
-                entry["installation"]
-                for entry in out["include"]
-                if entry["python_version"] not in ("3.15", "3.15t")
-            }
+            commands |= {entry["installation"] for entry in out["include"]}
         return commands
 
     def test_getting_started_nightly_installs_torch_only(self):
@@ -295,26 +295,28 @@ class GenerateBuildMatrixTest(TestCase):
                 "3.10", self._test_channel_python_versions("linux", channel=channel)
             )
 
-    def test_torch_only_install_command_for_torch_only_arches(self):
-        out = generate_build_matrix(
-            "wheel",
-            "linux",
-            "test",
-            "enable",
-            "enable",
-            "enable",
-            "enable",
-            "false",
-            "false",
-            "disable",
-            "false",
-            None,
-        )
-        for entry in out["include"]:
-            if entry["python_version"] in ("3.15", "3.15t"):
-                # torchvision is not published for these versions yet.
-                self.assertNotIn("torchvision", entry["installation"])
-                self.assertIn("torch", entry["installation"])
+    def test_python_315_installs_torchvision_like_every_other_version(self):
+        # torchvision publishes 3.15 / 3.15t wheels now, so they are validated with
+        # torchvision too.
+        for channel in ("nightly", "test", "release"):
+            out = generate_build_matrix(
+                "wheel",
+                "linux",
+                channel,
+                "enable",
+                "enable",
+                "enable",
+                "enable",
+                "false",
+                "false",
+                "disable",
+                "false",
+                None,
+            )
+            versions = {entry["python_version"] for entry in out["include"]}
+            self.assertTrue({"3.15", "3.15t"} <= versions)
+            for entry in out["include"]:
+                self.assertIn("torch torchvision", entry["installation"])
 
     def _rocm_versions(self, channel: str, getting_started: str) -> set:
         out = generate_build_matrix(
@@ -361,13 +363,13 @@ class GenerateBuildMatrixTest(TestCase):
         )
         return {entry["desired_cuda"] for entry in out["include"]}
 
-    def test_getting_started_offers_nightly_cuda_13_2_and_13_4(self):
-        # Covers linux-aarch64 too: CUDA_AARCH64_ARCHES used to be a separate
-        # hand-maintained list that bypassed CUDA_ARCHES_NO_GETTING_STARTED.
+    def test_getting_started_offers_cuda_13_2_13_4_and_13_5(self):
+        # Covers linux-aarch64 too: CUDA_AARCH64_ARCHES is derived from
+        # CUDA_ARCHES, so it must match on every channel.
         for operating_system in ("linux", "linux-aarch64"):
             for channel in ("nightly", "test"):
                 self.assertEqual(
-                    {"cu132", "cu134"},
+                    {"cu132", "cu134", "cu135"},
                     {
                         v
                         for v in self._cuda_versions(
@@ -378,42 +380,43 @@ class GenerateBuildMatrixTest(TestCase):
                     f"{operating_system}/{channel}",
                 )
 
-    def test_getting_started_windows_cuda_13_4(self):
-        # Nightly, test and 2.15 release all carry win_amd64 cu134 wheels. See
-        # CUDA_ARCHES_NO_WINDOWS_DICT.
+    def test_windows_gets_every_cuda_version(self):
+        # Windows builds the same CUDA versions as Linux on every channel.
         for package_type in ("wheel", "libtorch"):
             for channel in ("nightly", "test", "release"):
-                self.assertIn(
-                    "cu134",
-                    self._cuda_versions(package_type, "windows", channel, "true"),
-                    f"{package_type}/{channel}",
-                )
+                for getting_started in ("true", "false"):
+                    self.assertEqual(
+                        {
+                            v
+                            for v in self._cuda_versions(
+                                package_type, "linux", channel, getting_started
+                            )
+                            if v.startswith("cu")
+                        },
+                        {
+                            v
+                            for v in self._cuda_versions(
+                                package_type, "windows", channel, getting_started
+                            )
+                            if v.startswith("cu")
+                        },
+                        f"{package_type}/{channel}/{getting_started}",
+                    )
 
-    def test_nightly_has_no_cuda_13_0(self):
-        # 13.0 was removed from nightly (pytorch/pytorch#190385): 13.2.2 fixes a
+    def test_no_cuda_13_0(self):
+        # 13.0 was removed (pytorch/pytorch#190385): 13.2.2 fixes a
         # silent-miscompilation compiler bug that 13.0 still has.
         for package_type in ("wheel", "libtorch"):
             for operating_system in ("linux", "linux-aarch64", "windows"):
-                for getting_started in ("true", "false"):
-                    self.assertNotIn(
-                        "cu130",
-                        self._cuda_versions(
-                            package_type, operating_system, "nightly", getting_started
-                        ),
-                        f"{package_type}/{operating_system}/nightly",
-                    )
-
-    def test_windows_has_no_cuda_13_0_on_test(self):
-        # The 2.15 candidates on the test channel still build 13.0, Linux only.
-        for package_type in ("wheel", "libtorch"):
-            self.assertNotIn(
-                "cu130",
-                self._cuda_versions(package_type, "windows", "test", "true"),
-                f"{package_type}/test",
-            )
-
-    def test_cuda_13_0_still_built_for_test_candidates(self):
-        self.assertIn("cu130", self._cuda_versions("wheel", "linux", "test", "false"))
+                for channel in ("nightly", "test", "release"):
+                    for getting_started in ("true", "false"):
+                        self.assertNotIn(
+                            "cu130",
+                            self._cuda_versions(
+                                package_type, operating_system, channel, getting_started
+                            ),
+                            f"{package_type}/{operating_system}/{channel}",
+                        )
 
     def test_cuda_13_4_still_built_on_nightly_and_test(self):
         for operating_system in ("linux", "linux-aarch64"):
@@ -423,6 +426,29 @@ class GenerateBuildMatrixTest(TestCase):
                     self._cuda_versions("wheel", operating_system, channel, "false"),
                     f"{operating_system}/{channel}",
                 )
+
+    def test_cuda_13_5_on_nightly_and_test_only(self):
+        # 13.5 is built and advertised on nightly and test (pytorch/pytorch#204391),
+        # but not yet on release.
+        for operating_system in ("linux", "linux-aarch64", "windows"):
+            for channel in ("nightly", "test"):
+                for getting_started in ("true", "false"):
+                    self.assertIn(
+                        "cu135",
+                        self._cuda_versions(
+                            "wheel", operating_system, channel, getting_started
+                        ),
+                        f"{operating_system}/{channel}/{getting_started}",
+                    )
+            self.assertNotIn(
+                "cu135",
+                self._cuda_versions("wheel", operating_system, "release", "false"),
+                operating_system,
+            )
+        for channel in ("nightly", "test"):
+            self.assertIn(
+                "cu135", self._cuda_versions("libtorch", "windows", channel, "true")
+            )
 
     def test_release_channel_cuda_arches(self):
         # 2.15 ships cu132 and cu134 on download.pytorch.org prod, and neither

@@ -1,47 +1,22 @@
+import { queryClickhouse } from "lib/api/tests/clickhouse";
 import { CI_DATABASE } from "lib/api/tests/database";
+import {
+  LANGUAGE_LABELS,
+  RAN_ON_LABELS,
+  STATUS_LABELS,
+  WINDOW_LABELS,
+} from "lib/api/tests/options/labels";
 import type { TestOptions } from "lib/api/tests/options/types";
 import { TEST_VIEWS } from "lib/api/tests/options/views";
 import {
   DEFAULT_RAN_ON,
   DEFAULT_WINDOW,
   HEALTH_STATUSES,
-  HealthStatus,
-  HealthWindow,
   LANGUAGES,
   RAN_ONS,
-  RanOn,
-  TestLanguage,
   WINDOWS,
 } from "lib/api/tests/parameters";
-import { queryClickhouse } from "lib/clickhouse";
 import { workflowName } from "lib/workflowName";
-
-// How each value reads in running text, after "within the last", "on" and
-// "in". Typed by the value sets, so a new value without a label does not
-// compile.
-const WINDOW_LABELS: Record<HealthWindow, string> = {
-  "3h": "3 hours",
-  "12h": "12 hours",
-  "1d": "1 day",
-  "3d": "3 days",
-  "7d": "7 days",
-  "14d": "14 days",
-};
-const RAN_ON_LABELS: Record<RanOn, string> = {
-  main: "main",
-  pull_request: "pull requests",
-};
-const LANGUAGE_LABELS: Record<TestLanguage, string> = {
-  python: "Python",
-  cpp: "C++",
-  unknown: "Unknown",
-};
-const STATUS_LABELS: Record<HealthStatus, string> = {
-  failing: "failing",
-  flaky: "flaky",
-  healthy: "healthy",
-  skipped: "skipped",
-};
 
 function labelled<Value extends string>(
   values: readonly Value[],
@@ -201,12 +176,16 @@ FROM ${CI_DATABASE}.env_vars
 // Every calling workflow path the health table has seen in its longest
 // window, on either code source: what the list's workflow_path filter can
 // match. The two 14d partitions hold some 30 million short arrays; reading
-// them takes about 0.2 s.
+// them takes 0.2 s on a quiet server and 2 s on a busy one, beside the
+// queries of the page that asked. The server keeps the answer for as long
+// as a browser may keep the options (WORKFLOW_PATHS_KEPT_SECONDS), so the
+// arrays are read once in that time, whoever asks.
 export const WORKFLOW_PATH_VALUES_SQL = `
 SELECT groupUniqArrayArray(workflow_paths) AS workflow_path
 FROM ${CI_DATABASE}.health
 WHERE window = '14d'
 `;
+const WORKFLOW_PATHS_KEPT_SECONDS = 300;
 // Every owner label of the owners catalog, read with FINAL because a file's
 // row is replaced whole when its owners change and the old labels must not
 // be offered. Some two thousand rows.
@@ -227,7 +206,9 @@ export async function readCatalogValues(): Promise<CatalogValues> {
       queryClickhouse(
         WORKFLOW_PATH_VALUES_SQL,
         {},
-        "api_tests_options_workflow_paths"
+        "api_tests_options_workflow_paths",
+        true,
+        { query_cache_ttl: WORKFLOW_PATHS_KEPT_SECONDS }
       ),
       queryClickhouse(OWNER_VALUES_SQL, {}, "api_tests_options_owners"),
     ]);

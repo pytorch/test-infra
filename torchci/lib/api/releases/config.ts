@@ -54,6 +54,9 @@ const StepSchema = z.object({
   tier: z.enum(TIERS),
   owner: z.string(),
   rc_scoped: z.boolean().optional(),
+  informational: z.boolean().optional(),
+  cancels_release: z.boolean().optional(),
+  blocks_until_branch_cut: z.boolean().optional(),
   depends_on: z.array(z.string()).optional(),
   due: z
     .object({ anchor: z.string(), offset_days: z.number().int() })
@@ -98,6 +101,15 @@ const ReleaseFileSchema = z.object({
       milestone: z.union([z.string(), z.number()]).nullable().optional(),
       tracker_issue: z.union([z.string(), z.number()]).nullable().optional(),
       validation_issue: z.union([z.string(), z.number()]).nullable().optional(),
+    })
+    .optional(),
+  // triton is required when `versions` is; a library that is not part of the
+  // release is null or left out.
+  versions: z
+    .object({
+      triton: z.string(),
+      torchvision: z.string().nullable().optional(),
+      torchaudio: z.string().nullable().optional(),
     })
     .optional(),
   remove: z.array(z.string()).optional(),
@@ -173,6 +185,11 @@ export function resolveRelease(
       milestone: file?.links?.milestone ?? null,
       tracker_issue: file?.links?.tracker_issue ?? null,
       validation_issue: file?.links?.validation_issue ?? null,
+    },
+    versions: {
+      triton: file?.versions?.triton ?? null,
+      torchvision: file?.versions?.torchvision ?? null,
+      torchaudio: file?.versions?.torchaudio ?? null,
     },
     discovery: shared.discovery,
     resources: shared.resources,

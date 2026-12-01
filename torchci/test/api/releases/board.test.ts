@@ -222,6 +222,33 @@ describe("buildBoard", () => {
     expect(steps["2.2"].manual?.link).toBeNull();
   });
 
+  test("resolves runbook URL templates using the release's current RC", () => {
+    const config = {
+      ...MINOR,
+      steps: MINOR.steps.map((step) =>
+        step.id === "2.1" || step.id === "1.1"
+          ? {
+              ...step,
+              runbook: { url: "https://example.com/{version}/{rc}" },
+            }
+          : step
+      ),
+    };
+    const withRc = stepsOf(
+      buildBoard(config, [row({ step_id: "2.1", rc: "rc3" })], NOW)
+    );
+    expect(withRc["2.1"].runbook).toEqual({
+      url: "https://example.com/2.16.0/rc3",
+    });
+    expect(withRc["1.1"].rc).toBeNull();
+    expect(withRc["1.1"].runbook).toEqual({
+      url: "https://example.com/2.16.0/rc3",
+    });
+    const withoutRc = stepsOf(buildBoard(config, [], NOW));
+    expect(withoutRc["2.1"].runbook).toBeNull();
+    expect(withoutRc["1.1"].runbook).toBeNull();
+  });
+
   test("the links are what the rows evidence, then the configured resources, then the artifacts page", () => {
     const board = buildBoard(
       MINOR,
@@ -381,6 +408,135 @@ describe("the links found in the rows", () => {
   });
 });
 
+describe("informational steps", () => {
+  const config = resolveRelease(
+    {
+      ...SHARED,
+      steps: [
+        ...SHARED.steps,
+        step({ id: "2.9", informational: true }),
+        step({ id: "2.8", informational: true }),
+      ],
+    },
+    { release: "2.16.0", dates: MINOR.dates },
+    "2.16.0"
+  );
+
+  test("are shown as steps, but are not counted, never block, and are not work", () => {
+    const board = buildBoard(
+      config,
+      [
+        row({ step_id: "2.9", status: "blocked", blocking: 1 }),
+        row({ step_id: "2.8", status: "done" }),
+      ],
+      NOW
+    );
+    expect(ReleaseBoardSchema.parse(board)).toEqual(board);
+    const steps = stepsOf(board);
+    expect(steps["2.9"]).toMatchObject({
+      informational: true,
+      blocking: false,
+    });
+    expect(steps["2.1"].informational).toBe(false);
+    expect(board.stats).toMatchObject({
+      done: 0,
+      total: MINOR.steps.length,
+      blocking: 0,
+    });
+  });
+
+  test("do not hold back a phase, the release phase or its status", () => {
+    const rows = MINOR.steps.map((s) =>
+      row({ step_id: s.id, status: "done", rc: s.rc_scoped ? "rc1" : "" })
+    );
+    const board = buildBoard(config, rows, NOW);
+    expect(board.stats).toMatchObject({
+      done: MINOR.steps.length,
+      total: MINOR.steps.length,
+    });
+    // the phase is complete although its information steps have no state
+    const phase = board.phases.find((p) => p.id === 2);
+    expect(phase?.collapsed).toBe(true);
+    const index = buildIndex([{ config, rows }], NOW);
+    expect(index.releases[0]).toMatchObject({
+      status: "done",
+      phase: "Released",
+      progress: { done: MINOR.steps.length, total: MINOR.steps.length },
+    });
+    expect(index.active).toEqual([]);
+  });
+
+  test("a phase of only information steps is not collapsed", () => {
+    const only = resolveRelease(
+      {
+        ...SHARED,
+        phases: [...SHARED.phases, { id: 3, name: "Info" }],
+        steps: [...SHARED.steps, step({ id: "3.1", informational: true })],
+      },
+      { release: "2.16.0", dates: MINOR.dates },
+      "2.16.0"
+    );
+    const board = buildBoard(only, [], NOW);
+    expect(board.phases.find((p) => p.id === 3)?.collapsed).toBe(false);
+  });
+});
+
+describe("steps that only block until the branch cut", () => {
+  const cut = step({
+    id: "1.8",
+    types: ["minor"],
+    check: {
+      type: "github_ref_exists",
+      repos: ["pytorch/pytorch"],
+      ref: "{branch}",
+      kind: "branch",
+    },
+  });
+  const signal = step({
+    id: "1.4",
+    types: ["minor"],
+    blocks_until_branch_cut: true,
+  });
+  const other = step({ id: "1.5", types: ["minor"] });
+  const config = resolveRelease(
+    { ...SHARED, steps: [...SHARED.steps, cut, signal, other] },
+    null,
+    "2.16.0"
+  );
+  const red = { status: "blocked", blocking: 1 };
+
+  test("are blocking while the branch is not cut", () => {
+    const board = buildBoard(
+      config,
+      [
+        row({ step_id: "1.4", ...red }),
+        row({ step_id: "1.8", status: "todo" }),
+      ],
+      NOW
+    );
+    expect(stepsOf(board)["1.4"]).toMatchObject({ blocking: true });
+    expect(board.stats.blocking).toBe(1);
+  });
+
+  test("stop blocking once the branch is cut, and nothing else changes", () => {
+    const board = buildBoard(
+      config,
+      [
+        row({ step_id: "1.4", ...red }),
+        row({ step_id: "1.5", ...red }),
+        row({ step_id: "1.8", status: "done" }),
+      ],
+      NOW
+    );
+    expect(stepsOf(board)["1.4"]).toMatchObject({
+      status: "blocked",
+      blocking: false,
+    });
+    expect(stepsOf(board)["1.5"]).toMatchObject({ blocking: true });
+    expect(board.stats.blocking).toBe(1);
+  });
+});
+
 describe("buildIndex", () => {
   const patch = resolveRelease(SHARED, { release: "2.15.1" }, "2.15.1");
   const older = resolveRelease(SHARED, null, "2.15.0");
@@ -458,6 +614,137 @@ describe("buildIndex", () => {
       phase: "Preparation",
       blocking: 1,
       next_milestone: { name: "Branch cut", date: "2026-11-30" },
+    });
+  });
+
+  describe("once the release tag exists", () => {
+    const tagStep = step({
+      id: "2.3",
+      check: {
+        type: "github_ref_exists",
+        repos: ["pytorch/pytorch"],
+        ref: "v{version}",
+        kind: "tag",
+      },
+    });
+    const shared = { ...SHARED, steps: [...SHARED.steps, tagStep] };
+    const config = resolveRelease(shared, { release: "2.15.0" }, "2.15.0");
+    const released = (status: "done" | "todo") =>
+      buildIndex(
+        [
+          {
+            config,
+            rows: [
+              row({ release: "2.15.0", step_id: "1.2", status: "in_progress" }),
+              row({ release: "2.15.0", step_id: "2.3", status }),
+            ],
+          },
+        ],
+        NOW
+      );
+
+    test("the release is completed whatever steps are left", () => {
+      const index = released("done");
+      expect(ReleaseIndexSchema.parse(index)).toEqual(index);
+      expect(
+        buildBoard(
+          config,
+          [
+            row({
+              release: "2.15.0",
+              step_id: "1.2",
+              status: "in_progress",
+            }),
+            row({ release: "2.15.0", step_id: "2.3", status: "done" }),
+          ],
+          NOW
+        ).phase
+      ).toBe("Released");
+      expect(index.releases[0]).toMatchObject({
+        status: "done",
+        phase: "Released",
+        ga_planned: false,
+        progress: { done: 1, total: 5 },
+      });
+      expect(index.active).toEqual([]);
+    });
+
+    test("the release is not completed while the tag step is not done", () => {
+      const index = released("todo");
+      expect(index.releases[0]).toMatchObject({
+        status: "in_progress",
+        ga_planned: true,
+      });
+      expect(index.active.map((a) => a.version)).toEqual(["2.15.0"]);
+    });
+
+    test("an RC tag does not complete the release", () => {
+      const index = buildIndex(
+        [
+          {
+            config: MINOR,
+            rows: [row({ step_id: "2.1", rc: "rc1", status: "done" })],
+          },
+        ],
+        NOW
+      );
+      expect(index.releases[0].status).toBe("in_progress");
+    });
+  });
+
+  describe("a patch release that is cancelled", () => {
+    const cancel = step({
+      id: "1.9",
+      informational: true,
+      cancels_release: true,
+      types: ["patch"],
+    });
+    const shared = { ...SHARED, steps: [...SHARED.steps, cancel] };
+    const config = resolveRelease(shared, { release: "2.15.1" }, "2.15.1");
+    const indexFor = (status: "done" | "todo") =>
+      buildIndex(
+        [
+          {
+            config,
+            rows: [
+              row({ release: "2.15.1", step_id: "1.2", status: "in_progress" }),
+              row({ release: "2.15.1", step_id: "1.9", status }),
+            ],
+          },
+        ],
+        NOW
+      );
+
+    test("is over, though its steps are not done, and is not in flight", () => {
+      const index = indexFor("done");
+      expect(ReleaseIndexSchema.parse(index)).toEqual(index);
+      expect(index.releases[0]).toMatchObject({
+        status: "done",
+        phase: "Cancelled",
+        ga_planned: false,
+      });
+      expect(index.active).toEqual([]);
+    });
+
+    test("is in progress until the post is there", () => {
+      const index = indexFor("todo");
+      expect(index.releases[0]).toMatchObject({ status: "in_progress" });
+      expect(index.releases[0].phase).not.toBe("Cancelled");
+      expect(index.active.map((a) => a.version)).toEqual(["2.15.1"]);
+    });
+
+    test("does not show the links of a release that is out", () => {
+      const board = buildBoard(
+        config,
+        [row({ release: "2.15.1", step_id: "1.9", status: "done" })],
+        NOW
+      );
+      expect(board.links.wheels).toBe(buildBoard(config, [], NOW).links.wheels);
+    });
+
+    test("a minor release does not have the step", () => {
+      const minor = resolveRelease(shared, { release: "2.16.0" }, "2.16.0");
+      expect(minor.steps.map((s) => s.id)).not.toContain("1.9");
     });
   });
 

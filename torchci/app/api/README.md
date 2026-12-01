@@ -112,17 +112,30 @@ returns one row but reads and sorts as many health rows as the page. Since
 one thread, the default page fell from 36 to 4.3 CPU-seconds and a page of
 both code sources from 38 to 18 (`lib/api/tests/query-validation.md`), so
 measure production again before deciding whether a one-source page still
-needs the tag. The attempts read is
-tagged for its worst case: it returns every retained attempt of the selected
-bundles through `FINAL`, under a second for a test's page but up to 34
-CPU-seconds on a big commit, and it is the one read both run lists make.
-Since 2026-11-03 it reads `FINAL` only at the bundles' own starts, 2.2
-million rows instead of 61 million for a commit page of 100 bundles
-(`lib/api/tests/test/runs/attempts-query-validation.md`), so measure it again
-before deciding whether it still needs the tag. Leave a query off when it is
+needs the tag. The attempts read, the one read both run lists make, left the
+workload on 2026-11-16. It was tagged for its worst case, up to 34
+CPU-seconds on a big commit when it read every retained attempt of the
+selected bundles through `FINAL`; it now reads a commit's bundles through
+`by_job` and a test's at their own starts, 0.04 to 0.20 server seconds for a
+page of bundles (`lib/api/tests/test/runs/attempts-query-validation.md`), and
+queued, both run lists waited behind tests pages. Two cost reads are tagged
+(`lib/api/tests/cost/query-validation.md`): the scan of a test file's
+cases on one machine (`/api/tests/cost/cases`), 20 to 59 server seconds at 4
+threads for files of 1,300 to 9,300 tests over 13 days, behind a gate that
+answers too big, without scanning, when it predicts more than 45; and the
+banner's organization jobs (`/api/tests/cost/coverage/jobs`), 9.2 seconds on
+one thread for the page's 14 days and 14.1 for the 28 it accepts
+(5.1 and 9.5 seconds at 4 threads). The cases gate, the drill's scope and
+series and the banner's test segments stay untagged at 0.1 to 1.6 seconds on
+one thread. Leave a query off when it is
 fast: the cost runner-hours read about 0.3 CPU-seconds
 (`lib/api/tests/cost/query-validation.md`), and the catalog, options and test
-detail reads answer in milliseconds. The
+detail reads answer in milliseconds. The summary's statements, three in the
+default window and four in another, stay out too: measured with one thread
+on 2026-11-25 they sum to 1.4 CPU-seconds for the default request, 2.3 for
+12 hours and 3.4 for 14 days
+(`lib/api/tests/summary/query-validation.md`), and the server keeps their
+answers for a minute ([Summary](#summary)). The
 commit runs list is left out deliberately although its upper tail reaches the
 bar, with a median of 2.4 CPU-seconds, one request in ten above 9.7 and a
 worst of 50 (before 2026-11-03, when its jobs began coming from the `head_sha`
@@ -154,14 +167,13 @@ a retention change.
 In code the profile is the constant `CI_WORKLOAD_HEAVY` beside `CI_DATABASE`
 in `lib/api/tests/database.ts`, passed as the settings argument of
 `queryClickhouse` at the heavy call sites and nowhere else: `queryPage`
-forwards it to both the page query and its probe, and the attempts read takes
-it from its caller, since the runs and commit lists tag that read and the run
-detail does not. Never set it on the shared client or in a named query, and
+forwards it to both the page query and its probe. Never set it on the shared
+client or in a named query, and
 have the tests assert that each heavy call carries it, so an untagged heavy
 query fails CI.
 
-A refusal answers 429 `overloaded` with `Retry-After`, documented on the lists
-by `listErrorResponses()`, so that a client backs off instead of retrying into
+A refusal answers 429 `overloaded` with `Retry-After`, documented on the tests
+list by `listErrorResponses()`, so that a client backs off instead of retrying into
 a full queue; the tests page shows it as a failure with its Retry button
 rather than retrying by itself. A tagged query that outruns the 60 second cap
 fails like any other query, with 500. A waiter whose client has given up keeps
@@ -217,7 +229,10 @@ page, bare, which opens the commit page of whatever head is newest when it
 is opened;
 `TestHealthEntry.hud_url` is that page opened on the runs the entry's health
 was counted over, the list's window and code sources with the entry's
-configuration marked; `TestListPage.hud_url` is the table for the request and
+configuration marked; `TestSummary.hud_url` is the table in the request's
+window and languages, which shows the figures above it, and each
+`TestViewFigure.hud_url` the table showing that view, not narrowed by the
+filters its figure adds; `TestListPage.hud_url` is the table for the request and
 `RunGrid.hud_url` the test page for the grid's `ran_on` and `window`. The last
 two are nullable, and null rather than approximate: a link that shows more than
 the request selected is worse than none. The table's is null when the request
@@ -267,6 +282,11 @@ old route in the same change.
   which also drives exact SQL predicates and cursor query identity. Add or
   rename a filter there; do not copy parameter lists into handlers or docs.
   Response schemas live in `types.ts`, with a `describe()` on every field.
+  A detail whose fields cost different reads takes a repeated `fields`
+  parameter, as the commit summary and the commit's jobs do: the fields to
+  answer, every one when absent, so a caller never waits for a read it has no
+  use for. An endpoint keeps a parameter list of its own: one that borrows
+  another's takes on every parameter added to it.
   TypeScript types are inferred from the schemas, and
   `lib/api/<resource>/openapi.ts` contributes paths and schemas to
   `/api/openapi.json` through `lib/api/openapi.ts`. Component names are unique
@@ -330,12 +350,15 @@ old route in the same change.
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | `GET /api/tests`                                         | Repository tests and configuration health in a selected window and code sources                                                                                       | `lib/api/tests/`                   |
 | `GET /api/tests/options`                                 | Values the list offers a reader: fixed and catalog choices, with labels, and views                                                                                    | `lib/api/tests/options/`           |
+| `GET /api/tests/summary`                                 | One figure per view of the options, over a window and languages: how many configurations are failing or flaky, the slowest test, the machine time spent               | `lib/api/tests/summary/`           |
 | `GET /api/tests/test/{test_id}`                          | One catalog test, its owners, and all available configuration health                                                                                                  | `lib/api/tests/test/`              |
 | `GET /api/tests/test/{test_id}/runs`                     | Retained runs of one test, bundled with their attempts; with `group_by=commit`, as a grid by commit and configuration                                                 | `lib/api/tests/test/runs/`         |
 | `GET /api/tests/run/{run_id}`                            | One full run bundle, selected by any retained execution UUID; provisional                                                                                             | `lib/api/tests/run/`               |
 | `GET /api/tests/commit/{sha}?repo=owner/name`            | Retained run bundles across all tests on a repository commit                                                                                                          | `lib/api/tests/commit/`            |
-| `GET /api/tests/commit/{sha}/summary?repo=owner/name`    | The commit as GitHub described it, its test counts by status, and the span of its runs                                                                                | `lib/api/tests/commit/summary/`    |
+| `GET /api/tests/commit/{sha}/summary?repo=owner/name`    | The commit as GitHub described it, its test counts by status, and the span of its runs; `fields` names the fields to answer                                           | `lib/api/tests/commit/summary/`    |
 | `GET /api/tests/commit/{sha}/greenlight?repo=owner/name` | GreenLight's verdict on a repository commit: the status of that reviewed pull request head, or of the head that landed as it; or why it has none                      | `lib/api/tests/commit/greenlight/` |
+| `GET /api/tests/commit/{sha}/jobs?repo=owner/name`       | Every GitHub job of a repository commit with its times and, beside them, what the recorded tests of each did, for a timeline of the commit; `fields` names which      | `lib/api/tests/commit/jobs/`       |
+| `GET /api/tests/job/{job_id}`                            | One GitHub job, what its recorded tests did, its steps, and its test files with their runs and their tests by status                                                  | `lib/api/tests/job/`               |
 | `GET /api/tests/pull/{number}?repo=owner/name`           | A pull request's newest head commit as HUD knows it, and the pull request's page                                                                                      | `lib/api/tests/pull/`              |
 | `GET /api/tests/cost`                                    | Test-job runner-hours of the last 1, 3 or 7 whole UTC days by owner, workflow and machine, from the test_cost rollup, with the PR update and merge signals; prototype | `lib/api/tests/cost/`              |
 | `GET /api/tests/cost/trend`                              | Test-job runner-hours by day, week or month, owner and runner label, all and of pushes to main, with daily totals and pushes to main; prototype                       | `lib/api/tests/cost/trend.ts`      |
@@ -343,17 +366,22 @@ old route in the same change.
 | `GET /api/releases/{version}`                            | One release's board: its phases and steps from the release config, the state of each, and the links of the release; public                                            | `lib/api/releases/`                |
 | `GET /api/releases/{version}/config`                     | The release's resolved config (shared steps merged with its own file); public                                                                                         | `lib/api/releases/`                |
 | `GET /api/releases/{version}/artifacts`                  | The release's expected artifacts and whether each is present, missing, size_anomalous or unexpected, problems first, with the counts; public                          | `lib/api/releases/`                |
-| `GET /api/tests/cost/changes`                            | Two periods' test-job runner-hours by test file and workflow, all and of pushes to main, with each day's pushes to main: what changed; prototype                      | `lib/api/tests/cost/changes.ts`    |
+| `GET /api/tests/cost/scope`                              | A drill scope's children (owners, machines, files, lanes or labels) in two periods by runner label and piece, all and of pushes to main; prototype                    | `lib/api/tests/cost/scope.ts`      |
+| `GET /api/tests/cost/series`                             | A drill scope's runner-hours by day, child and runner label: the cost page's bars below the owner root; prototype                                                     | `lib/api/tests/cost/series.ts`     |
+| `GET /api/tests/cost/owners`                             | Test-job runner-hours of a range of days by owner, workflow, machine and label, by day with piece=day: the cost page's owner bars over B; prototype                   | `lib/api/tests/cost/owners.ts`     |
+| `GET /api/tests/cost/cases`                              | A test file's configurations and largest test-case moves on one machine in two periods, from the runs table, behind a size gate; heavy; prototype                     | `lib/api/tests/cost/cases.ts`      |
+| `GET /api/tests/cost/coverage`                           | A repository's test-job runner-hours by day, segment (running, setup and idle, no reports, out of scope) and runner label; prototype                                  | `lib/api/tests/cost/coverage.ts`   |
+| `GET /api/tests/cost/coverage/jobs`                      | An organization's job runner-hours by day, repository segment and runner label, up to 28 days; heavy; prototype                                                       | `lib/api/tests/cost/coverage.ts`   |
 
 The HUD pages in the document, tagged `pages` (see [HUD pages](#hud-pages)):
 
-| Page                                              | Shows                                                                                                                                                                                | Implementation                                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `GET /tests/{organization}/{repo}`                | The tests table: `GET /api/tests`, with the list's parameters                                                                                                                        | `pages/tests/[organization]/[repo].tsx`, parameters in `lib/api/tests/pages/`            |
-| `GET /tests/{organization}/{repo}/test/{test_id}` | One test and its runs by commit: `GET /api/tests/test/{test_id}` and `/runs?group_by=commit`                                                                                         | `pages/tests/[organization]/[repo]/test/[test_id].tsx`                                   |
-| `GET /tests/{organization}/{repo}/commit/{sha}`   | One commit's runs in outcome order: `GET /api/tests/commit/{sha}/summary` and `GET /api/tests/commit/{sha}`, with GreenLight's verdict from `GET /api/tests/commit/{sha}/greenlight` | `pages/tests/[organization]/[repo]/commit/[sha].tsx`                                     |
-| `GET /tests/{organization}/{repo}/pull/{number}`  | The commit page of a pull request's newest head, found by `GET /api/tests/pull/{number}`                                                                                             | `pages/tests/[organization]/[repo]/pull/[number].tsx`                                    |
-| `GET /tests/{organization}/{repo}/cost`           | Runner-hours by owner, machine and workflow: `GET /api/tests/cost`                                                                                                                   | `pages/tests/[organization]/[repo]/cost.tsx`, parameters in `lib/api/tests/cost/page.ts` |
+| Page                                              | Shows                                                                                                                                                                                                                                       | Implementation                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET /tests/{organization}/{repo}`                | The tests table: `GET /api/tests`, with the list's parameters, under the views' figures from `GET /api/tests/summary`                                                                                                                       | `pages/tests/[organization]/[repo].tsx`, parameters in `lib/api/tests/pages/`            |
+| `GET /tests/{organization}/{repo}/test/{test_id}` | One test and its runs by commit: `GET /api/tests/test/{test_id}` and `/runs?group_by=commit`                                                                                                                                                | `pages/tests/[organization]/[repo]/test/[test_id].tsx`                                   |
+| `GET /tests/{organization}/{repo}/commit/{sha}`   | One commit's jobs on a timeline and its runs in outcome order: `GET /api/tests/commit/{sha}`, its `/summary`, `/jobs` and `/greenlight`, and for a job `GET /api/tests/job/{job_id}`                                                        | `pages/tests/[organization]/[repo]/commit/[sha].tsx`                                     |
+| `GET /tests/{organization}/{repo}/pull/{number}`  | The commit page of a pull request's newest head, found by `GET /api/tests/pull/{number}`                                                                                                                                                    | `pages/tests/[organization]/[repo]/pull/[number].tsx`                                    |
+| `GET /tests/{organization}/{repo}/cost`           | Runner-hours over time by owner, machine and test file, two periods, and the share of the organization's CI: `GET /api/tests/cost/trend`, `/scope`, `/series`, `/owners`, `/cases`, `/coverage`, `/coverage/jobs` and `GET /api/tests/cost` | `pages/tests/[organization]/[repo]/cost.tsx`, parameters in `lib/api/tests/cost/page.ts` |
 
 ## Release endpoints
 
@@ -378,7 +406,9 @@ The artifact list is cursor paginated as the others are, problems first.
 
 The tests endpoints read the test hub tables from the database named by
 `CI_DATABASE` in `lib/api/tests/database.ts`; never hardcode a database name
-in a query.
+in a query. Their queries go through `queryClickhouse` of
+`lib/api/tests/clickhouse.ts`, which keeps one client so that they reuse its
+connections; the rest of HUD opens a connection for each query.
 
 Use `env_vars: { id, values, first_seen_at }` for the shared env-var catalog
 record across health and run responses. Keep variable names and their string
@@ -402,7 +432,10 @@ per catalog (`groupUniqArray` per column, no `FINAL`: rows sharing an id are
 identical in these columns) and put in natural order, versions by number;
 `workflow_path` is every calling workflow path the `health` table has seen in
 its longest window on either code source (`groupUniqArrayArray` over the two
-`14d` partitions, about 0.2 s), and `owner` every label of the `owners`
+`14d` partitions, 29 million rows: about 0.2 s alone and up to 2 s beside a
+page's other queries, so the server's query cache keeps the answer for the
+five minutes a browser keeps the options, `WORKFLOW_PATHS_KEPT_SECONDS`), and
+`owner` every label of the `owners`
 catalog (read with `FINAL`, since a file's row is replaced whole when its
 owners change), both read concurrently with them. A value is its
 own label except the proper names the catalogs spell in lowercase (`cuda` is
@@ -412,19 +445,166 @@ labelled `none`; their default is always empty, no filter. The
 tests check every offered value against the list's parser. The endpoint takes
 no parameters, answers 500 with `internal_error` when a source cannot be
 read, and is served with the same short cache lifetime as the OpenAPI
-document. HUD's tests page builds every choice in its title from it instead
-of spelling a value out.
+document. HUD's tests page builds every choice it offers from it instead of
+spelling a value out.
 
 `views` names the questions readers ask most, such as the tests flaky on main
-or the slowest tests, each as `{ id, label, description, params }`, where
-`params` are `GET /api/tests` query parameters as a URL spells them (an array
-for a repeated parameter; never `repo`, `limit` or `cursor`; an absent one
-takes the list's default). They are defined in
-`lib/api/tests/options/views.ts`, the first being the list's defaults, and
-the tests parse every view with the list's parser, check that the first
-parses as the defaults, and check that each value of an offered choice is
-offered. The tests page shows them as chips; an API
-caller appends a view's params to its `/api/tests` URL.
+or the slowest tests, each as `{ id, label, description, params, figure }`,
+where `params` are `GET /api/tests` query parameters as a URL spells them (an
+array for a repeated parameter; never `repo`, `limit` or `cursor`; an absent
+one takes the list's default) and `figure` names the one figure that says how
+the view's question stands, `{ kind, caption, params }`: a `count` of the
+entries the view lists, the `slowest` of them, or the `total_duration` of
+them all, with a few words to set under it. A figure's own `params` are
+filters added to the view's, for a figure of some of the entries its view
+lists; they are empty for every view but the first. [Summary](#summary)
+answers the figures. The views are defined in
+`lib/api/tests/options/views.ts`. The first, Unhealthy, is the list's
+defaults (as Least healthy, the first view until 2026-11-24, was), so the
+page a reader arrives on shows a view; every other view narrows or reorders
+the defaults. The defaults list every entry with the unhealthy ones first,
+the failing and then the flaky, which are the entries ahead of the healthy
+ones (a run of theirs had a failed attempt), and Unhealthy's figure counts
+those: its `figure.params` is `status=failing&status=flaky`. For part of
+2026-11-24 the view was named Failing and its figure counted the failing
+entries alone; the name changed, and the count with it, so that the figure
+counts what its name says. A view of the failing entries alone was tried and
+dropped the same day: its first page was the defaults' first page. Two views
+set a `window`: the first, the list's default, 3 hours (12 until
+2026-11-24), and Blocking viable/strict, 12 hours. The first is the default
+table, and that table is of the default window: when it named no window it
+was the defaults in whatever window the caller was in, and the tests page
+marked its cell at 12 hours or 7 days as if the default table were showing.
+A view that sets a window is read over it whatever window is asked for, so
+its caption says which ("failing or flaky, 3 hours"). The other views leave
+the window, and every view leaves `language`, to the reader. The tests
+parse every view with the list's parser, check that the first parses as the
+list's defaults whatever window it is asked in and that no other view parses
+as the defaults of any window, that a view with its own window names it in
+its caption, that each value of an
+offered choice is offered, that a figure's params add filters only (no sort,
+window, code source or language, so what a figure is of is always among
+what its view lists), and that every view names a figure with a caption
+short enough to set under it. The tests page shows the views as the cells of the band above
+its table; an API caller appends a view's params to its `/api/tests` URL.
+
+### Summary
+
+`GET /api/tests/summary?repo=owner/name` answers every view of the options
+with its figure, without listing a page of any: `views[]` in the options'
+order, each `{ id, kind, window, count, duration_milliseconds, test, hud_url }`
+with the fields of the other kinds null, then the page that shows them
+(`hud_url`), `refreshed_at` and `query_duration_ms`. It takes the two list
+parameters a reader chooses and the views leave alone, `window` and
+`language`, validated and defaulted by the list's own definitions
+(`summary/parameters.ts`); what a view sets is not the caller's to say, and
+any other parameter is rejected. A view that sets its own window keeps it,
+and its figure says which in `window`.
+
+A figure is read over what its view lists, narrowed by the filters its own
+`figure.params` adds: all of it for every view but the first, whose figure
+counts the unhealthy entries, failing or flaky, of a list of every entry. `viewListQuery`
+(`summary/summary.ts`) reads the view's params, in the request's window and
+languages, with the list's own parser, which is the request a figure's
+`hud_url` links; `figureListQuery` adds the figure's params, which is the
+request the figure is read over. The figures are read from
+`buildSelection` (`query.ts`), the part of the list's SQL that selects
+rows: the same `combined_health` rows and the same predicates on them, with
+no page, no sort and no catalog join (`summary/query.ts`). So a `count` is
+the number of entries `GET /api/tests` returns for that request over all its
+pages, one per test, environment and env var set, not a number of tests;
+`total_duration` is their `health.total_duration_milliseconds` summed; and
+`slowest` is the test of the entry a list sorted by
+`-mean_passed_duration_milliseconds` shows first, with its catalog row read
+by id in a second statement (joined in the first, the whole catalog
+would be read to name one test). A repository the catalog does not know has
+zero counts and no slowest test, as its list is an empty page. The tests page
+chooses a view the same way (`chooseView` in `lib/tests/views.ts`), and
+`test/tests/views.test.ts` checks, for every view, window and choice of
+languages, that the list request the page makes is the view's, and that the
+figure was read over that request with the figure's own filters added.
+
+Every reader of the tests page asks for the same figures, and each of their
+statements reads a whole health partition, so the server's query cache keeps
+each statement's answer for a minute (`FIGURES_KEPT_SECONDS`), as it keeps
+the options' workflow paths. A kept answer must not outlive the health
+refresh it was read from, or a figure would disagree with the table under it
+for a minute after every refresh. So the summary first reads the health
+table's refresh timestamp, one row, uncached, and binds it into every
+statement, `{generation: String}`, selected back as a constant: the cache
+keys an answer by the statement with its parameters bound, so after a refresh
+the statements are ones it has no answer for. The constant chooses no rows.
+On production (2026-11-24), a statement asked again at the same refresh
+answered in 3 ms from the one kept row, and at another refresh read its 6.5 M
+rows again. A refresh that lands while the figures are being read is the one
+race left: a figure can then be of the refresh after the one in
+`refreshed_at`, as an empty page of the list can. The tests page relies on
+this: when its table comes to show a later refresh than the figures were read
+at, it asks for them again.
+
+Figures over the same rows share a statement. Two list requests that
+differ only in their filters on the combined rows (the status, the workflow
+paths) select the same `combined_health` rows before those filters, so
+`buildFigureStatements` reads those rows once and answers each figure with
+an aggregate over the rows its own filters keep: `countIf` for a count,
+`sumIf` for a total, and for the slowest `max` of the mean with `argMaxIf`
+for its test, ordered by the mean and then by the test's id turned around
+with `bitNot`, so that the smallest id wins a tie as it does in the list.
+With today's views that is three statements for the six figures in the
+default window: Unhealthy, Flaky on main, Slowest and Most CI time over main;
+Blocking viable/strict; and Flaky on PRs. In any other window Unhealthy,
+which keeps the default window, is no longer over the rows of the other three
+and is read alone (`api_tests_summary_unhealthy`), a fourth statement. Each figure's filters are bound
+under names of its own (`figure_<n>_filter_status`), `<n>` being the view's
+position, which also names its columns in the one row a statement answers
+(`figureColumns`); the query id names the views
+(`api_tests_summary_unhealthy__flaky_main__slowest__most_ci_time`). A figure
+whose filters search an array, Blocking viable/strict's workflow paths, has
+a statement to itself, with its other filters as the `WHERE` and the array
+inside the aggregate. A `WHERE` runs before an aggregate's argument is
+computed, so the paths are read only where a row of that status is; written
+as one `WHERE`, the server tested the paths first, on every row. The list's
+own SQL is untouched: `buildHealthFilters` and `withoutHealthFilters`
+(`query.ts`) give the summary a request's filters on the combined rows and
+the request without them, built by the list's own filter code.
+
+Measured on production on 2026-11-24
+([notes](../../lib/api/tests/summary/query-validation.md), with a recorded
+bundle that `scripts/validateSummaryQueries.cjs` replays and `yarn test`
+checks against the builders), against a
+statement per figure, which is how the endpoint was first written: sent
+together, a 12-hour request's statements (the default then) answer in a
+median of 338 ms instead of 831, for 774 ms of server time instead of 2,013,
+and a 14-day request's in 543 ms instead of 863; Blocking viable/strict's
+count alone fell from 767 ms to about 250. Each statement reads one whole
+health partition (4.3 M rows for main in 3 hours, 5.2 M in 12 hours, 13.1 M
+in 14 days) and matches it against the catalog's ids of the repository,
+which is most of its time and what the six statements each repeated. The
+bundle was recorded again on 2026-11-25, once the default window was 3 hours
+and the first figure counted the flaky entries with the failing, neither of
+which changed a statement's text: the default request's three statements
+answered in a median of 364 ms against 832 for the six, and a 12-hour
+request's in 369 against 747, so the default waits as long at 3 hours as it
+did at 12. It was recorded once more an hour later, when the first view kept
+the default window and a request in another window gained its fourth
+statement: alternated ten times each with the three statements from before,
+the four answered in the same time (350 against 348 ms at 12 hours, 420
+against 417 at 14 days) for about 220 ms more of server time and 5.3 M more
+rows read, the 3-hour partition of main read once more. Every figure equals the statement-per-figure
+baseline for 18 production requests (each window, language choices, a second
+repository and an unknown one) and, on an embedded ClickHouse with synthetic
+rows, equals the list's own statement for 52 requests through both code
+sources and every kind of filter. With one thread the three statements
+summed to 1.9 CPU-seconds for a 12-hour request and 3.2 for 14 days, and on
+2026-11-25 the four to 2.3 and 3.4 and the default request's three to 1.4,
+so none runs
+in the [heavy workload](#heavy-queries). The notes also record what was
+tried and not kept: one `UNION ALL` statement (less server time, the same
+wait), matching the catalog with a semi join (inside the noise once the
+statements are sent together, and no longer the list's own selection), and
+other ways to break the slowest's ties. Measure again when a view is added
+or changed: a view of two code sources would be the first statement over
+grouped rows, which was checked for meaning and never timed.
 
 ### Test health
 
@@ -510,9 +690,9 @@ predicates must apply after replacement deduplication so an older version cannot
 reappear. Missing catalog or workflow metadata must not remove a bundle unless
 a requested filter excludes it.
 
-After selecting a page, a batched request loads all attempts for only the returned
-bundles, excluding the pagination lookahead. Catalog and workflow details are
-loaded in two concurrent batched requests. An empty page skips all three requests.
+After selecting a page, three concurrent batched requests load all attempts for
+only the returned bundles, excluding the pagination lookahead, and their catalog
+and workflow details. An empty page skips all three requests.
 The detail endpoint first resolves an execution UUID, then loads its bundle's
 attempts and shared metadata. The commit endpoint's `status` filter and sort
 read a bundle's final outcome: the outcome of its last executed attempt in
@@ -523,6 +703,7 @@ its `timed_out` or `failed` status, as the health view's retry chains count it.
 This is the one way the final outcome differs from the `last_attempt_outcome`
 filter, which reads the last attempt as recorded. The commit's counts by status
 are the summary endpoint's; the commit list carries none.
+The summary's `fields` parameter names the fields to answer, and the summary reads only what they need: the commit page asks for `commit` and `retention_starts_at`, which read no run, and takes its counts from the jobs endpoint.
 Both endpoints measure `query_duration_ms` as the sum of their individually
 rounded request durations, including client, network and decoding overhead. Overlapping requests mean this sum can exceed wall-clock time.
 SQL construction, mapping, cursor encoding and API transport are outside that
@@ -608,7 +789,8 @@ key holding one stored row is a one-attempt bundle in its only version and is
 counted there, and only the other keys' rows, pruned by key on `by_job`, go
 through the same start-based resolution before they are grouped into bundles. A job filter alone prunes nothing under `FINAL`, so a plain `FINAL`
 read would scan the whole table. A test page reads `FINAL` by its primary key.
-Attempt expansion always uses `FINAL`. Grouping by configuration and job must not
+Attempt expansion reads a commit page's bundles the same way and a test page's
+through `FINAL` by primary key. Grouping by configuration and job must not
 merge different test IDs or silently drop attempts from separate reports.
 Page selection and attempt expansion are separate reads of current data, so newly
 ingested attempts or replacements may change a bundle between those reads.
@@ -628,6 +810,39 @@ command. The [commit notes](../../lib/api/tests/commit/query-validation.md)
 and other notes beside the queries record earlier design experiments; their
 measurements are historical. Preserve the correctness guarantees and measure
 working-tree SQL with fixed, nonempty inputs when evaluating a rewrite.
+
+### Commit jobs
+
+`GET /api/tests/commit/{sha}/jobs` answers every job of a commit, for the
+commit page's timeline, in two fields. `jobs` holds each job's times and its
+Test and container steps from `workflow_job`. `tests` holds, for each job
+with retained runs, its bundles by status, the stretches in which a recorded
+attempt was running, in steps of 5 seconds, and how many attempts failed, under
+the job's ID (`job_id`); a job without retained runs has no entry. Each field
+is one read, made only when the field is asked for (`fields`), and both at
+once when both are: the jobs' read takes a tenth of a second or less, and
+the runs' read covers every retained run of the commit once, as the
+summary's counts do. The commit page asks for the two apart, at once, and
+draws the jobs while their tests are read. `GET /api/tests/job/{job_id}`
+answers one job with what its tests did beside it (`tests`, null without
+retained runs), its steps and its test files, and the `job_id` filter narrows
+`GET /api/tests/commit/{sha}` to jobs. A job's `workflow.run_attempt` is the
+attempt of its run that it
+ran in, which with `workflow.run_id` gives the page a row for each run and
+attempt of a workflow. The
+[commit notes](../../lib/api/tests/commit/query-validation.md) hold the
+measurements.
+
+A job's `started_at` is null when no runner took it. GitHub sets a job's
+start to its creation, at times a second before it, until a runner takes the
+job, and a job that ends first keeps that start, so a completed job with
+that start and no steps waited until it ended (`startedAt`). Of the
+2,172,530 pytorch/pytorch jobs created in the two weeks to 2026-11-17 that
+completed and were not skipped, 34,721 were such, 6,896 hours from creation
+to end and 1,367 of them an hour or more: all cancelled but 9. They are
+every job GitHub names no runner for, and 36 it names one for, each
+cancelled within seven minutes. A job that a rerun carries over has no
+steps either, and a start minutes or hours before its creation.
 
 ### Pull requests
 
@@ -747,4 +962,11 @@ on its columns). Its SQL is in
   trunk.
 - The queries are cheap, about 0.3 CPU-seconds for 3 days of the rollup, so
   none runs in the heavy workload.
+- `GET /api/tests/cost/owners` gives the same rows for any `from..to` (at
+  most 400 days) and workflow scope: the cost page's owner bars over B. It
+  reads the rollup as `/scope` does, so a runner label's machine is the one
+  its reporting jobs recorded most that ISO week (the drill's machines),
+  where the window above takes it over the whole window; with `piece=day`,
+  `cells` split each row by day, for rates that change on any day. It has no
+  contributors or time to signal.
 - Planned: the rollup moves from the sandbox to `ci`.

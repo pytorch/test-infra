@@ -8,10 +8,12 @@ import {
 import { listArtifacts } from "lib/api/releases/artifacts";
 import { buildBoard, buildIndex } from "lib/api/releases/board";
 import { loadReleaseConfig, loadSharedConfig } from "lib/api/releases/config";
+import { getCrcrResults } from "lib/api/releases/crcr";
 import {
   artifactCursorMatchesQuery,
   decodeArtifactCursor,
 } from "lib/api/releases/cursor";
+import { getMilestoneItems } from "lib/api/releases/milestone";
 import {
   parseArtifactParams,
   parseReleaseIndexParams,
@@ -125,22 +127,80 @@ export async function releaseConfigHandler(
   }
 }
 
+export async function releaseMilestoneItemsHandler(
+  request: Request,
+  { params }: { params: Promise<{ version: string }> }
+): Promise<Response> {
+  const parsed = parseReleaseParams(await requestQuery(request, params));
+  if (!parsed.success) return rejectParameters(parsed.error);
+  const { version } = parsed.data;
+  try {
+    const release = await readRelease(version);
+    if (release === null) {
+      return jsonError(
+        404,
+        "not_found",
+        `The portal has no release ${version}`
+      );
+    }
+    return ok(await getMilestoneItems(version, release.config.branch));
+  } catch (error) {
+    return failQuery(
+      "GET /api/releases/{version}/milestone",
+      "Failed to read the release's milestone items",
+      error
+    );
+  }
+}
+
+export async function releaseCrcrHandler(
+  request: Request,
+  { params }: { params: Promise<{ version: string }> }
+): Promise<Response> {
+  const parsed = parseReleaseParams(await requestQuery(request, params));
+  if (!parsed.success) return rejectParameters(parsed.error);
+  const { version } = parsed.data;
+  try {
+    if ((await readRelease(version)) === null) {
+      return jsonError(
+        404,
+        "not_found",
+        `The portal has no release ${version}`
+      );
+    }
+    return ok(await getCrcrResults(version));
+  } catch (error) {
+    return failQuery(
+      "GET /api/releases/{version}/crcr",
+      "Failed to read the release's downstream CRCR results",
+      error
+    );
+  }
+}
+
 export async function releaseArtifactsHandler(
   request: Request,
   { params }: { params: Promise<{ version: string }> }
 ): Promise<Response> {
-  const response = await handleList(
-    request,
-    await requestQuery(request, params),
-    {
-      route: "GET /api/releases/{version}/artifacts",
-      failure: "Failed to list the release's artifacts",
-      parse: parseArtifactParams,
-      decodeCursor: decodeArtifactCursor,
-      cursorMatchesQuery: artifactCursorMatchesQuery,
-      list: listArtifacts,
-    }
-  );
+  const query = await requestQuery(request, params);
+  const response = await handleList(request, query, {
+    route: "GET /api/releases/{version}/artifacts",
+    failure: "Failed to list the release's artifacts",
+    parse: parseArtifactParams,
+    decodeCursor: decodeArtifactCursor,
+    cursorMatchesQuery: artifactCursorMatchesQuery,
+    beforeList: async ({ version }) => {
+      if ((await readRelease(version)) === null) {
+        return jsonError(
+          404,
+          "not_found",
+          `The portal has no release ${version}`
+        );
+      }
+      return null;
+    },
+    list: listArtifacts,
+  });
   if (response.ok) response.headers.set("Cache-Control", CACHE_CONTROL);
   return response;
 }

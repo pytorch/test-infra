@@ -53,6 +53,7 @@ TEMPLATE_VARIABLES = (
     "milestone",
     "tracker_issue_url",
     "validation_issue_url",
+    "triton_version",
 )
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
@@ -60,7 +61,7 @@ _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # nothing else is allowed. A check type without parameters has empty sets.
 CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "manual_link": {"required": {"what_to_check", "link"}, "optional": set()},
-    "url_exists": {"required": {"url"}, "optional": set()},
+    "url_exists": {"required": {"url"}, "optional": {"contains"}},
     "github_issue_state": {
         "required": {"repo", "issue", "expect"},
         "optional": set(),
@@ -69,8 +70,16 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repo", "milestone", "max_outstanding"},
         "optional": set(),
     },
+    "milestone_prs_on_branch": {
+        "required": {"repo", "milestone"},
+        "optional": set(),
+    },
     "reverts_missing_from_branch": {
         "required": {"repo", "branch"},
+        "optional": set(),
+    },
+    "release_only_changes": {
+        "required": {"repo", "title_regex"},
         "optional": set(),
     },
     "github_ref_exists": {
@@ -86,8 +95,23 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "optional": set(),
     },
     "crcr_summary": {"required": set(), "optional": set()},
+    "nightly_binaries": {"required": {"repo", "branch"}, "optional": set()},
+    "rc_binaries": {"required": {"repo"}, "optional": set()},
+    "viable_strict_lag": {
+        "required": {"repo", "branch", "base", "max_hours"},
+        "optional": set(),
+    },
+    "triton_release_branch": {"required": set(), "optional": set()},
+    "pypi_release": {"required": {"package", "version"}, "optional": set()},
+    "dev_discuss_post": {
+        "required": {"title_regex"},
+        "optional": {"carries_dates"},
+    },
+    "version_bumped": {"required": {"repo", "branch", "path"}, "optional": set()},
 }
-ISSUE_EXPECT = ("open", "closed")
+# "exists": the issue was created, whatever its state now (a tracker is closed when the
+# release is over, and "created" must stay done)
+ISSUE_EXPECT = ("open", "closed", "exists")
 REF_KINDS = ("branch", "tag")
 INDEXES = ("download.pytorch.org", "pypi", "dockerhub")
 CHANNELS = ("test", "release")
@@ -104,6 +128,9 @@ STEP_FIELDS = {
     "owner",
     "check",
     "rc_scoped",
+    "informational",
+    "cancels_release",
+    "blocks_until_branch_cut",
     "depends_on",
     "due",
     "runbook",
@@ -116,6 +143,11 @@ RUNBOOK_KEYS = ("script", "skill", "url")
 DISCOVERY_KINDS = ("milestone", "tracker_issue", "validation_issue")
 LINK_KEYS = DISCOVERY_KINDS
 DISCOVERY_VARIABLES = ("version", "minor")
+
+# The versions that ship with a release. triton is always there when `versions` is;
+# a library that is not part of the release is null (or left out).
+VERSION_COMPONENTS = ("triton", "torchvision", "torchaudio")
+OPTIONAL_COMPONENTS = ("torchvision", "torchaudio")
 
 
 class ConfigError(Exception):
@@ -144,6 +176,45 @@ def _placeholders(value: Any) -> Set[str]:
     return set()
 
 
+def _dev_discuss_post_errors(where: str, check: Dict[str, Any]) -> List[str]:
+    """`title_regex` is one pattern, or one per release type like a discovery rule's;
+    `carries_dates` says the post is the release's key dates."""
+    errors = []
+    patterns = check.get("title_regex")
+    if isinstance(patterns, dict):
+        if set(patterns) != set(RELEASE_TYPES):
+            errors.append(
+                f"{where}: check dev_discuss_post `title_regex` map needs exactly {list(RELEASE_TYPES)}"
+            )
+        patterns = list(patterns.values())
+    else:
+        patterns = [patterns]
+    for pattern in patterns if "title_regex" in check else []:
+        if not (isinstance(pattern, str) and pattern):
+            errors.append(
+                f"{where}: check dev_discuss_post `title_regex` must be a non-empty string"
+            )
+            continue
+        unknown = _placeholders(pattern) - set(DISCOVERY_VARIABLES)
+        if unknown:
+            errors.append(
+                f"{where}: check dev_discuss_post `title_regex` can use only "
+                f"{list(DISCOVERY_VARIABLES)}, not {sorted(unknown)}"
+            )
+            continue
+        try:
+            re.compile(_fill(pattern, "2.16.0", escape=True))
+        except re.error as e:
+            errors.append(
+                f"{where}: check dev_discuss_post `title_regex` is not a valid regex: {e}"
+            )
+    if "carries_dates" in check and not isinstance(check["carries_dates"], bool):
+        errors.append(
+            f"{where}: check dev_discuss_post `carries_dates` must be a boolean"
+        )
+    return errors
+
+
 def _check_errors(where: str, check: Any) -> List[str]:
     if not isinstance(check, dict) or "type" not in check:
         return [f"{where}: check must be a map with a `type`"]
@@ -166,7 +237,14 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 f"{where}: check {ctype} `{key}` must be one of {list(allowed)}"
             )
 
-    if ctype == "github_issue_state":
+    if ctype == "url_exists":
+        if "contains" in check and not (
+            isinstance(check["contains"], str) and check["contains"]
+        ):
+            errors.append(
+                f"{where}: check url_exists `contains` must be a non-empty string"
+            )
+    elif ctype == "github_issue_state":
         one_of("expect", ISSUE_EXPECT)
     elif ctype == "github_ref_exists":
         one_of("kind", REF_KINDS)
@@ -191,6 +269,62 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check index_listing `package_types` must be a non-empty list from {list(PACKAGE_TYPES)}"
             )
+    elif ctype == "dev_discuss_post":
+        errors.extend(_dev_discuss_post_errors(where, check))
+    elif ctype == "nightly_binaries":
+        for key in ("repo", "branch"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check nightly_binaries `{key}` must be a non-empty string"
+                )
+        repo = check.get("repo")
+        if isinstance(repo, str) and repo and "/" not in repo:
+            errors.append(f"{where}: check nightly_binaries `repo` must be owner/name")
+    elif ctype == "rc_binaries":
+        repo = check.get("repo")
+        if "repo" in check and not (isinstance(repo, str) and "/" in repo):
+            errors.append(f"{where}: check rc_binaries `repo` must be owner/name")
+    elif ctype == "viable_strict_lag":
+        for key in ("repo", "branch", "base"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check viable_strict_lag `{key}` must be a non-empty string"
+                )
+        repo = check.get("repo")
+        if isinstance(repo, str) and repo and "/" not in repo:
+            errors.append(f"{where}: check viable_strict_lag `repo` must be owner/name")
+        hours = check.get("max_hours")
+        if "max_hours" in check and (
+            isinstance(hours, bool) or not isinstance(hours, (int, float)) or hours <= 0
+        ):
+            errors.append(
+                f"{where}: check viable_strict_lag `max_hours` must be a positive number"
+            )
+    elif ctype == "release_only_changes":
+        for key in ("repo", "title_regex"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check release_only_changes `{key}` must be a non-empty string"
+                )
+        repo = check.get("repo")
+        if isinstance(repo, str) and repo and "/" not in repo:
+            errors.append(
+                f"{where}: check release_only_changes `repo` must be owner/name"
+            )
+        pattern = check.get("title_regex")
+        if isinstance(pattern, str) and pattern:
+            try:
+                re.compile(pattern)
+            except re.error as err:
+                errors.append(
+                    f"{where}: check release_only_changes `title_regex` is not a valid pattern: {err}"
+                )
+    elif ctype == "pypi_release":
+        for key in ("package", "version"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check pypi_release `{key}` must be a non-empty string"
+                )
     elif ctype == "milestone_outstanding_items":
         if "max_outstanding" in check and (
             not isinstance(check["max_outstanding"], int)
@@ -235,6 +369,24 @@ def _step_errors(where: str, step: Any) -> List[str]:
             errors.append(f"{where}: {key} must be a non-empty string")
     if "rc_scoped" in step and not isinstance(step["rc_scoped"], bool):
         errors.append(f"{where}: rc_scoped must be true or false")
+    if "informational" in step and not isinstance(step["informational"], bool):
+        errors.append(f"{where}: informational must be true or false")
+    if "cancels_release" in step:
+        if not isinstance(step["cancels_release"], bool):
+            errors.append(f"{where}: cancels_release must be true or false")
+        elif step["cancels_release"] and step.get("types") != ["patch"]:
+            errors.append(
+                f"{where}: cancels_release is only for patch releases, so it needs "
+                "types: [patch]"
+            )
+    if "blocks_until_branch_cut" in step:
+        if not isinstance(step["blocks_until_branch_cut"], bool):
+            errors.append(f"{where}: blocks_until_branch_cut must be true or false")
+        elif step["blocks_until_branch_cut"] and step.get("types") != ["minor"]:
+            errors.append(
+                f"{where}: blocks_until_branch_cut is only for minor releases (a patch "
+                "release has no branch cut), so it needs types: [minor]"
+            )
     if "depends_on" in step and not (
         isinstance(step["depends_on"], list)
         and all(isinstance(d, str) for d in step["depends_on"])
@@ -473,6 +625,25 @@ def _fill(template: str, version: str, escape: bool = False) -> str:
     return _PLACEHOLDER.sub(lambda m: values[m.group(1)], template)
 
 
+def _versions_errors(name: str, versions: Any) -> List[str]:
+    if versions is None:
+        return []
+    if not isinstance(versions, dict) or set(versions) - set(VERSION_COMPONENTS):
+        return [f"{name}: versions may only have {list(VERSION_COMPONENTS)}"]
+    errors = []
+    if not isinstance(versions.get("triton"), str):
+        errors.append(f'{name}: versions.triton is required, a string like "3.9.0"')
+    for key, value in versions.items():
+        if key in OPTIONAL_COMPONENTS and value is None:
+            continue
+        if not (isinstance(value, str) and VERSION.match(value)):
+            errors.append(
+                f'{name}: versions.{key} must be a string like "3.9.0"'
+                + (" or null" if key in OPTIONAL_COMPONENTS else "")
+            )
+    return errors
+
+
 def validate_release_file(release: Any, name: str) -> List[str]:
     if not isinstance(release, dict):
         return [f"{name}: must be a map"]
@@ -483,6 +654,7 @@ def validate_release_file(release: Any, name: str) -> List[str]:
         "branch",
         "dates",
         "links",
+        "versions",
         "remove",
         "override",
         "add",
@@ -526,6 +698,7 @@ def validate_release_file(release: Any, name: str) -> List[str]:
         errors.append(f"{name}: links may only have {sorted(LINK_KEYS)}")
     elif any(v is not None and not isinstance(v, (str, int)) for v in links.values()):
         errors.append(f"{name}: a link must be a number, a string or null")
+    errors.extend(_versions_errors(name, release.get("versions")))
     for key in ("remove", "add"):
         if key in release and not isinstance(release[key] or [], list):
             errors.append(f"{name}: {key} must be a list")
@@ -593,6 +766,10 @@ def resolve(
         },
         # a link set in the release file; None means "found by discovery"
         "links": {k: links.get(k) for k in LINK_KEYS},
+        # None: not decided yet (triton) or not part of the release (a library)
+        "versions": {
+            k: (release.get("versions") or {}).get(k) for k in VERSION_COMPONENTS
+        },
         "discovery": copy.deepcopy(shared["discovery"]),
         "resources": copy.deepcopy(shared["resources"]),
         "phases": copy.deepcopy(shared["phases"]),
@@ -711,6 +888,25 @@ def _link(found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     }
 
 
+def discover_issue_links(
+    resolved: Dict[str, Any], search=search_issues
+) -> Dict[str, Any]:
+    """The tracker and validation issue links for a resolved release."""
+    version, release_type = resolved["release"], resolved["type"]
+    found: Dict[str, Any] = {}
+    for kind in ("tracker_issue", "validation_issue"):
+        link = resolved["links"][kind]
+        if link is None:
+            rule = resolved["discovery"][kind]
+            link = _link(
+                match_issue(
+                    search(rule["repo"], rule["query"]), rule, version, release_type
+                )
+            )
+        found[kind] = link
+    return found
+
+
 def discover_links(
     resolved: Dict[str, Any], milestones=fetch_milestones, search=search_issues
 ) -> Dict[str, Any]:
@@ -720,7 +916,7 @@ def discover_links(
     resolved["discovery"]; one that finds nothing is None. `milestones` and `search`
     fetch from GitHub and are parameters so that tests can supply data.
     """
-    version, release_type = resolved["release"], resolved["type"]
+    version = resolved["release"]
     rules = resolved["discovery"]
     found: Dict[str, Any] = dict(resolved["links"])
     if found["milestone"] is None:
@@ -728,14 +924,7 @@ def discover_links(
         found["milestone"] = _link(
             match_milestone(milestones(rule["repo"]), rule, version)
         )
-    for kind in ("tracker_issue", "validation_issue"):
-        if found[kind] is None:
-            rule = rules[kind]
-            found[kind] = _link(
-                match_issue(
-                    search(rule["repo"], rule["query"]), rule, version, release_type
-                )
-            )
+    found.update(discover_issue_links(resolved, search))
     return found
 
 

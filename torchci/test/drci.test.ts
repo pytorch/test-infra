@@ -572,6 +572,37 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(pr_1001.jobs.length).toBe(2);
   });
 
+  describe("reorganizeWorkflows picks one run per workflow", () => {
+    // A workflow run on the PR head, plus one of its jobs.
+    function run(runId: number, conclusion: string) {
+      return [
+        getDummyJob({ workflowId: 0, id: runId, name: "Lint", conclusion }),
+        getDummyJob({
+          workflowId: runId,
+          id: runId * 10,
+          name: "Lint / pr-sanity-checks",
+          conclusion,
+        }),
+      ];
+    }
+    const cases: [string, string, string, number][] = [
+      ["older success over newer cancelled", "success", "cancelled", 1],
+      ["older success over newer failure", "success", "failure", 1],
+      ["newer success over older failure", "failure", "success", 2],
+      ["older failure over newer cancelled", "failure", "cancelled", 1],
+    ];
+    test.each(cases)("%s", async (_name, older, newer, keptRun) => {
+      const workflowsByPR = await updateDrciBot.reorganizeWorkflows(
+        "pytorch",
+        "pytorch",
+        [...run(1, older), ...run(2, newer)]
+      );
+      expect(
+        workflowsByPR.get(1001)!.jobs.map((job) => job.workflowId)
+      ).toEqual([keptRun]);
+    });
+  });
+
   test("Check that getWorkflowJobsStatuses works correctly", async () => {
     const originalWorkflows = [successfulA, pendingA, failedA];
     const workflowsByPR = await updateDrciBot.reorganizeWorkflows(
@@ -1057,9 +1088,7 @@ describe("Update Dr. CI Bot Unit Tests", () => {
   });
 
   test("test formDrciHeader links Auto PR Triage runs by head branch", async () => {
-    const header = formDrciHeader("pytorch", "pytorch", 42, "fix/foo-1.2_x", [
-      "open source",
-    ]);
+    const header = formDrciHeader("pytorch", "pytorch", 42, "fix/foo-1.2_x");
 
     expect(header).toContain(
       "* :robot: See [Auto PR Triage runs for this PR](https://github.com/pytorch/pytorch/actions/workflows/auto-pr-triage.yml?query=branch%3Afix%2Ffoo-1.2_x%20-is%3Askipped%20-is%3Acancelled)\n"
@@ -1067,29 +1096,14 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(header).toContain("bot commands wiki");
   });
 
-  test("test formDrciHeader omits the Auto PR Triage link without the open source label", async () => {
-    for (const labels of [[], ["triaged", "ciflow/trunk"]]) {
-      const header = formDrciHeader(
-        "pytorch",
-        "pytorch",
-        42,
-        "fix-foo",
-        labels
-      );
-      expect(header).not.toContain("Auto PR Triage");
-    }
-  });
-
   test("test formDrciHeader omits the Auto PR Triage link without a plain head branch", async () => {
     for (const headRef of ["", "fix)(evil", "a b", "x]\n* injected"]) {
-      const header = formDrciHeader("pytorch", "pytorch", 42, headRef, [
-        "open source",
-      ]);
+      const header = formDrciHeader("pytorch", "pytorch", 42, headRef);
       expect(header).not.toContain("Auto PR Triage");
     }
-    expect(
-      formDrciHeader("pytorch", "vision", 42, "fix-foo", ["open source"])
-    ).not.toContain("Auto PR Triage");
+    expect(formDrciHeader("pytorch", "vision", 42, "fix-foo")).not.toContain(
+      "Auto PR Triage"
+    );
   });
 
   test("test formDrciHeader for pytorch/vision", async () => {
@@ -1254,6 +1268,18 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     ).toBeTruthy();
   });
 
+  test("Cancelled jobs block merging, so their section is expanded", async () => {
+    const failureInfoComment = constructResultsCommentHelper({
+      pending: 0,
+      failedJobs: [
+        getDummyJob({ name: "cancelledJob", conclusion: "cancelled" }),
+      ],
+    });
+    expect(
+      failureInfoComment.includes("<details open><summary><b>CANCELLED JOB")
+    ).toBeTruthy();
+  });
+
   test("test similar failures marked as flaky", async () => {
     const mock = jest.spyOn(drciUtils, "hasSimilarFailures");
     mock.mockImplementation(() =>
@@ -1345,7 +1371,7 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(unstableJobs.length).toBe(0);
   });
 
-  test("test new failed workflow overrides old succeeding workflow", async () => {
+  test("test old succeeding workflow overrides new failed workflow", async () => {
     const newFailedWorkflow = getDummyJob({
       workflowId: 0,
       id: 2,
@@ -1386,7 +1412,7 @@ describe("Update Dr. CI Bot Unit Tests", () => {
       await updateDrciBot.getWorkflowJobsStatuses(pr_1001, [], new Map());
 
     expect(pending).toBe(0);
-    expect(failedJobs.length).toBe(1);
+    expect(failedJobs.length).toBe(0);
     expect(brokenTrunkJobs.length).toBe(0);
     expect(flakyJobs.length).toBe(0);
     expect(unstableJobs.length).toBe(0);

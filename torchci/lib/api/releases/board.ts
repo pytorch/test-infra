@@ -82,6 +82,11 @@ const NO_LINKS: DiscoveredLinks = {
   validation_issue: null,
 };
 
+// The steps that count: the ones for information only are on the board but are not work.
+function counted(views: StepView[]): StepView[] {
+  return views.filter((v) => !v.informational);
+}
+
 function rowsByKey(rows: StepStateRow[]): Map<string, StepStateRow> {
   return new Map(rows.map((row) => [`${row.step_id}\u0000${row.rc}`, row]));
 }
@@ -164,12 +169,20 @@ function stepViews(
     milestone: links.milestone?.number ?? null,
     tracker_issue_url: links.tracker_issue?.url ?? null,
     validation_issue_url: links.validation_issue?.url ?? null,
+    triton_version: config.versions.triton,
   };
+  const branchCut = branchIsCut(config, byKey);
   const views = config.steps.map((step): StepView => {
     const scopedRc = step.rc_scoped ? rc : null;
     const row = byKey.get(`${step.id}\u0000${scopedRc ?? ""}`);
     const status = STATUSES.find((s) => s === row?.status) ?? "todo";
     const check = step.check as Record<string, unknown>;
+    const manualTemplateValues = { ...linkValues, rc: scopedRc };
+    // Runbooks can target the release's current RC even on an unscoped step.
+    const runbookEntry = step.runbook && Object.entries(step.runbook)[0];
+    const runbookValue = runbookEntry
+      ? fillTemplate(runbookEntry[1], linkValues)
+      : null;
     return {
       phase: step.phase,
       id: step.id,
@@ -178,11 +191,20 @@ function stepViews(
       owner: step.owner,
       rc: scopedRc,
       status,
-      // a step that is done blocks nothing, whatever an old row said
-      blocking: status !== "done" && Number(row?.blocking ?? 0) === 1,
+      informational: step.informational === true,
+      // a step that is done blocks nothing, whatever an old row said; nor does one that
+      // is only for information, nor one that only matters until the branch is cut
+      blocking:
+        status !== "done" &&
+        step.informational !== true &&
+        !(step.blocks_until_branch_cut === true && branchCut) &&
+        Number(row?.blocking ?? 0) === 1,
       depends_on: step.depends_on ?? [],
       due: dueDate(config, step),
-      runbook: step.runbook ?? null,
+      runbook:
+        runbookEntry && runbookValue !== null
+          ? { [runbookEntry[0]]: runbookValue }
+          : null,
       evidence: row
         ? { text: row.evidence_text, url: row.evidence_url || null }
         : null,
@@ -190,10 +212,10 @@ function stepViews(
         check.type === "manual_link"
           ? {
               what_to_check: String(check.what_to_check ?? ""),
-              link: fillTemplate(String(check.link ?? ""), {
-                ...linkValues,
-                rc: scopedRc,
-              }),
+              link: fillTemplate(
+                String(check.link ?? ""),
+                manualTemplateValues
+              ),
             }
           : null,
       last_checked: row ? isoFromClickhouse(row.last_checked) : null,
@@ -202,7 +224,54 @@ function stepViews(
   return { views, rc };
 }
 
-function releaseStatus(views: StepView[]): Status {
+// The release branch is cut once the step that checks the pytorch branch {branch} is done.
+function branchIsCut(
+  config: ReleaseConfig,
+  byKey: Map<string, StepStateRow>
+): boolean {
+  return config.steps.some((step) => {
+    const check = step.check as Record<string, unknown>;
+    return (
+      check.type === "github_ref_exists" &&
+      check.kind === "branch" &&
+      check.ref === "{branch}" &&
+      Array.isArray(check.repos) &&
+      check.repos.includes("pytorch/pytorch") &&
+      byKey.get(`${step.id}\u0000`)?.status === "done"
+    );
+  });
+}
+
+// The release is out once its final tag exists: the step that checks the pytorch tag
+// v{version} (not an RC tag, not a branch) is done. Steps left after that, like the
+// post-release ones, or a milestone item that was never moved, do not keep it in flight.
+export function isReleased(config: ReleaseConfig, views: StepView[]): boolean {
+  return config.steps.some((step) => {
+    const check = step.check as Record<string, unknown>;
+    return (
+      check.type === "github_ref_exists" &&
+      check.kind === "tag" &&
+      check.ref === "v{version}" &&
+      views.some((v) => v.id === step.id && v.status === "done")
+    );
+  });
+}
+
+// A patch release is cancelled once the step that says so is done (the dev-discuss post
+// that there will be no release): it is over, though its tag will never exist and its
+// other steps will never be done.
+export function isCancelled(config: ReleaseConfig, views: StepView[]): boolean {
+  return config.steps.some(
+    (step) =>
+      step.cancels_release === true &&
+      views.some((v) => v.id === step.id && v.status === "done")
+  );
+}
+
+function releaseStatus(config: ReleaseConfig, all: StepView[]): Status {
+  const views = counted(all);
+  if (isCancelled(config, all)) return "done";
+  if (isReleased(config, views)) return "done";
   if (views.length > 0 && views.every((v) => v.status === "done"))
     return "done";
   if (views.some((v) => v.blocking)) return "blocked";
@@ -212,7 +281,10 @@ function releaseStatus(views: StepView[]): Status {
   return "todo";
 }
 
-function currentPhase(config: ReleaseConfig, views: StepView[]): string {
+function currentPhase(config: ReleaseConfig, all: StepView[]): string {
+  const views = counted(all);
+  if (isCancelled(config, all)) return "Cancelled";
+  if (isReleased(config, views)) return "Released";
   const open = config.phases.find((phase) =>
     views.some((v) => v.phase === phase.id && v.status !== "done")
   );
@@ -293,12 +365,14 @@ export function buildBoard(
   const checked = views.flatMap((v) =>
     v.last_checked ? [v.last_checked] : []
   );
-  const done = views.filter((v) => v.status === "done").length;
-  const out = releaseStatus(views) === "done";
+  const done = counted(views).filter((v) => v.status === "done").length;
+  const out =
+    releaseStatus(config, views) === "done" && !isCancelled(config, views);
   return {
     version: config.release,
     type: config.type,
     branch: config.branch,
+    phase: currentPhase(config, views),
     current_rc: rc,
     links: {
       tracker_issue: found.tracker_issue?.url ?? null,
@@ -310,7 +384,7 @@ export function buildBoard(
     },
     stats: {
       done,
-      total: views.length,
+      total: counted(views).length,
       blocking: views.filter((v) => v.blocking).length,
       next_milestone: nextMilestone(config, now),
       last_checked: checked.length
@@ -324,7 +398,9 @@ export function buildBoard(
       return {
         id: phase.id,
         name: phase.name,
-        collapsed: steps.length > 0 && steps.every((s) => s.status === "done"),
+        collapsed:
+          steps.some((s) => !s.informational) &&
+          steps.every((s) => s.informational || s.status === "done"),
         steps,
       };
     }),
@@ -350,7 +426,7 @@ export function buildIndex(
       return {
         config,
         views,
-        status: releaseStatus(views),
+        status: releaseStatus(config, views),
         phase: currentPhase(config, views),
       };
     })
@@ -371,8 +447,8 @@ export function buildIndex(
       ga_date: e.config.dates.ga ?? null,
       ga_planned: e.status !== "done",
       progress: {
-        done: e.views.filter((v) => v.status === "done").length,
-        total: e.views.length,
+        done: counted(e.views).filter((v) => v.status === "done").length,
+        total: counted(e.views).length,
       },
       phase: e.phase,
       status: e.status,
