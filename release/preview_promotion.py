@@ -12,14 +12,18 @@ anything otherwise, so approving can neither promote a file the reviewer did not
 see nor leave part of the release behind. A package whose index cannot be read
 gets an empty manifest, so its promotion fails if anything matches.
 
-Usage: preview_promotion.py <package> <version> [skip_targets] [--manifest FILE]
-  skip_targets: comma-separated accelerator folders left out, e.g. "cu130".
-                Matches the <target>/ folder and the "+<target>" local version
-                in the file name, like PACKAGE_EXCLUDE_TARGETS in
-                release/promote/common_utils.sh.
+Usage: preview_promotion.py <package> <version> [skip_targets]
+                            [--include-suffix GLOB] [--manifest FILE]
+  skip_targets:   comma-separated accelerator folders left out, e.g. "cu130".
+                  Matches the <target>/ folder and the "+<target>" local version
+                  in the file name, like PACKAGE_EXCLUDE_TARGETS in
+                  release/promote/common_utils.sh.
+  include_suffix: glob a file name must match after "<package>-<version>"
+                  (default "*"), like PACKAGE_INCLUDE_SUFFIX there.
 """
 
 import argparse
+import fnmatch
 import http.client
 import re
 import sys
@@ -41,25 +45,26 @@ def index_url(package):
     return f"{CHANNEL}/{re.sub(r'[-_.]+', '-', package).lower()}/"
 
 
-def list_binaries(package, version, html):
+def list_binaries(package, version, html, include_suffix="*"):
     """(folder, filename, key) of every file the s3 include pattern would match.
 
-    key is the S3 key relative to whl/test/. The index links to "/<S3 key>", which
-    keeps the key's own escaping ("%2B" for "+"), so the href path is the key as
-    is. folder and filename are unescaped, for display.
+    key is the S3 key relative to whl/test/. The index links to "/<key>" with each
+    "+" in the S3 key written as "%2B" (sanitize_key in s3_management/manage_v2.py,
+    likewise manage.py), so that is undone to get the key S3 lists. folder and
+    filename are unescaped, for display.
     """
     found = set()
     for href in re.findall(r'href="([^"#]+)(?:#[^"]*)?"', html):
         raw_path = urllib.parse.urlparse(href).path
         path = urllib.parse.unquote(raw_path)
         folder, _, name = path.rpartition("/")
-        # "*{package}-{version}*" in aws_promote
-        if not name.startswith(f"{package}-{version}"):
+        # "*{package}-{version}{PACKAGE_INCLUDE_SUFFIX}" in aws_promote
+        if not fnmatch.fnmatchcase(name, f"{package}-{version}{include_suffix}"):
             continue
         key = raw_path.lstrip("/")
         if not key.startswith(CHANNEL_PREFIX):
             continue
-        key = key.removeprefix(CHANNEL_PREFIX)
+        key = key.removeprefix(CHANNEL_PREFIX).replace("%2B", "+")
         if not SAFE_KEY.fullmatch(key) or ".." in key.split("/"):
             print(f"- skipping unexpected key in the index: {key!r}", file=sys.stderr)
             continue
@@ -69,7 +74,8 @@ def list_binaries(package, version, html):
 
 
 def is_skipped(folder, name, targets):
-    return any(folder == t or f"+{t}-" in name for t in targets)
+    # The three --exclude patterns aws_promote adds per target.
+    return any(folder == t or f"+{t}-" in name or f"+{t}." in name for t in targets)
 
 
 def split_skipped(binaries, targets):
@@ -129,6 +135,7 @@ def main():
     parser.add_argument("package")
     parser.add_argument("version")
     parser.add_argument("skip_targets", nargs="?", default="")
+    parser.add_argument("--include-suffix", default="*")
     parser.add_argument("--manifest", help="write the S3 keys to promote here")
     args = parser.parse_args()
     package, version, manifest = args.package, args.version, args.manifest
@@ -163,7 +170,7 @@ def main():
         )
         return
 
-    binaries = list_binaries(package, version, html)
+    binaries = list_binaries(package, version, html, args.include_suffix)
     promoted, _ = split_skipped(binaries, targets)
     write_manifest(manifest, [key for _, _, key in promoted])
     if not binaries:

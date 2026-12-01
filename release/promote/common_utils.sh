@@ -67,7 +67,7 @@ exclude_targets() {
 # left behind. Unset (local runs, libtorch): everything that matches.
 # Prints the allowed keys; exits on an entry that is not a plain key, so it can
 # never widen into a glob.
-approved_keys() {
+manifest_keys() {
     local manifest="${PROMOTE_MANIFEST:-}"
     [[ -z "${manifest}" ]] && return 0
     if [[ ! -f "${manifest}" ]]; then
@@ -82,12 +82,20 @@ approved_keys() {
             exit 1
         fi
         echo "${key}"
-        echo "${key}.metadata"
     done < "${manifest}"
 }
 
+# The manifest keys plus the optional .metadata file next to each.
+approved_keys() {
+    local key
+    while IFS= read -r key; do
+        echo "${key}"
+        echo "${key}.metadata"
+    done < <(manifest_keys)
+}
+
 # Keeps the input lines whose last field is "<prefix>/<approved key>". Passes every
-# line through when no manifest is set. Call approved_keys once outside a pipeline
+# line through when no manifest is set. Call manifest_keys once outside a pipeline
 # first: its exit on a bad entry only leaves the subshell here.
 filter_approved() {
     local prefix="$1"
@@ -103,21 +111,33 @@ filter_approved() {
     '
 }
 
-# Fails, listing them, if any of the lines in $2 (last field: an object under the
-# prefix $1) is not approved. Passes when no manifest is set.
+# Fails unless the lines in $2 (last field: an object under the prefix $1) are
+# exactly the approved set: every one of them approved, and every manifest key
+# among them (the .metadata files next to them are optional). Passes when no
+# manifest is set.
 check_all_approved() {
     [[ -z "${PROMOTE_MANIFEST:-}" ]] && return 0
-    local prefix="$1" lines="$2"
-    local approved unapproved
+    local prefix="${1%/}/" lines="$2"
+    local approved unapproved present missing failed=0
     approved=$(filter_approved "${prefix}" <<<"${lines}")
     unapproved=$(grep -vxF -f <(printf '%s\n' "${approved}") <<<"${lines}" | grep . || true)
+    present=$(awk -v prefix="${prefix}" 'index($NF, prefix) == 1 { print substr($NF, length(prefix) + 1) }' <<<"${lines}")
+    missing=$(grep -vxF -f <(printf '%s\n' "${present}") <(manifest_keys) | grep . || true)
     echo "+ Manifest ${PROMOTE_MANIFEST}: $(grep -c . <<<"${approved}" || true) of $(grep -c . <<<"${lines}" || true) matching objects are in the approved preview"
     if [[ -n "${unapproved}" ]]; then
         echo "- ERROR: these objects match but were not in the approved preview:"
         sed 's/^/-   /' <<<"${unapproved}"
-        echo "- ERROR: refusing to promote a partial or unreviewed set. If they belong in the"
-        echo "-        release, start a new run once the whl/test index lists them (the preview"
-        echo "-        reads it); otherwise remove them from the bucket."
+        failed=1
+    fi
+    if [[ -n "${missing}" ]]; then
+        echo "- ERROR: these approved files are no longer in ${prefix}:"
+        sed 's/^/-   /' <<<"${missing}"
+        failed=1
+    fi
+    if [[ ${failed} -ne 0 ]]; then
+        echo "- ERROR: refusing to promote a partial or unreviewed set; nothing was copied."
+        echo "-        Start a new run once the whl/test index matches the bucket (the"
+        echo "-        preview reads it), or fix the bucket."
         return 1
     fi
 }
@@ -161,7 +181,7 @@ aws_promote() {
     # nothing is copied. The matches are then passed as exact --include keys, so an
     # object uploaded after this listing is not copied either.
     if [[ -n "${PROMOTE_MANIFEST:-}" ]]; then
-        approved_keys >/dev/null
+        manifest_keys >/dev/null
         local from="${PYTORCH_S3_FROM%/}"
         local matched
         matched=$(${AWS} s3 cp --dryrun "${cp_args[@]}" \
@@ -318,7 +338,7 @@ r2_promote() {
 
     # List matching files from S3 once (using current OIDC credentials). With a
     # manifest, every one of them must have been approved, or nothing is copied.
-    approved_keys >/dev/null
+    manifest_keys >/dev/null
     local listing
     listing=$(${AWS} s3 ls "${s3_from_path}/" --recursive \
         | grep -E "${match_pattern}" \
