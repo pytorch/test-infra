@@ -237,6 +237,55 @@ Patch releases share the minor's docs URL and do not include this step.
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
 
+### Artifact collection
+
+`index_listing` is collected by `tools/analytics/index_listing_scan.py` in GitHub Analytics
+Daily for configured releases with open milestones, including those that have shipped.
+Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
+or at the GA tag once it exists. This collector covers torch wheels, libtorch archives
+and the pytorch/pytorch Docker images. It records individual artifacts in
+`misc.release_artifact_observation` and step status in `misc.release_event`.
+
+The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
+nightly-only ROCm preview lane. Libtorch expectations include the release's advertised
+installation-selector URLs and planned extraction builds. The selector generator supplies
+test URLs for the current candidate. Release-channel exclusions come from
+`release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
+platform selection and the release's archived default CUDA choice (or the configured
+default for the current candidate/stable release). Docker Hub publishes the selected CUDA
+runtime/devel images, without the generator's CPU image.
+
+Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
+architecture and variant. Expected files absent from a successful listing/check are
+`missing`; additional observed files are `unexpected`. The step is `done` when no expected
+files are missing. Unexpected files and size anomalies remain visible as warnings and
+are included in the step evidence. Access errors and exhausted retries leave that check's
+prior observations unchanged. When a libtorch directory denies listing, exact expected
+URLs are checked and the limitation on discovering unexpected files is reported.
+
+Size anomalies are changes of **more than 35%** against the same coordinates, source and
+variant in the previous GA release. A missing comparison has null previous size and delta,
+is counted in the evidence, and displays as unavailable on the artifact page. New artifacts
+are accepted without a baseline; this collector does not infer a PyPI maximum-size policy.
+
+RC attribution initially requires successful binary workflows for the current tag and
+upload times at or after those workflows started. Unknown/older upload times leave the
+previous observations unchanged, including for files intentionally reused from an earlier
+RC. This is conservative timing evidence, not an explicit publication manifest. The event
+records the method, build/config revisions, previous release and comparison coverage.
+
+For a dry run of a shipped release, without ClickHouse credentials:
+
+```sh
+git clone --depth 1 --branch v2.15.0 https://github.com/pytorch/pytorch.git /tmp/pytorch-2.15.0
+python3 tools/analytics/index_listing_scan.py --release 2.15.0 --pytorch-path /tmp/pytorch-2.15.0
+```
+
+The command prints proposed rows. `--write-to-clickhouse` appends them, with the same
+ClickHouse environment variables as the other collectors. Apply the artifact identity
+migration described in `clickhouse_db_schema/misc.release_artifact_observation/README.md`
+before deploying the updated reader and writer.
+
 ### Steps that apply only some of the time
 
 - `types: [minor]` limits a step to minor releases (the default is both). A patch release

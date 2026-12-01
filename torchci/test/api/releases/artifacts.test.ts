@@ -34,6 +34,8 @@ function dbRow(extra: Record<string, unknown> = {}) {
     python: "3.14",
     os: "linux",
     arch: "x86_64",
+    source: "download.pytorch.org",
+    variant: "",
     verdict: "present",
     expected_url:
       "https://download.pytorch.org/whl/test/cu130/torch-2.16.0-cp314.whl",
@@ -53,7 +55,7 @@ describe("the artifact page query", () => {
     expect(sql).toContain("misc.release_artifact_observation");
     expect(sql).toContain("ORDER BY observed_at DESC");
     expect(sql).toContain(
-      "LIMIT 1 BY channel, package_type, project, accelerator, python, os, arch"
+      "LIMIT 1 BY channel, package_type, project, accelerator, python, os, arch, source, variant"
     );
     expect(params).toMatchObject({ release: "2.16.0", entries_limit: 51 });
     expect(sql).not.toContain("{channel");
@@ -133,6 +135,8 @@ describe("the artifact page query", () => {
       "python",
       "os",
       "arch",
+      "source",
+      "variant",
     ]);
     const { sql } = buildArtifactsQuery(artifactQuery(), null, 5);
     expect(sql).toContain(
@@ -154,6 +158,8 @@ describe("the artifact page query", () => {
         "3.14",
         "linux",
         "x86_64",
+        "download.pytorch.org",
+        "",
       ] as any,
     };
     const base = {
@@ -172,6 +178,8 @@ describe("the artifact page query", () => {
       cursor_0: 0,
       cursor_1: "test",
       cursor_7: "x86_64",
+      cursor_8: "download.pytorch.org",
+      cursor_9: "",
     });
     const previous = buildArtifactsQuery(
       artifactQuery(),
@@ -209,6 +217,8 @@ describe("cursors", () => {
         "3.14",
         "linux",
         "x86_64",
+        "download.pytorch.org",
+        "",
       ] as any,
     },
   };
@@ -259,6 +269,46 @@ describe("listArtifacts", () => {
     );
   }
 
+  test("preserves publication sources at the same coordinates across a page boundary", async () => {
+    answer([
+      dbRow({ source: "download.pytorch.org" }),
+      dbRow({ source: "pypi" }),
+    ]);
+    const first = await listArtifacts({
+      query: artifactQuery({ limit: 1 }),
+      cursor: null,
+    });
+    expect(first.rows[0].source).toBe("download.pytorch.org");
+    const cursor = decodeArtifactCursor(first.next_cursor!);
+    expect(cursor?.position.values.slice(-2)).toEqual([
+      "download.pytorch.org",
+      "",
+    ]);
+    const next = buildArtifactsQuery(artifactQuery(), cursor, 1);
+    expect(next.sql).toContain("source > {cursor_8: String}");
+    expect(next.params.cursor_8).toBe("download.pytorch.org");
+  });
+
+  test("preserves Docker variants and excludes unexpected publications from the expected total", async () => {
+    answer(
+      [
+        dbRow({ source: "dockerhub", variant: "cudnn9-devel" }),
+        dbRow({ source: "dockerhub", variant: "cudnn9-runtime" }),
+      ],
+      [
+        { verdict: "present", artifacts: "2" },
+        { verdict: "unexpected", artifacts: "1" },
+      ]
+    );
+    const page = await listArtifacts({ query: artifactQuery(), cursor: null });
+    expect(page.rows.map((row) => row.variant)).toEqual([
+      "cudnn9-devel",
+      "cudnn9-runtime",
+    ]);
+    expect(page.summary.expected).toBe(2);
+    expect(page.summary.unexpected).toBe(1);
+  });
+
   test("answers the counts and the rows in the response schema", async () => {
     answer(
       [
@@ -304,6 +354,8 @@ describe("listArtifacts", () => {
       python: "3.14",
       os: "linux",
       arch: "x86_64",
+      source: "download.pytorch.org",
+      variant: "",
       verdict: "missing",
       size_bytes: null,
       vs_previous_pct: null,
@@ -415,6 +467,8 @@ describe("listArtifacts", () => {
           "3.14",
           "linux",
           "x86_64",
+          "download.pytorch.org",
+          "",
         ],
       },
     });
@@ -437,6 +491,8 @@ describe("listArtifacts", () => {
             "3.14",
             "linux",
             "x86_64",
+            "download.pytorch.org",
+            "",
           ],
         },
       })

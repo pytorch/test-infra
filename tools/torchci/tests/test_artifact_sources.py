@@ -1,0 +1,174 @@
+import sys
+from email.message import Message
+from pathlib import Path
+from unittest import TestCase
+from urllib.error import HTTPError
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from analytics.artifact_listing import (  # noqa: E402
+    ArtifactKey,
+    ExpectedArtifact,
+    PublishedFile,
+)
+from analytics.artifact_sources import (  # noqa: E402
+    download_libtorch,
+    download_wheels,
+    file_metadata,
+    pypi_cuda,
+    read_url,
+    wheel_accelerator,
+)
+
+
+class TestHttpMetadata(TestCase):
+    def test_head_does_not_download_the_binary(self):
+        class Response:
+            status = 200
+            headers = {"Content-Length": "150"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def read(self):
+                raise AssertionError("a binary body must not be downloaded")
+
+        def opener(request, **_):
+            self.assertEqual(request.get_method(), "HEAD")
+            return Response()
+
+        self.assertEqual(
+            read_url("https://example.test/a.whl", "HEAD", opener),
+            (200, {"content-length": "150"}, b""),
+        )
+
+    def test_access_denied_is_not_treated_as_missing(self):
+        def denied(request, **_):
+            raise HTTPError(request.full_url, 403, "denied", Message(), None)
+
+        with self.assertRaises(HTTPError):
+            read_url("https://example.test/a.whl", opener=denied)
+
+    def test_transient_error_is_retried(self):
+        calls = []
+
+        def opener(request, **_):
+            calls.append(request.full_url)
+            status = 503 if len(calls) == 1 else 404
+            raise HTTPError(request.full_url, status, "unavailable", Message(), None)
+
+        delays = []
+        self.assertEqual(
+            read_url("https://example.test/a.whl", opener=opener, pause=delays.append),
+            (404, {}, b""),
+        )
+        self.assertEqual(delays, [1])
+
+    def test_file_size_and_upload_time_come_from_headers(self):
+        file = PublishedFile("a.whl", "https://example.test/a.whl", None, None)
+        observed = file_metadata(
+            file,
+            lambda *_: (
+                200,
+                {
+                    "content-length": "123",
+                    "last-modified": "Tue, 01 Dec 2026 10:00:00 GMT",
+                },
+                b"",
+            ),
+        )
+        self.assertEqual(observed.size_bytes, 123)
+        self.assertEqual(observed.uploaded_at, "2026-12-01T10:00:00+00:00")
+
+
+class TestDownloadIndex(TestCase):
+    def test_libtorch_listing_denied_still_checks_the_expected_file(self):
+        url = "https://download.pytorch.org/libtorch/test/cpu/libtorch-shared-with-deps-2.16.0%2Bcpu.zip"
+        expected = [
+            ExpectedArtifact(
+                ArtifactKey(
+                    "libtorch",
+                    "libtorch",
+                    "cpu",
+                    "",
+                    "linux",
+                    "x86_64",
+                    variant="shared-with-deps",
+                ),
+                url,
+            )
+        ]
+
+        def read(url, method="GET"):
+            return (
+                (403, {}, b"")
+                if method == "GET"
+                else (200, {"content-length": "100"}, b"")
+            )
+
+        files, warnings = download_libtorch("2.16.0", expected, read)
+        self.assertEqual(files[0].size_bytes, 100)
+        self.assertIn("unexpected-file coverage unavailable", warnings[0])
+
+    def test_pypi_cuda_is_inferred_from_the_pinned_runtime(self):
+        self.assertEqual(
+            pypi_cuda(
+                {
+                    "info": {
+                        "requires_dist": [
+                            'cuda-toolkit[cudart,cublas]==13.2.2; platform_system == "Linux"'
+                        ]
+                    }
+                }
+            ),
+            "cu132",
+        )
+        self.assertIsNone(
+            pypi_cuda({"info": {"requires_dist": ["cuda-bindings>=13.0.3,<14"]}})
+        )
+
+    def test_only_exact_release_files_are_probed(self):
+        index = "https://download.pytorch.org/whl/test/torch/"
+        wanted = "https://download.pytorch.org/whl/test/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl"
+        html = (
+            f'<a href="{wanted}">current</a>'
+            '<a href="/whl/test/cpu/torch-2.16.1%2Bcpu-cp311-cp311-linux_x86_64.whl">patch</a>'
+            '<a href="not-a-wheel.whl">other</a>'
+        ).encode()
+        calls = []
+
+        def read(url, method="GET"):
+            calls.append((url, method))
+            return (
+                (200, {}, html)
+                if url == index
+                else (200, {"content-length": "123"}, b"")
+            )
+
+        files = download_wheels("2.16.0", "test", read)
+        self.assertEqual(calls, [(index, "GET"), (wanted, "HEAD")])
+        self.assertEqual(files[0].size_bytes, 123)
+
+    def test_stale_index_entry_is_absent_after_404(self):
+        html = b'<a href="/whl/test/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl">current</a>'
+        files = download_wheels(
+            "2.16.0",
+            "test",
+            lambda _url, method="GET": (200, {}, html)
+            if method == "GET"
+            else (404, {}, b""),
+        )
+        self.assertEqual(files, [])
+
+    def test_pypi_accelerator_matches_its_publication_selection(self):
+        linux = PublishedFile(
+            "torch-2.16.0-cp311-cp311-manylinux_2_28_x86_64.whl",
+            "https://files.pythonhosted.org/a.whl",
+            100,
+            None,
+        )
+        self.assertEqual(wheel_accelerator(linux, "cu132"), "cu132")

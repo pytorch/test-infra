@@ -1,20 +1,20 @@
--- PyTorch Release Portal: what the collector found for each expected release artifact.
+-- PyTorch Release Portal: what the collector found for each release artifact.
 --
 -- One row per expected artifact per collector run. The expectations come from the
--- release build matrix (accelerator x python x os x arch x package type, per channel);
+-- release build matrix (accelerator x python x os x arch x package type, per channel/source/variant);
 -- the observations from the download.pytorch.org index, the PyPI JSON API and the
 -- Docker Hub tag list. A row for an artifact that exists but was not expected has
 -- verdict = 'unexpected'.
 --
 -- The latest observation of an artifact is the latest row for its coordinates:
 --
---   SELECT release, channel, package_type, project, accelerator, python, os, arch,
+--   SELECT release, channel, source, package_type, project, accelerator, python, os, arch, variant,
 --          argMax(verdict, observed_at) AS verdict,
 --          argMax(size_bytes, observed_at) AS size_bytes,
 --          argMax(vs_previous_pct, observed_at) AS vs_previous_pct
 --   FROM misc.release_artifact_observation
 --   WHERE release = {release: String}
---   GROUP BY release, channel, package_type, project, accelerator, python, os, arch
+--   GROUP BY release, channel, source, package_type, project, accelerator, python, os, arch, variant
 --
 -- A re-run of the same workflow run replaces its own rows (sorting key ends in run_id,
 -- `observed_at` is the version). Read with argMax, not FINAL.
@@ -37,11 +37,13 @@ CREATE TABLE misc.release_artifact_observation
     `os` LowCardinality(String),
     -- 'x86_64', 'aarch64' or 'arm64'.
     `arch` LowCardinality(String),
+    -- Edition within the same coordinates, e.g. 'shared-with-deps' or 'cudnn9-runtime'.
+    `variant` LowCardinality(String) DEFAULT '',
     `verdict` Enum8('present' = 0, 'missing' = 1, 'size_anomalous' = 2, 'unexpected' = 3),
     -- Where the artifact should be, and where it was seen (empty when missing).
     `expected_url` String DEFAULT '',
     `observed_url` String DEFAULT '',
-    -- The HTTP status of the check (404 for a missing wheel); NULL when none was made.
+    -- The HTTP status of a direct check (404 for a missing libtorch URL); NULL otherwise.
     `http_status` Nullable(UInt16),
     `size_bytes` Nullable(UInt64),
     -- The same artifact in the previous release, and the change against it in percent.
@@ -55,5 +57,5 @@ CREATE TABLE misc.release_artifact_observation
     `_inserted_at` DateTime MATERIALIZED now()
 )
 ENGINE = SharedReplacingMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}', observed_at)
-ORDER BY (release, channel, package_type, project, accelerator, python, os, arch, run_id)
+ORDER BY (release, channel, rc, source, package_type, project, accelerator, python, os, arch, variant, run_id)
 SETTINGS index_granularity = 8192

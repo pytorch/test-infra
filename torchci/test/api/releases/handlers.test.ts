@@ -270,6 +270,8 @@ describe("GET /api/releases/{version}/artifacts", () => {
     python: "3.14",
     os: "linux",
     arch: "x86_64",
+    source: "download.pytorch.org",
+    variant: "",
     verdict: "missing",
     expected_url: "https://download.pytorch.org/whl/test/x.whl",
     observed_url: "",
@@ -387,7 +389,7 @@ describe("GET /api/releases/{version}/artifacts", () => {
       resource: "release-artifacts",
       direction: "next",
       query: { version: "2.16.0" },
-      position: { values: [0, "a", "b", "c", "d", "e", "f", "g"] },
+      position: { values: [0, "a", "b", "c", "d", "e", "f", "g", "pypi", ""] },
     });
     const mismatch = await callRoute(
       getArtifacts,

@@ -182,6 +182,8 @@ const artifacts: ArtifactPage = {
       verdict: "missing",
       size_bytes: null,
       vs_previous_pct: null,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/wheel", http_status: 404 },
     },
     {
@@ -196,6 +198,8 @@ const artifacts: ArtifactPage = {
       verdict: "size_anomalous",
       size_bytes: 910_000_000,
       vs_previous_pct: 41,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/anomaly", http_status: 200 },
     },
     {
@@ -210,6 +214,8 @@ const artifacts: ArtifactPage = {
       verdict: "unexpected",
       size_bytes: 182_000_000,
       vs_previous_pct: 4,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/unexpected", http_status: 200 },
     },
     {
@@ -224,6 +230,8 @@ const artifacts: ArtifactPage = {
       verdict: "present",
       size_bytes: 190_000_000,
       vs_previous_pct: 1.2,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/present", http_status: 200 },
     },
   ],
@@ -429,6 +437,31 @@ describe("release routes", () => {
     );
     expect(missing).toContain("Release 9.9.9 not found");
     expect(missing).toContain("Known: 2.16.0");
+  });
+
+  test("shows the source, variant and an unavailable size comparison explicitly", () => {
+    const html = renderToStaticMarkup(
+      <ReleaseArtifactsPageContent
+        version="2.16.0"
+        artifacts={resource({
+          ...artifacts,
+          rows: [
+            {
+              ...artifacts.rows[3],
+              source: "dockerhub",
+              variant: "cudnn9-runtime",
+              vs_previous_pct: null,
+            },
+          ],
+        })}
+        index={resource(index)}
+        onPrevious={undefined}
+        onNext={undefined}
+      />
+    );
+    expect(html).toContain("dockerhub");
+    expect(html).toContain("cudnn9-runtime");
+    expect(html).toContain("Unavailable");
   });
 
   test("artifact filters and page size are shareable and reset the cursor", () => {

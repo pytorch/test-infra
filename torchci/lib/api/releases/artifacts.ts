@@ -60,6 +60,18 @@ export const ARTIFACT_SEEK_KEYS: SeekKey[] = [
     direction: "ASC",
     nullable: false,
   },
+  {
+    column: "source",
+    parameterType: "String",
+    direction: "ASC",
+    nullable: false,
+  },
+  {
+    column: "variant",
+    parameterType: "String",
+    direction: "ASC",
+    nullable: false,
+  },
 ];
 
 // The latest observation of each artifact of the release that matches channel, package
@@ -86,13 +98,13 @@ function latest(query: ArtifactQuery, params: Record<string, unknown>): string {
   }
   return `
 SELECT
-    channel, rc, package_type, project, accelerator, python, os, arch,
+    channel, rc, package_type, project, accelerator, python, os, arch, source, variant,
     toString(verdict) AS verdict,
     expected_url, observed_url, http_status, size_bytes, vs_previous_pct
 FROM ${RELEASE_DATABASE}.release_artifact_observation
 WHERE ${filters.join(" AND ")}
 ORDER BY observed_at DESC
-LIMIT 1 BY channel, package_type, project, accelerator, python, os, arch`;
+LIMIT 1 BY channel, package_type, project, accelerator, python, os, arch, source, variant`;
 }
 
 export function buildArtifactsQuery(
@@ -159,6 +171,8 @@ interface ArtifactDbRow {
   python: string;
   os: string;
   arch: string;
+  source: string;
+  variant: string;
   verdict: ArtifactRow["verdict"];
   expected_url: string;
   observed_url: string;
@@ -178,6 +192,8 @@ function toRow(row: ArtifactDbRow): ArtifactRow {
     python: row.python,
     os: row.os,
     arch: row.arch,
+    source: row.source,
+    variant: row.variant,
     verdict: row.verdict,
     size_bytes: row.size_bytes === null ? null : Number(row.size_bytes),
     // The column is Float32, which reaches JSON widened (7.78 as 7.7799997): two
@@ -207,6 +223,8 @@ function positionOf(row: ArtifactDbRow): ArtifactCursor["position"]["values"] {
     row.python,
     row.os,
     row.arch,
+    row.source,
+    row.variant,
   ];
 }
 
@@ -229,7 +247,7 @@ async function summarize(
   const count = (verdict: string) =>
     Number(rows.find((r) => r.verdict === verdict)?.artifacts ?? 0);
   return {
-    expected: rows.reduce((total, r) => total + Number(r.artifacts), 0),
+    expected: count("present") + count("missing") + count("size_anomalous"),
     present: count("present"),
     missing: count("missing"),
     size_anomalous: count("size_anomalous"),
