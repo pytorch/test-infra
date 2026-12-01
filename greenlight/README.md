@@ -134,11 +134,10 @@ PRs.
 
 **Whose verdict carries authority** is decided per PR ([TRUSTED_AUTHORS.md](TRUSTED_AUTHORS.md)): one
 valid merge rule must name the author and cover every file the PR changes, on a base trymerge accepts
-by branch name: `main`, a ghstack PR's, or a GitHub-native stack's whose trunk is `main`. The `--pr`
-gate and the verdict check all of it; the listing scan only pre-filters, on a valid rule naming the
-author, whatever files the PR changes, and on the base, so a review it dispatches for files the
-author's rules do not cover is recorded in shadow.
-The listing scan fingerprints and dispatches only PRs that pass its pre-filter, and applies that cut
+by branch name: `main`, a ghstack PR's, or a GitHub-native stack's whose trunk is `main`. The listing
+scan, the `--pr` gate and the verdict all check it, so the scan never dispatches a review the verdict
+would record in shadow.
+The listing scan fingerprints and dispatches only eligible PRs, and applies that cut
 to the *fingerprint candidates*, after the revert guard and the state read, not to the listing. Every other
 listed PR is therefore still state-read and still reaches `revert_guard` — so it still loses a
 greenlight approval it should no longer hold and still gets its permanent `REVERTED` row — but is

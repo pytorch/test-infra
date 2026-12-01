@@ -98,10 +98,11 @@ One valid merge rule must name the author and cover every file the PR changes, a
 on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a GitHub-native stack's
 whose trunk is `main`, matched by branch names. The `--pr` gate and the verdict
 (`verdict.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
-scan only pre-filters with `cohort.assess_rules` (a valid rule names the author, whatever files the
-PR changes) and the base it judges from the listing (`pr_listing`); it never reads files, so a review
-it dispatches for files the author's rules do not cover is recorded in shadow. Any other non-draft
-PR the scan lists is state-read and revert-guarded but not dispatched;
+scan checks the same rule before it dispatches (`authority.Authority`): the base from the listing
+(`pr_listing`) and, for an author no catch-all rule names, one files read per PR per pass, so it never
+dispatches a review the verdict would record as shadow; a PR whose files read fails stays undetermined
+(never dismissed, never dispatched). Any other non-draft PR the scan lists is state-read and
+revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a
 `LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** only by the verdict's
 record-time downgrade, `verdict --shadow`, a local `--allow-untrusted-author` run, or the revert

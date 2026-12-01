@@ -6,8 +6,7 @@ is evaluated, and whose verdict carries authority") — but reviews only those w
 merge rule names, and only the review of a PR its author is eligible for carries authority: only it
 can approve the PR, render in Dr. CI, or satisfy the land-time merge gate. For a listed PR whose
 author is not eligible for it, Dr. CI says its changes can't be reviewed due to `merge_rules.yaml`
-restrictions, or are too big to review when the PR is oversized, unless the scan dispatched a review
-of it (see "The scan reviews PRs it cannot approve" under Accepted risks). Either line also replaces
+restrictions, or are too big to review when the PR is oversized. Either line also replaces
 a greenlight verdict on an older commit, but never one on the PR's current head; in every other case
 — an eligible author's PR that is not oversized, a draft, an author no rule names, a failed check —
 an outdated verdict stays. Eligibility comes from the merge rules, the PR's changed files and its
@@ -49,14 +48,14 @@ head branch named like a ghstack head passes whatever repository it comes from.
 
 Where it is checked:
 
-- **The scan** applies only a pre-filter: a valid rule names the author (`cohort.assess_rules`),
-  whatever files the PR changes, and the listing shows a base trymerge accepts. It judges each PR's
-  base from the pull request listing's own payload, with no extra request (`pr_listing`), and
-  `authority.Authority` answers per PR, at most once per pass, from the merge rules and that listing,
-  with no GitHub call. A PR listed on a base trymerge refuses is shadow. A PR from the issues
-  endpoint, which carries no base (the fast tick's `Reverted`-labelled supplement), is judged by its
-  author alone. The scan never reads files, so it dispatches a review of a path-scoped author's PR
-  that their rules do not cover, and the verdict records it in shadow.
+- **The scan** runs the full check before it dispatches (`authority.Authority`, through
+  `cohort.assess_coverage`), at most once per PR per pass. It judges each PR's base from the pull
+  request listing's own payload, with no extra request (`pr_listing`); a PR listed on a base trymerge
+  refuses is shadow. An author a catch-all rule names costs no GitHub call; any other author named by
+  a rule costs one read of the PR and its files, which also checks the base of a PR from the issues
+  endpoint (the fast tick's `Reverted`-labelled supplement, which carries no base). A failed read
+  leaves the PR undetermined: never dismissed, never dispatched, and the pass fails. A candidate whose
+  fingerprint saw a head other than the one its files were read at is deferred to the next pass.
 - **The `--pr` gate** (`authz_gates.admit_target`) runs the full check on the PR it fetches, reading
   its files for an author only path-scoped rules name. A refused target is never fingerprinted or
   dispatched, but one with an author login still goes through the revert guard.
@@ -133,11 +132,6 @@ scan.
   approval dismissed whoever wrote it. Retargeted to `main` later, its fingerprint is unchanged, since
   the base is not part of it, so the scan skips it and nothing approves it again until the
   fingerprint changes.
-- **The scan reviews PRs it cannot approve.** Its pre-filter never reads files, so a path-scoped
-  author's PR that their rules do not cover is dispatched and reviewed, and the verdict records it in
-  shadow: greenlight never approves it and dismisses any approval it gave the PR before. The
-  in-flight marker written at dispatch, which is not shadow, stays the PR's latest non-shadow row
-  until the PR changes, so Dr. CI shows the review in progress, then not completed.
 - **The `--pr` gate's file read is not pinned to a head.** A push between the gate and the
   fingerprint dispatches a review of a head whose files the gate never checked. The record job
   re-checks coverage at the reviewed head, so this costs a model run, never authority.
