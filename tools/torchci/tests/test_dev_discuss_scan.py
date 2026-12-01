@@ -14,7 +14,8 @@ from analytics.dev_discuss_scan import (  # noqa: E402
     parse_date,
     parse_key_dates,
     post_step_rows,
-    title_pattern,
+    title_matches,
+    title_prefixes,
 )
 
 from torchci import release_portal_config as cfg  # noqa: E402
@@ -122,10 +123,11 @@ class KeyDates(TestCase):
 
 
 class PostPatterns(TestCase):
-    def pattern(self, step_id, version):
-        config = cfg.load_resolved(version)
+    def prefixes(self, step_id, version):
+        # the steps of a minor or patch release with a release file, for any version
+        config = cfg.load_resolved("2.16.0" if version.endswith(".0") else "2.15.1")
         step = next(s for s in config["steps"] if s["id"] == step_id)
-        return title_pattern(step["check"], version, config["type"])
+        return title_prefixes(step["check"], version, config["type"])
 
     def test_each_announcement_step_matches_the_titles_of_the_real_posts(self):
         cases = [
@@ -157,23 +159,61 @@ class PostPatterns(TestCase):
             ("1.15", "2.15.1", "No PyTorch 2.15.0 release", False),
             ("1.15", "2.15.1", "No PyTorch 2.15.10 release", False),
             ("1.15", "2.15.1", "PyTorch Release 2.15.1", False),
+            # the 2.16 post announced the branch cut and RC1 together
+            (
+                "1.14",
+                "2.16.0",
+                "PyTorch 2.16 Branch Cut is Complete and RC1 is Produced for PyTorch",
+                True,
+            ),
+            (
+                "2.14",
+                "2.16.0",
+                "PyTorch 2.16 Branch Cut is Complete and RC1 is Produced for PyTorch",
+                True,
+            ),
+            ("1.14", "2.8.0", "PyTorch 2.8 Release Branch Cut is Complete", True),
+            ("1.14", "2.16.0", "PyTorch 2.16 RC1 produced for pytorch", False),
+            ("2.14", "2.16.0", "PyTorch Release 2.16 Branch Cut is Complete", False),
+            (
+                "2.14",
+                "2.11.0",
+                "PyTorch 2.11 RC1 produced for pytorch & torchvision",
+                True,
+            ),
+            (
+                "2.14",
+                "2.5.0",
+                "PyTorch 2.5 RC1 is produced for pytorch, audio, vision",
+                True,
+            ),
+            # case and runs of whitespace do not matter
+            ("2.14", "2.16.0", "pytorch  2.16 rc1 Produced", True),
+            ("3.10", "2.16.0", "PyTorch 2.16 final RC available", True),
+            # a prefix ending in a version must end the version there
+            ("2.14", "2.1.0", "PyTorch 2.16 RC1 produced", False),
+            ("1.13", "2.15.1", "PyTorch Release 2.15.10", False),
+            ("1.13", "2.15.1", "PyTorch Release 2.15.1.1", False),
+            ("1.13", "2.15.1", "PyTorch Release 2.15.1 | Key Dates", True),
+            ("4.7", "2.16.0", "PyTorch 2.16.0 General Availability!", True),
+            ("4.7", "2.16.0", "PyTorch 2.16.0 General Availabilityx", False),
         ]
         for step_id, version, title, expected in cases:
             self.assertEqual(
-                bool(self.pattern(step_id, version).search(title)),
+                title_matches(title, self.prefixes(step_id, version)),
                 expected,
                 (step_id, version, title),
             )
 
     def test_the_newest_matching_topic_wins(self):
-        pattern = self.pattern("1.13", "2.16.0")
+        prefixes = self.prefixes("1.13", "2.16.0")
         topics = [
             topic(1, "Release 2.16.0 | Key Dates"),
             topic(3, "Release 2.16.0 | Key Dates [UPDATED]"),
             topic(2, "Something else"),
         ]
-        self.assertEqual(find_topic(topics, pattern)["id"], 3)
-        self.assertIsNone(find_topic([topic(2, "Something else")], pattern))
+        self.assertEqual(find_topic(topics, prefixes)["id"], 3)
+        self.assertIsNone(find_topic([topic(2, "Something else")], prefixes))
 
 
 class StepRows(TestCase):
@@ -225,6 +265,23 @@ class StepRows(TestCase):
         )
         self.assertEqual(rows["1.14"]["check_type"], "dev_discuss_post")
         self.assertEqual(rows["1.14"]["observed_at"], "2026-11-13 14:00:00.000")
+
+    def test_the_key_dates_step_skips_the_posts_of_the_other_steps(self):
+        rows, problems, _ = self.rows(
+            "2.15.1",
+            [
+                topic(3500, "PyTorch Release 2.15.1"),
+                topic(3600, "PyTorch Release 2.15.1 General Availability"),
+            ],
+            post=PATCH_POST,
+        )
+        self.assertEqual(
+            rows["1.13"]["evidence_url"], "https://dev-discuss.pytorch.org/t/slug/3500"
+        )
+        self.assertEqual(rows["4.7"]["status"], "done")
+        self.assertEqual(
+            rows["4.7"]["evidence_url"], "https://dev-discuss.pytorch.org/t/slug/3600"
+        )
 
     def test_a_patch_release_is_cancelled_by_its_post_and_a_minor_release_cannot_be(
         self,

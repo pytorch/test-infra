@@ -201,7 +201,7 @@ steps:
     name: Key dates posted on dev-discuss
     tier: M
     owner: release-manager
-    check: {type: dev_discuss_post, carries_dates: true, title_regex: {minor: '^(PyTorch )?Release {minor}(\.0)? \| Key Dates', patch: '^PyTorch Release {version}$'}}
+    check: {type: dev_discuss_post, carries_dates: true, title_starts_with: {minor: ["PyTorch Release {minor} | Key Dates", "PyTorch Release {minor}.0 | Key Dates", "Release {minor} | Key Dates", "Release {minor}.0 | Key Dates"], patch: "PyTorch Release {version}"}}
   - id: "1.14"
     phase: 1
     name: Branch cut announced on dev-discuss
@@ -210,7 +210,7 @@ steps:
     owner: release-manager
     due: {anchor: branch_cut, offset_days: 0}
     depends_on: ["1.8"]
-    check: {type: dev_discuss_post, title_regex: '^PyTorch Release {minor} Branch Cut is Complete'}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch Release {minor} Branch Cut", "PyTorch {minor} Release Branch Cut", "PyTorch {minor} Branch Cut"]}
   - id: "1.15"
     phase: 1
     name: Patch release cancelled on dev-discuss
@@ -219,7 +219,7 @@ steps:
     owner: release-manager
     informational: true
     cancels_release: true
-    check: {type: dev_discuss_post, title_regex: '^No PyTorch {version} release'}
+    check: {type: dev_discuss_post, title_starts_with: "No PyTorch {version} release"}
 
   # ---------------------------------------------------------------- 2. RC build and validation
   - id: "2.1"
@@ -327,7 +327,7 @@ steps:
     owner: release-manager
     due: {anchor: branch_cut, offset_days: 7}
     depends_on: ["2.1"]
-    check: {type: dev_discuss_post, title_regex: '^PyTorch {minor} RC1 produced'}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch {minor} RC1", "PyTorch Release {minor} RC1", "PyTorch {minor} Branch Cut is Complete and RC1", "PyTorch Release {minor} Branch Cut is Complete and RC1"]}
 
   - id: "2.15"
     phase: 2
@@ -406,7 +406,7 @@ steps:
     owner: release-manager
     due: {anchor: final_rc, offset_days: 7}
     depends_on: ["3.4"]
-    check: {type: dev_discuss_post, title_regex: '^PyTorch {minor} Final RC (Available|produced)'}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch {minor} Final RC", "PyTorch Release {minor} Final RC"]}
 
   # ---------------------------------------------------------------- 4. Promotion and release day
   - id: "4.1"
@@ -466,7 +466,7 @@ steps:
     tier: M
     owner: marketing
     due: {anchor: ga, offset_days: 0}
-    check: {type: dev_discuss_post, title_regex: '^PyTorch {version} General Availability'}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch {version} General Availability", "PyTorch Release {version} General Availability"]}
   - id: "4.8"
     phase: 4
     name: Google Colab issue opened

@@ -108,7 +108,7 @@ cannot read the state, scans the release as before.
 | `rc_binaries` | `repo` | the wheel, libtorch and docker builds of the newest release candidate tag of the release are green (below) |
 | `triton_release_branch` | none | `triton-lang/triton` has the release branch `release/X.Y.x` of `versions.triton`, and the triton pin of pytorch is on it (below) |
 | `pypi_release` | `package`, `version` | `version` of the package is on PyPI |
-| `dev_discuss_post` | `title_regex` (one pattern, or one per release type), `carries_dates` (optional) | a post whose title matches exists in the Release Announcements category of dev-discuss (below) |
+| `dev_discuss_post` | `title_starts_with` (a prefix or a list of them, or one of those per release type), `carries_dates` (optional) | a post whose title starts with one of the prefixes exists in the Release Announcements category of dev-discuss (below) |
 | `version_bumped` | `repo`, `branch`, `path` | the version in `path` on `branch` (e.g. `version.txt` on `main`) is past the release's minor, e.g. 2.17.0a0 for 2.16.0 |
 
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
@@ -147,7 +147,11 @@ and once the release is out it is done whatever is left, like the milestone step
 `dev_discuss_post` is checked by `tools/analytics/dev_discuss_scan.py`, the `dev-discuss-scan`
 job of GitHub Analytics Daily, for every release in flight (an open milestone of the latest
 release lines with no `v<version>` tag yet). The announcement steps are 1.13 key dates, 1.14
-branch cut, 2.14 RC1, 3.10 final RC and 4.7 GA; each is to do until its post exists. The key
+branch cut, 2.14 RC1, 3.10 final RC and 4.7 GA; each is to do until its post exists. A post is found by the start
+of its title, ignoring case and runs of whitespace, so a title can go on after the prefix:
+"PyTorch 2.16 Branch Cut is Complete and RC1 is Produced for PyTorch" is both the branch
+cut post and the RC1 post. A prefix that ends in a version must end the version there, so
+"PyTorch Release 2.15.1" does not match "PyTorch Release 2.15.10". The key
 dates post (`carries_dates: true`) also holds the planned dates, read from its milestone table
 (M3, M4 and M6 of a minor release; M3 and M4 of a patch release). The step is done only when
 `dates` in the release file are the post's; otherwise it is in progress and the job fails,

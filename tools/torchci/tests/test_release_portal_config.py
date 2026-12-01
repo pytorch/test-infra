@@ -429,6 +429,45 @@ class TestChecks(TestCase):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])
 
+    def test_the_dev_discuss_post_check(self):
+        for good in (
+            {"type": "dev_discuss_post", "title_starts_with": "PyTorch {minor} RC1"},
+            {
+                "type": "dev_discuss_post",
+                "title_starts_with": [
+                    "PyTorch {minor} RC1",
+                    "PyTorch Release {minor} RC1",
+                ],
+            },
+            {
+                "type": "dev_discuss_post",
+                "carries_dates": True,
+                "title_starts_with": {
+                    "minor": ["Release {minor} | Key Dates"],
+                    "patch": "PyTorch Release {version}",
+                },
+            },
+        ):
+            with self.subTest(check=good):
+                self.assertEqual(self.errors(good), [])
+        for bad in (
+            {"type": "dev_discuss_post"},
+            {"type": "dev_discuss_post", "title_regex": "^PyTorch {minor} RC1"},
+            {"type": "dev_discuss_post", "title_starts_with": ""},
+            {"type": "dev_discuss_post", "title_starts_with": []},
+            {"type": "dev_discuss_post", "title_starts_with": ["ok", " "]},
+            {"type": "dev_discuss_post", "title_starts_with": ["ok", 3]},
+            {"type": "dev_discuss_post", "title_starts_with": "PyTorch {branch}"},
+            {"type": "dev_discuss_post", "title_starts_with": {"minor": "x"}},
+            {
+                "type": "dev_discuss_post",
+                "title_starts_with": "x",
+                "carries_dates": "yes",
+            },
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
     def test_the_milestone_prs_on_branch_check(self):
         good = {
             "type": "milestone_prs_on_branch",
