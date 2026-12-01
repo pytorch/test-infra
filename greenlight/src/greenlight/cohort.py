@@ -1,11 +1,11 @@
 """Who greenlight evaluates, and whose evaluation carries authority.
 
 ``evaluation_cohort`` answers the first: pytorch/pytorch's merge_rules approver set, minus bots and
-greenlight itself. ``assess_coverage`` answers the second, for the verdict and the ``--pr`` gate: one
-valid merge rule must name the author and cover every file the PR changes; the callers also require a
-base trymerge accepts (``merge_authz.accepts_base``). Every other evaluation is shadow: recorded as
-usual, but never approved and never rendered by Dr. CI. ``assess_rules`` is the scan's pre-filter: a
-valid merge rule names the author, whatever files the PR changes.
+greenlight itself. ``assess_coverage`` answers the second, for the scan, the verdict and the ``--pr``
+gate: one valid merge rule must name the author and cover every file the PR changes; the callers also
+require a base trymerge accepts (``merge_authz.accepts_base``). Every other evaluation is shadow:
+recorded as usual, but never approved and never rendered by Dr. CI. ``assess_rules`` is its first
+step: a valid merge rule names the author, whatever files the PR changes.
 
 ``pr_hash`` is the only greenlight import, and deliberately so -- its ``is_bot`` is the one bot
 predicate the fingerprint already relies on, and a second list here would drift from it.

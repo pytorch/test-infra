@@ -83,7 +83,8 @@ class LabelPass:
     """What the label pass reads from one listing tick.
 
     ``reverted`` holds the PRs the revert guard excluded, ``recent`` those the recency filter kept,
-    and ``eligible`` and ``ineligible`` split the ``recent`` PRs by whether they are eligible.
+    and ``eligible`` and ``ineligible`` hold the ``recent`` PRs found eligible and ineligible; a PR
+    whose files read failed, was skipped or was inconclusive is in neither.
     ``skips`` holds the PRs a human decided, and ``labels`` and ``heads`` each listed PR's labels and
     head. An in-flight gate row counts as a review in progress for ``timeout``, and a PR is started
     only while ``clock()`` reads less than ``LABEL_PASS_DEADLINE`` after ``listed_at``.

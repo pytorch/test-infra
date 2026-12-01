@@ -158,6 +158,7 @@ class _FakePR:
     head: _FakeHead
     user: _FakeUser | None = None
     files: tuple[str, ...] = ()
+    files_error: Exception | None = None
     files_read: list[int] = field(default_factory=list)
     base: _FakeRef = field(default_factory=lambda: _FakeRef("main"))
     raw_data: dict[str, object] = field(default_factory=dict)
@@ -169,6 +170,8 @@ class _FakePR:
 
     def get_files(self) -> list[_FakeFile]:
         self.files_read.append(self.number)
+        if self.files_error is not None:
+            raise self.files_error
         return [_FakeFile(name) for name in self.files]
 
 
@@ -262,6 +265,7 @@ def _run_scan(
     allow_untrusted_author: bool = False,
     author: str | None = "albanD",
     files: dict[int, tuple[str, ...]] | None = None,
+    files_errors: dict[int, Exception] | None = None,
     head_refs: dict[int, str] | None = None,
     base_refs: dict[int, str] | None = None,
     stack_trunks: dict[int, str] | None = None,
@@ -281,6 +285,7 @@ def _run_scan(
 ) -> _Scan:
     states = states or {}
     files = files or {}
+    files_errors = files_errors or {}
     head_refs = head_refs or {}
     base_refs = base_refs or {}
     stack_trunks = stack_trunks or {}
@@ -359,6 +364,7 @@ def _run_scan(
             _FakeHead(f"headsha{number}", head_refs.get(number, "feature-branch")),
             _FakeUser(author) if author is not None else None,
             files=files.get(number, ()),
+            files_error=files_errors.get(number),
             files_read=files_fetched,
             base=_FakeRef(base_refs.get(number, "main")),
             raw_data={} if trunk is None else {"stack": {"base": {"ref": trunk}}},
@@ -2251,9 +2257,12 @@ def test_pr_changes_requested_without_bot_login_logs_and_skips_posting(make_conf
 
 
 _AUTHORITATIVE_VS_SHADOW = [
-    pytest.param(_SCOPED_AUTHOR, "main", False, id="path-scoped-author"),
-    pytest.param("albanD", _REFUSED_BASE, True, id="catch-all-author-on-a-base-trymerge-refuses"),
-    pytest.param(_MISCASED_AUTHOR, "main", True, id="approver-a-rule-names-only-in-another-case"),
+    pytest.param(_SCOPED_AUTHOR, "main", (_DOCS_FILE,), False, id="path-scoped-author-whose-rule-covers-the-pr"),
+    pytest.param(
+        _SCOPED_AUTHOR, "main", (_DOCS_FILE, _TORCH_FILE), True, id="path-scoped-author-whose-rule-misses-a-file"
+    ),
+    pytest.param("albanD", _REFUSED_BASE, (_DOCS_FILE,), True, id="catch-all-author-on-a-base-trymerge-refuses"),
+    pytest.param(_MISCASED_AUTHOR, "main", (_DOCS_FILE,), True, id="approver-a-rule-names-only-in-another-case"),
 ]
 
 
@@ -2284,12 +2293,13 @@ def test_requester_gate_admits_every_evaluation_cohort_member(make_config, caplo
     assert "review requested by evaluation-cohort member alice" in caplog.text
 
 
-@pytest.mark.parametrize(("author", "base", "shadow"), _AUTHORITATIVE_VS_SHADOW)
-def test_pr_target_gate_admits_exactly_the_prs_the_listing_scan_dispatches(make_config, author, base, shadow):
+@pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
+def test_pr_target_gate_admits_exactly_the_prs_the_listing_scan_dispatches(make_config, author, base, changed, shadow):
     listing = _run_scan(
         make_config,
         listed=[_open_pr(5, author=author, base_accepted=base == "main")],
         fingerprints={5: ("headsha5", _HASH_A)},
+        files={5: changed},
     )
     target = _run_scan(
         make_config,
@@ -2297,12 +2307,12 @@ def test_pr_target_gate_admits_exactly_the_prs_the_listing_scan_dispatches(make_
         fingerprints={5: ("headsha5", _HASH_A)},
         author=author,
         base_refs={5: base},
-        files={5: (_DOCS_FILE,)},
+        files={5: changed},
     )
 
-    # On a PR whose files its author's rule covers, both paths ask the same merge-rule and base question
-    # of the same author and base, so --pr reviews exactly what the scheduled scan would, and refuses
-    # every PR the scan leaves undispatched.
+    # Both paths ask the same merge-rule, base and coverage question of the same author, base and
+    # files, so --pr reviews exactly what the scheduled scan would, and refuses every PR the scan
+    # leaves undispatched.
     expected = [] if shadow else [(5, False)]
     assert listing.dispatch_shadow == expected
     assert target.dispatch_shadow == expected
@@ -2419,12 +2429,15 @@ def test_pr_target_gate_refuses_any_author_on_a_base_trymerge_refuses(make_confi
     assert f"--pr 5 by {author}: trymerge refuses its base" in caplog.text
 
 
-@pytest.mark.parametrize(("author", "base", "shadow"), _AUTHORITATIVE_VS_SHADOW)
-def test_the_listing_fingerprints_dispatches_marks_and_pokes_only_an_eligible_pr(make_config, author, base, shadow):
+@pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
+def test_the_listing_fingerprints_dispatches_marks_and_pokes_only_an_eligible_pr(
+    make_config, author, base, changed, shadow
+):
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1, author=author, base_accepted=base == "main")],
         fingerprints={1: ("headsha1", _HASH_A)},
+        files={1: changed},
     )
 
     # An eligible PR is fingerprinted, dispatched, marked in flight and poked, never as shadow; the
@@ -2436,12 +2449,13 @@ def test_the_listing_fingerprints_dispatches_marks_and_pokes_only_an_eligible_pr
     assert [number for _repo, number, _config in scan.poked] == ([] if shadow else [1])
 
 
-@pytest.mark.parametrize(("author", "base", "shadow"), _AUTHORITATIVE_VS_SHADOW)
-def test_reverted_row_carries_the_prs_shadow_and_gates_the_poke(make_config, author, base, shadow):
+@pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
+def test_reverted_row_carries_the_prs_shadow_and_gates_the_poke(make_config, author, base, changed, shadow):
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1, updated_at=_NEW, labels=("Reverted",), author=author, base_accepted=base == "main")],
         fingerprints={},
+        files={1: changed},
         bot_login="greenlight-app[bot]",
         dismissed_ids={1: [901]},
     )
@@ -2457,8 +2471,13 @@ def test_reverted_row_carries_the_prs_shadow_and_gates_the_poke(make_config, aut
 def test_mixed_cohort_batch_dispatches_only_its_eligible_prs(make_config):
     scan = _run_scan(
         make_config,
-        listed=[_open_pr(1, author=_SCOPED_AUTHOR), _open_pr(2, author=_MISCASED_AUTHOR)],
-        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        listed=[
+            _open_pr(1, author=_SCOPED_AUTHOR),
+            _open_pr(2, author=_MISCASED_AUTHOR),
+            _open_pr(3, author=_SCOPED_AUTHOR),
+        ],
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
+        files={1: (_DOCS_FILE,), 3: (_TORCH_FILE,)},
     )
 
     # Every steady-state scan carries eligible and ineligible PRs at once, so a single per-scan
@@ -2533,21 +2552,105 @@ def test_allow_untrusted_author_with_an_unnameable_author_fails_closed_to_shadow
     assert scan.dispatched == [(5, "headsha5", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
-def test_the_listing_scan_reads_no_pr_from_github_to_judge_any_authors_authority(make_config):
+def test_catch_all_authors_cost_no_github_read_for_their_authority(make_config):
     scan = _run_scan(
         make_config,
         listed=[
             _open_pr(1, updated_at=_NEW),
-            _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
-            _open_pr(3, updated_at=_NEW, author=_MISCASED_AUTHOR),
-            _open_pr(4, updated_at=_NEW, base_accepted=False),
+            _open_pr(2, updated_at=_NEW, author=_MISCASED_AUTHOR),
+            _open_pr(3, updated_at=_NEW, base_accepted=False),
         ],
-        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        fingerprints={1: ("headsha1", _HASH_A)},
     )
 
-    assert scan.dispatch_shadow == [(1, False), (2, False)]
+    # A catch-all rule covers every file, and an author no rule names or a refused base needs no
+    # files to be refused, so none of them costs a GitHub read.
+    assert scan.dispatch_shadow == [(1, False)]
     assert scan.pr_fetches == []
     assert scan.files_fetched == []
+
+
+def test_a_path_scoped_authors_pr_costs_one_files_read_and_is_dispatched_only_when_covered(make_config, caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            listed=[
+                _open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR),
+                _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            ],
+            fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+            files={1: (_DOCS_FILE,), 2: (_DOCS_FILE, _TORCH_FILE)},
+        )
+
+    # The scan asks the verdict's own question, so it never dispatches a review the verdict would
+    # record as shadow; the public log names no rule and no file.
+    assert sorted(scan.files_fetched) == [1, 2]
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, False)]
+    assert "no single merge rule naming this login covers all changed files (2)" in caplog.text
+    assert _DOCS_FILE not in caplog.text
+    assert _TORCH_FILE not in caplog.text
+    assert "docs" not in caplog.text.replace(_DOCS_FILE, "")
+
+
+def test_a_recorded_reverted_pr_is_revoked_without_reading_its_files(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, labels=("Reverted",), author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_DOCS_FILE,)},
+        files_errors={1: RuntimeError("files boom")},
+        bot_login="greenlight-app[bot]",
+        dismissed_ids={1: [901]},
+    )
+
+    # The recorded row already settles the stamp, so the read -- here one that would fail the pass --
+    # is never made.
+    assert scan.files_fetched == []
+    assert scan.dismissals == [(1, "greenlight-app[bot]", revert_guard._DISMISS_MESSAGE)]
+    assert scan.reverted_shadow == [(1, False)]
+    assert [number for _repo, number, _config in scan.poked] == [1]
+
+
+def test_after_a_rate_limit_files_reads_are_skipped_and_those_prs_are_abandoned_not_failed(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        listed=[
+            _open_pr(1, updated_at=_NEW, labels=("Reverted",)),
+            _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(3, updated_at=_NEW),
+        ],
+        fingerprints={3: ("headsha3", _HASH_A)},
+        files={2: (_DOCS_FILE,)},
+        bot_login="greenlight-app[bot]",
+        dismiss_errors={1: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    # PR 1's dismissal hits the rate limit, so PR 2's files are never read on the throttled token: it
+    # is abandoned, like PR 3, whose fingerprint never ran, and neither is dispatched.
+    assert scan.files_fetched == []
+    assert scan.dispatched == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]; 2 PR(s) abandoned due to rate limit: [2, 3]"
+
+
+def test_a_files_read_that_hits_the_rate_limit_trips_the_pass_and_fails_the_pr(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW)],
+        fingerprints={2: ("headsha2", _HASH_A)},
+        files_errors={1: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    # The throttled read decides nothing about PR 1 and stops the fan-out on the throttled token.
+    assert scan.dispatched == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]; 1 PR(s) abandoned due to rate limit: [2]"
 
 
 def test_a_recorded_reverted_pr_is_stamped_non_shadow_even_when_its_author_is_not_eligible(make_config):
@@ -2573,7 +2676,17 @@ def test_a_recorded_reverted_pr_is_stamped_non_shadow_even_when_its_author_is_no
     assert [number for _repo, number, _config in scan.poked] == [1]
 
 
-def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_by_its_author_alone(make_config):
+@pytest.mark.parametrize(
+    ("changed", "base", "shadow"),
+    [
+        pytest.param((_DOCS_FILE,), "main", False, id="covered"),
+        pytest.param((_TORCH_FILE,), "main", True, id="uncovered"),
+        pytest.param((_DOCS_FILE,), _REFUSED_BASE, True, id="covered-on-a-base-trymerge-refuses"),
+    ],
+)
+def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_by_its_files(
+    make_config, changed, base, shadow
+):
     issues_copy = _open_pr(1, updated_at=_NEW, labels=("Reverted",), author=_SCOPED_AUTHOR, base_accepted=None)
     issues_copy = replace(issues_copy, head_sha=None)
 
@@ -2581,26 +2694,31 @@ def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_
         make_config,
         updated=[issues_copy],
         fingerprints={},
+        files={1: changed},
+        base_refs={1: base},
         bot_login="greenlight-app[bot]",
         dismissed_ids={1: [901]},
         memory=_marked_memory(_NOW - timedelta(minutes=5)),
     )
 
-    # The issues endpoint carries no base, so a path-scoped author's REVERTED row stays visible.
-    assert scan.reverted_shadow == [(1, False)]
-    assert [number for _repo, number, _config in scan.poked] == [1]
+    # The issues endpoint carries no base; the files read checks it, with the coverage.
+    assert scan.reverted_shadow == [(1, shadow)]
+    assert [number for _repo, number, _config in scan.poked] == ([] if shadow else [1])
 
 
-def test_a_candidate_is_dispatched_at_the_head_its_fingerprint_read(make_config):
+def test_a_push_between_the_files_read_and_the_fingerprint_defers_only_a_pr_whose_files_were_read(make_config):
     scan = _run_scan(
         make_config,
-        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
-        fingerprints={1: ("pushed1", _HASH_A)},
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW)],
+        fingerprints={1: ("pushed1", _HASH_A), 2: ("pushed2", _HASH_A)},
+        files={1: (_DOCS_FILE,)},
     )
 
-    # Authority comes from the merge rules and the listed base, not from the head, so a push after
-    # the listing defers nothing: the record job checks the reviewed head against the live one.
-    assert scan.dispatched == [(1, "pushed1", _HASH_A, DEFAULT_DISPATCH_REF)]
+    # PR 1's coverage was checked on the head its files were read at, and the fingerprint saw a newer
+    # head nobody checked, so it waits for the next pass without failing it. PR 2 needed no read, so a
+    # new head changes nothing for it.
+    assert sorted(scan.fingerprinted) == [1, 2]
+    assert scan.dispatched == [(2, "pushed2", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
 def test_a_pr_listed_on_a_base_trymerge_refuses_is_dispatched_for_no_author(make_config):
@@ -2763,6 +2881,7 @@ def test_an_eligible_pr_whose_latest_row_is_a_land_keeps_its_approval_and_is_lef
         listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW)],
         fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_B)},
         states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_DOCS_FILE,)},
         bot_login="greenlight-app[bot]",
     )
 
@@ -2770,6 +2889,122 @@ def test_an_eligible_pr_whose_latest_row_is_a_land_keeps_its_approval_and_is_lef
     assert scan.dismissals == []
     assert sorted(scan.fingerprinted) == [1, 2]
     assert scan.dispatched == [(2, "headsha2", _HASH_B, DEFAULT_DISPATCH_REF)]
+
+
+def test_an_uncovered_pr_whose_latest_row_is_a_land_has_greenlights_approval_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_DOCS_FILE, _TORCH_FILE)},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # An approval granted before the PR grew past its author's rule would still authorize a merge.
+    assert [number for number, _login, _message in scan.dismissals] == [1]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_an_inconclusive_listing_is_neither_dispatched_nor_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={1: ("headsha1", _HASH_B)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: ()},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # An empty listing decides nothing about the author: no review, and the approval stays, since a
+    # dismissal is never restored without a push.
+    assert scan.files_fetched == [1]
+    assert scan.dismissals == []
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_a_pr_pushed_past_the_file_cap_has_greenlights_approval_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: tuple(f"docs/page{index}.rst" for index in range(201))},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # Past MAX_DIFF_FILES greenlight can never approve the PR, so the approval it gave before the push
+    # goes, as it does for an uncovered file; the PR is not reviewed.
+    assert [number for number, _login, _message in scan.dismissals] == [1]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_an_undetermined_pr_is_never_dismissed_when_its_files_read_fails(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files_errors={1: RuntimeError("files boom")},
+        bot_login="greenlight-app[bot]",
+        raises=RuntimeError,
+    )
+
+    # A failed read decides nothing about the author, so the approval stands and the pass fails.
+    assert scan.dismissals == []
+    assert scan.fingerprinted == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
+
+
+def test_an_undetermined_pr_is_never_dismissed_when_a_rate_limit_skips_its_files_read(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        listed=[
+            _open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(2, updated_at=_NEW, labels=("Reverted",)),
+        ],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_TORCH_FILE,)},
+        bot_login="greenlight-app[bot]",
+        dismiss_errors={2: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    # PR 2's revert-guard dismissal trips the rate limit, so PR 1's files are never read: undetermined,
+    # and abandoned rather than dismissed.
+    assert scan.dismissals == [(2, "greenlight-app[bot]", revert_guard._DISMISS_MESSAGE)]
+    assert scan.files_fetched == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [2]; 1 PR(s) abandoned due to rate limit: [1]"
+
+
+def test_an_undetermined_pr_reaches_the_label_pass_as_neither_eligible_nor_ineligible(make_config):
+    passes: list[verdict_labels.LabelPass] = []
+
+    scan = _run_scan(
+        make_config,
+        listed=[
+            _open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(3, updated_at=_NEW),
+        ],
+        fingerprints={3: ("headsha3", _HASH_A)},
+        files={2: (_TORCH_FILE,)},
+        files_errors={1: RuntimeError("files boom")},
+        label_prs=passes.append,
+        raises=RuntimeError,
+    )
+
+    (label_pass,) = passes
+    assert list(label_pass.recent) == [1, 2, 3]
+    assert list(label_pass.eligible) == [3]
+    assert list(label_pass.ineligible) == [2]
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
 
 
 def test_a_failed_dismissal_is_logged_and_fails_the_pass_but_the_scan_goes_on(make_config, caplog):

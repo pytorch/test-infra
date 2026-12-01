@@ -28,9 +28,11 @@ re-submit, or a newer in-flight, `FAILED` or `CANCELLED` row at the same head en
 | Reverted, with the verdict on another head | `GL/superseded` only |
 | Only shadow verdicts, or none | none written; a hand-added one is left alone |
 
-*Eligible* here is the scan's answer, a pre-filter: a valid merge rule names the author, whatever
-files the PR changes, on a base the listing shows trymerge accepts. Whether one such rule covers
-every changed file is checked only by the verdict and the `--pr` gate (TRUSTED_AUTHORS.md).
+*Eligible* here is the scan's answer, the rule the verdict and the `--pr` gate apply: one valid merge
+rule naming the author covers every file the PR changes, on a base trymerge accepts
+(TRUSTED_AUTHORS.md). A PR whose files read failed or was skipped after a rate limit, or whose file
+listing was empty or disagreed with its count, is neither eligible nor ineligible that tick, so a
+current verdict keeps its label.
 
 *Will not review again* means the tick itself found a reason for which the gate refuses at once
 rather than waiting: a human has decided the PR (a merge-authorized approval, or changes requested

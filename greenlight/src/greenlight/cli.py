@@ -55,8 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Scan the open PRs from the evaluation cohort in pytorch/pytorch (every merge_rules.yaml "
             "approver, minus bots and greenlight itself), read each PR's latest recorded state, and "
             "dispatch the review workflow for new or changed PRs whose author is eligible under the "
-            "merge rules: named by a valid rule, on a base trymerge accepts. A verdict carries authority "
-            "only when one rule naming the author also covers every file the PR changes. Requires "
+            "merge rules: one valid rule naming the author covers every file the PR changes, on a base "
+            "trymerge accepts, the same rule a verdict needs to carry authority. Requires "
             "PYTORCH_GREENLIGHT_GITHUB_TOKEN and CLICKHOUSE_* read credentials."
         ),
     )
