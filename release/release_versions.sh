@@ -36,9 +36,13 @@ FLASH_ATTN_3_VERSION=${FLASH_ATTN_3_VERSION:-3.0.1}
 #   package_type the s3 channel directory: whl, or libtorch for the libtorch archives
 #   skip_targets accelerator folders left out (RELEASE_PROMOTE_SKIP_TARGETS), for the
 #                packages that have such folders
+#   include_suffix  glob after "<package>-<version>" that a file name must match
+#                (PACKAGE_INCLUDE_SUFFIX in release/promote/common_utils.sh); the
+#                preview applies the same one, so both list the same files
 release_package_vars() {
     local pkg_name=$1
     skip_targets=""
+    include_suffix="*"
     packages="${pkg_name}"
     package_type="whl"
     case "${pkg_name}" in
@@ -60,6 +64,11 @@ release_package_vars() {
         triton)
             version="TRITON_VERSION"
             packages="triton triton_rocm triton_xpu"
+            ;;
+        flash_attn_3)
+            version="FLASH_ATTN_3_VERSION"
+            # Not the test wheels with a local date suffix (3.0.0b1+20260123.cu126...).
+            include_suffix="-*"
             ;;
         *)
             version="${pkg_name^^}_VERSION"
