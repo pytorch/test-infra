@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from github import RateLimitExceededException
 
-from greenlight import authority, cohort, merge_authz
+from greenlight import authority, cohort, merge_authz, scan_memory
 from greenlight.guards import IterationTimeout
 
 _CATCH_ALL_AUTHOR = "albanD"
@@ -38,10 +38,11 @@ class _PR:
     head: _Ref = field(default_factory=lambda: _Ref("feature", "headsha"))
     base: _Ref = field(default_factory=lambda: _Ref("main"))
     raw_data: dict[str, object] = field(default_factory=dict)
+    count: int | None = None
 
     @property
     def changed_files(self) -> int:
-        return len(self.files)
+        return len(self.files) if self.count is None else self.count
 
     def get_files(self) -> list[_File]:
         return [_File(name) for name in self.files]
@@ -84,6 +85,8 @@ def _authority(
     failed: list[int] | None = None,
     cancel_event: threading.Event | None = None,
     reads: list[int] | None = None,
+    counts: dict[int, int] | None = None,
+    cache: scan_memory.CoverageCache | None = None,
 ) -> authority.Authority:
     def fetch_pr(number: int) -> Any:
         if reads is not None:
@@ -91,7 +94,9 @@ def _authority(
         error = (errors or {}).get(number)
         if error is not None:
             raise error
-        return _PR((files or {}).get(number, ()), head=_Ref("feature", f"headsha{number}"))
+        return _PR(
+            (files or {}).get(number, ()), head=_Ref("feature", f"headsha{number}"), count=(counts or {}).get(number)
+        )
 
     return authority.Authority(
         rules=_RULES,
@@ -101,6 +106,7 @@ def _authority(
         cancel_event=threading.Event() if cancel_event is None else cancel_event,
         recorded=recorded,
         target=target,
+        cache=cache,
     )
 
 
@@ -213,3 +219,75 @@ def test_dispatchable_defers_only_a_candidate_fingerprinted_past_the_head_its_fi
 
     assert kept == [_Candidate(1, "headsha1"), _Candidate(3, "pushed3")]
     assert "PR #2: fingerprinted at pushed2 but its files were read at headsha2" in caplog.text
+
+
+def test_only_a_conclusive_uncovered_answer_is_revocable():
+    judge = _authority(
+        {1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR, 3: _SCOPED_AUTHOR, 4: "mallory", 5: _CATCH_ALL_AUTHOR},
+        files={1: (_DOCS_FILE, _TORCH_FILE), 2: (_DOCS_FILE,), 3: (_TORCH_FILE,)},
+        errors={},
+        counts={3: 2},
+    )
+
+    # PR 3's listing disagrees with its count, as a push mid-read leaves it: shadow, so never
+    # dispatched, but it decides nothing, so its approval stays.
+    assert [judge.shadow(number) for number in (1, 2, 3, 4, 5)] == [True, False, True, True, False]
+    assert [judge.revocable(number) for number in (1, 2, 3, 4, 5)] == [True, False, False, True, False]
+    assert judge.assessed_head(1) == "headsha1"
+    assert judge.assessed_head(4) is None
+
+
+def test_an_undetermined_pr_is_not_revocable():
+    judge = _authority({1: _SCOPED_AUTHOR}, errors={1: RuntimeError("boom")})
+
+    assert judge.shadow(1) is True
+    assert judge.revocable(1) is False
+
+
+def _cache(
+    memory: scan_memory.ScanMemory, heads: dict[int, str | None], *, reuse: bool = True
+) -> scan_memory.CoverageCache:
+    return scan_memory.CoverageCache(memory, reuse=reuse, rules=_RULES, head_sha=heads)
+
+
+def test_a_conclusive_answer_read_at_the_listed_head_is_reused_on_the_next_tick_without_a_read(caplog):
+    memory = scan_memory.ScanMemory()
+    heads: dict[int, str | None] = {1: "headsha1", 2: "headsha2", 3: "headsha3"}
+    first_tick = _cache(memory, heads)
+    first = _authority(
+        {1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR, 3: _SCOPED_AUTHOR},
+        files={1: (_DOCS_FILE,), 2: (_TORCH_FILE,), 3: (_DOCS_FILE,)},
+        counts={3: 5},
+        cache=first_tick,
+    )
+    assert [first.shadow(number) for number in (1, 2, 3)] == [False, True, True]
+    first_tick.commit()
+
+    reads: list[int] = []
+    second_tick = _cache(memory, heads)
+    second = _authority({1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR, 3: _SCOPED_AUTHOR}, cache=second_tick, reads=reads)
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert [second.shadow(number) for number in (1, 2, 3)] == [False, True, True]
+
+    # The inconclusive listing was never kept, so only PR 3 is read again; the reused answers keep
+    # their head for the dispatch and dismissal checks, and stay revocable as they were.
+    assert reads == [3]
+    assert second.assessed_head(2) == "headsha2"
+    assert second.revocable(2) is True
+    assert "PR #1 by carol: coverage at headsha1 reused from the cache" in caplog.text
+    assert _DOCS.name not in caplog.text
+
+
+def test_a_pushed_pr_is_read_again_despite_a_kept_answer():
+    memory = scan_memory.ScanMemory()
+    seed = _cache(memory, {1: "headsha1"})
+    seed.store(1, "headsha1", shadow=False)
+    seed.commit()
+
+    reads: list[int] = []
+    judge = _authority(
+        {1: _SCOPED_AUTHOR}, files={1: (_TORCH_FILE,)}, cache=_cache(memory, {1: "pushed1"}), reads=reads
+    )
+
+    assert judge.shadow(1) is True
+    assert reads == [1]

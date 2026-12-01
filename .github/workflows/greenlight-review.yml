@@ -5,11 +5,11 @@ name: Green Light Scan
 # `@greenlight recheck` entry point: dispatched by filename from a pytorch/pytorch trigger (or run
 # by hand), it runs the same greenlight scanner (`greenlight review`) — lists the open
 # pytorch/pytorch PRs from the evaluation cohort (every merge_rules.yaml approver, minus bots and
-# greenlight itself) and dispatches greenlight-pr-review.yml for each new or changed PR whose
-# author a valid merge rule names, on a base trymerge's base rule accepts, matched by branch name;
-# no other listed PR is dispatched. With `pr`, the PR is dispatched only when one valid merge rule
-# names its author and covers every file it changes, the rule a verdict needs to carry authority
-# (greenlight/TRUSTED_AUTHORS.md).
+# greenlight itself) and dispatches greenlight-pr-review.yml for each new or changed PR on a base
+# trymerge's base rule accepts, matched by branch name, when one valid merge rule names its author
+# and covers every file it changes, the rule a verdict needs to carry authority
+# (greenlight/TRUSTED_AUTHORS.md); no other listed PR is dispatched. With `pr`, the same rule
+# decides whether that one PR is dispatched.
 # Read-only on ClickHouse; dispatches the reviewer workflow via the App token.
 
 on:

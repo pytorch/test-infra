@@ -2907,6 +2907,47 @@ def test_an_uncovered_pr_whose_latest_row_is_a_land_has_greenlights_approval_dis
     assert scan.dispatched == []
 
 
+def test_an_inconclusive_listing_is_neither_dispatched_nor_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={1: ("headsha1", _HASH_B)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: ()},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # An empty listing decides nothing about the author: no review, and the approval stays, since a
+    # dismissal is never restored without a push.
+    assert scan.files_fetched == [1]
+    assert scan.dismissals == []
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_a_fast_tick_reuses_the_coverage_its_last_tick_read_and_a_full_tick_reads_again(make_config):
+    memory = ScanMemory()
+    listed = [_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR)]
+    files: dict[int, tuple[str, ...]] = {1: (_DOCS_FILE,), 2: (_TORCH_FILE,)}
+    full = _run_scan(make_config, listed=listed, fingerprints={1: ("headsha1", _HASH_A)}, files=files, memory=memory)
+    fast = _run_scan(make_config, updated=listed, fingerprints={1: ("headsha1", _HASH_A)}, files=files, memory=memory)
+    pushed = _run_scan(
+        make_config,
+        updated=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR, head_sha="pushed1"), listed[1]],
+        fingerprints={1: ("pushed1", _HASH_B)},
+        files=files,
+        memory=memory,
+    )
+
+    assert sorted(full.files_fetched) == [1, 2]
+    assert fast.files_fetched == []
+    assert fast.dispatch_shadow == full.dispatch_shadow == [(1, False)]
+    # A pushed PR is read again; its read (at the fake's head) is not the listed head, so the
+    # candidate waits for the next pass rather than dispatch on a head nobody checked.
+    assert pushed.files_fetched == [1]
+    assert pushed.dispatched == []
+
+
 def test_an_undetermined_pr_is_never_dismissed_when_its_files_read_fails(make_config):
     scan = _run_scan(
         make_config,

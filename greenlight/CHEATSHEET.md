@@ -55,8 +55,9 @@ one-shot `verdict` and `drci-poke` subcommands:
   (`CLICKHOUSE_*`). Only a PR on a base trymerge accepts by branch name — `main`, a ghstack PR's, or
   a GitHub-native stack's whose trunk is `main` — and whose author is named by one valid
   `merge_rules.yaml` rule that covers every file it changes is fingerprinted and dispatched: the same
-  rule the verdict and the `--pr` gate apply, so the scan never dispatches a review that would be
-  recorded in shadow. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
+  rule the verdict and the `--pr` gate apply, checked at the head the files were read at, so a review
+  it dispatches is recorded in shadow only after a retarget, a push past that head, or a `--pr` race. An author no catch-all rule names costs one files read per PR, reused across fast
+  ticks while its head is unchanged and read again on every full tick. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
   latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —

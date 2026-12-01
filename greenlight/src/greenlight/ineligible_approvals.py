@@ -37,6 +37,7 @@ def revoke_ineligible_approvals(
     dismiss: Callable[..., list[int]],
     failed: list[int],
     cancel_event: threading.Event,
+    assessed_head: Callable[[int], str | None],
 ) -> None:
     """Dismiss greenlight's approval on each PR in ``ineligible`` whose latest recorded row is a LAND.
 
@@ -44,8 +45,10 @@ def revoke_ineligible_approvals(
     was listed on a base trymerge refuses. Under merge_rules.yaml's wildcard Greenlight Review Bot
     rule, an approval greenlight gave while the PR was eligible still authorizes a merge, and the scan
     dispatches no review that would revoke it.
-    Nothing is recorded, dispatched or poked. A failure is accounted as the revert guard accounts its
-    own: a rate limit trips ``cancel_event``, and the PR fails the pass.
+    ``assessed_head`` names the head whose files made a PR ineligible; a PR whose head has moved since
+    is left for the next pass, which judges the new head, since a dismissal is never restored without
+    a push. Nothing is recorded, dispatched or poked. A failure is accounted as the revert guard
+    accounts its own: a rate limit trips ``cancel_event``, and the PR fails the pass.
     """
     due = [number for number in ineligible if (row := states.get(number)) is not None and row.status == STATUS_LAND]
     if not due:
@@ -59,9 +62,12 @@ def revoke_ineligible_approvals(
         )
     for number in due:
         try:
-            dismissed = dismiss(
-                get_pr(client, TARGET_REPO, number), bot_login=bot_login, message=_NO_LONGER_ELIGIBLE_MESSAGE
-            )
+            pr = get_pr(client, TARGET_REPO, number)
+            judged_at = assessed_head(number)
+            if judged_at is not None and pr.head.sha != judged_at:
+                logger.info("PR #%d moved past the head its files were judged at; left for the next pass", number)
+                continue
+            dismissed = dismiss(pr, bot_login=bot_login, message=_NO_LONGER_ELIGIBLE_MESSAGE)
         except IterationTimeout:
             raise
         except Exception as exc:

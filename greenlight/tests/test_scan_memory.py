@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from greenlight import merge_authz, scan_memory
 from greenlight.constants import FINGERPRINT_QUIET
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
 from greenlight.scan_memory import FingerprintCache, ScanMemory
@@ -204,3 +205,53 @@ def test_a_commit_logs_how_many_results_were_reused_and_fetched_fresh(caplog):
         tick.commit()
 
     assert "fingerprints: 1 reused from the cache, 1 fetched fresh" in caplog.text
+
+
+def _rules(*approvers: str) -> tuple[merge_authz.MergeRule, ...]:
+    return (merge_authz.compile_rule("docs", ["docs/**"], frozenset(approvers)),)
+
+
+def test_a_coverage_answer_is_reused_only_at_its_listed_head_and_rules():
+    memory = ScanMemory()
+    first = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: "h1", 2: "h2"})
+    first.store(1, "h1", shadow=False)
+    # A read that lagged or led the listing is never kept.
+    first.store(2, "h2-pushed", shadow=True)
+    first.commit()
+
+    same = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: "h1", 2: "h2"})
+    entry = same.lookup(1)
+    assert entry is not None
+    assert (entry.head_sha, entry.shadow) == ("h1", False)
+    assert same.lookup(2) is None
+
+    pushed = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: "h1-pushed"})
+    assert pushed.lookup(1) is None
+    other_rules = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol", "dave"), head_sha={1: "h1"})
+    assert other_rules.lookup(1) is None
+    unlisted_head = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: None})
+    assert unlisted_head.lookup(1) is None
+
+
+def test_a_full_tick_reads_no_kept_coverage_and_commit_keeps_only_what_the_tick_used():
+    memory = ScanMemory()
+    seed = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: "h1", 2: "h2"})
+    seed.store(1, "h1", shadow=False)
+    seed.store(2, "h2", shadow=True)
+    seed.commit()
+
+    full = scan_memory.CoverageCache(memory, reuse=False, rules=_rules("carol"), head_sha={1: "h1", 2: "h2"})
+    assert full.lookup(1) is None
+
+    fast = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: "h1", 2: "h2"})
+    assert fast.lookup(1) is not None
+    fast.commit()
+    # PR 2 was neither looked up nor stored this tick, so the memory drops it.
+    again = scan_memory.CoverageCache(memory, reuse=True, rules=_rules("carol"), head_sha={1: "h1", 2: "h2"})
+    assert again.lookup(1) is not None
+    assert again.lookup(2) is None
+
+
+def test_no_coverage_cache_without_a_memory():
+    assert scan_memory.coverage_cache(None, reuse=True, rules=_rules("carol"), head_sha={}) is None
+    assert scan_memory.coverage_cache(ScanMemory(), reuse=True, rules=_rules("carol"), head_sha={}) is not None

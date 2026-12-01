@@ -185,15 +185,16 @@ scan.
   push: trymerge then merges it alone, checking only its own file list, which then holds the changes
   of every PR below it, against the merge rules, where greenlight's approval satisfies the rule
   covering every path, while the land-time gate still sees the reviewed head. Either way, the scan
-  withdraws that approval only when its next pass finds no valid rule naming the author or a base
-  trymerge refuses, and only on a PR inside the review window and not labelled `Stale`; a changed
-  file list never withdraws it. An eligible author's native-stack PR needs no
-  human approval.
-- **A drifted PR loses its approval only at its next verdict.** A push that takes a path-scoped
-  author's PR outside their rules, or past 200 files, changes the head, so the scan dispatches a new
-  review, whose verdict is shadow and dismisses greenlight's approval; the scan itself never reads
-  files, so it never dismisses the approval for that. Until the new verdict, the land-time gate holds
-  or refuses the merge, since the standing `LAND` is for an older commit.
+  withdraws that approval only when its next pass finds no valid rule naming the author and covering
+  the PR's own file list, or a base trymerge refuses, and only on a PR inside the review window and
+  not labelled `Stale`. An eligible author's native-stack PR needs no human approval.
+- **A drifted PR loses its approval only on a conclusive read.** A push that takes a path-scoped
+  author's PR outside their rules changes the head; the scan reads the new head's files, dispatches
+  nothing, and dismisses greenlight's approval when the PR is inside the review window, not labelled
+  `Stale`, and still at that head when the dismissal runs. A push past 200 files, or a listing that
+  is empty or disagrees with its count, decides nothing: the PR is not reviewed and keeps its
+  approval. Either way the land-time gate holds or refuses the merge, since the standing `LAND` is
+  for an older commit.
 - **One team fails every verdict.** The verdict resolves the merge rules on every run, so a single
   team whose members cannot be read fails every `LAND` and `NO_LAND` recorded without `--shadow`,
   with no row. It fails closed.
