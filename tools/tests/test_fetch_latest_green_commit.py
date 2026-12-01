@@ -1,3 +1,4 @@
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -238,7 +239,7 @@ class TestPrintCommits(TestCase):
 
 
 @mock.patch.object(updater, "fetch_unstable_issues", return_value=[])
-class TestRunSummary(TestCase):
+class TestBlockerLogs(TestCase):
     @staticmethod
     def check(
         sha: str, workflow: str, job: str, status: str, id_: int
@@ -253,71 +254,46 @@ class TestRunSummary(TestCase):
             "run_attempt": 2,
         }
 
-    def test_all_blockers_and_conflicting_runs_in_one_summary(
-        self, _unstable: Any
-    ) -> None:
+    def test_logs_blockers_for_each_rejected_candidate(self, _unstable: Any) -> None:
         rows = [
-            self.check("abcd", "trunk", "VKML <linux>", "failure", 1),
-            self.check("abcd", "trunk", "VKML <linux>", "success", 2),
+            self.check("abcd", "trunk", "VKML\n linux", "failure", 1),
+            self.check("abcd", "trunk", "VKML\n linux", "success", 2),
             self.check("abcd", "pull", "unittest", "pending", 3),
-            self.check("abcd", "Apple", "test", "cancelled", 4),
-            self.check("abcd", "Lint", "lint", "success", 5),
-            self.check("abcd", "Build documentation", "docs", "success", 6),
-            self.check("abcd", "pull", "unstable job", "failure", 7),
-            self.check("abcd", "periodic", "test", "failure", 8),
+            self.check("abcd", "pull", "unstable job", "failure", 4),
+            self.check("abcd", "periodic", "test", "failure", 5),
         ]
-        required = [
-            "pull",
-            "lint",
-            "trunk",
-            "Build documentation",
-            "^Apple$",
-            "viable-strict-gate",
-        ]
+        required = ["pull", "trunk", "^trunk$", "viable-strict-gate"]
         self.assertEqual(
             is_green("abcd", required, rows),
-            (False, "trunk was not successful, trunk / VKML <linux> failed"),
+            (False, "trunk was not successful, trunk / VKML\n linux failed"),
         )
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "summary.md"
-            updater.write_run_summary(path, ["abcd", "ef01"], required, rows, None)
-            summary = path.read_text(encoding="utf-8")
-        self.assertEqual(summary.count("<details"), 2)
-        head = summary.split("<details>", 1)[0]
-        for expected in (
-            "<code>abcd</code>",
-            "<strong>failure</strong>",
-            "<strong>pending</strong>",
-            "<strong>cancelled</strong>",
-            "missing required workflows: viable-strict-gate",
-            "VKML &lt;linux&gt;",
-            "/actions/runs/1/job/1",
-            "/actions/runs/2/job/2",
-            "(attempt 2); also passed:",
-        ):
-            self.assertIn(expected, head)
-        self.assertNotIn("unstable job", summary)
-        self.assertNotIn("periodic", summary)
-        self.assertIn("<code>ef01</code>", summary)
+        with redirect_stderr(StringIO()) as stderr:
+            selected = updater.get_latest_green_commit(["abcd", "ef01"], required, rows)
+        self.assertIsNone(selected)
+        self.assertEqual(
+            stderr.getvalue().splitlines(),
+            [
+                "Checking abcd",
+                "RED:",
+                f"  failure: trunk / VKML linux (attempt 2) — {rows[0]['htmlUrl']}",
+                f"  pending: pull / unittest (attempt 2) — {rows[2]['htmlUrl']}",
+                "  missing required workflows: viable-strict-gate",
+                "Checking ef01",
+                "RED:",
+                "  missing required workflows: pull, trunk, ^trunk$, viable-strict-gate",
+            ],
+        )
 
-    def test_caps_blocker_rows_for_each_candidate(self, _unstable: Any) -> None:
+    def test_logs_more_than_fifty_blockers(self, _unstable: Any) -> None:
         rows = [
-            self.check(sha, "trunk", f"test-{i:02}", "failure", i)
-            for sha, count in (("abcd", 53), ("ef01", 50))
-            for i in range(1, count + 1)
+            self.check("abcd", "trunk", f"test-{i:02}", "failure", i)
+            for i in range(1, 54)
         ]
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "summary.md"
-            updater.write_run_summary(path, ["abcd", "ef01"], ["trunk"], rows, None)
-            summary = path.read_text(encoding="utf-8")
-        newest, older = summary.split("<details>", 1)
-        self.assertIn("<details open>", newest)
-        self.assertIn("53 blocker finding(s)", newest)
-        self.assertEqual(newest.count("<li><strong>failure</strong>"), 50)
-        self.assertIn("<li>+3 more blocker finding(s)</li>", newest)
-        self.assertNotIn("trunk / test-51", newest)
-        self.assertEqual(older.count("<li><strong>failure</strong>"), 50)
-        self.assertNotIn("more blocker finding(s)", older)
+        with redirect_stderr(StringIO()) as stderr:
+            selected = updater.get_latest_green_commit(["abcd"], ["trunk"], rows)
+        self.assertIsNone(selected)
+        self.assertEqual(stderr.getvalue().count("  failure: trunk / test-"), 53)
+        self.assertIn("  failure: trunk / test-53", stderr.getvalue())
 
     def test_overlapping_requirements_report_a_failed_job_once(
         self, _unstable: Any
@@ -328,11 +304,11 @@ class TestRunSummary(TestCase):
         self.assertEqual(blockers[0][1], rows[0])
         self.assertEqual(blockers[1], ("missing required workflows: lint", None))
 
-    def test_unexpected_job_url_is_not_linked(self, _unstable: Any) -> None:
-        row = self.check("abcd", "pull", "<unittest>", "failure", 1)
+    def test_unexpected_job_url_is_not_logged(self, _unstable: Any) -> None:
+        row = self.check("abcd", "pull", "unittest", "failure", 1)
         row["htmlUrl"] = "https://example.invalid/actions/runs/1/job/1"
         self.assertEqual(
-            updater.describe_check(row), "pull / &lt;unittest&gt; (attempt 2)"
+            updater.format_blocker("", row), "failure: pull / unittest (attempt 2)"
         )
 
     def test_pytorch_selects_first_green_and_ignores_executorch_gate(
@@ -343,65 +319,60 @@ class TestRunSummary(TestCase):
             self.check("ef01", workflow, "job", "success", i)
             for i, workflow in enumerate(required, start=2)
         ]
-        commits = ["abcd", "ef01", "2345"]
-        with redirect_stderr(StringIO()):
-            selected = updater.get_latest_green_commit(commits, required, rows)
+        with redirect_stderr(StringIO()) as stderr:
+            selected = updater.get_latest_green_commit(
+                ["abcd", "ef01", "2345"], required, rows
+            )
         self.assertEqual(selected, "ef01")
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "summary.md"
-            updater.write_run_summary(path, commits, required, rows, selected)
-            summary = path.read_text(encoding="utf-8")
-        self.assertIn("Selected `ef01`", summary)
-        self.assertIn("<code>abcd</code>", summary)
-        self.assertNotIn("2345", summary)
-        self.assertNotIn("viable-strict-gate", summary)
+        log = stderr.getvalue()
+        self.assertIn("Checking abcd\nRED:", log)
+        self.assertIn("Checking ef01\nGREEN", log)
+        self.assertNotIn("2345", log)
+        self.assertNotIn("viable-strict-gate", log)
 
-    def test_cli_writes_summary_without_changing_selected_sha(
+    def test_cli_keeps_blockers_out_of_stdout_and_step_summary(
         self, _unstable: Any
     ) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "summary.md"
+            path.write_text("Existing summary\n", encoding="utf-8")
             with (
-                mock.patch.object(updater, "get_latest_commits", return_value=["abcd"]),
+                mock.patch.object(
+                    updater, "get_latest_commits", return_value=["abcd", "ef01"]
+                ),
                 mock.patch.object(
                     updater,
                     "query_commits",
-                    return_value=[self.check("abcd", "pull", "test", "success", 1)],
+                    return_value=[
+                        self.check("abcd", "pull", "test", "failure", 1),
+                        self.check("ef01", "pull", "test", "success", 2),
+                    ],
                 ) as query,
                 mock.patch.object(
                     updater.sys, "argv", ["updater", "--required-checks", '["pull"]']
                 ),
-                mock.patch.dict(updater.os.environ, {"GITHUB_STEP_SUMMARY": str(path)}),
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(path)}),
                 redirect_stdout(StringIO()) as stdout,
-                redirect_stderr(StringIO()),
+                redirect_stderr(StringIO()) as stderr,
             ):
                 updater.main()
-            self.assertEqual(stdout.getvalue(), "abcd\n")
-            summary = path.read_text(encoding="utf-8")
-            self.assertTrue(summary.startswith("## viable/strict candidates\n"))
-            self.assertIn("Selected `abcd`", summary)
-            query.assert_called_once_with(["abcd"])
+            self.assertEqual(stdout.getvalue(), "ef01\n")
+            self.assertIn("failure: pull / test", stderr.getvalue())
+            self.assertEqual(path.read_text(encoding="utf-8"), "Existing summary\n")
+            query.assert_called_once_with(["abcd", "ef01"])
 
-    def test_summary_failure_does_not_change_cli_result(self, _unstable: Any) -> None:
+    def test_diagnostic_failure_does_not_change_selection(self, _unstable: Any) -> None:
+        rows = [
+            self.check("abcd", "pull", "test", "failure", 1),
+            self.check("ef01", "pull", "test", "success", 2),
+        ]
         with (
-            mock.patch.object(updater, "get_latest_commits", return_value=["abcd"]),
-            mock.patch.object(updater, "query_commits", return_value=[]),
-            mock.patch.object(
-                updater, "write_run_summary", side_effect=OSError
-            ) as write,
-            mock.patch.object(
-                updater.sys, "argv", ["updater", "--required-checks", "pull"]
-            ),
-            mock.patch.dict(updater.os.environ, {"GITHUB_STEP_SUMMARY": "unused.md"}),
-            redirect_stdout(StringIO()) as stdout,
+            mock.patch.object(updater, "format_blocker", side_effect=ValueError),
             redirect_stderr(StringIO()) as stderr,
         ):
-            updater.main()
-        write.assert_called_once()
-        self.assertEqual(stdout.getvalue(), "None\n")
-        self.assertIn(
-            "Could not write the viable/strict run summary", stderr.getvalue()
-        )
+            selected = updater.get_latest_green_commit(["abcd", "ef01"], ["pull"], rows)
+        self.assertEqual(selected, "ef01")
+        self.assertIn("Could not log all blockers", stderr.getvalue())
 
 
 if __name__ == "__main__":

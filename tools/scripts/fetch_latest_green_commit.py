@@ -1,10 +1,8 @@
 import json
-import os
 import re
 import sys
 from collections.abc import Iterator
 from functools import lru_cache
-from html import escape
 from pathlib import Path
 from typing import Any, cast, Dict, List, NamedTuple, Optional, Tuple
 
@@ -70,18 +68,7 @@ def print_commit_status(commit: str, results: Dict[str, Any]) -> None:
 def get_commit_results(
     commit: str, results: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
-    workflow_checks = []
-    for check in results:
-        if check["sha"] == commit:
-            workflow_checks.append(
-                WorkflowCheck(
-                    workflowName=check["workflowName"],
-                    name=check["name"],
-                    jobName=check["jobName"],
-                    conclusion=check["conclusion"],
-                )._asdict()
-            )
-    return workflow_checks
+    return [check for check in results if check["sha"] == commit]
 
 
 @lru_cache
@@ -146,83 +133,21 @@ def is_green(
     return (False, first[0]) if first is not None else (True, "")
 
 
-def describe_check(check: dict[str, Any]) -> str:
-    label = escape(" ".join(str(check["name"]).split()))
+def format_blocker(message: str, check: dict[str, Any] | None) -> str:
+    if check is None:
+        return " ".join(message.split())
+    name = " ".join(str(check["name"]).split())
+    status = " ".join(str(check["conclusion"]).split())
+    line = f"{status}: {name}"
+    attempt = check.get("run_attempt")
+    if isinstance(attempt, int):
+        line += f" (attempt {attempt})"
     url = check.get("htmlUrl")
     if isinstance(url, str) and re.fullmatch(
         r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/job/\d+", url
     ):
-        label = f'<a href="{url}">{label}</a>'
-    attempt = check.get("run_attempt")
-    if attempt is not None:
-        label += f" (attempt {escape(str(attempt))})"
-    return label
-
-
-def write_run_summary(
-    path: Path,
-    commits: List[str],
-    requires: List[str],
-    results: List[Dict[str, Any]],
-    latest_viable_commit: Optional[str],
-) -> None:
-    heading = "## viable/strict candidates\n\n"
-    if latest_viable_commit is not None:
-        heading += f"Selected `{latest_viable_commit}`.\n\n"
-        if commits and commits[0] != latest_viable_commit:
-            heading += "Newer rejected candidates:\n\n"
-    elif commits:
-        heading += "No candidate passed the required checks.\n\n"
-    else:
-        heading += "No newer candidates to evaluate.\n\n"
-
-    checks_by_commit: dict[str, list[dict[str, Any]]] = {}
-    for check in results:
-        checks_by_commit.setdefault(check["sha"], []).append(check)
-
-    sections = [heading]
-    size = len(heading.encode("utf-8"))
-    max_blockers_per_commit = 50
-    for commit in commits:
-        if commit == latest_viable_commit:
-            break
-        checks = checks_by_commit.get(commit, [])
-        passed: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for check in checks:
-            if check["conclusion"] == "success":
-                passed.setdefault((check["workflowName"], check["jobName"]), []).append(
-                    check
-                )
-        blockers = list(iter_blockers(checks, requires))
-        details = "<details open>" if commit == commits[0] else "<details>"
-        lines = [
-            f"{details}<summary><code>{escape(commit)}</code> — "
-            f"{len(blockers)} blocker finding(s)</summary><ul>"
-        ]
-        for message, blocker in blockers[:max_blockers_per_commit]:
-            if blocker is None:
-                lines.append(f"<li>{escape(message)}</li>")
-                continue
-            conclusion = escape(str(blocker["conclusion"]))
-            line = f"<li><strong>{conclusion}</strong>: {describe_check(blocker)}"
-            other_runs = passed.get((blocker["workflowName"], blocker["jobName"]), [])
-            if other_runs:
-                line += "; also passed: " + ", ".join(map(describe_check, other_runs))
-            lines.append(line + "</li>")
-        omitted = len(blockers) - max_blockers_per_commit
-        if omitted > 0:
-            lines.append(f"<li>+{omitted} more blocker finding(s)</li>")
-        section = "\n".join([*lines, "</ul></details>", "", ""])
-        size += len(section.encode("utf-8"))
-        # Leave headroom under GitHub's 1 MiB per-step summary limit.
-        if size > 900_000:
-            sections.append(
-                "Summary truncated. See the updater log for other candidates.\n"
-            )
-            break
-        sections.append(section)
-    with path.open("a", encoding="utf-8") as summary:
-        summary.writelines(sections)
+        line += f" — {url}"
+    return line
 
 
 def get_latest_green_commit(
@@ -230,12 +155,20 @@ def get_latest_green_commit(
 ) -> Optional[str]:
     for commit in commits:
         eprint(f"Checking {commit}")
-        green, msg = is_green(commit, requires, results)
-        if green:
+        blockers = iter_blockers(get_commit_results(commit, results), requires)
+        first = next(blockers, None)
+        if first is None:
             eprint("GREEN")
             return commit
-        else:
-            eprint("RED: " + msg)
+        # The first blocker already rejects this candidate. Looking for more
+        # diagnostic rows must not affect selection.
+        eprint("RED:")
+        try:
+            eprint(f"  {format_blocker(*first)}")
+            for message, check in blockers:
+                eprint(f"  {format_blocker(message, check)}")
+        except Exception:
+            eprint("  Could not log all blockers for this candidate.")
     return None
 
 
@@ -258,22 +191,7 @@ def main() -> None:
         required_checks = json.loads(args.required_checks)
     except json.JSONDecodeError:
         required_checks = args.required_checks.split(",")
-    latest_viable_commit = get_latest_green_commit(commits, required_checks, results)
-    if summary_path := os.getenv("GITHUB_STEP_SUMMARY"):
-        try:
-            write_run_summary(
-                Path(summary_path),
-                commits,
-                required_checks,
-                results,
-                latest_viable_commit,
-            )
-        except Exception:
-            # Diagnostics must not interfere with the branch update.
-            eprint(
-                "Could not write the viable/strict run summary; see the updater log."
-            )
-    print(latest_viable_commit)
+    print(get_latest_green_commit(commits, required_checks, results))
 
 
 if __name__ == "__main__":
