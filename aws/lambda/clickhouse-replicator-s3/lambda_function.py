@@ -175,7 +175,7 @@ def insert_all_test_runs_from_s3(table, bucket, key) -> None:
 # share a buffer that flushes ~1 part/s/replica (fixed 1 s; adaptive flushes
 # nearly every insert alone). INSERT ... SELECT can't be async, so the lambda
 # sends the rows. Nothing per key may go in the query or settings.
-ALL_TEST_RUNS_ASYNC_PERCENT = 25
+ALL_TEST_RUNS_ASYNC_PERCENT = 50
 # Larger objects take s3(), so the 128 MB lambda doesn't run out of memory and
 # drop the file without an errors.gen_errors row.
 ALL_TEST_RUNS_ASYNC_MAX_COMPRESSED_BYTES = 512 * 1024
