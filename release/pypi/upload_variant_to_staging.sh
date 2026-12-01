@@ -125,7 +125,8 @@ for pkg in ${pkgs_to_promote}; do
     echo "Repacking wheel..."
     pushd "${tmp_dir}" > /dev/null
     mkdir -p unpacked
-    unzip -q "${orig_pkg}" -d unpacked
+    # Not unzip: it restores symlinks, which can write outside the directory.
+    python3 "${DIR}/../safe_unzip.py" "${orig_pkg}" unpacked
     rm "${orig_pkg}"
     wheel pack unpacked -d "${tmp_dir}" > /dev/null
     rm -rf unpacked

@@ -5,6 +5,7 @@ import base64
 import concurrent.futures
 import dataclasses
 import functools
+import html
 import time
 from collections import defaultdict
 from os import makedirs, path
@@ -518,7 +519,9 @@ class S3Index:
             sanitized_obj = obj.key.replace(subdir, "", 1)
             if sanitized_obj.startswith("/"):
                 sanitized_obj = sanitized_obj.lstrip("/")
-            out.append(f'<a href="/{obj.key}">{sanitized_obj}</a><br/>')
+            out.append(
+                f'<a href="/{html.escape(obj.key)}">{html.escape(sanitized_obj)}</a><br/>'
+            )
         return "\n".join(sorted(out))
 
     def to_simple_package_html(self, subdir: Optional[str], package_name: str) -> str:
@@ -529,19 +532,21 @@ class S3Index:
         out.append("<html>")
         out.append("  <body>")
         out.append(
-            "    <h1>Links for {}</h1>".format(package_name.lower().replace("_", "-"))
+            "    <h1>Links for {}</h1>".format(
+                html.escape(package_name.lower().replace("_", "-"))
+            )
         )
         for obj in sorted(self.gen_file_list(subdir, package_name)):
             # Do not include checksum for nightly packages, see
             # https://github.com/pytorch/test-infra/pull/6307
             maybe_fragment = (
-                f"#sha256={obj.checksum}"
+                f"#sha256={html.escape(obj.checksum)}"
                 if obj.checksum and not obj.orig_key.startswith("whl/nightly")
                 else ""
             )
             attributes = ""
             if obj.pep658:
-                pep658_sha = f"sha256={obj.pep658}"
+                pep658_sha = f"sha256={html.escape(obj.pep658)}"
                 # pep714 renames the attribute to data-core-metadata
                 attributes = f' data-dist-info-metadata="{pep658_sha}" data-core-metadata="{pep658_sha}"'
             # Ugly hack: mark networkx-3.3, 3.4.2 as Python-3.10+ only to unblock https://github.com/pytorch/pytorch/issues/152191
@@ -555,7 +560,7 @@ class S3Index:
                 attributes += ' data-requires-python="&gt;=3.10"'
 
             out.append(
-                f'    <a href="/{obj.key}{maybe_fragment}"{attributes}>{path.basename(obj.key).replace("%2B", "+")}</a><br/>'
+                f'    <a href="/{html.escape(obj.key)}{maybe_fragment}"{attributes}>{html.escape(path.basename(obj.key).replace("%2B", "+"))}</a><br/>'
             )
         # Adding html footer
         out.append("  </body>")
@@ -604,7 +609,7 @@ class S3Index:
 
         for pkg_name in sorted(all_packages):
             out.append(
-                f'    <a href="{pkg_name.lower().replace("_", "-")}/">{pkg_name.replace("_", "-")}</a><br/>'
+                f'    <a href="{html.escape(pkg_name.lower().replace("_", "-"))}/">{html.escape(pkg_name.replace("_", "-"))}</a><br/>'
             )
         # Adding html footer
         out.append("  </body>")

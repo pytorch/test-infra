@@ -14,6 +14,7 @@ shopt -s globstar
 
 OUTPUT_DIR=${OUTPUT_DIR:-$(pwd)}
 
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf ${tmp_dir}' EXIT
 
@@ -23,7 +24,8 @@ for whl_file in "$@"; do
     mkdir -pv "${whl_dir}"
     (
         set -x
-        unzip -q "${whl_file}" -d "${whl_dir}"
+        # Not unzip: it restores symlinks, which can write outside the directory.
+        python3 "${DIR}/../safe_unzip.py" "${whl_file}" "${whl_dir}"
     )
     version_with_suffix=$(grep '^Version:' "${whl_dir}"/*/METADATA | cut -d' ' -f2)
     version_with_suffix_escaped=${version_with_suffix/+/%2B}
