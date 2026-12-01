@@ -2,12 +2,11 @@
 
 greenlight lists the open PRs from the evaluation cohort — every one on a full tick; on a fast tick,
 the recently updated ones plus the open `Reverted`-labelled ones (see the README's "Usage" and "Who
-is evaluated, and whose verdict carries authority") — but reviews only those whose author a valid
-merge rule names, and only the review of a PR its author is eligible for carries authority: only it
-can approve the PR, render in Dr. CI, or satisfy the land-time merge gate. For a listed PR whose
+is evaluated, and whose verdict carries authority") — but reviews only those its author is eligible
+for, and only such a review carries authority: only it can approve the PR, render in Dr. CI, or
+satisfy the land-time merge gate. For a listed PR whose
 author is not eligible for it, Dr. CI says its changes can't be reviewed due to `merge_rules.yaml`
-restrictions, or are too big to review when the PR is oversized, unless the scan dispatched a review
-of it (see "The scan reviews PRs it cannot approve" under Accepted risks). Either line also replaces
+restrictions, or are too big to review when the PR is oversized. Either line also replaces
 a greenlight verdict on an older commit, but never one on the PR's current head; in every other case
 — an eligible author's PR that is not oversized, a draft, an author no rule names, a failed check —
 an outdated verdict stays. Eligibility comes from the merge rules, the PR's changed files and its
@@ -49,14 +48,14 @@ head branch named like a ghstack head passes whatever repository it comes from.
 
 Where it is checked:
 
-- **The scan** applies only a pre-filter: a valid rule names the author (`cohort.assess_rules`),
-  whatever files the PR changes, and the listing shows a base trymerge accepts. It judges each PR's
-  base from the pull request listing's own payload, with no extra request (`pr_listing`), and
-  `authority.Authority` answers per PR, at most once per pass, from the merge rules and that listing,
-  with no GitHub call. A PR listed on a base trymerge refuses is shadow. A PR from the issues
-  endpoint, which carries no base (the fast tick's `Reverted`-labelled supplement), is judged by its
-  author alone. The scan never reads files, so it dispatches a review of a path-scoped author's PR
-  that their rules do not cover, and the verdict records it in shadow.
+- **The scan** runs the full check before it dispatches (`authority.Authority`, through
+  `cohort.assess_coverage`), at most once per PR per pass. It judges each PR's base from the pull
+  request listing's own payload, with no extra request (`pr_listing`); a PR listed on a base trymerge
+  refuses is shadow. An author a catch-all rule names costs no GitHub call; any other author named by
+  a rule costs one read of the PR and its files, which also checks the base of a PR from the issues
+  endpoint (the fast tick's `Reverted`-labelled supplement, which carries no base). A failed read
+  leaves the PR undetermined: never dismissed, never dispatched, and the pass fails. A candidate whose
+  fingerprint saw a head other than the one its files were read at is deferred to the next pass.
 - **The `--pr` gate** (`authz_gates.admit_target`) runs the full check on the PR it fetches, reading
   its files for an author only path-scoped rules name. A refused target is never fingerprinted or
   dispatched, but one with an author login still goes through the revert guard.
@@ -73,15 +72,15 @@ check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: trymerg
 for a refused base), the verdict `merge-rule eligibility on <repo>#<n>: author '<login>' is eligible`
 or `... is not eligible: <reason>`. Besides `eligible`, a reason is one of `no author`,
 `excluded (bot or greenlight)` and `no merge rule names '<login>' in exact case` (followed by
-`; a rule names '<Variant>'` when a valid rule names a case variant); the `--pr` gate and the verdict
-add `file listing unavailable` (more than 200 listed files, none, or a count that differs from the
-PR's) and `no single merge rule naming this login covers all changed files (<N>)`, and the verdict
+`; a rule names '<Variant>'` when a valid rule names a case variant); the scan, the `--pr` gate and
+the verdict add `file listing unavailable` (more than 200 listed files, none, or a count that differs
+from the PR's) and `no single merge rule naming this login covers all changed files (<N>)`, and the verdict
 adds `head moved`, `base not accepted` and `head or base moved`. The scan's lines are in the
 `greenlight-scan` Lambda's CloudWatch logs; for one PR, a `pytorch/test-infra` writer can dispatch
 `greenlight-review.yml` with its `pr` input and read the run's log.
 
 A `REVERTED` row can only deny, so on a PR with a recorded row it is stamped non-shadow whatever its
-author or base show; on a PR with none it follows the PR's authority. A PR whose recorded rows are
+author, base or files show; on a PR with none it follows the PR's authority. A PR whose recorded rows are
 all shadow therefore also gets a non-shadow `REVERTED` row and a Dr. CI poke.
 
 ## Onboarding and offboarding
@@ -98,8 +97,8 @@ whatever the cause: a rule naming its author or covering its files, a retarget t
 change to the eligibility check. A push, a comment the fingerprint covers, or a local
 `just run review --pr <N> --force` re-reviews it.
 
-Removing an author from a rule stops greenlight reviewing their PRs once no remaining valid rule
-names them. On its next pass that lists such a PR inside the review window and not labelled `Stale`,
+Removing an author from a rule stops greenlight reviewing each of their PRs that no remaining valid
+rule naming them covers. On its next pass that lists such a PR inside the review window and not labelled `Stale`,
 the scan dismisses greenlight's approval when the PR's latest recorded row is a `LAND`, and a review
 already in flight is recorded in shadow, which dismisses it too. A PR outside the window or labelled
 `Stale` keeps its approval, and so does every PR of an author no rule names, since the scan does not
@@ -133,11 +132,6 @@ scan.
   approval dismissed whoever wrote it. Retargeted to `main` later, its fingerprint is unchanged, since
   the base is not part of it, so the scan skips it and nothing approves it again until the
   fingerprint changes.
-- **The scan reviews PRs it cannot approve.** Its pre-filter never reads files, so a path-scoped
-  author's PR that their rules do not cover is dispatched and reviewed, and the verdict records it in
-  shadow: greenlight never approves it and dismisses any approval it gave the PR before. The
-  in-flight marker written at dispatch, which is not shadow, stays the PR's latest non-shadow row
-  until the PR changes, so Dr. CI shows the review in progress, then not completed.
 - **The `--pr` gate's file read is not pinned to a head.** A push between the gate and the
   fingerprint dispatches a review of a head whose files the gate never checked. The record job
   re-checks coverage at the reviewed head, so this costs a model run, never authority.
@@ -191,15 +185,16 @@ scan.
   push: trymerge then merges it alone, checking only its own file list, which then holds the changes
   of every PR below it, against the merge rules, where greenlight's approval satisfies the rule
   covering every path, while the land-time gate still sees the reviewed head. Either way, the scan
-  withdraws that approval only when its next pass finds no valid rule naming the author or a base
-  trymerge refuses, and only on a PR inside the review window and not labelled `Stale`; a changed
-  file list never withdraws it. An eligible author's native-stack PR needs no
-  human approval.
-- **A drifted PR loses its approval only at its next verdict.** A push that takes a path-scoped
-  author's PR outside their rules, or past 200 files, changes the head, so the scan dispatches a new
-  review, whose verdict is shadow and dismisses greenlight's approval; the scan itself never reads
-  files, so it never dismisses the approval for that. Until the new verdict, the land-time gate holds
-  or refuses the merge, since the standing `LAND` is for an older commit.
+  withdraws that approval only when its next pass finds no valid rule naming the author and covering
+  the PR's own file list, or a base trymerge refuses, and only on a PR inside the review window and
+  not labelled `Stale`. An eligible author's native-stack PR needs no human approval.
+- **A drifted PR loses its approval only on a conclusive read.** A push that takes a path-scoped
+  author's PR outside their rules, or past 200 files, changes the head; the scan reads the new head's
+  files, dispatches nothing, and dismisses greenlight's approval when the PR is inside the review
+  window, not labelled `Stale`, and still at that head when the dismissal runs. A listing that is
+  empty or disagrees with its count decides nothing: the PR is not reviewed and keeps its approval.
+  Either way the land-time gate holds or refuses the merge, since the standing `LAND` is for an
+  older commit.
 - **One team fails every verdict.** The verdict resolves the merge rules on every run, so a single
   team whose members cannot be read fails every `LAND` and `NO_LAND` recorded without `--shadow`,
   with no row. It fails closed.

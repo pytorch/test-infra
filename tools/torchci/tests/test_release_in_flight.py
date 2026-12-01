@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import main, TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -17,11 +17,13 @@ import analytics.github_analyze as github_analyze  # noqa: E402
 from analytics.github_analyze import (  # noqa: E402
     find_missing_reverts,
     find_release_only_changes_prs,
+    gh_release_candidates,
     github_step_rows,
     GitRepo,
     milestone_issue_statuses,
     milestone_pr_step_rows,
     milestone_step_rows,
+    recently_shipped_releases,
     release_in_preparation,
     release_only_changes_step_rows,
     releases_in_flight,
@@ -158,6 +160,15 @@ class ReleasesInFlight(TestCase):
         self.assertEqual(
             releases_just_shipped(self.repo(), ["2.16.0", "2.12.0"]),
             [],
+        )
+
+    def test_the_latest_shipped_release_is_found_on_each_recent_release_line(self):
+        for minor in (15, 14, 13):
+            self.branch(f"release/2.{minor}", "main", f"2.{minor}.0a0")
+            self.tag(f"v2.{minor}.0")
+        self.assertEqual(
+            recently_shipped_releases(self.repo()),
+            ["2.15.0", "2.14.0", "2.13.0"],
         )
 
     def test_nothing_is_just_shipped_without_a_main_version(self):
@@ -827,21 +838,23 @@ class GithubStepRows(TestCase):
         "state": "open",
     }
 
-    def rows(self, refs=(), issues=None, version="2.17.0a0", rc=None):
+    def raw_rows(self, refs=(), issues=None, version="2.17.0a0", rcs=()):
         issues = issues if issues is not None else {"{tracker_issue}": self.TRACKER}
-        rows = github_step_rows(
+        return github_step_rows(
             "2.16.0",
             self.CONFIG,
             lambda repo, ref, kind: (repo, ref, kind) in refs,
             lambda issue: issues.get(issue),
             lambda repo, branch, path: version,
-            rc,
+            list(rcs),
             "0" * 40,
             "1-1",
             "https://github.com/pytorch/test-infra/actions/runs/1",
             datetime(2026, 11, 30, tzinfo=timezone.utc),
         )
-        return {row["step_id"]: row for row in rows}
+
+    def rows(self, **kwargs):
+        return {row["step_id"]: row for row in self.raw_rows(**kwargs)}
 
     CUT = {
         ("pytorch/pytorch", "release/2.16", "branch"),
@@ -901,15 +914,35 @@ class GithubStepRows(TestCase):
         rows = self.rows(refs=self.CUT, issues={"{tracker_issue}": closed})
         self.assertEqual(rows["5.1"]["status"], "done")
 
-    def test_the_rc_tag_step_is_scoped_to_the_newest_rc(self):
+    def test_the_rc_tag_step_is_scoped_to_each_release_candidate(self):
         rows = self.rows(refs=self.CUT)
         self.assertEqual((rows["2.1"]["status"], rows["2.1"]["rc"]), ("todo", ""))
         refs = self.CUT | {("pytorch/pytorch", "v2.16.0-rc2", "tag")}
-        row = self.rows(refs=refs, rc="rc2")["2.1"]
+        row = self.rows(refs=refs, rcs=("rc2",))["2.1"]
         self.assertEqual((row["status"], row["rc"]), ("done", "rc2"))
         self.assertIn("tag v2.16.0-rc2 exists", row["evidence_text"])
         # an unscoped step keeps rc ""
-        self.assertEqual(self.rows(refs=refs, rc="rc2")["1.8"]["rc"], "")
+        self.assertEqual(self.rows(refs=refs, rcs=("rc2",))["1.8"]["rc"], "")
+
+    def test_the_rc_tag_step_keeps_each_candidate_history(self):
+        rows = self.raw_rows(refs=self.CUT, rcs=("rc1", "rc2", "rc10"))
+        self.assertEqual(
+            [row["rc"] for row in rows if row["step_id"] == "2.1"],
+            ["rc1", "rc2", "rc10"],
+        )
+
+    def test_release_candidates_are_sorted_numerically(self):
+        refs = [
+            {"ref": "refs/tags/v2.16.0-rc10"},
+            {"ref": "refs/tags/v2.16.0-rc2"},
+            {"ref": "refs/tags/v2.16.0-rc1"},
+            {"ref": "refs/tags/v2.16.0-rc1-test"},
+        ]
+        with patch("analytics.github_analyze.fetch_json", return_value=refs):
+            self.assertEqual(
+                gh_release_candidates("pytorch/pytorch", "2.16.0"),
+                ["rc1", "rc2", "rc10"],
+            )
 
     def test_the_release_tag_marks_4_5_done(self):
         self.assertEqual(self.rows(refs=self.CUT)["4.5"]["status"], "todo")
@@ -919,6 +952,76 @@ class GithubStepRows(TestCase):
     def test_an_unreadable_version_file_is_todo(self):
         row = self.rows(refs=self.CUT, version=None)["1.12"]
         self.assertEqual(row["status"], "todo")
+
+
+class GithubAnalyzeCli(TestCase):
+    def args(self, **overrides):
+        values = {
+            "remote": "origin",
+            "repo_path": "/tmp/test-infra",
+            "in_flight": False,
+            "analyze_stacks": False,
+            "analyze_missing_reverts_from_branch": False,
+            "write_to_clickhouse": False,
+            "release": None,
+            "release_only_changes": False,
+            "missing_in_branch": False,
+            "missing_in_release": False,
+            "milestone_id": "1",
+            "branch": None,
+            "minor_release": None,
+            "date": None,
+            "issue_num": None,
+            "analyze_reverts": False,
+            "contributor_stats": False,
+            "print_reverts": False,
+            "github_issue_state": False,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_release_dry_run_does_not_require_a_local_checkout(self):
+        config = {"branch": "release/2.15", "steps": []}
+        with (
+            patch.object(
+                github_analyze,
+                "parse_arguments",
+                return_value=self.args(release="2.15.0"),
+            ),
+            patch("torchci.release_portal_config.load_resolved", return_value=config),
+            patch.object(github_analyze, "record_github_steps") as record,
+            patch.object(github_analyze, "github_repo") as repo,
+        ):
+            github_analyze.main()
+        repo.assert_not_called()
+        record.assert_called_once_with("2.15.0", config, False)
+
+
+class RecentlyShippedGithubSteps(TestCase):
+    def test_closed_milestones_only_record_ref_and_issue_steps(self):
+        config = {"branch": "release/2.15", "steps": []}
+        with (
+            patch.object(github_analyze, "gh_get_milestones", return_value=[]),
+            patch.object(github_analyze, "releases_in_flight", return_value=[]),
+            patch.object(github_analyze, "releases_just_shipped", return_value=[]),
+            patch.object(
+                github_analyze, "recently_shipped_releases", return_value=["2.15.0"]
+            ),
+            patch(
+                "torchci.release_portal_config.load_resolved", return_value=config
+            ) as load,
+            patch.object(github_analyze, "record_github_steps") as record,
+        ):
+            self.assertTrue(
+                github_analyze.analyze_releases_in_flight(MagicMock(), False)
+            )
+        load.assert_called_once_with("2.15.0")
+        record.assert_called_once_with(
+            "2.15.0",
+            config,
+            False,
+            ("github_ref_exists", "github_issue_state"),
+        )
 
 
 if __name__ == "__main__":

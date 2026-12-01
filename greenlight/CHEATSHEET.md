@@ -52,12 +52,11 @@ one-shot `verdict` and `drci-poke` subcommands:
   changes requested by any non-bot reviewer — is also skipped without fingerprinting or dispatch,
   and no state is written, so the scan resumes if that changes. Needs
   `PYTORCH_GREENLIGHT_GITHUB_TOKEN`; any scan with at least one PR also reads ClickHouse
-  (`CLICKHOUSE_*`). Only a PR whose author a valid `merge_rules.yaml` rule names, whatever files it
-  changes, on a base trymerge accepts by branch name — `main`, a ghstack PR's, or a GitHub-native
-  stack's whose trunk is `main` — is fingerprinted and dispatched; that is the scan's pre-filter. A
-  verdict carries authority only when one such rule also covers every file the PR changes, and the
-  `--pr` gate admits only such a PR; a review the scan dispatches for files the author's rules do
-  not cover is recorded in shadow. Every other listed PR is still
+  (`CLICKHOUSE_*`). Only a PR on a base trymerge accepts by branch name — `main`, a ghstack PR's, or
+  a GitHub-native stack's whose trunk is `main` — and whose author is named by one valid
+  `merge_rules.yaml` rule that covers every file it changes is fingerprinted and dispatched: the same
+  rule the verdict and the `--pr` gate apply, checked at the head the files were read at, so a review
+  it dispatches is recorded in shadow only after a retarget, a push past that head, or a `--pr` race. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
   latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —
