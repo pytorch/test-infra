@@ -18,7 +18,6 @@ from analytics.nightly_scan import (  # noqa: E402
     nightly_step_rows,
     rc_runs,
     rc_step_rows,
-    release_candidates,
     resolved_workflow_check,
     run_jobs,
     RUNS_PER_PAGE,
@@ -487,18 +486,20 @@ class TestRcBinaries(TestCase):
             )
         self.assertEqual(calls[1], f"repos/pytorch/pytorch/git/tags/{0:040d}")
 
-    def test_candidates_are_returned_in_candidate_number_order(self):
-        refs = self.refs(["v2.15.0-rc10", "v2.15.0-rc2", "v2.15.0-rc1"])
-        with mock.patch("analytics.nightly_scan.github_get", return_value=refs):
-            candidates = release_candidates("pytorch/pytorch", "2.15.0")
-        self.assertEqual(
-            [(rc, tag) for rc, tag, _ in candidates],
-            [
-                ("rc1", "v2.15.0-rc1"),
-                ("rc2", "v2.15.0-rc2"),
-                ("rc10", "v2.15.0-rc10"),
-            ],
-        )
+    def test_only_the_newest_annotated_candidate_is_followed(self):
+        calls = []
+
+        def get(path):
+            calls.append(path)
+            if "matching-refs" in path:
+                return self.refs(["v2.15.0-rc1", "v2.15.0-rc10", "v2.15.0-rc2"], "tag")
+            return {"object": {"sha": "c" * 40}}
+
+        with mock.patch("analytics.nightly_scan.github_get", get):
+            rc, _, _ = latest_rc("pytorch/pytorch", "2.15.0")
+        self.assertEqual(rc, "rc10")
+        # one lookup for the tags and one for rc10's annotated tag, none for rc1 or rc2
+        self.assertEqual(calls[1:], [f"repos/pytorch/pytorch/git/tags/{1:040d}"])
 
     config = {
         "steps": [
