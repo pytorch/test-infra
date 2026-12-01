@@ -440,6 +440,102 @@ class MilestoneIgnoredIssues(TestCase):
         self.assertEqual(reasons[3], ("open", True))
 
 
+class GithubIssueStateCli(TestCase):
+    def test_issue_state_dry_run_uses_the_shared_collector_without_a_checkout(self):
+        issue_step = {
+            "id": "1.6",
+            "check": {
+                "type": "github_issue_state",
+                "repo": "pytorch/pytorch",
+                "issue": "{tracker_issue}",
+                "expect": "exists",
+            },
+        }
+        config = {
+            "branch": "release/2.15",
+            "steps": [
+                issue_step,
+                {
+                    "id": "1.8",
+                    "check": {
+                        "type": "github_ref_exists",
+                        "repos": ["pytorch/pytorch"],
+                        "ref": "release/2.15",
+                        "kind": "branch",
+                    },
+                },
+            ],
+        }
+        args = SimpleNamespace(
+            github_issue_state=True,
+            release="2.15.0",
+            write_to_clickhouse=False,
+        )
+        with (
+            patch.object(github_analyze, "parse_arguments", return_value=args),
+            patch("torchci.release_portal_config.load_resolved", return_value=config),
+            patch.object(github_analyze, "record_github_steps") as record,
+            patch.object(github_analyze, "GitRepo") as repo,
+        ):
+            github_analyze.main()
+
+        repo.assert_not_called()
+        record.assert_called_once_with(
+            "2.15.0",
+            {**config, "steps": [issue_step]},
+            False,
+        )
+
+    def test_issue_link_overrides_accept_a_number_or_url(self):
+        self.assertEqual(github_analyze._issue_number(199813), 199813)
+        self.assertEqual(
+            github_analyze._issue_number(
+                "https://github.com/pytorch/pytorch/issues/199813"
+            ),
+            199813,
+        )
+
+    def test_shared_collector_uses_an_issue_link_override(self):
+        config = {
+            "branch": "release/2.15",
+            "discovery": {"tracker_issue": {"repo": "pytorch/pytorch"}},
+            "steps": [
+                {
+                    "id": "1.6",
+                    "check": {
+                        "type": "github_issue_state",
+                        "repo": "pytorch/pytorch",
+                        "issue": "{tracker_issue}",
+                        "expect": "exists",
+                    },
+                }
+            ],
+        }
+        with (
+            patch(
+                "torchci.release_portal_config.discover_issue_links",
+                return_value={
+                    "tracker_issue": "https://github.com/pytorch/pytorch/issues/199813"
+                },
+            ) as discover,
+            patch(
+                "analytics.github_analyze.fetch_json",
+                return_value={
+                    "number": 199813,
+                    "title": "Release Tracker",
+                    "html_url": "https://github.com/pytorch/pytorch/issues/199813",
+                    "state": "open",
+                },
+            ) as fetch,
+        ):
+            github_analyze.record_github_steps("2.15.0", config, False)
+
+        discover.assert_called_once_with(config)
+        fetch.assert_called_once_with(
+            "https://api.github.com/repos/pytorch/pytorch/issues/199813"
+        )
+
+
 class StepSummary(TestCase):
     def write(self, rows, written=True, extra=None, env=True):
         with tempfile.TemporaryDirectory() as tmp:
@@ -879,6 +975,7 @@ class GithubAnalyzeCli(TestCase):
             "analyze_reverts": False,
             "contributor_stats": False,
             "print_reverts": False,
+            "github_issue_state": False,
         }
         values.update(overrides)
         return SimpleNamespace(**values)

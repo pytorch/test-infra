@@ -1754,6 +1754,20 @@ def gh_file_first_line(repo_name: str, ref: str, path: str) -> Optional[str]:
     return text.splitlines()[0] if text else None
 
 
+def _issue_number(link: Any) -> Optional[int]:
+    if isinstance(link, dict) and isinstance(link.get("number"), int):
+        return link["number"]
+    if isinstance(link, int):
+        return link
+    if isinstance(link, str):
+        match = re.fullmatch(
+            r"(?:https://github\.com/[^/]+/[^/]+/issues/)?(\d+)/?", link
+        )
+        if match:
+            return int(match.group(1))
+    return None
+
+
 def gh_release_candidates(repo_name: str, release: str) -> List[str]:
     """The release candidates of the release, in numeric order."""
     refs = _fetch_or_none(
@@ -1777,7 +1791,7 @@ def record_github_steps(
     on GitHub and print the state of each. With write, record those rows in
     misc.release_event.
     """
-    from torchci.release_portal_config import discover_links
+    from torchci.release_portal_config import discover_issue_links
 
     check_types = set(check_types or GITHUB_STEP_CHECK_TYPES)
     steps = [s for s in config["steps"] if s["check"]["type"] in check_types]
@@ -1794,11 +1808,10 @@ def record_github_steps(
         number: Optional[int] = int(issue) if issue.isdigit() else None
         if number is None:
             if links is None:
-                links = discover_links(config)
-            found = links.get(issue.strip("{}"))
-            if not found:
+                links = discover_issue_links(config)
+            number = _issue_number(links.get(issue.strip("{}")))
+            if number is None:
                 return None
-            number = found["number"]
         data = fetch_json(f"https://api.github.com/repos/{issue_repo}/issues/{number}")
         return {
             "number": data["number"],
@@ -1888,6 +1901,12 @@ def parse_arguments():
         "and print the state of the portal steps that check it. --write-to-clickhouse "
         "records them in misc.release_event",
     )
+    parser.add_argument(
+        "--github-issue-state",
+        action="store_true",
+        help="With --release, print the tracker and validation issue step states. "
+        "--write-to-clickhouse records them in misc.release_event",
+    )
     parser.add_argument("--date", type=lambda d: datetime.strptime(d, "%Y-%m-%d"))
     parser.add_argument("--issue-num", type=int)
     return parser.parse_args()
@@ -1908,6 +1927,25 @@ def main():
     import time
 
     args = parse_arguments()
+    if args.github_issue_state:
+        if not args.release:
+            print("Error: --release is required with --github-issue-state")
+            sys.exit(1)
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from torchci.release_portal_config import load_resolved
+
+        config = load_resolved(args.release)
+        issue_steps = [
+            step
+            for step in config["steps"]
+            if step["check"]["type"] == "github_issue_state"
+        ]
+        record_github_steps(
+            args.release,
+            {**config, "steps": issue_steps},
+            args.write_to_clickhouse,
+        )
+        return
 
     if args.in_flight:
         repo, _ = github_repo(args.repo_path, args.remote)
