@@ -166,7 +166,7 @@ def write_run_summary(
     results: List[Dict[str, Any]],
     latest_viable_commit: Optional[str],
 ) -> None:
-    heading = "## Why hasn't viable/strict advanced?\n\n"
+    heading = "## viable/strict candidates\n\n"
     if latest_viable_commit is not None:
         heading += f"Selected `{latest_viable_commit}`.\n\n"
         if commits and commits[0] != latest_viable_commit:
@@ -182,6 +182,7 @@ def write_run_summary(
 
     sections = [heading]
     size = len(heading.encode("utf-8"))
+    max_blockers_per_commit = 50
     for commit in commits:
         if commit == latest_viable_commit:
             break
@@ -198,7 +199,7 @@ def write_run_summary(
             f"{details}<summary><code>{escape(commit)}</code> — "
             f"{len(blockers)} blocker finding(s)</summary><ul>"
         ]
-        for message, blocker in blockers:
+        for message, blocker in blockers[:max_blockers_per_commit]:
             if blocker is None:
                 lines.append(f"<li>{escape(message)}</li>")
                 continue
@@ -208,6 +209,9 @@ def write_run_summary(
             if other_runs:
                 line += "; also passed: " + ", ".join(map(describe_check, other_runs))
             lines.append(line + "</li>")
+        omitted = len(blockers) - max_blockers_per_commit
+        if omitted > 0:
+            lines.append(f"<li>+{omitted} more blocker finding(s)</li>")
         section = "\n".join([*lines, "</ul></details>", "", ""])
         size += len(section.encode("utf-8"))
         # Leave headroom under GitHub's 1 MiB per-step summary limit.

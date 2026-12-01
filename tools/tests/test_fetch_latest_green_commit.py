@@ -300,6 +300,25 @@ class TestRunSummary(TestCase):
         self.assertNotIn("periodic", summary)
         self.assertIn("<code>ef01</code>", summary)
 
+    def test_caps_blocker_rows_for_each_candidate(self, _unstable: Any) -> None:
+        rows = [
+            self.check(sha, "trunk", f"test-{i:02}", "failure", i)
+            for sha, count in (("abcd", 53), ("ef01", 50))
+            for i in range(1, count + 1)
+        ]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.md"
+            updater.write_run_summary(path, ["abcd", "ef01"], ["trunk"], rows, None)
+            summary = path.read_text(encoding="utf-8")
+        newest, older = summary.split("<details>", 1)
+        self.assertIn("<details open>", newest)
+        self.assertIn("53 blocker finding(s)", newest)
+        self.assertEqual(newest.count("<li><strong>failure</strong>"), 50)
+        self.assertIn("<li>+3 more blocker finding(s)</li>", newest)
+        self.assertNotIn("trunk / test-51", newest)
+        self.assertEqual(older.count("<li><strong>failure</strong>"), 50)
+        self.assertNotIn("more blocker finding(s)", older)
+
     def test_overlapping_requirements_report_a_failed_job_once(
         self, _unstable: Any
     ) -> None:
@@ -358,7 +377,9 @@ class TestRunSummary(TestCase):
             ):
                 updater.main()
             self.assertEqual(stdout.getvalue(), "abcd\n")
-            self.assertIn("Selected `abcd`", path.read_text(encoding="utf-8"))
+            summary = path.read_text(encoding="utf-8")
+            self.assertTrue(summary.startswith("## viable/strict candidates\n"))
+            self.assertIn("Selected `abcd`", summary)
             query.assert_called_once_with(["abcd"])
 
     def test_summary_failure_does_not_change_cli_result(self, _unstable: Any) -> None:
