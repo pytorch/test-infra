@@ -375,47 +375,34 @@ def run_jobs(repo: str, run: Dict[str, Any]) -> List[Dict[str, Any]]:
         page += 1
 
 
-def release_candidates(repo: str, version: str) -> List[Tuple[str, str, str]]:
-    """The release candidate tags of a release, in candidate-number order."""
+def latest_rc(repo: str, version: str) -> Optional[Tuple[str, str, str]]:
+    """The newest release candidate tag of a release: (rc1, v2.15.0-rc1, commit sha)."""
     pattern = re.compile(rf"refs/tags/v{re.escape(version)}-rc(\d+)")
     found = []
     for ref in github_get(f"repos/{repo}/git/matching-refs/tags/v{version}-rc"):
         match = pattern.fullmatch(ref["ref"])
         if match:
             found.append((int(match[1]), ref))
-    candidates = []
-    for number, ref in sorted(found):
-        sha = ref["object"]["sha"]
-        if ref["object"]["type"] == "tag":  # an annotated tag points at the commit
-            sha = github_get(f"repos/{repo}/git/tags/{sha}")["object"]["sha"]
-        candidates.append((f"rc{number}", f"v{version}-rc{number}", sha))
-    return candidates
+    if not found:
+        return None
+    number, ref = max(found, key=lambda f: f[0])
+    sha = ref["object"]["sha"]
+    if ref["object"]["type"] == "tag":  # an annotated tag points at the commit
+        sha = github_get(f"repos/{repo}/git/tags/{sha}")["object"]["sha"]
+    return f"rc{number}", f"v{version}-rc{number}", sha
 
 
-def latest_rc(repo: str, version: str) -> Optional[Tuple[str, str, str]]:
-    """The newest release candidate tag of a release: (rc1, v2.15.0-rc1, commit sha)."""
-    candidates = release_candidates(repo, version)
-    return candidates[-1] if candidates else None
-
-
-def tag_push_runs(repo: str, tag: str, sha: str) -> List[Dict[str, Any]]:
-    """The workflow runs the push of a release candidate tag started."""
+def rc_runs(repo: str, tag: str, sha: str) -> List[Dict[str, Any]]:
+    """The binary build runs the push of a release candidate tag started."""
     found = github_get(
         f"repos/{repo}/actions/runs?head_sha={sha}&per_page={RUNS_PER_PAGE}"
     )
     return [
         r
         for r in found["workflow_runs"]
-        if r["event"] == "push" and r["head_branch"] == tag
-    ]
-
-
-def rc_runs(repo: str, tag: str, sha: str) -> List[Dict[str, Any]]:
-    """The binary build runs the push of a release candidate tag started."""
-    return [
-        run
-        for run in tag_push_runs(repo, tag, sha)
-        if run["path"] == DOCKER_WORKFLOW or BINARY_WORKFLOW.match(run["path"])
+        if r["event"] == "push"
+        and r["head_branch"] == tag
+        and (r["path"] == DOCKER_WORKFLOW or BINARY_WORKFLOW.match(r["path"]))
     ]
 
 
@@ -699,47 +686,37 @@ def scan_release(
             )
         return lag_results[key]
 
-    candidate_cache: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    # Only the newest release candidate is shown on the board: older ones are not looked
+    # up, because their binary jobs are the slowest pages to fetch.
+    candidate_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
 
-    def candidates_for(repo: str, version: str) -> List[Dict[str, Any]]:
+    def newest_candidate(repo: str, version: str) -> Optional[Dict[str, Any]]:
         key = (repo, version)
-        if key in candidate_cache:
-            return candidate_cache[key]
-        candidates = []
-        for rc, tag, sha in release_candidates(repo, version):
-            tag_runs = tag_push_runs(repo, tag, sha)
-            binary_runs = [
-                run
-                for run in tag_runs
-                if run["path"] == DOCKER_WORKFLOW or BINARY_WORKFLOW.match(run["path"])
-            ]
-            result = nightly_result(
-                repo,
-                tag,
-                binary_runs,
-                lambda run: run_jobs(repo, run),
-                f"https://hud.pytorch.org/hud/{repo}/"
-                f"{quote(config['branch'], safe='')}/1?per_page=50",
-            )
-            result[3]["rc"] = rc
-            candidates.append(
-                {
-                    "rc": rc,
-                    "tag": tag,
-                    "result": result,
-                }
-            )
-        candidate_cache[key] = candidates
-        return candidates
+        if key not in candidate_cache:
+            found = latest_rc(repo, version)
+            if found is None:
+                candidate_cache[key] = None
+            else:
+                rc, tag, sha = found
+                result = nightly_result(
+                    repo,
+                    tag,
+                    rc_runs(repo, tag, sha),
+                    lambda run: run_jobs(repo, run),
+                    f"https://hud.pytorch.org/hud/{repo}/"
+                    f"{quote(config['branch'], safe='')}/1?per_page=50",
+                )
+                result[3]["rc"] = rc
+                candidate_cache[key] = {"rc": rc, "tag": tag, "result": result}
+        return candidate_cache[key]
 
     def rc_for(
         repo: str, version: str
     ) -> Optional[Tuple[str, Tuple[str, str, str, Dict[str, Any]]]]:
-        candidates = candidates_for(repo, version)
-        if not candidates:
+        latest = newest_candidate(repo, version)
+        if latest is None:
             print(f"{release}: no release candidate tag yet")
             return None
-        latest = candidates[-1]
         return latest["rc"], latest["result"]
 
     workflow_cache: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
@@ -768,7 +745,7 @@ def scan_release(
         rows += workflow_step_rows(
             release,
             workflow_config,
-            candidates_for("pytorch/pytorch", release),
+            [c for c in [newest_candidate("pytorch/pytorch", release)] if c],
             workflow_runs_for,
             branch_cut,
             released,

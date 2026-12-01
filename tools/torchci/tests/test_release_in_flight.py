@@ -1024,5 +1024,136 @@ class RecentlyShippedGithubSteps(TestCase):
         )
 
 
+class FinishedReleases(TestCase):
+    CONFIG = {
+        "release": "2.15.1",
+        "branch": "release/2.15",
+        "steps": [
+            {
+                "id": "1.15",
+                "cancels_release": True,
+                "informational": True,
+                "check": {"type": "dev_discuss_post"},
+            },
+            {
+                "id": "2.1",
+                "rc_scoped": True,
+                "check": {
+                    "type": "github_ref_exists",
+                    "kind": "tag",
+                    "ref": "v{version}-{rc}",
+                },
+            },
+            {"id": "2.10", "informational": True, "check": {"type": "manual_link"}},
+            {
+                "id": "4.5",
+                "check": {
+                    "type": "github_ref_exists",
+                    "kind": "tag",
+                    "ref": "v{version}",
+                },
+            },
+            {"id": "5.1", "check": {"type": "github_issue_state"}},
+        ],
+    }
+
+    def outcome(self, states):
+        return github_analyze.release_outcome(self.CONFIG, states)
+
+    def test_a_release_in_progress_is_not_over(self):
+        self.assertIsNone(self.outcome({}))
+        self.assertIsNone(self.outcome({("2.1", "rc1"): "done", ("5.1", ""): "done"}))
+
+    def test_a_done_cancellation_step_cancels_it(self):
+        self.assertEqual(self.outcome({("1.15", ""): "done"}), "Cancelled")
+        self.assertIsNone(self.outcome({("1.15", ""): "todo"}))
+
+    def test_the_done_release_tag_step_releases_it(self):
+        self.assertEqual(self.outcome({("4.5", ""): "done"}), "Released")
+
+    def test_every_counted_step_done_at_the_newest_rc_is_done(self):
+        config = {
+            **self.CONFIG,
+            "steps": [s for s in self.CONFIG["steps"] if s["id"] != "4.5"],
+        }
+        states = {("2.1", "rc2"): "done", ("2.1", "rc10"): "todo", ("5.1", ""): "done"}
+        self.assertIsNone(github_analyze.release_outcome(config, states))
+        states[("2.1", "rc10")] = "done"
+        self.assertEqual(github_analyze.release_outcome(config, states), "Done")
+
+    def test_without_clickhouse_nothing_is_finished(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
+
+    def test_an_unreadable_state_keeps_the_release_scanned(self):
+        with (
+            patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
+            patch(
+                "torchci.release_portal_config.load_resolved", return_value=self.CONFIG
+            ),
+            patch.object(
+                github_analyze, "release_step_states", side_effect=OSError("down")
+            ),
+        ):
+            self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
+
+    def test_finished_releases_are_not_scanned(self):
+        states = {"2.15.0": {("4.5", ""): "done"}, "2.15.1": {("1.15", ""): "done"}}
+        with (
+            patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
+            patch.object(
+                github_analyze,
+                "gh_get_milestones",
+                return_value=[{"title": "2.16.0", "number": 71}],
+            ),
+            patch.object(
+                github_analyze, "releases_in_flight", return_value=["2.16.0", "2.15.1"]
+            ),
+            patch.object(
+                github_analyze, "releases_just_shipped", return_value=["2.15.0"]
+            ),
+            patch.object(
+                github_analyze, "recently_shipped_releases", return_value=["2.15.0"]
+            ),
+            patch(
+                "torchci.release_portal_config.load_resolved", return_value=self.CONFIG
+            ),
+            patch.object(
+                github_analyze,
+                "release_step_states",
+                side_effect=lambda release: states.get(release, {}),
+            ),
+            patch.object(github_analyze, "record_milestone_steps") as milestone,
+            patch.object(github_analyze, "record_github_steps") as record,
+        ):
+            repo = MagicMock()
+            repo.ref_exists.return_value = False
+            self.assertTrue(github_analyze.analyze_releases_in_flight(repo, False))
+        self.assertEqual([c.args[1] for c in milestone.call_args_list], ["2.16.0"])
+        self.assertEqual([c.args[0] for c in record.call_args_list], ["2.16.0"])
+
+    def test_the_other_collectors_skip_finished_releases(self):
+        import analytics.dev_discuss_scan as dev_discuss_scan
+
+        def github_get(path, allow_404=False):
+            if "milestones" in path:
+                return [{"title": "2.16.0"}, {"title": "2.15.1"}]
+            return None  # no v2.16.0 or v2.15.1 tag
+
+        version = MagicMock()
+        version.__enter__.return_value.read.return_value = b"2.17.0a0"
+        with (
+            patch.object(dev_discuss_scan, "urlopen", return_value=version),
+            patch.object(dev_discuss_scan, "github_get", github_get),
+            patch.object(
+                dev_discuss_scan,
+                "finished_releases",
+                return_value={"2.15.1": "Cancelled"},
+            ) as finished,
+        ):
+            self.assertEqual(dev_discuss_scan.releases_in_flight(), ["2.16.0"])
+        finished.assert_called_once_with(["2.16.0", "2.15.1"])
+
+
 if __name__ == "__main__":
     main()
