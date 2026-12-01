@@ -84,7 +84,7 @@ run (or run the "GitHub Analytics Daily" workflow by hand once the post is up).
 | Type | Parameters | The step is done when |
 | --- | --- | --- |
 | `manual_link` | `what_to_check`, `link` | never observed; the board shows what to check and where |
-| `url_exists` | `url` | the URL answers 200 |
+| `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
@@ -211,6 +211,23 @@ is `.ci/docker/ci_commit_pins/triton.txt` of pytorch's release branch, or of `ma
 branch is cut; the step is done when the pin is on the triton release branch, and in progress
 while the branch exists without it.
 
+`url_exists` is checked by `tools/analytics/url_exists_scan.py` in the daily workflow for
+every configured release, including releases after GA. It follows redirects and checks for
+HTTP 200; `contains` also requires the rendered text in the response body. The get-started
+step starts one calendar day after the GitHub release is published, and stops being checked
+when a newer configured release ships. A previously completed step is not rechecked. A
+timeout or server error writes no row, preserving the prior state. Informational checks
+are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
+signal: the current preview URL cannot establish which RC's docs were built.
+
+Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
+that GA docs are published and the stable documentation points to the release. A versioned
+docs page can answer 200 before GA, so its availability does not establish publication.
+Patch releases share the minor's docs URL and do not include this step.
+
+Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
+proposed rows without ClickHouse credentials.
+
 ### Steps that apply only some of the time
 
 - `types: [minor]` limits a step to minor releases (the default is both). A patch release
@@ -275,6 +292,8 @@ milestone exists and whose tracker does not yet.
 The planned **dates** are the one thing GitHub does not have: milestones carry no due
 date. Actual dates come from the history of the branch and the tags. A link set in the
 release file is used as is, for the case where a rule picks the wrong object.
+For URL checks, a plain string such as `milestone: "2.16.0"` fills `{milestone}`
+literally. Use a numeric override for a GitHub milestone URL that requires an ID.
 
 ### Versions
 
