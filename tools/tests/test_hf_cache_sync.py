@@ -219,25 +219,71 @@ class TestCopyRepo(TestCase):
 
 class TestCopyDatasets(TestCase):
     def test_copies_the_top_level_datasets_prefix(self) -> None:
-        src = FakeS3({"datasets/json/default-abc/0.0.0/cache-1.arrow": 5})
+        src = FakeS3({"datasets/org___name/default/0.0.0/abc/name-train.arrow": 5})
         dst = FakeS3({})
         with fake_clients({"src": src, "dst": dst}):
             n, size = m.copy_datasets("src", "dst", apply=True)
         self.assertEqual((n, size), (1, 5))
-        self.assertEqual(dst.copied, ["datasets/json/default-abc/0.0.0/cache-1.arrow"])
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
 
     def test_does_not_pick_up_hub_dataset_repos(self) -> None:
         """hub/datasets--x--y is a repo; datasets/ is the arrow cache. Distinct."""
         src = FakeS3(
             {
-                "datasets/json/a.arrow": 1,
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
                 "hub/datasets--x--y/refs/main": 1,
             }
         )
         dst = FakeS3({})
         with fake_clients({"src": src, "dst": dst}):
             m.copy_datasets("src", "dst", apply=True)
-        self.assertEqual(dst.copied, ["datasets/json/a.arrow"])
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
+
+
+class TestHubDatasetCache(TestCase):
+    def test_keeps_hub_datasets(self) -> None:
+        for key in (
+            "datasets/openai___gsm8k/main/0.0.0/740312a/gsm8k-train.arrow",
+            "datasets/openai___gsm8k/main/0.0.0/740312a/dataset_info.json",
+        ):
+            self.assertTrue(m.is_hub_dataset_cache(key), key)
+
+    def test_drops_per_run_builds_and_locks(self) -> None:
+        for key in (
+            "datasets/json/default-f68c091e/0.0.0/2752a09/json-train.arrow",
+            "datasets/parquet/default-ff469ede/0.0.0/abc/parquet-train.arrow",
+            "datasets/release/default/0.0.0/00f72b14/release-train.arrow",
+            "datasets/___w__temp_hf_datasets_openai___gsm8k_main_0.0.0_740312a.lock",
+            "datasets/openai___gsm8k/main/0.0.0/740312a_builder.lock",
+            "datasets/openai___gsm8k/main/0.0.0/740312a.incomplete/gsm8k-train.arrow",
+            "datasets/timm___oxford-iiit-pet/default/0.0.0/0896/cache-07f9149c.arrow",
+        ):
+            self.assertFalse(m.is_hub_dataset_cache(key), key)
+
+    def test_copy_datasets_skips_the_rest(self) -> None:
+        src = FakeS3(
+            {
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
+                "datasets/json/default-abc/0.0.0/h/json-train.arrow": 1,
+            }
+        )
+        dst = FakeS3({})
+        with fake_clients({"src": src, "dst": dst}):
+            m.copy_datasets("src", "dst", apply=True)
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
+
+    def test_sync_skips_the_rest(self) -> None:
+        listings = {
+            "a": entries({"datasets/json/default-abc/0.0.0/h/json-train.arrow": 1}),
+            "b": entries({}),
+        }
+        self.assertEqual(m.plan_sync(listings, never_called), [])
 
 
 class TestMirrorCoversBothPrefixes(TestCase):
@@ -263,25 +309,40 @@ class TestMirrorCoversBothPrefixes(TestCase):
             m.main()
 
     def test_repos_and_datasets_are_both_copied(self) -> None:
-        src = FakeS3({"hub/models--a--b/f": 1, "datasets/json/a.arrow": 1})
+        src = FakeS3(
+            {
+                "hub/models--a--b/f": 1,
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
+            }
+        )
         dst = FakeS3({})
         self._run_mirror(src, dst)
         self.assertEqual(
             sorted(dst.copied),
-            ["datasets/json/a.arrow", "hub/models--a--b/f"],
+            [
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow",
+                "hub/models--a--b/f",
+            ],
         )
 
     def test_list_repos_alone_would_miss_the_datasets_cache(self) -> None:
         """The gap this guards: list_repos is hub-only by construction."""
-        src = FakeS3({"hub/models--a--b/f": 1, "datasets/json/a.arrow": 1})
+        src = FakeS3(
+            {
+                "hub/models--a--b/f": 1,
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
+            }
+        )
         with fake_clients({"src": src}):
             self.assertEqual(m.list_repos("src"), {"models--a--b"})
 
     def test_datasets_only_source_still_mirrors(self) -> None:
-        src = FakeS3({"datasets/json/a.arrow": 1})
+        src = FakeS3({"datasets/org___name/default/0.0.0/abc/name-train.arrow": 1})
         dst = FakeS3({})
         self._run_mirror(src, dst)
-        self.assertEqual(dst.copied, ["datasets/json/a.arrow"])
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
 
 
 class TestInterruptedMirrorResumes(TestCase):
@@ -482,7 +543,11 @@ def never_called(key: str, have: Dict[str, Any]) -> str:
 
 class TestPlanSync(TestCase):
     def test_identical_clusters_plan_nothing(self) -> None:
-        same = {REF: (40, '"abc"', 1.0), BLOB: 7, "datasets/x/y.arrow": 3}
+        same = {
+            REF: (40, '"abc"', 1.0),
+            BLOB: 7,
+            "datasets/org___name/default/0.0.0/abc/name-train.arrow": 3,
+        }
         listings = {"a": entries(same), "b": entries(same), "c": entries(same)}
         self.assertEqual(m.plan_sync(listings, never_called), [])
 
@@ -496,14 +561,19 @@ class TestPlanSync(TestCase):
     def test_union_runs_in_every_direction(self) -> None:
         listings = {
             "a": entries({BLOB: 7}),
-            "b": entries({"datasets/x/y.arrow": 3}),
+            "b": entries({"datasets/org___name/default/0.0.0/abc/name-train.arrow": 3}),
         }
         self.assertEqual(
             sorted(m.plan_sync(listings, never_called)),
             sorted(
                 [
                     m.Copy(BLOB, "a", "b", 7),
-                    m.Copy("datasets/x/y.arrow", "b", "a", 3),
+                    m.Copy(
+                        "datasets/org___name/default/0.0.0/abc/name-train.arrow",
+                        "b",
+                        "a",
+                        3,
+                    ),
                 ]
             ),
         )
@@ -535,12 +605,35 @@ class TestPlanSync(TestCase):
 
     def test_differing_non_ref_takes_the_newest(self) -> None:
         listings = {
-            "a": entries({"datasets/x/lock": (0, '"e"', 5.0)}),
-            "b": entries({"datasets/x/lock": (9, '"f"', 1.0)}),
+            "a": entries(
+                {
+                    "datasets/org___name/default/0.0.0/abc/dataset_info.json": (
+                        0,
+                        '"e"',
+                        5.0,
+                    )
+                }
+            ),
+            "b": entries(
+                {
+                    "datasets/org___name/default/0.0.0/abc/dataset_info.json": (
+                        9,
+                        '"f"',
+                        1.0,
+                    )
+                }
+            ),
         }
         self.assertEqual(
             m.plan_sync(listings, never_called),
-            [m.Copy("datasets/x/lock", "a", "b", 0)],
+            [
+                m.Copy(
+                    "datasets/org___name/default/0.0.0/abc/dataset_info.json",
+                    "a",
+                    "b",
+                    0,
+                )
+            ],
         )
 
     def test_same_size_blob_with_other_etag_is_equal(self) -> None:
@@ -692,7 +785,9 @@ class TestRunSync(TestCase):
         self.assertEqual(order[2:], [REF])
 
     def test_failed_copies_are_counted_not_raised(self) -> None:
-        a, b = FakeS3({BLOB: 7, "datasets/x": 1}), FakeS3({})
+        a, b = FakeS3(
+            {BLOB: 7, "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1}
+        ), FakeS3({})
 
         def flaky(_s: str, _d: str, key: str) -> None:
             if key == BLOB:

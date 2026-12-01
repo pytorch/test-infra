@@ -227,9 +227,32 @@ def copy_repo(
     return copy_prefix(source, dest, f"{HUB}/{repo_dir}/", repo_dir, apply, src_objects)
 
 
+def is_hub_dataset_cache(key: str) -> bool:
+    """Whether a datasets/ key is a Hub dataset's arrow cache, the only part worth copying.
+
+    datasets caches a Hub dataset as datasets/<org>___<name>/. Builds of local
+    files (json/, parquet/, csv/, local folders) get a new hash every run, and
+    locks, .incomplete builds and map() caches are per run too.
+    """
+    parts = key.split("/")
+    return (
+        len(parts) > 2
+        and parts[0] == DATASETS
+        and "___" in parts[1]
+        and not key.endswith(".lock")
+        and not any(p.endswith(".incomplete") for p in parts)
+        and not parts[-1].startswith("cache-")
+    )
+
+
 def copy_datasets(source: str, dest: str, apply: bool) -> Tuple[int, int]:
-    """Copy the top-level datasets/ cache between clusters."""
-    return copy_prefix(source, dest, f"{DATASETS}/", f"{DATASETS}/", apply)
+    """Copy the Hub datasets in the top-level datasets/ cache between clusters."""
+    src_objects = {
+        k: v
+        for k, v in list_objects(source, f"{DATASETS}/").items()
+        if is_hub_dataset_cache(k)
+    }
+    return copy_prefix(source, dest, f"{DATASETS}/", f"{DATASETS}/", apply, src_objects)
 
 
 class Entry(NamedTuple):
@@ -258,13 +281,13 @@ def list_entries(cluster: str, prefix: str) -> Dict[str, Entry]:
 
 
 def is_synced(key: str) -> bool:
-    """Whether --sync reconciles a key: the hub repos and the datasets/ cache.
+    """Whether --sync reconciles a key: the hub repos and the Hub datasets/ cache.
 
     A top-level hub/blobs or hub/.locks is not part of the hub cache layout
     (strays from early seeding), and --mirror leaves them behind too.
     """
     if key.startswith(f"{DATASETS}/"):
-        return True
+        return is_hub_dataset_cache(key)
     parts = key.split("/", 2)
     return (
         len(parts) == 3
