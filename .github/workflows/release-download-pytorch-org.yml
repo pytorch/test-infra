@@ -77,6 +77,7 @@ jobs:
               echo
               if [[ "${DRY_RUN}" == "disabled" ]]; then
                 echo "> **Not a dry run.** Approving copies the wheels listed below from \`whl/test\` to \`whl/\` on S3 and to R2."
+                echo "> Approve within 1 hour; after that the promotion fails without copying, and you re-run all jobs."
               else
                 echo "> Dry run: approving only prints what would be copied."
               fi
@@ -87,6 +88,9 @@ jobs:
               # to list, so no manifest).
               mkdir -p promote-manifests
               echo "${packages}" > promote-manifests/packages.txt
+              # When the reviewer was shown the list; `trigger` refuses a real run
+              # approved more than an hour later.
+              date +%s > promote-manifests/previewed_at.txt
               read -ra pkgs <<<"${packages}"
               for pkg in "${pkgs[@]}"; do
                 python3 release/preview_promotion.py "${pkg}" "${!version}" "${skip_targets}" \
@@ -115,6 +119,20 @@ jobs:
         with:
           name: promote-manifests
           path: ${{ runner.temp }}/promote-manifests
+      - name: Check the approval came within an hour of the preview
+        if: ${{ inputs.dryrun == 'disabled' }}
+        shell: bash
+        run: |
+            set -euo pipefail
+            previewed_at=$(cat "${RUNNER_TEMP}/promote-manifests/previewed_at.txt")
+            age=$(( $(date +%s) - previewed_at ))
+            echo "The preview was generated $(( age / 60 )) minutes ago."
+            if (( age > 3600 )); then
+              echo "- ERROR: approved more than an hour after the preview, so the list may be stale."
+              echo "-        Nothing was copied. Use 'Re-run all jobs' for a fresh preview and approve"
+              echo "-        within an hour ('Re-run failed jobs' would reuse this preview)."
+              exit 1
+            fi
       - name: Configure aws credentials (pytorch account)
         uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
         with:
