@@ -220,11 +220,6 @@ function NavBar() {
             </Link>
           </li>
           <li>
-            <Link href="https://github.com/pytorch/test-infra/issues/new?assignees=&labels=&template=feature_request.yaml&title=%5Bfeature%5D%3A+">
-              Requests
-            </Link>
-          </li>
-          <li>
             <Link prefetch={false} href="/kpis">
               KPIs
             </Link>
