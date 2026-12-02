@@ -119,6 +119,21 @@ class TestValidateShared(TestCase):
                 (types, errors),
             )
 
+    def test_ends_phase_is_a_boolean(self):
+        self.assertEqual(self.errors(_shared(_step("1.1", ends_phase=True))), [])
+        errors = self.errors(_shared(_step("1.1", ends_phase="yes")))
+        self.assertTrue(
+            any("ends_phase must be true or false" in e for e in errors), errors
+        )
+
+    def test_the_branch_cut_announcement_ends_the_preparation_phase(self):
+        steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertIs(steps["1.14"]["ends_phase"], True)
+        self.assertEqual(
+            [s["id"] for s in steps.values() if s.get("ends_phase")], ["1.14"]
+        )
+        self.assertEqual(steps["1.2"]["name"], "Open issues and PRs in the milestone")
+
     def test_blocks_until_branch_cut_is_a_boolean_for_minor_releases_only(self):
         ok = _step("1.1", blocks_until_branch_cut=True, types=["minor"])
         self.assertEqual(self.errors(_shared(ok)), [])
@@ -425,6 +440,45 @@ class TestChecks(TestCase):
             {**good, "title_regex": "("},
             {**good, "branch": "release/2.15"},
             {**good, "workflow": "x"},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
+    def test_the_dev_discuss_post_check(self):
+        for good in (
+            {"type": "dev_discuss_post", "title_starts_with": "PyTorch {minor} RC1"},
+            {
+                "type": "dev_discuss_post",
+                "title_starts_with": [
+                    "PyTorch {minor} RC1",
+                    "PyTorch Release {minor} RC1",
+                ],
+            },
+            {
+                "type": "dev_discuss_post",
+                "carries_dates": True,
+                "title_starts_with": {
+                    "minor": ["Release {minor} | Key Dates"],
+                    "patch": "PyTorch Release {version}",
+                },
+            },
+        ):
+            with self.subTest(check=good):
+                self.assertEqual(self.errors(good), [])
+        for bad in (
+            {"type": "dev_discuss_post"},
+            {"type": "dev_discuss_post", "title_regex": "^PyTorch {minor} RC1"},
+            {"type": "dev_discuss_post", "title_starts_with": ""},
+            {"type": "dev_discuss_post", "title_starts_with": []},
+            {"type": "dev_discuss_post", "title_starts_with": ["ok", " "]},
+            {"type": "dev_discuss_post", "title_starts_with": ["ok", 3]},
+            {"type": "dev_discuss_post", "title_starts_with": "PyTorch {branch}"},
+            {"type": "dev_discuss_post", "title_starts_with": {"minor": "x"}},
+            {
+                "type": "dev_discuss_post",
+                "title_starts_with": "x",
+                "carries_dates": "yes",
+            },
         ):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])

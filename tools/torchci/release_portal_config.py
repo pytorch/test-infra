@@ -104,7 +104,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "triton_release_branch": {"required": set(), "optional": set()},
     "pypi_release": {"required": {"package", "version"}, "optional": set()},
     "dev_discuss_post": {
-        "required": {"title_regex"},
+        "required": {"title_starts_with"},
         "optional": {"carries_dates"},
     },
     "version_bumped": {"required": {"repo", "branch", "path"}, "optional": set()},
@@ -130,6 +130,7 @@ STEP_FIELDS = {
     "rc_scoped",
     "informational",
     "cancels_release",
+    "ends_phase",
     "blocks_until_branch_cut",
     "depends_on",
     "due",
@@ -177,37 +178,35 @@ def _placeholders(value: Any) -> Set[str]:
 
 
 def _dev_discuss_post_errors(where: str, check: Dict[str, Any]) -> List[str]:
-    """`title_regex` is one pattern, or one per release type like a discovery rule's;
-    `carries_dates` says the post is the release's key dates."""
+    """`title_starts_with` is one title prefix or a list of them, or one of those per
+    release type like a discovery rule's title; `carries_dates` says the post is the
+    release's key dates."""
     errors = []
-    patterns = check.get("title_regex")
-    if isinstance(patterns, dict):
-        if set(patterns) != set(RELEASE_TYPES):
-            errors.append(
-                f"{where}: check dev_discuss_post `title_regex` map needs exactly {list(RELEASE_TYPES)}"
-            )
-        patterns = list(patterns.values())
+    key = "check dev_discuss_post `title_starts_with`"
+    prefixes = check.get("title_starts_with")
+    if isinstance(prefixes, dict):
+        if set(prefixes) != set(RELEASE_TYPES):
+            errors.append(f"{where}: {key} map needs exactly {list(RELEASE_TYPES)}")
+        groups = list(prefixes.values())
     else:
-        patterns = [patterns]
-    for pattern in patterns if "title_regex" in check else []:
-        if not (isinstance(pattern, str) and pattern):
+        groups = [prefixes]
+    for group in groups if "title_starts_with" in check else []:
+        group = [group] if isinstance(group, str) else group
+        if not (isinstance(group, list) and group):
             errors.append(
-                f"{where}: check dev_discuss_post `title_regex` must be a non-empty string"
+                f"{where}: {key} must be a non-empty string or a non-empty list of them"
             )
             continue
-        unknown = _placeholders(pattern) - set(DISCOVERY_VARIABLES)
-        if unknown:
-            errors.append(
-                f"{where}: check dev_discuss_post `title_regex` can use only "
-                f"{list(DISCOVERY_VARIABLES)}, not {sorted(unknown)}"
-            )
-            continue
-        try:
-            re.compile(_fill(pattern, "2.16.0", escape=True))
-        except re.error as e:
-            errors.append(
-                f"{where}: check dev_discuss_post `title_regex` is not a valid regex: {e}"
-            )
+        for prefix in group:
+            if not (isinstance(prefix, str) and prefix.strip()):
+                errors.append(f"{where}: {key} must hold non-empty strings")
+                continue
+            unknown = _placeholders(prefix) - set(DISCOVERY_VARIABLES)
+            if unknown:
+                errors.append(
+                    f"{where}: {key} can use only "
+                    f"{list(DISCOVERY_VARIABLES)}, not {sorted(unknown)}"
+                )
     if "carries_dates" in check and not isinstance(check["carries_dates"], bool):
         errors.append(
             f"{where}: check dev_discuss_post `carries_dates` must be a boolean"
@@ -379,6 +378,8 @@ def _step_errors(where: str, step: Any) -> List[str]:
                 f"{where}: cancels_release is only for patch releases, so it needs "
                 "types: [patch]"
             )
+    if "ends_phase" in step and not isinstance(step["ends_phase"], bool):
+        errors.append(f"{where}: ends_phase must be true or false")
     if "blocks_until_branch_cut" in step:
         if not isinstance(step["blocks_until_branch_cut"], bool):
             errors.append(f"{where}: blocks_until_branch_cut must be true or false")
