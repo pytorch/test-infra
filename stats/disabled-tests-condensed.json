@@ -185,14 +185,6 @@
       "linux"
     ]
   ],
-  "test_col2im_uint32_overflow (__main__.TestMPS)": [
-    "187289",
-    "https://github.com/pytorch/pytorch/issues/187289",
-    [
-      "mac",
-      "macos"
-    ]
-  ],
   "test_collective_hang (__main__.ProcessGroupGlooWrapperTest)": [
     "195960",
     "https://github.com/pytorch/pytorch/issues/195960",
@@ -1074,6 +1066,13 @@
       "linux"
     ]
   ],
+  "test_module_dispatch_serves_a_call_the_guard_tree_accepts (__main__.TestAOTCompile)": [
+    "207437",
+    "https://github.com/pytorch/pytorch/issues/207437",
+    [
+      "linux"
+    ]
+  ],
   "test_multiple_module (__main__.TestInvokeSubgraphExportStrict)": [
     "150877",
     "https://github.com/pytorch/pytorch/issues/150877",
@@ -1354,6 +1353,14 @@
       "macos"
     ]
   ],
+  "test_remove_noop_slice_negative_start_cuda (__main__.GPUTests)": [
+    "205131",
+    "https://github.com/pytorch/pytorch/issues/205131",
+    [
+      "linux",
+      "rocm"
+    ]
+  ],
   "test_remove_noop_slice_scatter_negative_start_cpu (__main__.CpuTests)": [
     "205106",
     "https://github.com/pytorch/pytorch/issues/205106",
@@ -1362,6 +1369,14 @@
       "linux",
       "mac",
       "macos"
+    ]
+  ],
+  "test_remove_noop_slice_scatter_negative_start_cuda (__main__.GPUTests)": [
+    "205132",
+    "https://github.com/pytorch/pytorch/issues/205132",
+    [
+      "linux",
+      "rocm"
     ]
   ],
   "test_rerun_then_pass (__main__.TestJunitOutcomes)": [
@@ -1459,6 +1474,13 @@
     "https://github.com/pytorch/pytorch/issues/203902",
     [
       "xpu"
+    ]
+  ],
+  "test_sdpa_export_repeat_interleave_unbacked_head_dim_cpu (__main__.TestSDPAGenericCPU)": [
+    "207436",
+    "https://github.com/pytorch/pytorch/issues/207436",
+    [
+      "dynamo"
     ]
   ],
   "test_single_dim_strategy_linalg_cond_cpu_float32 (__main__.TestSingleDimStrategiesCPU)": [
