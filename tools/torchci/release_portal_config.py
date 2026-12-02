@@ -130,6 +130,7 @@ STEP_FIELDS = {
     "rc_scoped",
     "informational",
     "cancels_release",
+    "ends_phase",
     "blocks_until_branch_cut",
     "depends_on",
     "due",
@@ -377,6 +378,8 @@ def _step_errors(where: str, step: Any) -> List[str]:
                 f"{where}: cancels_release is only for patch releases, so it needs "
                 "types: [patch]"
             )
+    if "ends_phase" in step and not isinstance(step["ends_phase"], bool):
+        errors.append(f"{where}: ends_phase must be true or false")
     if "blocks_until_branch_cut" in step:
         if not isinstance(step["blocks_until_branch_cut"], bool):
             errors.append(f"{where}: blocks_until_branch_cut must be true or false")

@@ -335,6 +335,12 @@ const ConfigStepSchema = z
       .describe(
         "Whether the step, once done, ends the release without a tag: it is shown as Cancelled. Only for steps of patch releases."
       ),
+    ends_phase: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the step, once done, ends its phase: the release moves on to the next phase although other steps of the phase are still open."
+      ),
     blocks_until_branch_cut: z
       .boolean()
       .optional()

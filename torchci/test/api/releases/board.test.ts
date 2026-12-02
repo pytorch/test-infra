@@ -748,6 +748,50 @@ describe("buildIndex", () => {
     });
   });
 
+  describe("a step that ends its phase", () => {
+    const shared = {
+      ...SHARED,
+      steps: [
+        ...SHARED.steps,
+        step({ id: "1.8", ends_phase: true, types: ["minor"] }),
+      ],
+    };
+    const config = resolveRelease(shared, { release: "2.16.0" }, "2.16.0");
+    const phaseWith = (status: "done" | "todo") =>
+      buildIndex(
+        [
+          {
+            config,
+            rows: [
+              row({ step_id: "1.1", status: "todo" }),
+              row({ step_id: "1.8", status }),
+            ],
+          },
+        ],
+        NOW
+      ).releases[0].phase;
+
+    test("moves the release to the next phase once it is done", () => {
+      expect(phaseWith("todo")).toBe("Preparation");
+      expect(phaseWith("done")).toBe(SHARED.phases[1].name);
+    });
+
+    test("leaves the open steps of the phase on the board", () => {
+      const board = buildBoard(
+        config,
+        [
+          row({ step_id: "1.1", status: "todo" }),
+          row({ step_id: "1.8", status: "done" }),
+        ],
+        NOW
+      );
+      expect(ReleaseBoardSchema.parse(board)).toEqual(board);
+      expect(board.phase).toBe(SHARED.phases[1].name);
+      expect(stepsOf(board)["1.1"].status).toBe("todo");
+      expect(board.phases[0].collapsed).toBe(false);
+    });
+  });
+
   test("a release with no state yet is to do, in its first phase", () => {
     const fresh = buildIndex([{ config: MINOR, rows: [] }], NOW).releases[0];
     expect(fresh).toMatchObject({

@@ -119,6 +119,21 @@ class TestValidateShared(TestCase):
                 (types, errors),
             )
 
+    def test_ends_phase_is_a_boolean(self):
+        self.assertEqual(self.errors(_shared(_step("1.1", ends_phase=True))), [])
+        errors = self.errors(_shared(_step("1.1", ends_phase="yes")))
+        self.assertTrue(
+            any("ends_phase must be true or false" in e for e in errors), errors
+        )
+
+    def test_the_branch_cut_announcement_ends_the_preparation_phase(self):
+        steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertIs(steps["1.14"]["ends_phase"], True)
+        self.assertEqual(
+            [s["id"] for s in steps.values() if s.get("ends_phase")], ["1.14"]
+        )
+        self.assertEqual(steps["1.2"]["name"], "Open issues and PRs in the milestone")
+
     def test_blocks_until_branch_cut_is_a_boolean_for_minor_releases_only(self):
         ok = _step("1.1", blocks_until_branch_cut=True, types=["minor"])
         self.assertEqual(self.errors(_shared(ok)), [])

@@ -49,6 +49,7 @@ steps:
     rc_scoped: true              # optional. A separate state for each RC. Default false
     informational: true          # optional. Shown as information, not as work to do. Default false
     cancels_release: true        # optional, patch releases only (types: [patch]). Once done, the release is cancelled. Default false
+    ends_phase: true             # optional. Once done, the release is in the next phase, whatever else of this phase is open. Default false
     depends_on: ["2.1"]          # optional. Step ids
     due: {anchor: ga, offset_days: -3}   # optional. branch_cut, final_rc or ga
     runbook: {script: release/promote.sh}   # optional. One of script, skill, url
@@ -78,6 +79,13 @@ cancelled and not in flight, and its other steps no longer count. It needs `type
 minor release is never cancelled this way. The post is found by the daily dev-discuss scan,
 which only scans releases whose milestone is open, so close the milestone after that scan has
 run (or run the "GitHub Analytics Daily" workflow by hand once the post is up).
+
+A step with **ends_phase** closes its phase once it is done: the board and the index show the
+release in the next phase although other steps of the phase are still open, and those steps
+stay on the board as they are (the phase is not collapsed). The branch cut announcement (step
+1.14) ends phase 1, so a release moves on to RC build and validation with issues and PRs still
+open in the milestone (step 1.2). Otherwise a phase is over when all its steps that are not
+informational are done.
 
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
 (its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
