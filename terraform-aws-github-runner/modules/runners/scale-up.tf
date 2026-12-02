@@ -66,7 +66,7 @@ resource "aws_lambda_function" "scale_up" {
       MINIMUM_RUNNING_TIME_IN_MINUTES      = var.minimum_running_time_in_minutes
       MUST_HAVE_ISSUES_LABELS              = join(",", var.must_have_issues_labels)
       REDIS_ENDPOINT                       = var.redis_endpoint
-      REDIS_LOGIN                          = var.redis_login
+      REDIS_SECRET_ID                      = var.redis_secret_arn
       RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL      = var.sqs_build_queue_retry.url
       RETRY_SCALE_UP_RECORD_DELAY_S        = "60"
       RETRY_SCALE_UP_RECORD_JITTER_PCT     = "0.5"
@@ -124,6 +124,8 @@ resource "aws_lambda_function" "scale_up" {
     )
     subnet_ids = var.lambda_subnet_ids
   }
+
+  depends_on = [aws_iam_role_policy.scale_up_redis_secret]
 }
 
 resource "aws_lambda_alias" "scale_up_lambda_alias" {
@@ -221,5 +223,13 @@ resource "aws_iam_role_policy" "scale_up_secretsmanager_access" {
   role  = aws_iam_role.scale_up.name
   policy = templatefile("${path.module}/policies/lambda-secretsmanager.json", {
     secretsmanager_arn = data.aws_secretsmanager_secret_version.app_creds.arn
+  })
+}
+
+resource "aws_iam_role_policy" "scale_up_redis_secret" {
+  name = "${var.environment}-lambda-redis-secret"
+  role = aws_iam_role.scale_up.name
+  policy = templatefile("${path.module}/policies/lambda-redis-secret.json", {
+    secret_arn = var.redis_secret_arn
   })
 }
