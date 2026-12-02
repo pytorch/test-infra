@@ -6,18 +6,14 @@
 -- Docker Hub tag list. A row for an artifact that exists but was not expected has
 -- verdict = 'unexpected'.
 --
--- The latest observation of an artifact is the latest row for its coordinates:
---
---   SELECT release, channel, source, package_type, project, accelerator, python, os, arch, variant,
---          argMax(verdict, observed_at) AS verdict,
---          argMax(size_bytes, observed_at) AS size_bytes,
---          argMax(vs_previous_pct, observed_at) AS vs_previous_pct
---   FROM misc.release_artifact_observation
---   WHERE release = {release: String}
---   GROUP BY release, channel, source, package_type, project, accelerator, python, os, arch, variant
+-- Each collection is a snapshot for (release, channel, rc, source). Its rows share
+-- observed_at and run_id. Select the greatest (observed_at, run_id) in that scope
+-- before filtering coordinates; keys absent from that snapshot are no longer current.
+-- torchci/lib/api/releases/artifacts.ts implements this read for both rows and counts.
 --
 -- A re-run of the same workflow run replaces its own rows (sorting key ends in run_id,
--- `observed_at` is the version). Read with argMax, not FINAL.
+-- `observed_at` is the version). Deduplicate whole rows within the selected snapshot;
+-- FINAL or coordinate-wise argMax alone would retain keys removed by a later run.
 CREATE TABLE misc.release_artifact_observation
 (
     `release` LowCardinality(String),

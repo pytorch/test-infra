@@ -59,7 +59,6 @@ from github_analyze import (  # noqa: E402
 )
 from nightly_scan import (  # noqa: E402
     BINARY_WORKFLOW,
-    DOCKER_WORKFLOW,
     latest_rc,
     rc_runs,
     run_started_at,
@@ -170,24 +169,21 @@ def rc_workflow_evidence(
         for path in (pytorch_path / ".github/workflows").glob("*.yml")
         if BINARY_WORKFLOW.fullmatch(path.relative_to(pytorch_path).as_posix())
     }
-    if not required or not (pytorch_path / DOCKER_WORKFLOW).is_file():
+    if not required:
         raise ValueError(
             "pinned checkout does not define the required RC binary workflows"
         )
-    required.add(DOCKER_WORKFLOW)
     runs = rc_runs(REPO, target["ref"], target["sha"])
     latest = {
         run["path"]: run
         for run in sorted(runs, key=lambda run: (run_started_at(run), run["id"]))
     }
     if required - latest.keys() or any(
-        latest[path].get("status") != "completed"
-        or latest[path].get("conclusion") != "success"
-        for path in required
+        latest[path].get("status") != "completed" for path in required
     ):
         return None
     return {
-        "method": "successful_rc_workflows",
+        "method": "completed_rc_binary_workflows",
         "ref": target["ref"],
         "sha": target["sha"],
         "runs": [
@@ -195,6 +191,8 @@ def rc_workflow_evidence(
                 "workflow": path,
                 "id": latest[path]["id"],
                 "url": latest[path]["html_url"],
+                "conclusion": latest[path].get("conclusion"),
+                "attempt": latest[path].get("run_attempt", 1),
             }
             for path in sorted(required)
         ],
@@ -400,7 +398,7 @@ def observation_rows(
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     if rc and rc_evidence is None:
         raise ValueError(
-            "successful workflow evidence is required to attribute test artifacts to an RC"
+            "completed workflow evidence is required to attribute test artifacts to an RC"
         )
     artifacts = reconcile(expected, observed, previous_sizes)
     observed_by_key = {artifact.key: artifact for artifact in observed}
@@ -522,10 +520,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         rc_workflow_evidence(target, args.pytorch_path) if target["rc"] else None
     )
     if target["rc"] and rc_evidence is None:
-        print(
-            f"::warning::{args.release}: required RC build/test/upload workflows are missing or have not all succeeded; leaving prior observations unchanged"
-        )
-        return 0
+        message = f"{args.release} {target['rc']}: artifact collection skipped because required binary workflows are missing or still running; no artifact observations were written"
+        print(f"::error::{message}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as output:
+                output.write(f"\n### Artifact collection skipped\n\n{message}.\n")
+        return 1
+    if rc_evidence:
+        for run in rc_evidence["runs"]:
+            if run["conclusion"] != "success":
+                print(
+                    f"::warning::{run['workflow']} completed with {run['conclusion']}: {run['url']}; collecting the published artifacts"
+                )
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != "index_listing" or step.get("informational"):

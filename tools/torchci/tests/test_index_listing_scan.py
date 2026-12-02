@@ -30,7 +30,7 @@ KEY = ArtifactKey("wheel", "torch", "cpu", "3.11", "linux", "x86_64")
 URL = "https://download.pytorch.org/whl/test/cpu/torch.whl"
 TARGET = {"release": RELEASE, "ref": "v2.16.0-rc1", "sha": "a" * 40, "rc": "rc1"}
 EVIDENCE = {
-    "method": "successful_rc_workflows",
+    "method": "completed_rc_binary_workflows",
     "ref": TARGET["ref"],
     "sha": TARGET["sha"],
     "runs": [],
@@ -156,7 +156,7 @@ class TestObservations(TestCase):
         self.assertEqual(details["size_comparison_unavailable"], 1)
         self.assertIn("1 unexpected", event["evidence_text"])
 
-    def test_older_or_unknown_upload_time_is_accepted_after_successful_workflows(self):
+    def test_older_or_unknown_upload_time_is_accepted_after_workflows_complete(self):
         for upload in (None, "2026-11-30T10:00:00Z"):
             with self.subTest(upload=upload):
                 rows, event = scan.observation_rows(
@@ -174,7 +174,7 @@ class TestObservations(TestCase):
                 self.assertEqual(json.loads(event["details"])["rc_evidence"], EVIDENCE)
 
     def test_test_artifacts_require_workflow_evidence(self):
-        with self.assertRaisesRegex(ValueError, "successful workflow evidence"):
+        with self.assertRaisesRegex(ValueError, "completed workflow evidence"):
             scan.observation_rows(
                 RELEASE, "rc1", STEP, [ExpectedArtifact(KEY, URL)], [], {}, {}
             )
@@ -305,7 +305,6 @@ class TestRcEvidence(TestCase):
         self.paths = (
             ".github/workflows/generated-linux-binary-manywheel-nightly.yml",
             ".github/workflows/generated-windows-binary-wheel-nightly.yml",
-            scan.DOCKER_WORKFLOW,
         )
         for name in self.paths:
             path = self.pytorch_path / name
@@ -337,12 +336,10 @@ class TestRcEvidence(TestCase):
         download.assert_not_called()
 
     @patch.object(scan, "rc_runs")
-    def test_incomplete_or_failed_workflows_are_inconclusive(self, runs):
+    def test_missing_or_running_binary_workflows_are_inconclusive(self, runs):
         for result in (
             [],
             self.runs[:1],
-            self.runs[:-1],
-            [*self.runs[:-1], {**self.runs[-1], "conclusion": "failure"}],
             [
                 *self.runs[:-1],
                 {**self.runs[-1], "conclusion": None, "status": "in_progress"},
@@ -353,10 +350,10 @@ class TestRcEvidence(TestCase):
             self.assertIsNone(scan.rc_workflow_evidence(TARGET, self.pytorch_path))
 
     @patch.object(scan, "rc_runs")
-    def test_successful_workflows_record_the_rc_and_each_run(self, runs):
+    def test_completed_workflows_record_the_rc_and_each_run(self, runs):
         runs.return_value = self.runs
         evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
-        self.assertEqual(evidence["method"], "successful_rc_workflows")
+        self.assertEqual(evidence["method"], "completed_rc_binary_workflows")
         self.assertEqual(evidence["sha"], TARGET["sha"])
         self.assertEqual(
             {run["url"] for run in evidence["runs"]},
@@ -366,18 +363,50 @@ class TestRcEvidence(TestCase):
 
     @patch.object(scan, "rc_runs")
     def test_latest_run_of_each_required_workflow_decides_readiness(self, runs):
-        failed = {**self.runs[0], "id": 99, "conclusion": "failure"}
-        runs.return_value = [*self.runs, failed]
+        pending = {
+            **self.runs[0],
+            "id": 99,
+            "status": "in_progress",
+            "conclusion": None,
+        }
+        runs.return_value = [*self.runs, pending]
         self.assertIsNone(scan.rc_workflow_evidence(TARGET, self.pytorch_path))
+        failed = {**pending, "status": "completed", "conclusion": "failure"}
+        runs.return_value[-1] = failed
+        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertIn("failure", [run["conclusion"] for run in evidence["runs"]])
         retry = {**failed, "id": 100, "conclusion": "success"}
         runs.return_value.append(retry)
         evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
         self.assertIn(100, [run["id"] for run in evidence["runs"]])
 
     def test_missing_workflow_configuration_cannot_pass(self):
-        (self.pytorch_path / scan.DOCKER_WORKFLOW).unlink()
+        for path in self.paths:
+            (self.pytorch_path / path).unlink()
         with self.assertRaisesRegex(ValueError, "required RC binary workflows"):
             scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+
+    @patch.object(scan, "rc_runs")
+    def test_failed_or_running_docker_does_not_gate_completed_binary_workflows(
+        self, runs
+    ):
+        for status in ("completed", "in_progress"):
+            with self.subTest(status=status):
+                runs.return_value = [
+                    *self.runs,
+                    {
+                        **self.runs[0],
+                        "id": 3,
+                        "path": ".github/workflows/docker-release.yml",
+                        "status": status,
+                        "conclusion": "failure",
+                    },
+                ]
+                evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+                self.assertIsNotNone(evidence)
+                self.assertEqual(
+                    {run["workflow"] for run in evidence["runs"]}, set(self.paths)
+                )
 
     @patch.object(scan, "rc_runs")
     def test_rerunning_an_older_run_uses_its_new_attempt_start_time(self, runs):
@@ -580,6 +609,30 @@ class TestCollectionLifetime(TestCase):
 
 
 class TestCommand(TestCase):
+    def test_no_workflow_evidence_fails_the_job_and_writes_a_skipped_summary(self):
+        writer = Mock()
+        with TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary.md"
+            with patch.dict(
+                scan.os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}
+            ), patch.multiple(
+                scan,
+                release_target=Mock(return_value=TARGET),
+                load_build_matrix=Mock(return_value=object()),
+                load_resolved=Mock(return_value={"steps": [STEP]}),
+                previous_release=Mock(return_value=None),
+                rc_workflow_evidence=Mock(return_value=None),
+                insert_clickhouse_rows=writer,
+            ), patch.object(
+                scan.subprocess, "check_output", return_value=TARGET["sha"]
+            ), redirect_stdout(io.StringIO()) as output:
+                result = scan.main(["--release", RELEASE, "--pytorch-path", "/unused"])
+            self.assertEqual(result, 1)
+            self.assertIn("::error::", output.getvalue())
+            self.assertIn("Artifact collection skipped", summary.read_text())
+            self.assertIn("no artifact observations were written", summary.read_text())
+            writer.assert_not_called()
+
     def test_stray_nightly_links_are_reported_with_and_without_the_correct_wheel(self):
         sha = "a" * 40
         filename = "torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl"
@@ -698,22 +751,40 @@ class TestCommand(TestCase):
             ["misc.release_artifact_observation", "misc.release_event"],
         )
 
-    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    @patch.dict(
+        scan.os.environ,
+        {"CLICKHOUSE_ENDPOINT": "https://example.test", "GITHUB_STEP_SUMMARY": ""},
+    )
     def test_rc_writes_depend_on_workflows_instead_of_upload_timestamps(
         self,
     ):
         sha = "a" * 40
+        failed_evidence = {
+            **EVIDENCE,
+            "runs": [
+                {
+                    "workflow": "binary.yml",
+                    "id": 9,
+                    "url": "https://example.test/run/9",
+                    "attempt": 2,
+                    "conclusion": "failure",
+                }
+            ],
+        }
         for evidence, upload in (
             (None, None),
             (EVIDENCE, None),
             (EVIDENCE, "2026-11-30T10:00:00Z"),
+            (failed_evidence, None),
         ):
             with self.subTest(evidence=evidence, upload=upload):
                 writer = Mock()
                 collector = Mock(
                     return_value=(
                         [ExpectedArtifact(KEY, URL)],
-                        [ListedArtifact(KEY, URL, 100, upload)],
+                        []
+                        if evidence is failed_evidence
+                        else [ListedArtifact(KEY, URL, 100, upload)],
                         ["rejected wheel link from nightly"],
                     )
                 )
@@ -748,15 +819,23 @@ class TestCommand(TestCase):
                             "--write-to-clickhouse",
                         ]
                     )
-                self.assertEqual(result, 0)
                 if evidence is None:
-                    self.assertIn(
-                        "leaving prior observations unchanged", output.getvalue()
-                    )
+                    self.assertEqual(result, 1)
+                    self.assertIn("::error::", output.getvalue())
+                    self.assertIn("artifact collection skipped", output.getvalue())
                     writer.assert_not_called()
                     collector.assert_not_called()
                 else:
+                    self.assertEqual(result, 0)
                     self.assertEqual(writer.call_count, 2)
+                    if evidence is failed_evidence:
+                        self.assertEqual(
+                            writer.call_args_list[0].args[1][0]["verdict"], "missing"
+                        )
+                        self.assertEqual(
+                            writer.call_args_list[1].args[1][0]["status"], "todo"
+                        )
+                        self.assertIn("completed with failure", output.getvalue())
                     self.assertIn(
                         "::warning::rejected wheel link from nightly", output.getvalue()
                     )

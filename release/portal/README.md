@@ -277,15 +277,21 @@ libtorch archives and Docker images retain the relative-size check. A missing co
 has null previous size and delta, is counted in the evidence, and displays as unavailable
 on the artifact page. Size warnings include the artifact URL, size and limit in event details.
 
-RC attribution requires a successful completed run of every generated binary workflow
-and the Docker release workflow in the pinned checkout, for the latest RC tag and commit.
-Those workflows contain the build, test and upload stages. Run discovery reads all pages
-and uses the latest run of each required workflow. A missing, pending or failed required
-workflow leaves prior observations unchanged. Upload timestamps are retained as metadata
-but do not gate attribution, so reused files and files without timestamps are accepted.
-The event records the workflow IDs/URLs, RC tag/commit, configuration/build revisions,
-previous release and comparison coverage. The separate Validate Binaries check (2.5)
-continues to depend on artifact availability (2.4).
+RC collection waits for the generated binary workflows in the pinned checkout to finish
+for the latest RC tag and commit. Those workflows contain the wheel/libtorch build, test
+and upload stages. Docker does not gate the download.pytorch.org check. Completed binary
+workflows permit collection regardless of conclusion, so failed builds can produce missing
+artifact rows. Run discovery reads all pages and uses the latest run of each binary workflow.
+Missing or running binary workflows skip collection, emit an error annotation and job
+summary, and exit nonzero so missing evidence is visible. Upload timestamps remain metadata
+and do not gate attribution. The event records workflow IDs/URLs, attempts and conclusions,
+RC tag/commit, configuration/build revisions, previous release and comparison coverage.
+The separate Validate Binaries check (2.5) continues to depend on artifact availability (2.4).
+
+The artifact reader selects the latest collection separately for each release, channel,
+RC and source before applying package, OS or verdict filters. A snapshot is identified by
+its shared observation time and run ID. Removed files and removed expectations therefore
+disappear from both rows and counts, including when a manual collection reuses a run ID.
 
 Scheduled collection stops when the milestone closes, the release is cancelled, or all
 applicable release-channel `index_listing` checks have recorded `done` after GA. A GA tag
@@ -305,7 +311,18 @@ python3 tools/analytics/index_listing_scan.py --release 2.15.0 --pytorch-path /t
 The command prints proposed rows. `--write-to-clickhouse` appends them, with the same
 ClickHouse environment variables as the other collectors. Apply the artifact identity
 migration described in `clickhouse_db_schema/misc.release_artifact_observation/README.md`
-before deploying the updated reader and writer.
+in production **before merging PR #9650**: merging deploys the updated reader and enables
+the daily writer.
+
+The snapshot integration tests execute the generated reader SQL on an isolated local
+ClickHouse database. From `torchci/`, run:
+
+```sh
+CLICKHOUSE_LOCAL_BINARY=/path/to/clickhouse ./node_modules/.bin/jest --runInBand test/api/releases/artifactSnapshots.integration.test.ts
+```
+
+The integration suite is skipped when the binary is not configured; the regular API tests
+still run without ClickHouse.
 
 ### Steps that apply only some of the time
 

@@ -4,9 +4,10 @@ The collector and API distinguish publication sources and artifact variants. The
 replacement key also includes RC so observations for two RCs in one run remain separate.
 Adding only a variant column leaves the old replacement key able to collapse these rows.
 
-For an existing table, a ClickHouse operator must apply `migrate_identity.sql` before the
-updated API and collector are deployed. This SQL is prepared for manual application;
-the collector does not apply schema changes.
+**Merge prerequisite for PR #9650:** a ClickHouse operator must apply
+`migrate_identity.sql` in production **before the PR is merged**. Merging deploys the
+updated API and enables daily collector writes; both require the migrated table.
+This SQL is prepared for manual application; the collector does not apply schema changes.
 
 1. Pause artifact collector writes.
 2. Execute the column addition, migration-table creation and copy statements.

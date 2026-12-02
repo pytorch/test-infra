@@ -50,7 +50,7 @@ function dbRow(extra: Record<string, unknown> = {}) {
 }
 
 describe("the artifact page query", () => {
-  test("reads the latest observation of each artifact of the release", () => {
+  test("reads each source's latest collection before selecting artifact coordinates", () => {
     const { sql, params } = buildArtifactsQuery(artifactQuery(), null, 50);
     expect(sql).toContain("misc.release_artifact_observation");
     expect(sql).toContain("ORDER BY observed_at DESC");
@@ -59,6 +59,10 @@ describe("the artifact page query", () => {
     );
     expect(params).toMatchObject({ release: "2.16.0", entries_limit: 51 });
     expect(sql).not.toContain("{channel");
+    expect(sql).toContain(
+      "max((observed_at, run_id)) OVER (PARTITION BY channel, rc, source)"
+    );
+    expect(sql).toContain("WHERE (observed_at, run_id) = latest_snapshot");
   });
 
   test("filters by channel, package and os, and by verdict outside the latest-row read", () => {
@@ -82,6 +86,14 @@ describe("the artifact page query", () => {
       os: "linux",
       verdict: "missing",
     });
+    for (const filter of [
+      "package_type = {package: String}",
+      "os = {os: String}",
+    ]) {
+      expect(sql.indexOf(filter)).toBeGreaterThan(
+        sql.indexOf("WHERE (observed_at, run_id) = latest_snapshot")
+      );
+    }
     // the verdict narrows the rows of the latest read, so it comes after it
     expect(sql.indexOf("verdict = {verdict: String}")).toBeGreaterThan(
       sql.indexOf("LIMIT 1 BY")
