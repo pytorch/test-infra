@@ -192,11 +192,6 @@ function NavBar() {
               Helion
             </Link>
           </li>
-          <li>
-            <Link prefetch={false} href="/crcr">
-              CRCR
-            </Link>
-          </li>
         </ul>
       </div>
       <div
@@ -219,6 +214,11 @@ function NavBar() {
             showCarrot={false}
             items={testsDropdown}
           />
+          <li>
+            <Link prefetch={false} href="/crcr">
+              CRCR
+            </Link>
+          </li>
           <li>
             <Link href="https://github.com/pytorch/test-infra/issues/new?assignees=&labels=&template=feature_request.yaml&title=%5Bfeature%5D%3A+">
               Requests
