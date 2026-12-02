@@ -1365,6 +1365,26 @@
       "xpu"
     ]
   ],
+  "test_remove_noop_slice_negative_start_cpu (__main__.CpuTests)": [
+    "205105",
+    "https://github.com/pytorch/pytorch/issues/205105",
+    [
+      "asan",
+      "linux",
+      "mac",
+      "macos"
+    ]
+  ],
+  "test_remove_noop_slice_scatter_negative_start_cpu (__main__.CpuTests)": [
+    "205106",
+    "https://github.com/pytorch/pytorch/issues/205106",
+    [
+      "asan",
+      "linux",
+      "mac",
+      "macos"
+    ]
+  ],
   "test_rerun_then_pass (__main__.TestJunitOutcomes)": [
     "198595",
     "https://github.com/pytorch/pytorch/issues/198595",
