@@ -785,9 +785,12 @@ class TestRunSync(TestCase):
         self.assertEqual(order[2:], [REF])
 
     def test_failed_copies_are_counted_not_raised(self) -> None:
-        a, b = FakeS3(
-            {BLOB: 7, "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1}
-        ), FakeS3({})
+        a, b = (
+            FakeS3(
+                {BLOB: 7, "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1}
+            ),
+            FakeS3({}),
+        )
 
         def flaky(_s: str, _d: str, key: str) -> None:
             if key == BLOB:
