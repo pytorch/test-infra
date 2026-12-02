@@ -310,6 +310,97 @@ export const ReleaseMilestoneItemsSchema = z
     "The latest milestone scan for a release. A null milestone and last_checked mean the collector has not scanned it yet, not that it found no outstanding items."
   );
 
+// One revert as the collector persists it in the details of a
+// reverts_missing_from_branch step. Rows written before the collector recorded
+// reverted_pr do not have it; the reader takes the number from the title then.
+const CollectedRevertSchema = z.object({
+  commit: z.string(),
+  title: z.string(),
+  url: z.string(),
+  status: z.string(),
+  reverted_commit: z.string().nullable(),
+  reverted_pr: z.number().int().positive().nullable().optional(),
+  rc_tags: z.array(z.string()),
+});
+
+export const CollectedRevertsSchema = z.object({
+  branch: z.string(),
+  reverts_on_main_not_on_branch: z.number().int().nonnegative(),
+  by_status: z.record(z.string(), z.number().int().nonnegative()),
+  reverts: z.array(CollectedRevertSchema),
+});
+
+const PendingRevertSchema = z
+  .object({
+    reverted_pr: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .describe(
+        "The pull request whose commit was reverted, or null when the revert does not name it."
+      ),
+    reverted_pr_url: z
+      .string()
+      .nullable()
+      .describe("That pull request's URL, or null."),
+    title: z
+      .string()
+      .describe(
+        'The title of the reverted change: the revert\'s title without Revert "..." and the PR number, or the whole revert title when it has another form.'
+      ),
+    revert_commit: z.string().describe("The revert's commit on main."),
+    revert_commit_url: z.string().describe("That commit on GitHub."),
+    reverted_commit: z
+      .string()
+      .nullable()
+      .describe("The commit the revert undoes, when the revert names it."),
+    rc_tags: z
+      .array(z.string())
+      .describe("The release candidate tags that contain the reverted commit."),
+    status: z
+      .string()
+      .describe(
+        "Why the revert is pending: in_release_candidate, the reverted commit shipped in a release candidate and the revert is not on the release branch."
+      ),
+  })
+  .describe(
+    "A revert on main of a commit in a release candidate, missing from the release branch."
+  );
+
+export const ReleaseRevertsSchema = z
+  .object({
+    version: VersionSchema,
+    branch: z
+      .string()
+      .describe(
+        "The release branch the collector compared against main, or the configured branch before the first scan."
+      ),
+    reverts_on_main_not_on_branch: z
+      .number()
+      .int()
+      .nonnegative()
+      .nullable()
+      .describe(
+        "Every revert on main that is not on the branch, pending or not; null before the first scan."
+      ),
+    by_status: z
+      .record(z.string(), z.number().int().nonnegative())
+      .describe(
+        "Those reverts counted by status: in_release_candidate (pending), cherry_picked, or not_needed (the branch never had the reverted commit)."
+      ),
+    pending: z
+      .array(PendingRevertSchema)
+      .describe("The reverts that may need to be cherry-picked to the branch."),
+    last_checked: z
+      .string()
+      .nullable()
+      .describe("When the collector last compared the branch, ISO 8601 UTC."),
+  })
+  .describe(
+    "The latest scan of the reverts on main missing from a release branch. A null last_checked means the collector has not scanned the release yet, not that nothing is pending."
+  );
+
 const ConfigStepSchema = z
   .object({
     id: z.string().describe("Step id."),
@@ -658,5 +749,8 @@ export type ReleaseConfig = z.infer<typeof ReleaseConfigSchema>;
 export type ArtifactRow = z.infer<typeof ArtifactRowSchema>;
 export type ArtifactPage = z.infer<typeof ArtifactPageSchema>;
 export type ReleaseMilestoneItems = z.infer<typeof ReleaseMilestoneItemsSchema>;
+export type ReleaseReverts = z.infer<typeof ReleaseRevertsSchema>;
+export type PendingRevert = z.infer<typeof PendingRevertSchema>;
+export type CollectedRevert = z.infer<typeof CollectedRevertSchema>;
 export type CrcrRepo = z.infer<typeof CrcrRepoSchema>;
 export type ReleaseCrcr = z.infer<typeof ReleaseCrcrSchema>;

@@ -2,6 +2,7 @@ import { GET as getArtifacts } from "app/api/releases/[version]/artifacts/route"
 import { GET as getConfig } from "app/api/releases/[version]/config/route";
 import { GET as getCrcr } from "app/api/releases/[version]/crcr/route";
 import { GET as getMilestone } from "app/api/releases/[version]/milestone/route";
+import { GET as getReverts } from "app/api/releases/[version]/reverts/route";
 import { GET as getBoard } from "app/api/releases/[version]/route";
 import { GET as getIndex } from "app/api/releases/route";
 import { clearConfigCache } from "lib/api/releases/config";
@@ -13,6 +14,7 @@ import {
   ReleaseCrcrSchema,
   ReleaseIndexSchema,
   ReleaseMilestoneItemsSchema,
+  ReleaseRevertsSchema,
 } from "lib/api/releases/types";
 import { ErrorResponseSchema } from "lib/api/schema";
 import * as githubAuth from "lib/auth/githubAuth";
@@ -531,6 +533,135 @@ describe("GET /api/releases/{version}/milestone", () => {
   });
 });
 
+describe("GET /api/releases/{version}/reverts", () => {
+  // The row the collector wrote for 2.16.0 before it recorded reverted_pr.
+  const revert = {
+    commit: "3e0c2d758bb5d33db7c439d2919a8ebc22cc8c45",
+    title:
+      'Revert "Generalize ensureDeviceGuardSet to any device type (#206196)"',
+    url: "",
+    status: "in_release_candidate",
+    reverted_commit: "5bfe0ca40fa9a347463e1948e100ebc072579a95",
+    rc_tags: ["v2.16.0-rc1"],
+  };
+  function detailsWith(reverts: Record<string, unknown>[]) {
+    return JSON.stringify({
+      branch: "release/2.16",
+      reverts_on_main_not_on_branch: 4,
+      by_status: { in_release_candidate: reverts.length, not_needed: 3 },
+      reverts,
+    });
+  }
+
+  function answerReverts(detailsValue: string | null) {
+    query.mockImplementation(async (sql: string) =>
+      sql.includes("check_type = 'reverts_missing_from_branch'")
+        ? detailsValue === null
+          ? []
+          : [
+              {
+                details: detailsValue,
+                last_checked: "2026-12-02 13:50:35.000",
+              },
+            ]
+        : [stateRow("2.16.0", "2.13")]
+    );
+  }
+
+  test("lists each pending revert with the pull request it reverts", async () => {
+    answerReverts(detailsWith([revert]));
+    const { status, body, headers } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseRevertsSchema.parse(body)).toEqual(body);
+    expect(body).toEqual({
+      version: "2.16.0",
+      branch: "release/2.16",
+      reverts_on_main_not_on_branch: 4,
+      by_status: { in_release_candidate: 1, not_needed: 3 },
+      pending: [
+        {
+          reverted_pr: 206196,
+          reverted_pr_url: "https://github.com/pytorch/pytorch/pull/206196",
+          title: "Generalize ensureDeviceGuardSet to any device type",
+          revert_commit: revert.commit,
+          revert_commit_url: `https://github.com/pytorch/pytorch/commit/${revert.commit}`,
+          reverted_commit: revert.reverted_commit,
+          rc_tags: ["v2.16.0-rc1"],
+          status: "in_release_candidate",
+        },
+      ],
+      last_checked: "2026-12-02T13:50:35.000Z",
+    });
+    expect(headers.get("Cache-Control")).toMatch(/^public, /);
+  });
+
+  test("prefers the collector's pull request and keeps a title of another form", async () => {
+    answerReverts(
+      detailsWith([
+        {
+          ...revert,
+          title: "Back out the device guard change",
+          reverted_pr: 1,
+        },
+        { ...revert, title: "Back out something else", reverted_pr: null },
+      ])
+    );
+    const { body } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(
+      body.pending.map((p: any) => [p.reverted_pr, p.reverted_pr_url, p.title])
+    ).toEqual([
+      [
+        1,
+        "https://github.com/pytorch/pytorch/pull/1",
+        "Back out the device guard change",
+      ],
+      [null, null, "Back out something else"],
+    ]);
+  });
+
+  test("distinguishes an unscanned release from one with nothing pending", async () => {
+    answerReverts(null);
+    const { status, body } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      version: "2.16.0",
+      branch: "release/2.16",
+      reverts_on_main_not_on_branch: null,
+      by_status: {},
+      pending: [],
+      last_checked: null,
+    });
+  });
+
+  test("does not expose malformed collector details", async () => {
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    answerReverts("not JSON");
+    const { status, body } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(500);
+    expect(body.code).toBe("internal_error");
+    expect(JSON.stringify(body)).not.toContain("not JSON");
+    error.mockRestore();
+  });
+});
+
 describe("GET /api/releases/{version}/crcr", () => {
   function repoResult(extra: Record<string, unknown> = {}) {
     return {
@@ -889,6 +1020,7 @@ describe("public access", () => {
     const authorize = jest.spyOn(githubAuth, "authorizeGithubToken");
     query.mockImplementation(async (sql: string) =>
       sql.includes("check_type = 'milestone_outstanding_items'") ||
+      sql.includes("check_type = 'reverts_missing_from_branch'") ||
       sql.includes("check_type = 'crcr_summary'")
         ? []
         : [stateRow("2.16.0", "1.1")]
@@ -903,6 +1035,9 @@ describe("public access", () => {
         version: "2.16.0",
       }),
       callRoute(getMilestone, "/api/releases/{version}/milestone", {
+        version: "2.16.0",
+      }),
+      callRoute(getReverts, "/api/releases/{version}/reverts", {
         version: "2.16.0",
       }),
       callRoute(getCrcr, "/api/releases/{version}/crcr", {
