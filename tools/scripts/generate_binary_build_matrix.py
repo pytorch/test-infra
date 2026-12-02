@@ -35,11 +35,11 @@ PYTHON_ARCHES_DICT = {
 # channel: their install commands request torch alone, and validate_binaries.sh
 # then validates torch only. 2.16 ships no new torchvision, and torchvision 0.29.2
 # is built for cu132 / cu134 / rocm7.14 / rocm10.0, not for the new CUDA 13.5 and
-# ROCm 10.2.
+# ROCm 10.1 / 10.2.
 TORCH_ONLY_DESIRED_CUDA = {
     "nightly": [],
-    "test": ["cu135", "rocm10.2"],
-    "release": ["cu135", "rocm10.2"],
+    "test": ["cu135", "rocm10.1", "rocm10.2"],
+    "release": ["cu135", "rocm10.1", "rocm10.2"],
 }
 
 # Python versions with no torch wheels on PyPI. The release channel normally
