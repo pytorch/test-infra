@@ -103,6 +103,11 @@ export function NavBarGroupDropdown({
         anchorEl={anchorEl}
         placement="bottom-start"
         disablePortal
+        // Above the bar's other entries. In a narrow window the bar wraps
+        // and a menu opens over the rows below it, whose entries, later in
+        // the document, would otherwise be drawn over the menu and take the
+        // clicks meant for its items.
+        sx={{ zIndex: 1 }}
       >
         <Paper>
           <MenuList>
