@@ -251,7 +251,9 @@ steps:
     tier: A
     owner: release-manager
     rc_scoped: true
-    depends_on: ["2.3"]
+    # Not 2.3: Build RC binaries also covers the Docker images, which are not on
+    # download.pytorch.org. The wheels and libtorch can be checked once the RC is tagged.
+    depends_on: ["2.1"]
     check: {type: index_listing, index: download.pytorch.org, channel: test, package_types: [wheel, libtorch]}
   - id: "2.5"
     phase: 2
