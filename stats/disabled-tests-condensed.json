@@ -404,6 +404,13 @@
       "xpu"
     ]
   ],
+  "test_crash_then_next_submission_succeeds (__main__.TunableOpRealWorkerTest)": [
+    "207591",
+    "https://github.com/pytorch/pytorch/issues/207591",
+    [
+      "mac"
+    ]
+  ],
   "test_cuda_memory_leak_detection (__main__.TestMultiGPUCudaOnly)": [
     "104695",
     "https://github.com/pytorch/pytorch/issues/104695",
@@ -881,6 +888,20 @@
     [
       "linux",
       "rocm"
+    ]
+  ],
+  "test_job_raised_exception_through_the_real_pipe_is_an_error (__main__.TunableOpRealWorkerTest)": [
+    "207593",
+    "https://github.com/pytorch/pytorch/issues/207593",
+    [
+      "mac"
+    ]
+  ],
+  "test_job_with_settings_and_mask_survives_the_pipe (__main__.TunableOpRealWorkerTest)": [
+    "207594",
+    "https://github.com/pytorch/pytorch/issues/207594",
+    [
+      "mac"
     ]
   ],
   "test_launch_elastic_multiple_agents (__main__.ElasticLaunchTest)": [
