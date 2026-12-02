@@ -17,14 +17,14 @@ went, from `GET /api/tests/cost`; its section is [below](#cost-page). The
 tests page and the cost page link each other with the tabs at their top
 (`HubTabs`).
 `/tests` redirects to `/tests/pytorch/pytorch` (a `redirects()` entry in
-`next.config.js`). The HUD navigation bar's Tests entry, left of Requests, is a
-dropdown of the tests pages of `pytorch/pytorch` and `pytorch/executorch`
-(`testsDropdown` in `components/layout/NavBar.tsx`, where another repository
-is one more name in the list). Its title is still a link straight to
-`/tests/pytorch/pytorch`, the first of them, except on a touch device, where
-a tap on it opens the dropdown. The other files in `pages/tests/`
-(`search.tsx`, `fileReport.tsx`, `testInfo.tsx`) predate the hub, read
-`pages/api/flaky-tests/`, and follow none of the conventions below.
+`next.config.js`). The HUD navigation bar's Tests entry, the first on its
+right side, is a dropdown of the tests pages of `pytorch/pytorch` and
+`pytorch/executorch` (`testsDropdown` in `components/layout/NavBar.tsx`,
+where another repository is one more name in the list). Its title is still a
+link straight to `/tests/pytorch/pytorch`, the first of them, except on a
+touch device, where a tap on it opens the dropdown. The other files in
+`pages/tests/` (`search.tsx`, `fileReport.tsx`, `testInfo.tsx`) predate the
+hub, read `pages/api/flaky-tests/`, and follow none of the conventions below.
 
 This file is for the people who work on the page: the rules it keeps, where
 its pieces live, and the decisions that are not obvious from the code. The
