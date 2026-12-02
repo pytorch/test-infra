@@ -846,6 +846,13 @@
       "macos"
     ]
   ],
+  "test_host_tma_keeps_dynamic_epilogue_access_in_kernel (__main__.TestMaxAutotuneBlackwell)": [
+    "207492",
+    "https://github.com/pytorch/pytorch/issues/207492",
+    [
+      "xpu"
+    ]
+  ],
   "test_index_propagation_to_dtype_inf_cpu_halide (__main__.HalideCpuTests)": [
     "191009",
     "https://github.com/pytorch/pytorch/issues/191009",
@@ -1258,6 +1265,13 @@
     "https://github.com/pytorch/pytorch/issues/193150",
     [
       "rocm"
+    ]
+  ],
+  "test_persistent_tma_mm_row_reduction_epilogue_fusion (__main__.TestBlackwellTMALoadFusion)": [
+    "207493",
+    "https://github.com/pytorch/pytorch/issues/207493",
+    [
+      "xpu"
     ]
   ],
   "test_pointwise_query_producer_head_dims0_xpu (__main__.TestFlexDecodingXPU)": [
