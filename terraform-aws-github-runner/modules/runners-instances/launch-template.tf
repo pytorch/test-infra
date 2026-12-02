@@ -31,7 +31,8 @@ locals {
 }
 
 data "aws_ami" "runner_ami_linux" {
-  most_recent = "true"
+  most_recent        = "true"
+  include_deprecated = true
 
   dynamic "filter" {
     for_each = var.ami_filter_linux
@@ -45,7 +46,8 @@ data "aws_ami" "runner_ami_linux" {
 }
 
 data "aws_ami" "runner_ami_linux_arm64" {
-  most_recent = "true"
+  most_recent        = "true"
+  include_deprecated = true
 
   dynamic "filter" {
     for_each = var.ami_filter_linux_arm64
