@@ -2,6 +2,7 @@ import { ReleaseStepTable } from "components/release/ReleaseStepTable";
 import type {
   ReleaseBoard,
   ReleaseMilestoneItems,
+  ReleaseReverts,
   ReleaseStep,
 } from "lib/api/releases/types";
 import type { ReleaseResource } from "lib/releasePortal/api";
@@ -16,6 +17,20 @@ const milestone: ReleaseResource<ReleaseMilestoneItems> = {
     issues: 0,
     by_reason: {},
     outstanding: [],
+    last_checked: "2026-12-01T10:00:00.000Z",
+  },
+  error: undefined,
+  isLoading: false,
+  retry: async () => {},
+};
+
+const reverts: ReleaseResource<ReleaseReverts> = {
+  data: {
+    version: "2.16.0",
+    branch: "release/2.16",
+    reverts_on_main_not_on_branch: 0,
+    by_status: {},
+    pending: [],
     last_checked: "2026-12-01T10:00:00.000Z",
   },
   error: undefined,
@@ -89,7 +104,11 @@ const phases: ReleaseBoard["phases"] = [
 describe("release step table", () => {
   test("shows one table with phase headings and unfinished-step guidance", () => {
     const html = renderToStaticMarkup(
-      <ReleaseStepTable milestone={milestone} phases={phases} />
+      <ReleaseStepTable
+        milestone={milestone}
+        phases={phases}
+        reverts={reverts}
+      />
     );
 
     expect(html.match(/<table/g)).toHaveLength(1);
@@ -114,5 +133,8 @@ describe("release step table", () => {
     expect(html).toContain('href="https://example.com/runbook"');
     expect(html).toContain("Performance results");
     expect(html).toContain(">info<");
+    // with no evidence, the manual step is not completed; the informational one is N/A
+    expect(html.match(/Not completed/g)).toHaveLength(1);
+    expect(html.match(/>N\/A</g)).toHaveLength(1);
   });
 });

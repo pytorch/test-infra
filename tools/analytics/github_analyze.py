@@ -1419,6 +1419,26 @@ def analyze_reverts_missing_from_branch(repo: GitRepo, branch: str) -> None:
     print_missing_reverts(branch, find_missing_reverts(repo, branch))
 
 
+# pytorchmergebot's revert message: "Reverted https://github.com/pytorch/pytorch/pull/N on
+# behalf of ...". git log --format=fuller indents each body line, hence the \s*. A revert
+# made by hand only has the title: Revert "<title> (#N)".
+REVERTED_PR_IN_BODY = re.compile(
+    r"^\s*Reverted https://github\.com/pytorch/pytorch/pull/(\d+) ", re.MULTILINE
+)
+REVERTED_PR_IN_TITLE = re.compile(r'^Revert "(?:.*) \(#(\d+)\)"$')
+
+
+def reverted_pr_number(commit: GitCommit) -> Optional[int]:
+    """
+    The number of the pull request a revert commit reverts, from the body mergebot
+    writes or else the title; None when neither names it.
+    """
+    match = REVERTED_PR_IN_BODY.search(commit.body)
+    if match is None:
+        match = REVERTED_PR_IN_TITLE.match(commit.title)
+    return int(match.group(1)) if match else None
+
+
 def revert_step_rows(
     release: str,
     branch: str,
@@ -1447,6 +1467,9 @@ def revert_step_rows(
 
     def short(revert: Dict[str, Any]) -> str:
         commit = revert["commit"]
+        number = reverted_pr_number(commit)
+        if number is not None:
+            return f"revert of #{number}"
         match = re.search(r"/pull/(\d+)$", commit.pr_url or "")
         return f"#{match.group(1)}" if match else commit.commit_hash[:9]
 
@@ -1470,6 +1493,7 @@ def revert_step_rows(
                     "url": revert["commit"].pr_url,
                     "status": revert["status"],
                     "reverted_commit": revert["reverted_commit"],
+                    "reverted_pr": reverted_pr_number(revert["commit"]),
                     "rc_tags": revert["rc_tags"],
                 }
                 for revert in needed

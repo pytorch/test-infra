@@ -210,6 +210,7 @@ describe("the GitHub gate on app/api routes", () => {
       "/api/releases/{version}/config",
       "/api/releases/{version}/crcr",
       "/api/releases/{version}/milestone",
+      "/api/releases/{version}/reverts",
     ]);
   });
 

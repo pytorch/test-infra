@@ -319,6 +319,7 @@ describe("GET /api/openapi.json", () => {
       "/api/releases/{version}/config",
       "/api/releases/{version}/crcr",
       "/api/releases/{version}/milestone",
+      "/api/releases/{version}/reverts",
     ]);
     for (const [path, item] of pathsTagged(document, "releases")) {
       expect({ path, security: item.get.security }).toEqual({

@@ -208,24 +208,36 @@ class JustCutBranch(TestCase):
 
 
 class _Commit:
-    def __init__(self, commit_hash, title, pr_url=""):
+    def __init__(self, commit_hash, title, pr_url="", body=""):
         self.commit_hash = commit_hash
         self.title = title
         self.pr_url = pr_url
+        self.body = body
 
 
-def _revert(status, number=None, tags=()):
+def _revert(status, number=None, tags=(), title="Revert something", body=""):
     return {
         "commit": _Commit(
             "a" * 40,
-            "Revert something",
+            title,
             f"https://github.com/pytorch/pytorch/pull/{number}" if number else "",
+            body,
         ),
         "phabricator_revision": None,
         "reverted_commit": "b" * 40,
         "rc_tags": list(tags),
         "status": status,
     }
+
+
+# A mergebot revert's body as parse_fuller_format keeps it: git log --format=fuller
+# indents every line of the message by four spaces.
+MERGEBOT_REVERT_BODY = (
+    "    This reverts commit 5bfe0ca40fa9a347463e1948e100ebc072579a95.\n"
+    "    \n"
+    "    Reverted https://github.com/pytorch/pytorch/pull/206196 on behalf of "
+    "https://github.com/atalman due to breaks aarch64"
+)
 
 
 class RevertStepRows(TestCase):
@@ -290,9 +302,62 @@ class RevertStepRows(TestCase):
         )
         self.assertEqual(details["reverts"][0]["rc_tags"], ["v2.15.0-rc3"])
 
+    def test_a_mergebot_revert_is_named_by_the_pr_it_reverts(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "Generalize ensureDeviceGuardSet to any device type (#206196)"',
+                    MERGEBOT_REVERT_BODY,
+                )
+            ]
+        )
+        self.assertEqual(
+            row["evidence_text"],
+            "1 revert(s) on main of release candidate commits may need to be "
+            "cherry-picked to release/2.15: revert of #206196",
+        )
+        details = json.loads(row["details"])
+        self.assertEqual(details["reverts"][0]["reverted_pr"], 206196)
+
+    def test_the_pr_named_in_mergebots_body_is_found_without_one_in_the_title(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "Generalize ensureDeviceGuardSet to any device type"',
+                    MERGEBOT_REVERT_BODY,
+                )
+            ]
+        )
+        self.assertEqual(
+            json.loads(row["details"])["reverts"][0]["reverted_pr"], 206196
+        )
+
+    def test_a_hand_made_revert_is_named_by_the_pr_in_its_title(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "[MPS] Fix the amin slowdown (#206241)"',
+                )
+            ]
+        )
+        self.assertIn("revert of #206241", row["evidence_text"])
+        self.assertEqual(
+            json.loads(row["details"])["reverts"][0]["reverted_pr"], 206241
+        )
+
     def test_a_revert_without_a_pr_is_named_by_its_commit(self):
         (row,) = self.rows([_revert("in_release_candidate", None, ["v2.15.0-rc1"])])
         self.assertIn("aaaaaaaaa", row["evidence_text"])
+        self.assertIsNone(json.loads(row["details"])["reverts"][0]["reverted_pr"])
 
     def test_without_a_run_the_evidence_is_the_comparison(self):
         (row,) = revert_step_rows(

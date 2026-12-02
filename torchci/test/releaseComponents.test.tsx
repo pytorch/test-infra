@@ -62,6 +62,20 @@ describe("release components", () => {
     expect(
       renderToStaticMarkup(<ReleaseEvidenceCell evidence={null} />)
     ).toContain("Not completed");
+    // an informational step is never completed, so nothing is outstanding
+    const informational = renderToStaticMarkup(
+      <ReleaseEvidenceCell evidence={null} informational />
+    );
+    expect(informational).toContain("N/A");
+    expect(informational).not.toContain("Not completed");
+    expect(
+      renderToStaticMarkup(
+        <ReleaseEvidenceCell
+          evidence={{ text: "Docs preview is up", url: null }}
+          informational
+        />
+      )
+    ).toContain("Docs preview is up");
     const unsafe = renderToStaticMarkup(
       <ReleaseEvidenceCell
         evidence={{ text: "Unsafe evidence", url: "javascript:alert(1)" }}

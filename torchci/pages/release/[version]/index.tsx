@@ -14,6 +14,7 @@ import type {
   ReleaseBoard,
   ReleaseIndex,
   ReleaseMilestoneItems,
+  ReleaseReverts,
 } from "lib/api/releases/types";
 import {
   isReleaseNotFound,
@@ -53,11 +54,13 @@ export function ReleaseBoardPageContent({
   board,
   index,
   milestone,
+  reverts,
 }: {
   version: string | undefined;
   board: ReleaseResource<ReleaseBoard>;
   index: ReleaseResource<ReleaseIndex>;
   milestone: ReleaseResource<ReleaseMilestoneItems>;
+  reverts: ReleaseResource<ReleaseReverts>;
 }) {
   if (version === undefined) {
     return <ReleaseLoading title="Release portal" rows={2} />;
@@ -144,6 +147,7 @@ export function ReleaseBoardPageContent({
         key={release.version}
         milestone={milestone}
         phases={release.phases}
+        reverts={reverts}
       />
     </ReleasePage>
   );
@@ -165,6 +169,11 @@ export default function ReleaseBoardPage() {
       ? null
       : `/api/releases/${encodeURIComponent(version)}/milestone`
   );
+  const reverts = useReleaseResource<ReleaseReverts>(
+    version === undefined || board.data === undefined
+      ? null
+      : `/api/releases/${encodeURIComponent(version)}/reverts`
+  );
 
   return (
     <>
@@ -180,6 +189,7 @@ export default function ReleaseBoardPage() {
         board={board}
         index={index}
         milestone={milestone}
+        reverts={reverts}
       />
     </>
   );

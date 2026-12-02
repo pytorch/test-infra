@@ -3,6 +3,7 @@ import type {
   ReleaseBoard,
   ReleaseIndex,
   ReleaseMilestoneItems,
+  ReleaseReverts,
 } from "lib/api/releases/types";
 import {
   releaseIndexUrlForNotFound,
@@ -160,6 +161,15 @@ const milestone: ReleaseMilestoneItems = {
   last_checked: "2026-11-13T00:00:00Z",
 };
 
+const reverts: ReleaseReverts = {
+  version: "2.16.0",
+  branch: "release/2.16",
+  reverts_on_main_not_on_branch: 0,
+  by_status: {},
+  pending: [],
+  last_checked: "2026-11-13T00:00:00Z",
+};
+
 const artifacts: ArtifactPage = {
   rc: "rc3",
   summary: {
@@ -299,6 +309,7 @@ describe("release routes", () => {
         board={resource(board)}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
     expect(html).toContain("PyTorch 2.16.0 : RC build");
@@ -328,6 +339,7 @@ describe("release routes", () => {
         })}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
     expect(missing).toContain("Release 9.9.9 not found");
@@ -362,6 +374,7 @@ describe("release routes", () => {
         board={resource(releasedBoard)}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
 
@@ -569,6 +582,7 @@ describe("release routes", () => {
         board={resource(unsafeBoard)}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
     expect(boardHtml).toContain("Unsafe evidence");
