@@ -230,6 +230,16 @@ def _revert(status, number=None, tags=(), title="Revert something", body=""):
     }
 
 
+# A mergebot revert's body as parse_fuller_format keeps it: git log --format=fuller
+# indents every line of the message by four spaces.
+MERGEBOT_REVERT_BODY = (
+    "    This reverts commit 5bfe0ca40fa9a347463e1948e100ebc072579a95.\n"
+    "    \n"
+    "    Reverted https://github.com/pytorch/pytorch/pull/206196 on behalf of "
+    "https://github.com/atalman due to breaks aarch64"
+)
+
+
 class RevertStepRows(TestCase):
     def rows(self, reverts):
         return revert_step_rows(
@@ -300,9 +310,7 @@ class RevertStepRows(TestCase):
                     None,
                     ["v2.16.0-rc1"],
                     'Revert "Generalize ensureDeviceGuardSet to any device type (#206196)"',
-                    "This reverts commit 5bfe0ca40fa9a347463e1948e100ebc072579a95.\n\n"
-                    "Reverted https://github.com/pytorch/pytorch/pull/206196 on behalf of "
-                    "https://github.com/atalman due to breaks aarch64",
+                    MERGEBOT_REVERT_BODY,
                 )
             ]
         )
@@ -313,6 +321,22 @@ class RevertStepRows(TestCase):
         )
         details = json.loads(row["details"])
         self.assertEqual(details["reverts"][0]["reverted_pr"], 206196)
+
+    def test_the_pr_named_in_mergebots_body_is_found_without_one_in_the_title(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "Generalize ensureDeviceGuardSet to any device type"',
+                    MERGEBOT_REVERT_BODY,
+                )
+            ]
+        )
+        self.assertEqual(
+            json.loads(row["details"])["reverts"][0]["reverted_pr"], 206196
+        )
 
     def test_a_hand_made_revert_is_named_by_the_pr_in_its_title(self):
         (row,) = self.rows(

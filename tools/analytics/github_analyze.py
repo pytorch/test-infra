@@ -1420,9 +1420,10 @@ def analyze_reverts_missing_from_branch(repo: GitRepo, branch: str) -> None:
 
 
 # pytorchmergebot's revert message: "Reverted https://github.com/pytorch/pytorch/pull/N on
-# behalf of ...". A revert made by hand only has the title: Revert "<title> (#N)".
+# behalf of ...". git log --format=fuller indents each body line, hence the \s*. A revert
+# made by hand only has the title: Revert "<title> (#N)".
 REVERTED_PR_IN_BODY = re.compile(
-    r"^Reverted https://github\.com/pytorch/pytorch/pull/(\d+) ", re.MULTILINE
+    r"^\s*Reverted https://github\.com/pytorch/pytorch/pull/(\d+) ", re.MULTILINE
 )
 REVERTED_PR_IN_TITLE = re.compile(r'^Revert "(?:.*) \(#(\d+)\)"$')
 
