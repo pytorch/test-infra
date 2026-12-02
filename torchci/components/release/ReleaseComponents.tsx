@@ -131,9 +131,26 @@ export function ReleaseRcChip({ rc }: { rc: string | null }) {
   return <Chip label={rc.toUpperCase()} size="small" variant="outlined" />;
 }
 
-export function ReleaseEvidenceCell({ evidence }: { evidence: Evidence }) {
+export function ReleaseEvidenceCell({
+  evidence,
+  informational = false,
+}: {
+  evidence: Evidence;
+  informational?: boolean;
+}) {
   if (evidence === null) {
-    return <Typography color="text.secondary">Not completed</Typography>;
+    // An informational step is never completed or counted, so "Not completed"
+    // would read as outstanding work.
+    return informational ? (
+      <Typography
+        color="text.secondary"
+        title="For information only: the portal does not track whether it is done"
+      >
+        N/A
+      </Typography>
+    ) : (
+      <Typography color="text.secondary">Not completed</Typography>
+    );
   }
 
   if (!isSafeReleaseUrl(evidence.url)) {

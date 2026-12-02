@@ -435,7 +435,10 @@ export function ReleaseStepTable({
                         <TableCell
                           sx={{ maxWidth: 360, overflowWrap: "anywhere" }}
                         >
-                          <ReleaseEvidenceCell evidence={step.evidence} />
+                          <ReleaseEvidenceCell
+                            evidence={step.evidence}
+                            informational={step.informational}
+                          />
                         </TableCell>
                         <TableCell>
                           <ReleaseTier tier={step.tier} />

@@ -133,5 +133,8 @@ describe("release step table", () => {
     expect(html).toContain('href="https://example.com/runbook"');
     expect(html).toContain("Performance results");
     expect(html).toContain(">info<");
+    // with no evidence, the manual step is not completed; the informational one is N/A
+    expect(html.match(/Not completed/g)).toHaveLength(1);
+    expect(html.match(/>N\/A</g)).toHaveLength(1);
   });
 });
