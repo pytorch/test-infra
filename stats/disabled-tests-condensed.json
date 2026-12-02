@@ -832,6 +832,13 @@
       "macos"
     ]
   ],
+  "test_hang_then_next_submission_succeeds (__main__.TunableOpRealWorkerTest)": [
+    "207592",
+    "https://github.com/pytorch/pytorch/issues/207592",
+    [
+      "mac"
+    ]
+  ],
   "test_host_tma_keeps_dynamic_epilogue_access_in_kernel (__main__.TestMaxAutotuneBlackwell)": [
     "207492",
     "https://github.com/pytorch/pytorch/issues/207492",
