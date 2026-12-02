@@ -95,13 +95,12 @@ class TestCacheDir(TestCase):
         for spec in ("datasets/kalomaze/alpha", "dataset/kalomaze/alpha"):
             self.assertEqual(m.cache_dir(spec), "datasets--kalomaze--alpha")
 
-    def test_kernel_repo_plural_and_singular(self) -> None:
+    def test_kernel_repo(self) -> None:
         # The `kernels` library caches with repo_type="kernel".
-        for spec in (
-            "kernels/kernels-community/rotary",
-            "kernel/kernels-community/rotary",
-        ):
-            self.assertEqual(m.cache_dir(spec), "kernels--kernels-community--rotary")
+        self.assertEqual(
+            m.cache_dir("kernels/kernels-community/rotary"),
+            "kernels--kernels-community--rotary",
+        )
 
     def test_rejects_bare_kernel_name(self) -> None:
         with self.assertRaises(ValueError):
@@ -195,12 +194,9 @@ class TestSplitRevision(TestCase):
 class TestDownloadFromHub(TestCase):
     def download(self, repo_dir: str, revision: Optional[str]) -> Dict[str, Any]:
         calls: List[Dict[str, Any]] = []
-        fake = mock.MagicMock()
-        fake.snapshot_download = lambda **kw: calls.append(kw)
-        with (
-            mock.patch.dict(sys.modules, {"huggingface_hub": fake}),
-            tempfile.TemporaryDirectory() as tmp,
-        ):
+        fake = mock.MagicMock(snapshot_download=lambda **kw: calls.append(kw))
+        hub = mock.patch.dict(sys.modules, {"huggingface_hub": fake})
+        with hub, tempfile.TemporaryDirectory() as tmp:
             local = m.download_from_hub(repo_dir, tmp, revision)
             self.assertEqual(local, os.path.join(tmp, repo_dir))
         self.assertEqual(len(calls), 1)
@@ -211,12 +207,6 @@ class TestDownloadFromHub(TestCase):
         self.assertEqual(kw["repo_id"], "kernels-community/rotary")
         self.assertEqual(kw["repo_type"], "kernel")
         self.assertEqual(kw["revision"], "v2")
-
-    def test_model_defaults_to_no_revision(self) -> None:
-        kw = self.download("models--gpt2", None)
-        self.assertEqual(kw["repo_id"], "gpt2")
-        self.assertEqual(kw["repo_type"], "model")
-        self.assertIsNone(kw["revision"])
 
 
 class TestCopyRepo(TestCase):

@@ -125,10 +125,9 @@ def cache_dir(repo: str) -> str:
     """Repo id -> the directory name HuggingFace gives it in the hub cache.
 
     Accepts ``org/name`` (a model), ``datasets/org/name`` or ``dataset/org/name``
-    (a dataset), ``kernels/org/name`` or ``kernel/org/name`` (a hub kernel), a
-    bare ``name`` for the legacy un-namespaced repos (``gpt2``, ``t5-base``,
-    ``albert-base-v2``), and passes an already-encoded ``models--org--name``
-    through.
+    (a dataset), ``kernels/org/name`` (a hub kernel), a bare ``name`` for the
+    legacy un-namespaced repos (``gpt2``, ``t5-base``, ``albert-base-v2``), and
+    passes an already-encoded ``models--org--name`` through.
 
     The bare form is not a synonym for the namespaced one: ``gpt2`` caches as
     ``models--gpt2`` while ``openai-community/gpt2`` caches as
@@ -141,7 +140,7 @@ def cache_dir(repo: str) -> str:
     kind = "models"
     if parts[0] in ("datasets", "dataset"):
         kind, parts = "datasets", parts[1:]
-    elif parts[0] in ("kernels", "kernel"):
+    elif parts[0] == "kernels":
         kind, parts = "kernels", parts[1:]
     if len(parts) == 1 and kind == "models" and parts[0]:
         return f"{kind}--{parts[0]}"
