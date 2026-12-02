@@ -17,7 +17,7 @@ went, from `GET /api/tests/cost`; its section is [below](#cost-page). The
 tests page and the cost page link each other with the tabs at their top
 (`HubTabs`).
 `/tests` redirects to `/tests/pytorch/pytorch` (a `redirects()` entry in
-`next.config.js`). The HUD navigation bar's Tests entry, left of Help, is a
+`next.config.js`). The HUD navigation bar's Tests entry, left of Requests, is a
 dropdown of the tests pages of `pytorch/pytorch` and `pytorch/executorch`
 (`testsDropdown` in `components/layout/NavBar.tsx`, where another repository
 is one more name in the list). Its title is still a link straight to

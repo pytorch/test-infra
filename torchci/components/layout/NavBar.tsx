@@ -220,11 +220,6 @@ function NavBar() {
             items={testsDropdown}
           />
           <li>
-            <Link href="https://github.com/pytorch/pytorch/wiki/Using-hud.pytorch.org">
-              Help
-            </Link>
-          </li>
-          <li>
             <Link href="https://github.com/pytorch/test-infra/issues/new?assignees=&labels=&template=feature_request.yaml&title=%5Bfeature%5D%3A+">
               Requests
             </Link>
@@ -245,6 +240,11 @@ function NavBar() {
             items={metricsDropdown}
           />
           <NavBarGroupDropdown title="Dev Infra" items={devInfraDropdown} />
+          <li>
+            <Link href="https://github.com/pytorch/pytorch/wiki/Using-hud.pytorch.org">
+              Help
+            </Link>
+          </li>
           <li
             style={{ cursor: "pointer", display: "flex", alignItems: "center" }}
           >
