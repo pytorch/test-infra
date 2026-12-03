@@ -257,6 +257,96 @@ Patch releases share the minor's docs URL and do not include this step.
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
 
+### Artifact collection
+
+`index_listing` is collected by `tools/analytics/index_listing_scan.py` in GitHub Analytics
+Daily for configured releases with open milestones, including those that have shipped.
+Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
+or at the GA tag once it exists. This collector covers torch wheels, libtorch archives
+and the pytorch/pytorch Docker images. It records individual artifacts in
+`misc.release_artifact_observation` and step status in `misc.release_event`.
+
+The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
+nightly-only ROCm preview lane. Libtorch expectations include the release's advertised
+installation-selector URLs and planned extraction builds. The selector generator supplies
+test URLs for the current candidate. Release-channel exclusions come from
+`release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
+platform selection and the release's archived default CUDA choice (or the configured
+default for the current candidate/stable release). Docker Hub expectations use the release
+rows of test-infra's Docker promotion matrix and the promotion workflow's CPU exclusion,
+independently of libtorch. The matrix must target the release's minor line; otherwise the
+check leaves prior observations unchanged until the promotion policy is updated.
+
+Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
+architecture and variant. Expected files absent from a successful listing/check are
+`missing`; additional observed files are `unexpected`. The step is `done` when no expected
+files are missing. Unexpected files and size anomalies remain visible as warnings and
+are included in the step evidence. Wheel links must belong to the requested channel and
+accelerator directory. Rejected release-wheel links produce warnings with the URL and
+expected directory, in the workflow logs and event details. Unrecognized wheel filenames
+and Docker tags are retained as unexpected artifacts, with the full filename or tag in
+the variant field. Access errors and exhausted retries leave that check's prior
+observations unchanged. When a libtorch directory denies listing, exact expected URLs
+are checked and the limitation on discovering unexpected files is reported.
+
+Size anomalies are changes of **more than 35%** against the same coordinates, source and
+variant in the previous GA release. Wheels selected for PyPI also have an absolute warning
+size of **850 MB (850,000,000 bytes)**, checked both on download.pytorch.org before promotion
+and on PyPI. This warning applies even without a previous-size baseline. Other wheels,
+libtorch archives and Docker images retain the relative-size check. A missing comparison
+has null previous size and delta, is counted in the evidence, and displays as unavailable
+on the artifact page. Size warnings include the artifact URL, size and limit in event details.
+
+RC attribution requires every generated binary workflow in the pinned checkout to finish
+successfully for the latest RC tag and commit. Those workflows contain the wheel/libtorch
+build, test and upload stages. Docker does not gate the download.pytorch.org check. This
+follows the [RC attribution contract in #9592](https://github.com/pytorch/test-infra/issues/9592#issuecomment-7312164802).
+Test-channel filenames are reused between RCs, so a completed failed build can leave files
+from an earlier RC. Failed, cancelled, missing or running binary workflows leave the RC
+unattributed and write no artifact or step observations. The command exits nonzero and
+reports the reasons in error annotations and a job summary, linking to the unsuccessful
+workflow runs. Run discovery reads all pages and uses the latest run of each binary workflow.
+Upload timestamps remain metadata and do not gate attribution. The event records workflow
+IDs/URLs, attempts and conclusions, RC tag/commit, configuration/build revisions, previous
+release and comparison coverage. The separate Validate Binaries check (2.5) continues to
+depend on artifact availability (2.4).
+
+The artifact reader selects the latest collection separately for each release, channel,
+RC and source before applying package, OS or verdict filters. A snapshot is identified by
+its shared observation time and run ID. Removed files and removed expectations therefore
+disappear from both rows and counts, including when a manual collection reuses a run ID.
+
+Scheduled collection stops when the milestone closes, the release is cancelled, or all
+applicable release-channel `index_listing` checks have recorded `done` after GA. A GA tag
+alone does not stop collection: download.pytorch.org, PyPI and Docker Hub publication must
+still be checked. Target discovery and explicit writing commands enforce this rule using
+the existing release-state reader. If completion state cannot be read, a writing run stops
+without collecting or writing data. Collected history is retained; no new configuration
+snapshot mechanism is introduced. Explicit dry runs remain available for historical releases.
+
+For a dry run of a shipped release, without ClickHouse credentials:
+
+```sh
+git clone --depth 1 --branch v2.15.0 https://github.com/pytorch/pytorch.git /tmp/pytorch-2.15.0
+python3 tools/analytics/index_listing_scan.py --release 2.15.0 --pytorch-path /tmp/pytorch-2.15.0
+```
+
+The command prints proposed rows. `--write-to-clickhouse` appends them, with the same
+ClickHouse environment variables as the other collectors. Apply the artifact identity
+migration described in `clickhouse_db_schema/misc.release_artifact_observation/README.md`
+in production **before merging PR #9650**: merging deploys the updated reader and enables
+the daily writer.
+
+The snapshot integration tests execute the generated reader SQL on an isolated local
+ClickHouse database. From `torchci/`, run:
+
+```sh
+CLICKHOUSE_LOCAL_BINARY=/path/to/clickhouse ./node_modules/.bin/jest --runInBand test/api/releases/artifactSnapshots.integration.test.ts
+```
+
+The integration suite is skipped when the binary is not configured; the regular API tests
+still run without ClickHouse.
+
 ### Steps that apply only some of the time
 
 - `types: [minor]` limits a step to minor releases (the default is both). A patch release

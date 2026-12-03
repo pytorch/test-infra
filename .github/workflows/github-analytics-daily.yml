@@ -12,11 +12,74 @@ on:
       - tools/analytics/triton_scan.py
       - tools/analytics/nightly_scan.py
       - tools/analytics/url_exists_scan.py
+      - tools/analytics/index_listing_scan.py
+      - tools/analytics/artifact_*.py
       - release/portal/config/**
   workflow_call:
   workflow_dispatch:
 
 jobs:
+  index-listing-targets:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - run: python3 -m pip install PyYAML==6.0.3
+    - name: Find configured releases with an open milestone and an RC or GA tag
+      id: targets
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+      run: |
+        artifact_targets="$(python3 tools/analytics/index_listing_scan.py --list-targets)"
+        echo "targets=${artifact_targets}" >> "${GITHUB_OUTPUT}"
+
+  # Each release uses the matrix from its own RC/GA commit. Expectations and
+  # observations are regenerated daily; PR runs print rows without writing them.
+  index-listing-scan:
+    needs: index-listing-targets
+    if: needs.index-listing-targets.outputs.targets != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.index-listing-targets.outputs.targets) }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Checkout the release's PyTorch build configuration
+      uses: actions/checkout@v4
+      with:
+        repository: pytorch/pytorch
+        ref: ${{ matrix.target.sha }}
+        path: pytorch
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - run: python3 -m pip install PyYAML==6.0.3
+    - name: Inspect published release artifacts
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        RELEASE_VERSION: ${{ matrix.target.release }}
+        WRITE_TO_CLICKHOUSE: ${{ github.event_name != 'pull_request' }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+      run: |
+        set -eu
+        write=""
+        if [ "${WRITE_TO_CLICKHOUSE}" = "true" ]; then
+          write="--write-to-clickhouse"
+        fi
+        python3 tools/analytics/index_listing_scan.py \
+          --release "${RELEASE_VERSION}" --pytorch-path ./pytorch ${write}
+
   # For each release in flight (github_analyze.py --in-flight picks them from the version.txt
   # of main and of the latest release branches, and the open milestones): lists the reverts
   # on main that are missing from its release branch, and scans its milestone, recording the

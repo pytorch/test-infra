@@ -325,6 +325,8 @@ export function ReleaseArtifactsPageContent({
               <TableCell>OS</TableCell>
               <TableCell>Architecture</TableCell>
               <TableCell>Package</TableCell>
+              <TableCell>Source</TableCell>
+              <TableCell>Variant</TableCell>
               <TableCell align="right">Size</TableCell>
               <TableCell align="right">Δ%</TableCell>
               <TableCell>Evidence</TableCell>
@@ -333,7 +335,7 @@ export function ReleaseArtifactsPageContent({
           <TableBody>
             {page.rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={9}>
+                <TableCell colSpan={11}>
                   No artifacts match this selection.
                 </TableCell>
               </TableRow>
@@ -349,6 +351,8 @@ export function ReleaseArtifactsPageContent({
                     artifact.python,
                     artifact.os,
                     artifact.arch,
+                    artifact.source,
+                    artifact.variant,
                   ].join("/")}
                 >
                   <TableCell>
@@ -370,11 +374,16 @@ export function ReleaseArtifactsPageContent({
                   <TableCell>
                     {artifact.project} · {artifact.package}
                   </TableCell>
+                  <TableCell>{artifact.source}</TableCell>
+                  <TableCell>{artifact.variant || "—"}</TableCell>
                   <TableCell align="right">
                     {sizeLabel(artifact.size_bytes)}
                   </TableCell>
                   <TableCell align="right">
-                    {deltaLabel(artifact.vs_previous_pct)}
+                    {artifact.verdict !== "missing" &&
+                    artifact.vs_previous_pct === null
+                      ? "Unavailable"
+                      : deltaLabel(artifact.vs_previous_pct)}
                   </TableCell>
                   <TableCell>
                     {isSafeReleaseUrl(artifact.evidence.url) ? (

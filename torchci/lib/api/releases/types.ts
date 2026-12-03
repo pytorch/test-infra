@@ -532,6 +532,16 @@ export const ReleaseConfigSchema = z
 
 export const ArtifactRowSchema = z
   .object({
+    source: z
+      .string()
+      .describe(
+        "Publication destination: download.pytorch.org, pypi or dockerhub."
+      ),
+    variant: z
+      .string()
+      .describe(
+        "Artifact edition, such as shared-with-deps or cudnn9-runtime; empty for ordinary wheels."
+      ),
     package: z.string().describe("wheel, libtorch or docker."),
     project: z
       .string()
@@ -558,7 +568,7 @@ export const ArtifactRowSchema = z
     verdict: z
       .enum(ARTIFACT_VERDICTS)
       .describe(
-        "present: found as expected. missing: expected and not found. size_anomalous: found, but its size differs from the same artifact of the previous release by more than the threshold. unexpected: found and not expected."
+        "present: found as expected. missing: expected and not found. size_anomalous: found, but its size differs from the same artifact of the previous release by more than 35%, or a wheel selected for PyPI exceeds 850 MB. unexpected: found and not expected."
       ),
     size_bytes: z
       .number()
@@ -589,7 +599,9 @@ export const ArtifactRowSchema = z
       })
       .describe("What the collector saw."),
   })
-  .describe("One expected release artifact and what the collector found.");
+  .describe(
+    "One expected or unexpected release artifact and what the collector found."
+  );
 
 export const ArtifactPageSchema = z
   .object({
@@ -601,7 +613,12 @@ export const ArtifactPageSchema = z
       ),
     summary: z
       .object({
-        expected: z.number().int().describe("Artifacts in the selection."),
+        expected: z
+          .number()
+          .int()
+          .describe(
+            "Expected artifacts in the selection, excluding unexpected publications."
+          ),
         present: z.number().int().describe("Of them, present."),
         missing: z.number().int().describe("Of them, missing."),
         size_anomalous: z.number().int().describe("Of them, size_anomalous."),

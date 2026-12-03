@@ -406,6 +406,27 @@ def rc_result(runs, jobs):
 
 
 class TestRcBinaries(TestCase):
+    def test_rc_run_discovery_reads_every_page(self):
+        def tagged(rid, path):
+            return {"id": rid, "path": path, "event": "push", "head_branch": TAG}
+
+        with mock.patch("analytics.nightly_scan.RUNS_PER_PAGE", 2), mock.patch(
+            "analytics.nightly_scan.github_get",
+            side_effect=[
+                {
+                    "workflow_runs": [
+                        tagged(1, WHEEL),
+                        tagged(2, ".github/workflows/pull.yml"),
+                    ]
+                },
+                {"workflow_runs": [tagged(3, DOCKER)]},
+            ],
+        ) as get:
+            found = rc_runs("pytorch/pytorch", TAG, "d" * 40)
+        self.assertEqual([run["id"] for run in found], [1, 3])
+        self.assertIn("page=1", get.call_args_list[0].args[0])
+        self.assertIn("page=2", get.call_args_list[1].args[0])
+
     def test_green_candidate_is_done_and_links_to_the_release_branch(self):
         status, text, url, details = rc_result(finished(), GREEN_JOBS)
         self.assertEqual(status, "done")
