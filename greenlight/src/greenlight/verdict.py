@@ -16,13 +16,13 @@ approving review unless the verdict is shadow or greenlight already holds a live
 and NO_LAND additionally dismisses greenlight's own prior approval (both matched by ``bot_login``).
 A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's settings read from its own
 ``.github/greenlight/config.yml`` on its default branch (``repo_config``) are safety-only or not
-``active``, or ``has_eligible_author`` finds no valid
-merge rule that names its author and covers every changed file, or finds the PR off the reviewed head
-or on a base trymerge refuses; a failed check fails the command before the row is written, after a
-NO_LAND has already dismissed. A shadow verdict carries no authority, and that is absolute rather
-than forward-looking: no approving review is ever posted for one, any prior greenlight approval is
-dismissed on the LAND path as well as the NO_LAND one, and the row is stamped ``shadow`` so neither
-Dr. CI nor the merge gate reads it.
+``active``, or ``author_eligibility.has_eligible_author`` finds that the entry's eligibility source
+(a valid merge rule covering every changed file, or write permission) does not qualify its author,
+or finds the PR off the reviewed head or on a base trymerge refuses; a failed check fails the
+command before the row is written, after a NO_LAND has already dismissed. A shadow verdict carries
+no authority, and that is absolute rather than forward-looking: no approving review is ever posted
+for one, any prior greenlight approval is dismissed on the LAND path as well as the NO_LAND one,
+and the row is stamped ``shadow`` so neither Dr. CI nor the merge gate reads it.
 Withholding a new approval would not take back one collected while the PR was eligible, and a live
 approval is authority whatever the row says. The row is authoritative, so the comment upsert is
 best-effort on every path (a failed write is logged and swallowed); the LAND approving review and
@@ -264,7 +264,7 @@ def _run_full(
         raise ValueError("PYTORCH_GREENLIGHT_GITHUB_TOKEN is required to post a verdict")
     client = build_github(token)
     pr = github_client.get_pr(client, request.repo, request.pr_number)
-    author = pr.user.login if pr.user is not None else None
+    author, author_type = (pr.user.login, pr.user.type) if pr.user is not None else (None, None)
     if status == STATUS_NO_LAND:
         # A NO_LAND dismisses whatever the lookups below answer, so it goes first: a lookup that fails
         # must not leave greenlight's approval standing on a PR the review just rejected.
@@ -281,7 +281,14 @@ def _run_full(
     # SHA: a push and a push-back (A->B->A) inside the listing window, seconds for a large PR, pass
     # both head checks while the listing may reflect B.
     shadow = not _authoritative(request, entry, served) or not has_eligible_author(
-        token, request.repo, request.pr_number, request.head_sha, author, eligibility=entry.eligibility
+        token,
+        request.repo,
+        request.pr_number,
+        request.head_sha,
+        author,
+        eligibility=entry.eligibility,
+        minimum_role=entry.minimum_role,
+        author_type=author_type,
     )
     key = _emit_payload(request, status, reason, message, shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s verdict payload for %s#%d -> %s", status, request.repo, request.pr_number, key)

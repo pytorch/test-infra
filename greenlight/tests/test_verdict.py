@@ -59,8 +59,9 @@ class _FakeEmit:
 
 
 class _FakeUser:
-    def __init__(self, login: str | None) -> None:
+    def __init__(self, login: str | None, type: str = "User") -> None:
         self.login = login
+        self.type = type
 
 
 class _FakeReview:
@@ -117,12 +118,13 @@ class _FakePR:
         reviews: list[_FakeReview] | None = None,
         issue_comments: list[_FakeComment] | None = None,
         author: str | None = _TRUSTED_AUTHOR,
+        author_type: str = "User",
     ) -> None:
         self.head = _FakeHead(head_sha)
         self.base = _FakeRef(constants.TARGET_BRANCH)
         self.raw_data: dict[str, object] = {}
         self.changed_files = 0
-        self.user = _FakeUser(author) if author is not None else None
+        self.user = _FakeUser(author, author_type) if author is not None else None
         self.labels: list[_FakeLabel] = []
         self.state = "open"
         self._rec = rec
@@ -647,7 +649,15 @@ def test_land_whose_lookup_refuses_the_moved_head_is_shadow_and_approves_nothing
 
     # Stands in for the lookup, which answers only while the live head is the one it was handed.
     def eligible_on_the_live_head_only(
-        token: str, repo: str, pr_number: int, head_sha: str, author: str | None, *, eligibility: str
+        token: str,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        author: str | None,
+        *,
+        eligibility: str,
+        minimum_role: str,
+        author_type: str | None,
     ) -> bool:
         return head_sha == pr.head.sha
 
@@ -1202,7 +1212,15 @@ def test_no_land_dismisses_before_a_failing_eligibility_lookup_and_records_nothi
     )
 
     def failing_lookup(
-        token: str, repo: str, pr_number: int, head_sha: str, author: str | None, *, eligibility: str
+        token: str,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        author: str | None,
+        *,
+        eligibility: str,
+        minimum_role: str,
+        author_type: str | None,
     ) -> NoReturn:
         rec.events.append("lookup")
         raise RuntimeError("merge rules unreadable")
@@ -2106,8 +2124,142 @@ def test_land_on_an_active_repo_resolves_its_configured_eligibility(
 
     assert eligibility.calls == [("tok", "pytorch/vision", 70, "h", _TRUSTED_AUTHOR)]
     assert eligibility.eligibilities == ["merge_rules"]
+    assert eligibility.minimum_roles == ["write"]
     assert rec.events == ["emit", "review:APPROVE", "comment"]
     assert set_repo_settings.calls == [("tok", "pytorch/vision")]
+
+
+@pytest.mark.parametrize(
+    ("author", "author_type", "expected_type"),
+    [
+        pytest.param(_TRUSTED_AUTHOR, "User", "User", id="user"),
+        pytest.param(_TRUSTED_AUTHOR, "Bot", "Bot", id="bot"),
+        pytest.param(None, "User", None, id="no-author"),
+    ],
+)
+def test_land_on_a_write_permission_repo_hands_the_lookup_the_authors_account_type(
+    make_config, tmp_path, set_repo_settings, eligibility, author, author_type, expected_type
+):
+    set_repo_settings("pytorch/vision", _valid(_vision_entry(eligibility="write_permission")))
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=author, author_type=author_type)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert eligibility.eligibilities == ["write_permission"]
+    assert eligibility.author_types == [expected_type]
+
+
+def test_land_on_a_maintain_role_repo_hands_the_lookup_its_minimum_role(
+    make_config, tmp_path, set_repo_settings, eligibility
+):
+    set_repo_settings("pytorch/vision", _valid(_vision_entry(eligibility="write_permission", minimum_role="maintain")))
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert eligibility.eligibilities == ["write_permission"]
+    assert eligibility.minimum_roles == ["maintain"]
+
+
+def _record_writer_land(
+    make_config: Callable[..., Config],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    set_repo_settings: Callable[..., None],
+    client: FakeRulesClient,
+    pr: _FakePR,
+    emit: _FakeEmit,
+    minimum_role: str = "write",
+) -> None:
+    entry = _vision_entry(eligibility="write_permission", minimum_role=minimum_role)
+    set_repo_settings("pytorch/vision", _valid(entry))
+    monkeypatch.setattr(verdict, "has_eligible_author", has_eligible_author)
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
+    verdict.run(
+        VerdictRequest(
+            repo="pytorch/vision",
+            pr_number=7,
+            head_sha=REVIEWED,
+            eval_hash=_HASH,
+            verdict_file=_write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM"),
+            bot_login=_BOT,
+        ),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+
+
+def test_a_writers_land_is_approved_through_the_live_permission_check(
+    make_config, tmp_path, monkeypatch, set_repo_settings
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient()
+    pr = _FakePR(REVIEWED, rec, author="Writer")
+
+    _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit)
+
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
+    assert client.pull_reads == 1
+    assert client.files_reads == 0
+    assert client.contents_reads == 0
+    assert _decode(emit.row_gzip)["shadow"] is False
+    assert pr.created_reviews == [("APPROVE", "")]
+
+
+@pytest.mark.parametrize(
+    ("author_type", "permission", "urls"),
+    [
+        pytest.param("Bot", "write", [], id="bot-typed-author"),
+        pytest.param("User", "read", ["/repos/pytorch/vision/collaborators/Writer/permission"], id="read-only-author"),
+    ],
+)
+def test_a_land_by_a_bot_or_a_reader_on_a_write_permission_repo_is_shadow(
+    make_config, tmp_path, monkeypatch, set_repo_settings, author_type, permission, urls
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient(permission=permission)
+    pr = _FakePR(REVIEWED, rec, author="Writer", author_type=author_type)
+
+    _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit)
+
+    assert client.requester.urls == urls
+    assert client.pull_reads == 0
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert pr.created_reviews == []
+
+
+@pytest.mark.parametrize(("maintain", "shadow"), [(True, False), (False, True)])
+def test_a_land_on_a_maintain_role_repo_carries_authority_only_for_a_maintainer(
+    make_config, tmp_path, monkeypatch, set_repo_settings, maintain, shadow
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient(permission="write", maintain=maintain)
+    pr = _FakePR(REVIEWED, rec, author="Writer")
+
+    _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit, "maintain")
+
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
+    assert _decode(emit.row_gzip)["shadow"] is shadow
+    assert pr.created_reviews == ([] if shadow else [("APPROVE", "")])
 
 
 def test_land_on_the_primary_with_an_invalid_file_is_shadow(make_config, tmp_path, set_repo_settings, eligibility):
