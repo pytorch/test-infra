@@ -485,6 +485,55 @@ def test_check_file_reports_an_unreadable_or_unparsable_file(tmp_path: Path) -> 
     assert repo_config.check_file(tmp_path / "bad.yml", _VISION) == ["the top level must be a mapping, got list"]
 
 
+def test_check_file_rejects_symlinks_and_oversized_files_before_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "real.yml"
+    target.write_text(_file())
+    link = tmp_path / "link.yml"
+    link.symlink_to(target)
+    dangling = tmp_path / "dangling.yml"
+    dangling.symlink_to(tmp_path / "nonexistent.yml")
+    oversized = tmp_path / "huge.yml"
+    oversized.write_bytes(b"#" * (CONFIG_MAX_BYTES + 1))
+
+    from pathlib import Path as _Path
+
+    def _boom_read_bytes(self: _Path) -> NoReturn:
+        raise AssertionError(f"read_bytes should not be called for {self}")
+
+    monkeypatch.setattr(_Path, "read_bytes", _boom_read_bytes)
+
+    assert repo_config.check_file(link, _VISION) == ["it is a symlink, not a file"]
+    assert repo_config.check_file(dangling, _VISION) == ["it is a symlink, not a file"]
+    assert repo_config.check_file(oversized, _VISION) == [
+        f"the file is {CONFIG_MAX_BYTES + 1} bytes, over the {CONFIG_MAX_BYTES}-byte limit"
+    ]
+
+
+def test_iteration_timeout_during_yaml_parse_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    import yaml
+
+    def _timeout(*_args: object, **_kwargs: object) -> NoReturn:
+        raise IterationTimeout("deadline")
+
+    monkeypatch.setattr(yaml, "load", _timeout)
+
+    with pytest.raises(IterationTimeout):
+        repo_config.parse_settings(_VISION, _file())
+    with pytest.raises(IterationTimeout):
+        _read(_VISION, _Content(_file()))
+
+
+def test_read_settings_rejects_invalid_repo_slug_before_calling_github() -> None:
+    client = _ContentsClient(_Content(_file()))
+
+    with pytest.raises(ValueError, match="invalid repository"):
+        repo_config.read_settings(client, "../escape")  # type: ignore[arg-type]
+
+    assert client.names == []
+
+
 _ALIAS_BOMB = (
     "".join(
         f"{name}: &{name} [{', '.join([f'*{prev}' if prev else '"x"'] * 9)}]\n"
@@ -556,6 +605,22 @@ def test_a_duplicate_key_is_invalid(repo: str, tmp_path: Path) -> None:
     assert settings.problem is not None
     assert settings.problem.endswith(": duplicate key 'mode'")
     assert repo_config.check_file(path, repo) == ["duplicate key 'mode'"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("null: a\n~: b\n", "duplicate key a NoneType", id="null-and-tilde"),
+        pytest.param("16: a\n0x10: b\n", "duplicate key a int", id="int-and-hex"),
+        pytest.param("[1, 2]: a\n", "unhashable key a list", id="unhashable-list-key"),
+    ],
+)
+def test_equivalent_non_string_duplicate_and_unhashable_keys_are_invalid(text: str, expected: str) -> None:
+    settings = repo_config.parse_settings(_VISION, text)
+
+    assert settings.kind == "invalid"
+    assert settings.problem is not None
+    assert settings.problem.endswith(f": {expected}")
 
 
 def test_a_merge_key_is_a_plain_unknown_key_and_merges_nothing():
@@ -630,6 +695,7 @@ class _RateLimitedThenMissing(http.server.BaseHTTPRequestHandler):
 
 def test_record_entry_rides_out_a_429_on_the_patient_client(monkeypatch):
     import github
+    import requests
 
     paths: list[str] = []
     handler = type("Handler", (_RateLimitedThenMissing,), {"paths": paths})
@@ -637,9 +703,16 @@ def test_record_entry_rides_out_a_429_on_the_patient_client(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     real_github = github.Github
+    real_session = requests.Session
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _local_session() -> requests.Session:
+        session = real_session()
+        session.trust_env = False
+        return session
+
     monkeypatch.setattr("github.Github", lambda **kwargs: real_github(base_url=base_url, **kwargs))
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(requests, "Session", _local_session)
     monkeypatch.setattr(repo_config, "fetch_settings", _real_fetch_settings)
     try:
         assert repo_config.record_entry("tok", TARGET_REPO) == (BUILTIN_PYTORCH, True)

@@ -44,13 +44,13 @@ review to re-check; an explicit `@greenlight recheck` (the `--pr` path) reviews 
 in-flight review — one marked `AI_REVIEW_STARTED` — is left alone until the `--timeout-minutes`
 re-dispatch window elapses.
 The listing scan also skips a PR a human has already decided — approved by a merge-authorized
-login (any `approved_by` in `pytorch/pytorch`'s `merge_rules.yaml`, taken across all rules
+login (any `approved_by` in the scanned repo's `merge_rules.yaml`, taken across all rules
 regardless of the PR's changed paths, bots excluded) or with changes requested by any non-bot
 reviewer — without fingerprinting or dispatching it. No state is written for such a skip, so the
 scan resumes on its own once the situation changes (for example the changes-requested review is
-dismissed). `verdict` records a single
-PR-review verdict and acts on the PR, `drci-poke` refreshes the Dr. CI comment that shows
-that verdict on `pytorch/pytorch` (both below), and `check-config` validates a repo's config file offline.
+dismissed). `verdict` records a single PR-review verdict and acts on the PR, `drci-poke` refreshes
+Dr. CI's comment on `status_comment: drci` repos (both below), and `check-config` validates a
+repo's config offline ([REPOS.md](REPOS.md)).
 
 Which open PRs a listing scan reads depends on the tick. A **full tick** lists every open PR. It
 runs on every tick until one completes, and again 15 minutes (less 30 s of tolerance;
@@ -125,7 +125,7 @@ reclaimed sooner.
 Two independent questions, both answered in `cohort.py`.
 
 **Who is evaluated** is the *evaluation cohort*: `cohort.evaluation_cohort(authorized_logins)` —
-every `approved_by` login in `pytorch/pytorch`'s `merge_rules.yaml` (taken across all rules
+every `approved_by` login in the scanned repo's `merge_rules.yaml` (taken across all rules
 regardless of changed paths, team refs expanded to members via `merge_authz`), minus bots and
 minus greenlight's own App. That set is the listing scan's match rule. greenlight is excluded
 explicitly: `merge_rules.yaml` names bare logins, so its entry resolves to `pytorchgreenlight`,
@@ -144,17 +144,15 @@ greenlight approval it should no longer hold and still gets its permanent `REVER
 never dispatched; when it is inside the review window and not labelled `Stale`, and its latest
 recorded row is a `LAND`, the scan dismisses greenlight's approval.
 
-A review is recorded in **shadow** when the verdict's record-time eligibility check fails, when
-`verdict` runs with `--shadow`, or when a local `--allow-untrusted-author` run reviews an ineligible
-PR. Its row is stamped `shadow`, and a shadow row
+A review is recorded in **shadow** when the repo's config is not served and `active` (`mode: shadow`,
+`mode: off`, or safety-only; [REPOS.md](REPOS.md)), when the verdict's record-time eligibility check
+fails, when `verdict` runs with `--shadow`, or when a local `--allow-untrusted-author` run reviews
+an ineligible PR. Its row is stamped `shadow`, and a shadow row:
 
-- is never approved — and a `LAND` on a shadow PR additionally dismisses any prior greenlight
-  approval, because an approval collected while the PR was eligible is still live authority under
-  the wildcard Greenlight Review Bot merge rule, and withholding a new one does not take the old
-  one back;
-- is filtered out of both HUD readers — Dr. CI's Green Light render and the
-  `/api/greenlight/pr_state` route the land-time merge gate reads;
-- triggers no Dr. CI poke.
+- is never approved — a shadow `LAND` also dismisses any prior greenlight approval (withholding a
+  new approval does not revoke one already held);
+- posts no GreenLight status comment (shadow markers included), is filtered out of both HUD readers
+  (Dr. CI and `/api/greenlight/pr_state`), and triggers no Dr. CI poke.
 
 A `REVERTED` row, which can only deny, is stamped non-shadow on a PR with a recorded row, and
 follows the PR's eligibility on one without.
@@ -203,14 +201,15 @@ daemon): it emits a gzipped single-line JSON row (whose `reason` must be a canon
 `ALLOWED_REASONS` code) that the record workflow uploads to
 `s3://gha-artifacts/greenlight_pr_state/`, where the clickhouse-replicator-s3 path ingests
 it into `misc.greenlight_pr_state` — the command never writes ClickHouse directly. For
-`LAND`/`NO_LAND`, a `NO_LAND` first dismisses greenlight's prior approval; unless `--shadow`,
-[the record-time eligibility check](TRUSTED_AUTHORS.md) decides shadow next, and a failed check writes
-no row; after the row, a `LAND` approves, or dismisses if shadow, and a non-shadow verdict sets its
-[`GL/*` label](STATUS_LABELS.md). `CANCELLED` and `FAILED` markers only emit the row. The model's
-message is asked for as a short markdown outline (see "How the verdict message is rendered") and is
-secret-scrubbed at a single point before it fans out to both the emitted row and the posted comment;
-whichever comment ultimately carries it — greenlight's own, or Dr. CI's Green Light section rendered
-from the row — additionally neutralizes its formatting and @-mentions on the way out.
+`LAND`/`NO_LAND`, a `NO_LAND` first dismisses greenlight's prior approval; `verdict` then reads the
+repo's `.github/greenlight/config.yml` and checks its live GitHub identity ([REPOS.md](REPOS.md)),
+failing closed with no row if either check fails; unless `--shadow` or non-active/safety-only,
+[the record-time eligibility check](TRUSTED_AUTHORS.md) decides shadow next (failing closed too);
+after the row, a `LAND` approves, or dismisses if shadow, and a non-shadow verdict sets its
+[`GL/*` label](STATUS_LABELS.md). Markers (`CANCELLED`, `FAILED`, `AI_REVIEW_STARTED`) emit the row
+without failing closed on config reads. The model's message is asked for as a short markdown outline
+(see "How the verdict message is rendered") and secret-scrubbed once before reaching the row and
+comment, which additionally neutralizes formatting and @-mentions.
 
 ```bash
 just run verdict --pr 123 --head-sha "$SHA" --verdict-file verdict.json \
@@ -543,7 +542,7 @@ The greenlight build leg is `continue-on-error`, so a broken package step omits
 `greenlight-scan.zip` from the release rather than blocking the other lambdas — check that the
 asset is present before pinning a tag.
 
-Create the [`GL/*` labels](STATUS_LABELS.md) in `pytorch/pytorch` before merging code that writes them.
+Create the [`GL/*` labels](STATUS_LABELS.md) in each served repo before merging code that writes them.
 
 ## Reviewer checkout sanitizing
 
@@ -706,7 +705,7 @@ Looking state up by `(repo, pr_number)` and comparing the head SHA is what stops
 approval replaying onto another; a lookup by `eval_hash` alone could not, because the fingerprint
 deliberately omits both repo and PR number.
 
-The fingerprint itself covers only comments authored by `pytorch/pytorch`'s merge-authorized
+The fingerprint itself covers only comments authored by the scanned repo's merge-authorized
 set — every `approved_by` login in `.github/merge_rules.yaml`, with team refs expanded to members
 (see `merge_authz`). `greenlight_preflight.py` mirrors that same flat, lowercased, all-rules union
 when it judges whether a human approval has already put the PR out of greenlight's reach, and it
@@ -740,7 +739,7 @@ src/greenlight/
   review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke; review_finish.py fingerprints, dispatches and labels; raises on failure
   repo_config.py, repo_scan.py, review_finish.py, drain.py, snapshot_cache.py # per-repo config, scan and drain: see REPOS.md's "Modules"
   pr_listing.py    # list the scan's open PRs: a full listing, or a fast one (recently updated, plus open Reverted-labelled PRs)
-  scan_memory.py   # what a process carries between listing scans: when the last full tick that completed started, and the fingerprint results a fast tick reuses
+  scan_memory.py   # per-repo process state: last full tick start, kept fingerprint results, last readable settings, and `off` drain progress
   scan_runner.py   # the scan's fingerprint fan-out, which decides cache hits without a fingerprint, and recheck-refusal posting
   scan_dispatch.py # the scan's dispatch loop: the --max cap, the AI_REVIEW_DISPATCHED marker, and the Dr. CI poke
   authz_gates.py   # the scan's two authz gates: the --requester login and the --pr target

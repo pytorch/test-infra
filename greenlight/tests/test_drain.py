@@ -108,7 +108,7 @@ def test_a_clean_whole_pass_with_no_older_runs_completes_the_drain(make_config, 
     assert [client.closed for client in run.clients] == [1]
 
 
-def test_the_slice_is_bounded_and_the_next_tick_resumes_at_the_cursor(make_config, monkeypatch, caplog):
+def test_the_slice_is_bounded_and_the_next_tick_resumes_from_visited(make_config, monkeypatch, caplog):
     monkeypatch.setattr(drain, "DRAIN_PRS_PER_TICK", 2)
     run = _Drain([_Pull(n) for n in (5, 4, 3, 2, 1)], recorded=frozenset({4, 2}))
 
@@ -127,6 +127,75 @@ def test_the_slice_is_bounded_and_the_next_tick_resumes_at_the_cursor(make_confi
     assert run.read == [2, 4, 1, 3, 5, 6]
     assert (third.complete, third.checked) == (True, 6)
     assert run.runs_before == [_NOW]
+
+
+def test_a_lower_numbered_pr_appearing_mid_pass_is_still_visited(make_config, monkeypatch):
+    monkeypatch.setattr(drain, "DRAIN_PRS_PER_TICK", 2)
+    run = _Drain([_Pull(2), _Pull(4), _Pull(5)], approvals={1: 1})
+
+    first = run.tick(make_config)
+    assert run.read == [2, 4]
+    assert not first.complete
+
+    # PR #1 was missed on tick 1 (pagination shift) or reopened mid-pass below the highest seen PR.
+    run.pulls.append(_Pull(1))
+    second = run.tick(make_config)
+    assert run.read == [2, 4, 1, 5]
+    assert (second.complete, second.dismissed, second.checked) == (False, 1, 4)
+
+    run.approvals = {}
+    third = run.tick(make_config)
+    assert (third.pass_number, third.complete) == (2, False)
+    fourth = run.tick(make_config)
+    assert (fourth.pass_number, fourth.complete, fourth.checked) == (2, True, 4)
+
+
+def test_a_ledger_read_failure_falls_back_to_open_pr_order_and_still_dismisses(make_config, caplog):
+    run = _Drain([_Pull(2), _Pull(1)], approvals={1: 1, 2: 1})
+
+    def broken_states(_repo: str, _numbers: Any) -> dict[int, PRState]:
+        raise ConnectionError("clickhouse unreachable")
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        report = drain.drain(
+            make_config(github_token=_TOKEN),
+            repo=_REPO,
+            memory=run.memory,
+            bot_login=_BOT,
+            build_github=run._build,
+            list_prs=lambda _client, _repo: list(run.pulls),  # type: ignore[arg-type]
+            read_states=broken_states,
+            unfinished_runs=run._runs,
+            dismiss=run._dismiss,
+            now=lambda: run.clock,
+        )
+
+    assert run.read == [1, 2]
+    assert (report.dismissed, report.checked, report.complete) == (2, 2, False)
+    assert "cannot read ledger states for drain; falling back to open-PR order" in caplog.text
+    assert any(record.exc_info is not None for record in caplog.records)
+
+
+def test_an_iteration_timeout_during_ledger_read_propagates(make_config):
+    run = _Drain([_Pull(1)])
+
+    def timing_out_states(_repo: str, _numbers: Any) -> dict[int, PRState]:
+        raise IterationTimeout("deadline")
+
+    with pytest.raises(IterationTimeout):
+        drain.drain(
+            make_config(github_token=_TOKEN),
+            repo=_REPO,
+            memory=run.memory,
+            bot_login=_BOT,
+            build_github=run._build,
+            list_prs=lambda _client, _repo: list(run.pulls),  # type: ignore[arg-type]
+            read_states=timing_out_states,
+            unfinished_runs=run._runs,
+            dismiss=run._dismiss,
+            now=lambda: run.clock,
+        )
+    assert [client.closed for client in run.clients] == [1]
 
 
 def test_once_complete_no_pass_starts_until_the_repo_leaves_off(make_config, caplog):
@@ -296,27 +365,28 @@ def test_count_unfinished_review_runs_reads_every_unfinished_status_created_befo
     assert count == 1
     assert client.names == [DISPATCH_REPO]
     assert client.repo.workflows == [WORKFLOW_FILE]
-    created = "<2026-11-16T12:00:00+00:00"
+    created = "<2026-11-16T12:00:01+00:00"
     assert client.repo.workflow.calls == [
-        (status, created) for status in ("queued", "in_progress", "waiting", "pending", "requested")
+        (status, created) for status in ("requested", "pending", "waiting", "queued", "in_progress")
     ]
 
 
 @pytest.mark.parametrize(
     "before",
     [
+        pytest.param(datetime(2026, 11, 16, 12, 0, 0), id="whole-second"),
         pytest.param(datetime(2026, 11, 16, 12, 0, 0, 1), id="one-microsecond"),
         pytest.param(datetime(2026, 11, 16, 12, 0, 0, 900_000), id="nine-hundred-ms"),
     ],
 )
-def test_count_unfinished_review_runs_rounds_subsecond_before_up_to_next_whole_second(before: datetime) -> None:
+def test_count_unfinished_review_runs_always_rounds_up_to_next_whole_second(before: datetime) -> None:
     client = _RepoClient()
 
     drain.count_unfinished_review_runs(client, before)  # type: ignore[arg-type]
 
     created = "<2026-11-16T12:00:01+00:00"
     assert client.repo.workflow.calls == [
-        (status, created) for status in ("queued", "in_progress", "waiting", "pending", "requested")
+        (status, created) for status in ("requested", "pending", "waiting", "queued", "in_progress")
     ]
 
 

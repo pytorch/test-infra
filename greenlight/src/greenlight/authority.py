@@ -7,7 +7,7 @@ author covers every file it changes. ``eligible`` picks who is fingerprinted; ``
 conclusively ineligible PRs whose live approval may be dismissed; ``shadow`` is the stamp, which a
 repo in shadow mode (``forced_shadow``) puts on every PR. A catch-all author and a PR nobody asks
 about cost no GitHub call; any other author costs one files read. The scan therefore never dispatches
-a review the verdict would record as shadow, though the verdict (``verdict.has_eligible_author``)
+a review the verdict would record as shadow, though the verdict (``author_eligibility.has_eligible_author``)
 still decides authority at the reviewed head. ``Authority`` also answers the stamp for a REVERTED
 row, the one row that denies, keeping it visible on every recorded PR, and it defers a candidate
 whose head moved after its files were read. The memo is unlocked and the files read borrows the

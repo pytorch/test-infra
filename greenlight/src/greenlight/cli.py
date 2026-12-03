@@ -20,6 +20,7 @@ from greenlight.constants import (
     REPO_CONFIG_PATH,
     TARGET_REPO,
     is_app_login,
+    validate_repo,
 )
 from greenlight.exit_codes import EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK
 from greenlight.guards import LockError, SingleInstanceError, single_instance_lock
@@ -67,7 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
             "default branch every scan; its mode decides what the scan does (REPOS.md)."
         ),
     )
-    review_parser.add_argument("--repo", default=TARGET_REPO, help="owner/name of the configured repo to scan")
+    review_parser.add_argument(
+        "--repo", type=validate_repo, default=TARGET_REPO, help="owner/name of the configured repo to scan"
+    )
     review_parser.add_argument(
         "--pr",
         type=int,
@@ -127,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
             "if that check fails, the command fails without writing the row."
         ),
     )
-    verdict_parser.add_argument("--repo", default=TARGET_REPO, help="owner/name of the repository")
+    verdict_parser.add_argument("--repo", type=validate_repo, default=TARGET_REPO, help="owner/name of the repository")
     verdict_parser.add_argument("--pr", type=int, required=True, help="pull-request number")
     verdict_parser.add_argument("--head-sha", required=True, help="expected PR head SHA at evaluation time")
     verdict_parser.add_argument("--eval-hash", default="", help="land-guard fingerprint to store verbatim")
@@ -175,7 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
             "is logged and swallowed."
         ),
     )
-    drci_parser.add_argument("--repo", default=TARGET_REPO, help="owner/name of the repository")
+    drci_parser.add_argument("--repo", type=validate_repo, default=TARGET_REPO, help="owner/name of the repository")
     drci_parser.add_argument("--pr", type=int, required=True, help="pull-request number")
     drci_parser.add_argument("--log-level", default=None, help="logging level name")
 
@@ -189,7 +192,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     check_parser.add_argument("path", type=Path, help="path to the config file")
-    check_parser.add_argument("--repo", required=True, help="owner/name of the repository the file belongs to")
+    check_parser.add_argument(
+        "--repo", type=validate_repo, required=True, help="owner/name of the repository the file belongs to"
+    )
     return parser
 
 

@@ -90,6 +90,7 @@ S3_BUCKET = "gha-artifacts"
 S3_KEY_PREFIX = "greenlight_pr_state"
 EVAL_HASH_RE = re.compile(r"[0-9a-f]{64}")
 HEAD_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
+REPO_SLUG_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 TARGET_REPO = "pytorch/pytorch"
 # The repos whose landing pytorchbot's trymerge guards with greenlight_guard.py; a repo's GreenLight
@@ -178,3 +179,13 @@ def validate_eval_hash(value: str) -> None:
 def validate_head_sha(value: str) -> None:
     if not HEAD_SHA_RE.fullmatch(value):
         raise ValueError(f"head_sha must be a 40-character hex commit sha, got {value!r}")
+
+
+def validate_repo(repo: str) -> str:
+    """Require ``repo`` to be a strict ``owner/name`` slug; return it unchanged or raise ``ValueError``."""
+    if not REPO_SLUG_RE.fullmatch(repo):
+        raise ValueError(f"invalid repository {repo!r}: expected 'owner/name'")
+    owner, name = repo.split("/", 1)
+    if owner in (".", "..") or name in (".", ".."):
+        raise ValueError(f"invalid repository {repo!r}: expected 'owner/name'")
+    return repo

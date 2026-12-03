@@ -1,19 +1,21 @@
-"""The review scan's optional work and its error aggregation, run on what ``review.prepare`` left.
+"""The review scan's optional work and its error aggregation, run on what ``review.run`` prepared.
 
 ``finish`` fingerprints each eligible PR (``scan_runner``), dispatches the candidates (``scan_dispatch``),
-relabels the listed PRs (``verdict_labels``) and, on ``--pr``, posts the recheck refusals; then it
-raises one error naming every PR that failed, failed to dispatch or was abandoned to a rate limit,
-the safety work's failures included. A fast tick reuses a PR's cached fingerprint result while its
-listed ``updated_at`` and head and the approver set are unchanged, but fingerprints afresh any PR it
-would dispatch (``scan_memory``); ``--pr`` and ``--force`` never touch the cache. Every listing tick
-that reaches its dispatch phase without a rate limit relabels the PRs it listed that are reverted,
-kept by the recency filter or Stale-skipped. ``optional=False`` (a safety-only repo) skips all of the
-optional work and only raises the safety work's errors; a full tick whose safety work met no rate limit
-still counts as the last full tick, so a safety-only repo is not listed in full on every tick.
+relabels the listed PRs (``verdict_labels``) and, on ``--pr`` for non-shadow repos, posts the recheck
+refusals; then it raises one error naming every PR that failed, failed to dispatch or was abandoned to
+a rate limit, the safety work's failures included. A fast tick reuses a PR's cached fingerprint result
+while its listed ``updated_at`` and head and the approver set are unchanged, but fingerprints afresh
+any PR it would dispatch (``scan_memory``); ``--pr`` and ``--force`` never touch the cache. Every
+listing tick that reaches its dispatch phase without a rate limit relabels the PRs it listed that are
+reverted, kept by the recency filter or Stale-skipped. ``optional=False`` (a safety-only repo) skips
+all of the optional work and only raises the safety work's errors; a full tick whose safety work met
+no rate limit clears any kept fingerprints and still counts as the last full tick, so a safety-only
+repo is not listed in full on every tick and never reuses pre-outage fingerprints when served again.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 from dataclasses import dataclass, field
@@ -23,7 +25,6 @@ from greenlight import github_client, scan_dispatch, scan_runner, verdict_labels
 from greenlight.scan_memory import FingerprintCache
 
 if TYPE_CHECKING:
-    import contextlib
     import threading
     from collections.abc import Callable, Mapping
     from datetime import datetime, timedelta
@@ -60,7 +61,6 @@ class PreparedScan:
     """One repo's scan after its safety work: what ``finish`` needs, and the failures so far."""
 
     entry: RepoEntry
-    stack: contextlib.ExitStack
     client: Github
     token: str
     build_github: BuildClient
@@ -103,6 +103,8 @@ def finish(prepared: PreparedScan, *, optional: bool = True) -> None:
     if optional:
         dispatch_failed = _optional_work(prepared, abandoned)
     elif not prepared.cancel_event.is_set():
+        if prepared.full_tick and prepared.memory is not None and prepared.pr is None:
+            prepared.memory.clear_fingerprints()
         _mark_full_tick(prepared)
     # A PR can land in failed twice (files read and revert guard) and in failed and abandoned both.
     failed_prs = sorted(set(prepared.failed))
@@ -132,10 +134,6 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
     # exclusive use; sizing the pool to the worker count keeps queue.get non-blocking
     # and guarantees no two running tasks ever share one.
     client_pool: queue.Queue[Github] = queue.Queue()
-    for _ in range(worker_count):
-        worker_client = scan.build_github(scan.token, seconds_between_requests=_FINGERPRINT_SECONDS_BETWEEN_REQUESTS)
-        scan.stack.callback(github_client.close_client, worker_client)
-        client_pool.put(worker_client)
     cache = (
         None
         if scan.memory is None or scan.pr is not None or scan.force
@@ -148,45 +146,52 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
             now=scan.evaluated_at,
         )
     )
-    if scan.max_dispatches is None:
-        pending = scan_runner._fingerprint_all(
-            scan.fingerprint_numbers,
-            scan.states,
-            repo=repo,
-            fingerprint=scan.fingerprint,
-            client_pool=client_pool,
-            worker_count=worker_count,
-            authorized_logins=scan.authorized_logins,
-            skip_on_approval=scan.skip_on_approval,
-            now=scan.evaluated_at,
-            timeout=scan.timeout,
-            failed=scan.failed,
-            abandoned=abandoned,
-            skips=skips,
-            force=scan.force,
-            cancel_event=scan.cancel_event,
-            cache=cache,
-        )
-    else:
-        pending = scan_runner._fingerprint_until_dispatchable(
-            scan.fingerprint_numbers,
-            scan.states,
-            repo=repo,
-            fingerprint=scan.fingerprint,
-            client_pool=client_pool,
-            worker_count=worker_count,
-            authorized_logins=scan.authorized_logins,
-            skip_on_approval=scan.skip_on_approval,
-            limit=max(0, scan.max_dispatches),
-            now=scan.evaluated_at,
-            timeout=scan.timeout,
-            failed=scan.failed,
-            abandoned=abandoned,
-            skips=skips,
-            force=scan.force,
-            cancel_event=scan.cancel_event,
-            cache=cache,
-        )
+    with contextlib.ExitStack() as worker_clients:
+        for _ in range(worker_count):
+            worker_client = scan.build_github(
+                scan.token, seconds_between_requests=_FINGERPRINT_SECONDS_BETWEEN_REQUESTS
+            )
+            worker_clients.callback(github_client.close_client, worker_client)
+            client_pool.put(worker_client)
+        if scan.max_dispatches is None:
+            pending = scan_runner._fingerprint_all(
+                scan.fingerprint_numbers,
+                scan.states,
+                repo=repo,
+                fingerprint=scan.fingerprint,
+                client_pool=client_pool,
+                worker_count=worker_count,
+                authorized_logins=scan.authorized_logins,
+                skip_on_approval=scan.skip_on_approval,
+                now=scan.evaluated_at,
+                timeout=scan.timeout,
+                failed=scan.failed,
+                abandoned=abandoned,
+                skips=skips,
+                force=scan.force,
+                cancel_event=scan.cancel_event,
+                cache=cache,
+            )
+        else:
+            pending = scan_runner._fingerprint_until_dispatchable(
+                scan.fingerprint_numbers,
+                scan.states,
+                repo=repo,
+                fingerprint=scan.fingerprint,
+                client_pool=client_pool,
+                worker_count=worker_count,
+                authorized_logins=scan.authorized_logins,
+                skip_on_approval=scan.skip_on_approval,
+                limit=max(0, scan.max_dispatches),
+                now=scan.evaluated_at,
+                timeout=scan.timeout,
+                failed=scan.failed,
+                abandoned=abandoned,
+                skips=skips,
+                force=scan.force,
+                cancel_event=scan.cancel_event,
+                cache=cache,
+            )
     if cache is not None:
         cache.commit()
     pending = scan.authority.dispatchable(pending)
@@ -235,10 +240,11 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
                     timeout=scan.timeout,
                 )
             )
-    # Only the --pr recheck path posts refusals; a listing-scan skip gets no refusal
-    # (already logged). skips can hold a refusal only when skip_on_approval is False (--pr),
-    # so this can never comment on a listing-scan approval.
-    if scan.pr is not None:
+    # Only the --pr recheck path on non-shadow repos posts refusals; a listing-scan skip gets no
+    # refusal (already logged), and a shadow repo stays silent on public PR comments. skips can hold
+    # a refusal only when skip_on_approval is False (--pr), so this can never comment on a listing-scan
+    # approval.
+    if scan.pr is not None and scan.entry.mode != "shadow":
         scan_runner.post_refusals(
             scan.client, repo, skips, bot_login=scan.bot_login, get_pr=scan.get_pr, upsert_comment=scan.upsert_comment
         )

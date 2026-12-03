@@ -888,3 +888,22 @@ def test_check_config_runs_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(github_client, "build_client", boom)
 
     assert cli.main(["check-config", str(tmp_path / "missing.yml"), "--repo", "pytorch/vision"]) == EXIT_FAILURE
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["review", "--repo", "../escape"], id="review"),
+        pytest.param(
+            ["verdict", "--repo", "pytorch/a?b", "--pr", "1", "--head-sha", "a" * 40, "--status", "CANCELLED"],
+            id="verdict",
+        ),
+        pytest.param(["drci-poke", "--repo", "pytorch/..", "--pr", "1"], id="drci-poke"),
+        pytest.param(["check-config", "config.yml", "--repo", "pytorch/a/b"], id="check-config"),
+    ],
+)
+def test_invalid_repo_slug_is_usage_error_on_every_subcommand(argv):
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(argv)
+
+    assert excinfo.value.code == 2

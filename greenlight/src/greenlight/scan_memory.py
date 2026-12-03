@@ -43,16 +43,17 @@ class DrainPass:
     """One pass of the ``off`` drain over a repo's open PRs (``drain``).
 
     ``recorded`` holds the PRs that had a ledger row when the pass started (the queue's first part);
-    ``cursor`` is the queue key of the last PR the pass reached; ``clean`` maps each PR found with no
-    live approval to the listed ``updated_at`` it was found at, kept only once that ``updated_at``
-    was ``FINGERPRINT_QUIET`` old. ``blocker`` says why the pass cannot complete the drain even if it
-    finds nothing (review runs older than the off switch were unfinished when it started), or is None.
+    ``visited`` holds every queue key the pass has already checked or skipped as clean; ``clean`` maps
+    each PR found with no live approval to the listed ``updated_at`` it was found at, kept only once
+    that ``updated_at`` was ``FINGERPRINT_QUIET`` old. ``blocker`` says why the pass cannot complete
+    the drain even if it finds nothing (review runs older than the off switch were unfinished when it
+    started), or is None.
     """
 
     number: int
     blocker: str | None
     recorded: frozenset[int] = frozenset()
-    cursor: tuple[int, int] | None = None
+    visited: set[tuple[int, int]] = field(default_factory=set)
     clean: dict[int, datetime] = field(default_factory=dict)
     checked: int = 0
     dismissed: int = 0
@@ -95,6 +96,10 @@ class ScanMemory:
 
     def mark_full_tick(self, started_at: datetime) -> None:
         self._last_full_tick_started = started_at
+
+    def clear_fingerprints(self) -> None:
+        """Drop every kept fingerprint result: a safety-only full tick does not refresh them."""
+        self._fingerprints.clear()
 
     def off_since(self, now: datetime) -> datetime:
         """When this process first saw the repo off, recording ``now`` the first time."""

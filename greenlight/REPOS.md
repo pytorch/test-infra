@@ -41,9 +41,11 @@ Every problem is logged and reported by the scan.
 | rate limited | the scan stops | the scan stops |
 
 - **invalid**: not valid YAML (any exception while parsing, deeply nested brackets included), an
-  anchor or alias anywhere, a key given twice, its top level not a mapping, over `CONFIG_MAX_BYTES`
-  (8192 bytes), a directory, a non-file entry (such as a symlink or submodule), a non-base64 encoding,
-  or any tag written in the file (`!!str`, `!!merge`, a `%TAG` handle,
+  anchor or alias anywhere, a key given twice (including equivalent non-string keys such as `null`
+  and `~`, or `16` and `0x10`) or an unhashable key, its top level not a mapping, over
+  `CONFIG_MAX_BYTES` (8192 bytes), a directory, a non-file entry (such as a submodule or dangling
+  symlink; GitHub's contents API resolves symlinks to regular repo files as `file`, while local
+  `check-config` rejects any symlink), a non-base64 encoding, or any tag written in the file (`!!str`, `!!merge`, a `%TAG` handle,
   a verbatim `!<...>` tag): no valid config needs one. A bare `<<` is a plain, unknown key. For any repo but
   `pytorch/pytorch` also: a field missing or outside its values; `pytorchbot` outside
   `constants.PYTORCHBOT_GUARDED_REPOS`; `drci` outside `constants.DRCI_STATUS_COMMENT_REPOS`;
@@ -75,10 +77,12 @@ is served under the built-in entry.
 
 ## Live checks
 
-Before any work, the scan checks what GitHub reports for the repo (`GET /repos/{repo}`): the
-scanned name must be the canonical `full_name` exactly, the repo must be public, and its default
-branch must be `main`, the base `merge_authz.accepts_base` judges PRs against. A repo failing one
-gets no work on that scan and the scan fails.
+Before any work on the scan, and before recording a `LAND` or `NO_LAND` in `verdict` (after a
+`NO_LAND` has already dismissed prior approvals), GreenLight checks what GitHub reports for the repo
+(`GET /repos/{repo}`): the name must match the canonical `full_name` exactly, the repo must be
+public, and its default branch must be `main`, the base `merge_authz.accepts_base` judges PRs
+against. A repo failing one gets no work on that scan and no row from `verdict`, and the command
+fails.
 
 ## Where the config is read
 
@@ -116,10 +120,11 @@ comment), as any PR does.
 
 The drain does not trust the ledger, since an approval can exist with no row. Each tick it lists
 every open PR (drafts and every author included) and works through a queue: the PRs that had a
-ledger row when the pass started, then every open PR by number, so a PR opened or recorded during
-the pass is still reached. It reads GreenLight's reviews on at most
-`DRAIN_PRS_PER_TICK` (100) of them and dismisses every live approval, keeping a cursor so the next
-tick resumes there; a pass ends when the queue has been covered once. A PR found clean is skipped
+ledger row when the pass started (falling back to open-PR order if the ledger read fails), then
+every open PR by number, so a PR opened or recorded during the pass is still reached. It reads
+GreenLight's reviews on at most `DRAIN_PRS_PER_TICK` (100) of them and dismisses every live
+approval, recording each visited queue entry so the next tick resumes without skipping
+lower-numbered PRs that appear mid-pass; a pass ends when every queue entry has been visited once. A PR found clean is skipped
 for the rest of the pass while its `updated_at` is unchanged, and is remembered as clean only once
 that `updated_at` is two minutes old (`FINGERPRINT_QUIET`).
 
@@ -131,9 +136,10 @@ review, so every older unfinished run counts. Until then each tick logs
 moves the off time later, which only delays completion. Once the drain is complete no new pass
 starts while the repo stays off: each later tick logs that it is complete and reads nothing.
 
-To stop serving a repo: set its `mode` to `off`, wait for `drain complete` in the scan's log, then
-remove the file. Removing the file first leaves any approval GreenLight already holds there in
-place.
+To stop serving a non-primary repo: set its `mode` to `off`, wait for `drain complete` in the
+scan's log, then remove the file (removing the file first leaves any approval GreenLight already
+holds there in place). For `pytorch/pytorch`, keep `mode: off` in `.github/greenlight/config.yml`
+instead: removing the file returns `pytorch/pytorch` to the built-in active entry.
 
 ## Caches and the TTL trade-off
 

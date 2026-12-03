@@ -7,8 +7,9 @@ queue: first the PRs that had a ledger row when the pass started, where nearly e
 is, then every open PR by number, so a PR opened or recorded during the pass is still reached. It
 reads greenlight's reviews on at most ``DRAIN_PRS_PER_TICK`` of them, from the listed PR objects (one
 request each), dismissing every live approval through the loop the ineligible revoke uses, and
-keeps a cursor in the repo's ``ScanMemory`` so the next tick resumes there. A pass ends when the
-queue has been covered once. Within a pass a PR found clean is skipped while its listed
+records each visited queue entry in the repo's ``ScanMemory`` so the next tick resumes without
+skipping lower-numbered PRs that appear mid-pass. A pass ends when every entry in the queue has been
+visited once. Within a pass a PR found clean is skipped while its listed
 ``updated_at`` is unchanged, and is remembered as clean only when that ``updated_at`` was at least
 ``FINGERPRINT_QUIET`` old at the clock read after the listing; a new pass forgets them.
 
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from greenlight import github_client, state
 from greenlight.constants import DISPATCH_REPO, DRAIN_PRS_PER_TICK, WORKFLOW_FILE
+from greenlight.guards import IterationTimeout
 from greenlight.ineligible_approvals import dismiss_each
 from greenlight.state import naive_utc
 
@@ -50,7 +52,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _OFF_MESSAGE = "GreenLight is off for this repository; greenlight's approval no longer applies."
-_UNFINISHED_RUN_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
+_UNFINISHED_RUN_STATUSES = ("requested", "pending", "waiting", "queued", "in_progress")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +79,7 @@ def list_open_pulls(client: Github, repo: str) -> list[PullRequest]:
 def count_unfinished_review_runs(client: Github, before: datetime) -> int:
     """How many review workflow runs created before ``before`` (naive UTC) are not finished."""
     workflow = client.get_repo(DISPATCH_REPO).get_workflow(WORKFLOW_FILE)
-    cutoff = before.replace(microsecond=0) + timedelta(seconds=1) if before.microsecond else before
+    cutoff = before.replace(microsecond=0) + timedelta(seconds=1)
     created = f"<{cutoff:%Y-%m-%dT%H:%M:%S}+00:00"
     return sum(workflow.get_runs(status=status, created=created).totalCount for status in _UNFINISHED_RUN_STATUSES)
 
@@ -120,7 +122,7 @@ def drain(
     dismiss: Callable[..., list[int]] = github_client.dismiss_prior_greenlight_approvals,
     now: Callable[[], datetime] = _utcnow,
 ) -> DrainReport:
-    """Run one tick's slice of ``repo``'s drain. Listing and state-read failures raise; a PR's failure is reported."""
+    """Run one tick's slice of ``repo``'s drain. Listing raises; ledger errors fall back; PR errors report."""
     token = config.github_token
     if not token:
         raise ValueError("PYTORCH_GREENLIGHT_GITHUB_TOKEN is required to drain a repo")
@@ -135,7 +137,18 @@ def drain(
         listed_at = now()
         current = memory.drain_pass()
         if current is None:
-            recorded = frozenset(read_states(repo, sorted(pulls)).keys())
+            try:
+                recorded = frozenset(read_states(repo, sorted(pulls)).keys())
+            except IterationTimeout:
+                raise
+            except Exception as exc:
+                logger.error(
+                    "%s: cannot read ledger states for drain; falling back to open-PR order: %s",
+                    repo,
+                    exc,
+                    exc_info=True,
+                )
+                recorded = frozenset()
             current = _start_pass(memory, client, off_since, unfinished_runs, recorded)
         queue = [(0, number) for number in sorted(current.recorded) if number in pulls]
         queue.extend((1, number) for number in sorted(pulls))
@@ -157,17 +170,17 @@ def _work(
     dismiss: Callable[..., list[int]],
     failed: list[int],
 ) -> bool:
-    """Work the queue from the pass's cursor; True once the pass reached its end."""
+    """Work every unvisited entry in ``queue``; True once the pass reached its end."""
     cancel_event = threading.Event()
     reads = 0
     for key in queue:
-        if current.cursor is not None and key <= current.cursor:
+        if key in current.visited:
             continue
         number = key[1]
         pull = pulls[number]
         updated_at = naive_utc(pull.updated_at) if pull.updated_at is not None else None
         if current.is_clean(number, updated_at):
-            current.cursor = key
+            current.visited.add(key)
             continue
         if reads >= DRAIN_PRS_PER_TICK or cancel_event.is_set():
             return False
@@ -184,7 +197,7 @@ def _work(
             failed=failed,
             cancel_event=cancel_event,
         )
-        current.cursor = key
+        current.visited.add(key)
         if number not in outcome:
             current.failures += 1
             continue

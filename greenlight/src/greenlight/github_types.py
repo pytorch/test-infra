@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -159,11 +159,25 @@ if TYPE_CHECKING:
     class _LabelRepo(Protocol):
         def get_pull(self, number: int) -> _LabelledPR: ...
 
+    class _Requester(Protocol):
+        def requestJsonAndCheck(self, verb: str, url: str) -> tuple[dict[str, Any], Any]: ...
+
+
+class IdentityClient(Protocol):
+    """Structural GitHub client exposing ``requester`` for ``GET /repos/{repo}`` identity checks."""
+
+    @property
+    def requester(self) -> _Requester: ...
+
 
 class VerdictClient(Protocol):
     """Structural GitHub client for the verdict path; the real ``github.Github`` satisfies it."""
 
     def get_repo(self, full_name_or_id: str) -> _VerdictRepo: ...
+
+
+class VerdictIdentityClient(VerdictClient, IdentityClient, Protocol):
+    """Structural GitHub client for ``verdict.run``: PR reads/writes plus repo identity checks."""
 
 
 class ScanClient(Protocol):

@@ -34,7 +34,7 @@ import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
-from greenlight.constants import DRCI_ENDPOINT
+from greenlight.constants import DRCI_ENDPOINT, validate_repo
 from greenlight.guards import IterationTimeout
 
 if TYPE_CHECKING:
@@ -94,10 +94,12 @@ def poke(
     from that: it belongs to the caller's watchdog, not to the poke. Neither current call path can
     raise one here (see the module docstring).
     """
-    org, _, name = repo.partition("/")
-    if not org or not name:
+    try:
+        validate_repo(repo)
+    except ValueError:
         logger.error("cannot poke Dr. CI: repo %r is not in owner/name form", repo)
         return
+    org, _, name = repo.partition("/")
     token = config.drci_token
     if not token:
         logger.warning("no Dr. CI token configured; skipping Dr. CI poke for %s#%d", repo, pr_number)

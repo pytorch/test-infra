@@ -106,12 +106,13 @@ nothing: neither is dispatched or dismissed. Over 200 files is ineligible. A dis
 still at the head its files were judged at. Any other non-draft PR the scan lists is state-read and
 revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a
-`LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** only by the verdict's
-record-time downgrade, `verdict --shadow`, a local `--allow-untrusted-author` run, or the revert
-guard: a `REVERTED` row, which can only deny, is non-shadow on a PR that already has a recorded row
-and follows the PR's eligibility otherwise. A shadow verdict is never approved and always dismisses
-any prior greenlight approval; every shadow row is filtered out of both HUD readers (Dr. CI's
-render and the land-time ledger route) and triggers no Dr. CI poke. The two authorization gates
+`LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** when the repo's config is not served and `active` (`mode: shadow`,
+`mode: off`, or safety-only), by the verdict's record-time downgrade, `verdict --shadow`, a local
+`--allow-untrusted-author` run, or the revert guard: a `REVERTED` row, which can only deny, is
+non-shadow on a PR that already has a recorded row and follows the PR's eligibility otherwise. A
+shadow verdict is never approved and always dismisses any prior greenlight approval; every shadow
+row is filtered out of both HUD readers (Dr. CI's render and the land-time ledger route), posts no
+GreenLight status comment (shadow markers included), and triggers no Dr. CI poke. The two authorization gates
 (`authz_gates`) require the `--requester` login to be in the evaluation cohort and the `--pr`
 target to be eligible. A requester confers no authority: a review carries it only when its PR
 passes the eligibility check.

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -13,7 +12,8 @@ from greenlight import merge_authz, review_finish
 from greenlight.authority import Authority
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_finish import PreparedScan
-from greenlight.scan_memory import ScanMemory
+from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
+from greenlight.scan_memory import FingerprintCache, ScanMemory
 
 _NOW = datetime(2026, 11, 16, 12, 0, 0)
 _HASH = "a" * 64
@@ -57,7 +57,6 @@ def _prepared(**overrides: Any) -> PreparedScan:
     cancel_event: threading.Event = overrides.get("cancel_event", threading.Event())
     fields: dict[str, Any] = {
         "entry": BUILTIN_PYTORCH,
-        "stack": contextlib.ExitStack(),
         "client": object(),
         "token": "t",
         "build_github": _unreachable,
@@ -144,8 +143,55 @@ def test_without_optional_work_the_safety_works_failures_still_raise():
         review_finish.finish(_prepared(failed=[7, 3, 7]), optional=False)
 
 
+def test_a_safety_only_full_tick_clears_cached_fingerprints_when_marking_full_tick():
+    memory = ScanMemory()
+    old = _NOW - timedelta(minutes=5)
+    seed = FingerprintCache(
+        memory,
+        reuse=False,
+        authorized_logins=frozenset({"alice"}),
+        updated_at={1: old},
+        head_sha={1: "h" * 40},
+        now=_NOW,
+    )
+    seed.store(1, ("h" * 40, _HASH))
+    seed.commit()
+
+    def _has_cached() -> bool:
+        check = FingerprintCache(
+            memory,
+            reuse=True,
+            authorized_logins=frozenset({"alice"}),
+            updated_at={1: old},
+            head_sha={1: "h" * 40},
+            now=_NOW,
+        )
+        return check.lookup(1) is not None
+
+    assert _has_cached() is True
+    # Fast tick, rate-limited full tick, and --pr recheck must NOT clear cached fingerprints.
+    review_finish.finish(_prepared(memory=memory, full_tick=False), optional=False)
+    assert _has_cached() is True
+    cancelled = threading.Event()
+    cancelled.set()
+    review_finish.finish(_prepared(memory=memory, full_tick=True, cancel_event=cancelled), optional=False)
+    assert _has_cached() is True
+    review_finish.finish(_prepared(memory=memory, full_tick=True, pr=5), optional=False)
+    assert _has_cached() is True
+
+    # Clean safety-only full tick clears pre-outage fingerprints and marks the full tick.
+    review_finish.finish(_prepared(memory=memory, full_tick=True, pr=None), optional=False)
+    assert _has_cached() is False
+    assert not memory.full_tick_due(_NOW + timedelta(minutes=1))
+
+
 def test_the_optional_work_fingerprints_dispatches_and_labels_on_the_entrys_repo():
     seen: dict[str, object] = {}
+    closed_workers: list[int] = []
+
+    class _WorkerClient:
+        def close(self) -> None:
+            closed_workers.append(1)
 
     def fingerprint(_client, repo, number, _authorized, _skip):
         seen["fingerprint"] = (repo, number)
@@ -162,22 +208,50 @@ def test_the_optional_work_fingerprints_dispatches_and_labels_on_the_entrys_repo
 
     prepared = _prepared(
         entry=_VISION,
-        build_github=lambda _token, **_kwargs: object(),
+        build_github=lambda _token, **_kwargs: _WorkerClient(),
         fingerprint=fingerprint,
         dispatch=dispatch,
         emit_dispatched=emit,
         poke=lambda _number: None,
         label_prs=label_prs,
     )
-    with prepared.stack:
-        review_finish.finish(prepared)
+    review_finish.finish(prepared)
 
+    assert closed_workers == [1]
     assert seen == {
         "fingerprint": ("pytorch/vision", 1),
         "dispatch": ("pytorch/vision", 1, False),
         "emit": ("pytorch/vision", 1),
         "labels": "pytorch/vision",
     }
+
+
+@pytest.mark.parametrize(
+    ("mode", "expect_comment"),
+    [
+        pytest.param("shadow", False, id="shadow-suppresses-refusal-comment"),
+        pytest.param("active", True, id="active-posts-refusal-comment"),
+    ],
+)
+def test_recheck_refusal_comment_is_suppressed_on_shadow_repos(mode: Any, expect_comment: bool) -> None:
+    comments: list[str] = []
+
+    def upsert(_pr: object, *, body: str, **_kwargs: object) -> None:
+        comments.append(body)
+
+    prepared = _prepared(
+        entry=RepoEntry("pytorch/vision", "greenlight", "gate", "merge_rules", mode),
+        pr=1,
+        skip_on_approval=False,
+        bot_login="greenlight-app[bot]",
+        build_github=lambda _token, **_kwargs: object(),
+        fingerprint=lambda *_args: ReviewSkip(CHANGES_REQUESTED, "changes requested by bob"),
+        get_pr=lambda _client, _repo, _number: object(),
+        upsert_comment=upsert,
+    )
+    review_finish.finish(prepared)
+
+    assert bool(comments) is expect_comment
 
 
 def test_errors_name_failed_dispatch_failed_and_abandoned_prs_once_each():
@@ -191,7 +265,7 @@ def test_errors_name_failed_dispatch_failed_and_abandoned_prs_once_each():
         label_prs=lambda _label_pass: None,
         failed=[9],
     )
-    with pytest.raises(RuntimeError) as excinfo, prepared.stack:
+    with pytest.raises(RuntimeError) as excinfo:
         review_finish.finish(prepared)
 
     assert str(excinfo.value) == "1 PR(s) failed during scan: [9]; failed to dispatch 1 PR(s): [1]"
@@ -236,8 +310,7 @@ def test_optional_work_defers_a_candidate_whose_head_moved_after_its_files_were_
         poke=lambda _number: None,
         label_prs=lambda _label_pass: None,
     )
-    with prepared.stack:
-        review_finish.finish(prepared)
+    review_finish.finish(prepared)
 
     assert dispatched == [1]
 
@@ -280,7 +353,7 @@ def test_authority_abandoned_prs_are_reported_and_deduplicated_against_failed(op
         poke=_unreachable,
         label_prs=_unreachable,
     )
-    with pytest.raises(RuntimeError) as excinfo, prepared.stack:
+    with pytest.raises(RuntimeError) as excinfo:
         review_finish.finish(prepared, optional=optional)
 
     assert str(excinfo.value) == "2 PR(s) failed during scan: [1, 2]; 1 PR(s) abandoned due to rate limit: [3]"

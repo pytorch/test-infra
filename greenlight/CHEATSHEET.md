@@ -7,7 +7,7 @@ directory. `just` is the front-end for every workflow — run `just` or
 PyTorch Green Light runs one iteration of its `review` phase and exits (cron-like), or
 loops as a daemon with `--loop`; in production the scheduled scan runs as the `greenlight-scan`
 AWS Lambda (EventBridge `rate(5 minutes)`), with the CLI modes kept for local use. It also has the
-one-shot `verdict` and `drci-poke` subcommands:
+one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
 
 - `review` — scan the open PRs from the evaluation cohort in `--repo` (default `pytorch/pytorch`;
   its `.github/greenlight/config.yml` decides the mode, `check-config PATH --repo R` validates one, [REPOS.md](REPOS.md)) (every
@@ -59,11 +59,12 @@ one-shot `verdict` and `drci-poke` subcommands:
   rule the verdict and the `--pr` gate apply, checked at the head the files were read at, so a review
   it dispatches is recorded in shadow only after a retarget, a push past that head, or a `--pr` race. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
-  latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
+  latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — a
+  repo whose config is not served and `active` (`mode: shadow`, `mode: off`, or safety-only), the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —
-  is never approved, always dismisses any prior greenlight approval, is filtered out of both
-  Dr. CI's render and the land-time merge gate, and is not poked to Dr. CI; a `REVERTED` row on a
-  PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
+  is never approved, always dismisses any prior greenlight approval, posts no GreenLight status
+  comment (shadow markers included), is filtered out of both Dr. CI's render and the land-time merge
+  gate, and is not poked to Dr. CI; a `REVERTED` row on a PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
   `--pr` needs an eligible target (see below). Onboarding or offboarding
   an author is a `merge_rules.yaml` change in the repo, live on the scan once its cached rules are
   `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS` old (kept between scans in one process); an
@@ -87,6 +88,9 @@ one-shot `verdict` and `drci-poke` subcommands:
   15-minute sweep. Waits `PYTORCH_GREENLIGHT_DRCI_POKE_DELAY_SECONDS` first so the
   just-written state row reaches ClickHouse. Never fails: every error is logged and
   swallowed. Runs once, never as a daemon.
+- `check-config` — validate a repo's `.github/greenlight/config.yml` offline (`check-config PATH
+  --repo OWNER/NAME`), reporting every problem and, for `pytorch/pytorch`, every value its built-in
+  entry pins or ignores. Exits non-zero on any problem ([REPOS.md](REPOS.md)).
 
 The delegation has a side the greenlight repo does not control: the HUD renders the Green Light
 section for the repos in `GREENLIGHT_REPOS` (`torchci/lib/greenlight/greenlightConfig.ts`), and
@@ -174,7 +178,7 @@ only between iterations.
 
 Config comes from `PYTORCH_GREENLIGHT_*` env vars plus the unprefixed `BOT_LOGIN`; CLI flags
 `--interval`, `--log-level`, and `--lock-path` override the matching env vars, and `review` adds
-the scan flags `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
+the scan flags `--repo`, `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

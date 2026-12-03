@@ -215,13 +215,21 @@ def test_off_since_is_the_first_time_the_repo_was_seen_off_until_the_drain_is_cl
     assert memory.off_since(_STARTED + timedelta(hours=2)) == _STARTED + timedelta(hours=2)
 
 
+def test_clear_fingerprints_drops_every_kept_result():
+    memory = _cached()
+
+    memory.clear_fingerprints()
+
+    assert _tick(memory).lookup(1) is None
+
+
 def test_drain_passes_are_numbered_and_end_or_clear_forgets_the_current_one():
     memory = ScanMemory()
     assert memory.drain_pass() is None
 
     first = memory.start_drain_pass(None)
     assert memory.drain_pass() is first
-    assert (first.number, first.blocker, first.cursor) == (1, None, None)
+    assert (first.number, first.blocker, first.visited) == (1, None, set())
     memory.end_drain_pass()
     assert memory.drain_pass() is None
 

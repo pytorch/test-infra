@@ -56,6 +56,7 @@ from greenlight import (
     github_client,
     redact,
     repo_config,
+    repo_scan,
     state_emit,
     verdict_input,
     verdict_labels,
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from greenlight.config import Config
-    from greenlight.github_types import VerdictClient, VerdictPR
+    from greenlight.github_types import VerdictClient, VerdictIdentityClient, VerdictPR
     from greenlight.repo_config import RepoEntry
 
 
@@ -242,7 +243,8 @@ def _run_full(
     reason: str,
     message: str,
     *,
-    build_github: Callable[[str], VerdictClient],
+    build_github: Callable[[str], VerdictIdentityClient],
+    get_identity: Callable[[VerdictIdentityClient, str], repo_scan.RepoIdentity],
     emit: Callable[[bytes, str], None],
     now: Callable[[], datetime],
     new_emit_id: Callable[[], str],
@@ -268,6 +270,9 @@ def _run_full(
         # must not leave greenlight's approval standing on a PR the review just rejected.
         _dismiss_prior_approvals(request, pr)
     entry, served = repo_config.record_entry(token, request.repo)
+    problem = repo_scan.identity_problem(entry, get_identity(client, request.repo))
+    if problem is not None:
+        raise ValueError(f"{request.repo}: {problem}; no row is recorded")
     # OR, never AND: the caller's value and this one are derived independently, so a disagreement
     # means the approval was withheld. Stamping the row non-shadow anyway would render a LAND in
     # Dr. CI and offer the merge gate an authorization that no review backs. The short circuit also
@@ -317,11 +322,13 @@ def run(
     request: VerdictRequest,
     config: Config,
     *,
-    build_github: Callable[[str], VerdictClient] = github_client.build_client,
+    build_github: Callable[[str], VerdictIdentityClient] = github_client.build_client,
+    get_identity: Callable[[VerdictIdentityClient, str], repo_scan.RepoIdentity] = repo_scan.fetch_identity,
     emit: Callable[[bytes, str], None] = _default_emit,
     now: Callable[[], datetime] = _utcnow,
     new_emit_id: Callable[[], str] = state_emit.default_emit_id,
 ) -> None:
+    constants.validate_repo(request.repo)
     status, reason, message = verdict_input._resolve_verdict(request)
     if status in verdict_input._MARKER_STATUSES:
         _run_marker(request, config, status, build_github=build_github, emit=emit, now=now, new_emit_id=new_emit_id)
@@ -349,6 +356,7 @@ def run(
         reason,
         message,
         build_github=build_github,
+        get_identity=get_identity,
         emit=emit,
         now=now,
         new_emit_id=new_emit_id,

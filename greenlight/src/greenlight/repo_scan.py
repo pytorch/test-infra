@@ -17,7 +17,7 @@ import logging
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from greenlight import drain, github_client, merge_authz, review
-from greenlight.constants import REPO_CONFIG_PATH, TARGET_BRANCH
+from greenlight.constants import REPO_CONFIG_PATH, TARGET_BRANCH, validate_repo
 from greenlight.repo_config import WRITE_PERMISSION_UNSUPPORTED, is_primary, read_settings
 from greenlight.scan_memory import ScanMemory
 from greenlight.snapshot_cache import SnapshotCache
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from github import Github
 
     from greenlight.config import Config
+    from greenlight.github_types import IdentityClient
     from greenlight.merge_authz import MergeRulesSnapshot
     from greenlight.repo_config import Eligibility, RepoEntry
     from greenlight.review_finish import BuildClient
@@ -47,9 +48,11 @@ class RepoIdentity(NamedTuple):
     default_branch: str
 
 
-def fetch_identity(client: Github, repo: str) -> RepoIdentity:
+def fetch_identity(client: IdentityClient, repo: str) -> RepoIdentity:
     """What GitHub reports for ``repo`` (``GET /repos/{repo}``), its canonical name included."""
     _headers, data = client.requester.requestJsonAndCheck("GET", f"/repos/{repo}")
+    if not isinstance(data, dict):
+        raise ValueError(f"GET /repos/{repo} returned an unexpected shape")
     full_name, private, default_branch = data.get("full_name"), data.get("private"), data.get("default_branch")
     if not isinstance(full_name, str) or not isinstance(private, bool) or not isinstance(default_branch, str):
         raise ValueError(f"GET /repos/{repo} returned an unexpected shape")
@@ -133,6 +136,7 @@ def scan_repo(
 
     ``memories`` is None for ``--pr``; ``review_kwargs`` go to ``review.run``.
     """
+    validate_repo(repo)
     token = config.github_token
     if not token:
         raise ValueError("PYTORCH_GREENLIGHT_GITHUB_TOKEN is required to query GitHub")

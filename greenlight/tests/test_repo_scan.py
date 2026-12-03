@@ -75,7 +75,7 @@ class _RequesterClient:
 def test_fetch_identity_reads_what_github_reports():
     client = _RequesterClient({"full_name": "pytorch/Vision", "private": False, "default_branch": "main"})
 
-    identity = repo_scan.fetch_identity(client, "pytorch/vision")  # type: ignore[arg-type]
+    identity = repo_scan.fetch_identity(client, "pytorch/vision")
 
     assert identity == RepoIdentity("pytorch/Vision", False, "main")
     assert client.requester.calls == [("GET", "/repos/pytorch/vision")]
@@ -83,7 +83,9 @@ def test_fetch_identity_reads_what_github_reports():
 
 def test_fetch_identity_refuses_an_unexpected_shape():
     with pytest.raises(ValueError, match="unexpected shape"):
-        repo_scan.fetch_identity(_RequesterClient({"full_name": "x"}), "pytorch/x")  # type: ignore[arg-type]
+        repo_scan.fetch_identity(_RequesterClient({"full_name": "x"}), "pytorch/x")
+    with pytest.raises(ValueError, match="unexpected shape"):
+        repo_scan.fetch_identity(_RequesterClient(["not", "a", "dict"]), "pytorch/x")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -426,3 +428,14 @@ def test_a_rate_limit_or_timeout_reading_the_config_stops_the_scan(make_config, 
 def test_a_scan_needs_a_token(make_config):
     with pytest.raises(ValueError, match="PYTORCH_GREENLIGHT_GITHUB_TOKEN"):
         _Scan(_MISSING).run(make_config, TARGET_REPO, token=None)
+
+
+def test_scan_repo_rejects_invalid_repo_slug_before_touching_github(make_config):
+    scan = _Scan(_MISSING)
+
+    with pytest.raises(ValueError, match="invalid repository"):
+        scan.run(make_config, "../escape")
+
+    assert scan.clients == []
+    assert scan.memories == {}
+    scan.review.assert_not_called()

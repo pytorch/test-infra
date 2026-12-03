@@ -1,14 +1,9 @@
 """A repo's GreenLight config: ``.github/greenlight/config.yml`` on its own default branch.
 
-``parse_settings`` and ``read_settings`` return a ``Settings``:
-- **absent** (404): primary (``TARGET_REPO``) uses ``BUILTIN_PYTORCH``; others are not configured.
-- **valid**: served; a non-primary file with unknown keys is safety-only.
-- **invalid**: primary is safety-only under ``BUILTIN_PYTORCH``; others are refused.
-- **unreadable** (rate limits re-raise): serves ``last`` when given, else ``BUILTIN_PYTORCH`` on
-  primary and no work elsewhere.
-
-The primary reads only ``mode`` (``status_comment``, ``safety``, ``eligibility`` are pinned to
-``BUILTIN_PYTORCH``; mismatches and unknown keys are logged and ignored). See REPOS.md.
+``parse_settings`` and ``read_settings`` return a ``Settings`` (absent, valid, invalid, unreadable);
+rate limits and ``IterationTimeout`` re-raise. The primary (``TARGET_REPO``) reads only ``mode``
+(other fields stay pinned to ``BUILTIN_PYTORCH``; mismatches and unknown keys are logged and
+ignored). A non-primary file with unknown keys is safety-only. See REPOS.md.
 """
 
 from __future__ import annotations
@@ -30,6 +25,7 @@ from greenlight.constants import (
     REPO_CONFIG_PATH,
     TARGET_REPO,
     normalize_repo,
+    validate_repo,
 )
 from greenlight.guards import IterationTimeout
 
@@ -87,14 +83,7 @@ def _shown(value: object) -> str:
 
 
 class _Loader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` that reads no scalar as a boolean and refuses anchors, aliases and duplicate keys.
-
-    PyYAML follows YAML 1.1, which reads a bare ``off`` (and ``on``, ``yes``, ``no``) as a boolean, so
-    ``mode: off`` would otherwise arrive as False. Every value this file holds is a string. Aliases
-    let a few hundred bytes expand into a structure of many megabytes, and with a duplicate key the
-    last copy would silently win. A bare ``<<`` is a plain key; any tag written in the file is refused,
-    since an explicit ``!!merge`` would merge keys past the duplicate check.
-    """
+    """``yaml.SafeLoader`` with YAML 1.1 bools/merges disabled and anchors, aliases, tags and duplicate keys refused."""
 
     def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
         event = self.peek_event()  # type: ignore[no-untyped-call]
@@ -105,13 +94,17 @@ class _Loader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[object, object]:
-        seen: set[tuple[str, str]] = set()
-        for key_node, _value_node in node.value:
-            if isinstance(key_node, yaml.ScalarNode):
-                if (key_node.tag, key_node.value) in seen:
-                    raise _Invalid(f"duplicate key {_shown(key_node.value)}")
-                seen.add((key_node.tag, key_node.value))
-        return super().construct_mapping(node, deep=deep)
+        mapping: dict[object, object] = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                present = key in mapping
+            except TypeError as exc:
+                raise _Invalid(f"unhashable key {_shown(key)}") from exc
+            if present:
+                raise _Invalid(f"duplicate key {_shown(key)}")
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
 
 
 _Loader.yaml_implicit_resolvers = {
@@ -156,11 +149,7 @@ class Settings:
 
 
 def _outcome(repo: str, kind: SettingsKind, reason: str = "", *, last: Settings | None = None) -> Settings:
-    """The settings of a file that is absent, invalid for ``reason`` or unreadable for ``reason``.
-
-    An unreadable file serves ``last``, the settings of the repo's last read that was not unreadable,
-    when there is one; else the primary's built-in entry, served, and no work anywhere else.
-    """
+    """Settings for an absent, invalid or unreadable file; unreadable serves ``last`` when given."""
     primary = is_primary(repo)
     builtin = BUILTIN_PYTORCH if primary else None
     if kind == "absent":
@@ -231,7 +220,7 @@ def _load(text: str | bytes) -> Mapping[object, object]:
         raise _Invalid(_too_big(size))
     try:
         document = yaml.load(text, Loader=_Loader)  # noqa: S506 -- _Loader is a yaml.SafeLoader
-    except _Invalid:
+    except (_Invalid, IterationTimeout):
         raise
     except Exception as exc:
         logger.error("cannot parse a %s", REPO_CONFIG_PATH, exc_info=True)
@@ -308,10 +297,8 @@ def _is_not_found(exc: Exception) -> bool:
 
 
 def read_settings(client: _ContentsClient, repo: str, *, last: Settings | None = None) -> Settings:
-    """``repo``'s settings from its default branch. Re-raises a rate limit and ``IterationTimeout``.
-
-    ``last`` is what an unreadable file serves (``_outcome``).
-    """
+    """``repo``'s settings from its default branch. Re-raises rate limits, ``IterationTimeout`` and bad slugs."""
+    validate_repo(repo)
     try:
         data = _read_file(client, repo)
     except _Invalid as exc:
@@ -370,6 +357,11 @@ def marker_entry(token: str | None, repo: str) -> tuple[RepoEntry, bool]:
 def check_file(path: Path, repo: str) -> list[str]:
     """Every problem of the config file at ``path`` for ``repo``; for the primary also what of it is ignored."""
     try:
+        if path.is_symlink():
+            raise _Invalid("it is a symlink, not a file")
+        size = path.lstat().st_size
+        if size > CONFIG_MAX_BYTES:
+            raise _Invalid(_too_big(size))
         raw = _load(path.read_bytes())
     except OSError as exc:
         return [f"cannot read {path}: {exc}"]

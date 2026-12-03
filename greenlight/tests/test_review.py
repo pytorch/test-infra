@@ -599,7 +599,7 @@ def test_run_default_poke_seam_is_drci_poke():
 
     # The injected fakes above cannot see the production wiring; pin it here so the seam cannot be
     # left pointing at a stub.
-    assert inspect.signature(review.prepare).parameters["poke_drci"].default is drci_poke.poke
+    assert inspect.signature(review.run).parameters["poke_drci"].default is drci_poke.poke
 
 
 def test_decided_same_hash_skips(make_config):
@@ -3607,7 +3607,7 @@ def test_a_cached_pr_whose_judgment_raises_is_fingerprinted_afresh_and_the_tick_
 def test_run_default_label_seam_is_the_label_pass():
     import inspect
 
-    assert inspect.signature(review.prepare).parameters["label_prs"].default is verdict_labels.label_listed_prs
+    assert inspect.signature(review.run).parameters["label_prs"].default is verdict_labels.label_listed_prs
 
 
 @pytest.mark.parametrize("max_dispatches", [pytest.param(None, id="uncapped"), pytest.param(1, id="capped")])
@@ -3905,6 +3905,30 @@ def test_safety_only_still_raises_the_safety_works_failures(make_config):
     )
 
     assert "1 PR(s) failed during scan: [2]" in str(scan.error)
+
+
+def test_safety_only_skips_files_reads_for_non_land_prs_while_revoking_ineligible_land(make_config):
+    scan = _run_scan(
+        make_config,
+        optional=False,
+        listed=[
+            _open_pr(1, updated_at=_FRESH, author=_SCOPED_AUTHOR),
+            _open_pr(2, updated_at=_FRESH, author=_SCOPED_AUTHOR),
+            _open_pr(3, updated_at=_FRESH, author=_SCOPED_AUTHOR),
+        ],
+        fingerprints={},
+        states={
+            2: _state(2, STATUS_NO_LAND, _HASH_A, _NEW),
+            3: _state(3, STATUS_LAND, _HASH_A, _NEW),
+        },
+        files={1: (_DOCS_FILE,), 2: (_TORCH_FILE,), 3: (_TORCH_FILE,)},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.files_fetched == [3]
+    assert [number for number, _bot, _message in scan.dismissals] == [3]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
 
 
 def test_the_review_refuses_a_repo_that_is_off(make_config):
