@@ -1,15 +1,17 @@
 """Whose evaluation in one scan carries authority: the rule the verdict applies, judged before dispatch.
 
 ``eligible_rule`` asks ``cohort.assess_coverage`` about one PR and logs the answer. ``Authority``
-answers ``shadow_for_pr`` for one pass, lazily and at most once per PR: a listed PR is shadow unless
-the listing did not show a base trymerge refuses and one valid merge rule naming its author covers
-every file it changes. A catch-all author and a PR nobody asks about cost no GitHub call; any other
-author costs one files read. The scan therefore never dispatches a review the verdict would record as
-shadow, though the verdict (``verdict.has_eligible_author``) still decides authority at the reviewed
-head. ``Authority`` also answers the stamp for a REVERTED row, the one row that denies, keeping it
-visible on every recorded PR, and it defers a candidate whose head moved after its files were read.
-The memo is unlocked and the files read borrows the scan's main client, so it is asked from the main
-thread only.
+answers eligibility and ``shadow_for_pr`` for one pass, lazily and at most once per PR: a listed PR
+is eligible when the listing did not show a base trymerge refuses and one valid merge rule naming its
+author covers every file it changes. ``eligible`` picks who is fingerprinted; ``revocable`` picks
+conclusively ineligible PRs whose live approval may be dismissed; ``shadow`` is the stamp, which a
+repo in shadow mode (``forced_shadow``) puts on every PR. A catch-all author and a PR nobody asks
+about cost no GitHub call; any other author costs one files read. The scan therefore never dispatches
+a review the verdict would record as shadow, though the verdict (``verdict.has_eligible_author``)
+still decides authority at the reviewed head. ``Authority`` also answers the stamp for a REVERTED
+row, the one row that denies, keeping it visible on every recorded PR, and it defers a candidate
+whose head moved after its files were read. The memo is unlocked and the files read borrows the
+scan's main client, so it is asked from the main thread only.
 """
 
 from __future__ import annotations
@@ -69,15 +71,16 @@ def eligible_rule(
 
 
 class Authority:
-    """The scan's ``shadow_for_pr``: a PR is shadow unless its author is eligible for it.
+    """The scan's eligibility and ``shadow_for_pr``: a PR is shadow when forced or when its author is not eligible.
 
     ``authors`` maps each listed PR to its author, except a PR listed on a base trymerge refuses
-    (``pr_listing.candidate_numbers``); a number outside it is shadow. ``target`` seeds the ``--pr``
-    gate's answer, which is never re-judged. A PR whose files read fails is shadow and undetermined,
-    and recorded in ``failed`` so the pass still fails; a rate limit also trips ``cancel_event``, after
-    which reads are skipped and the PR is undetermined and ``abandoned`` instead. An empty listing, or
-    one whose count disagrees with the PR's, is shadow but inconclusive. Shadow keeps a PR out of
-    fingerprint and dispatch; only ``revocable`` lets the caller dismiss its approval.
+    (``pr_listing.candidate_numbers``); a number outside it is not eligible. ``target`` seeds the
+    ``--pr`` gate's answer, which is never re-judged. A PR whose files read fails is ineligible and
+    undetermined, and recorded in ``failed`` so the pass still fails; a rate limit also trips
+    ``cancel_event``, after which reads are skipped and the PR is undetermined and ``abandoned``
+    instead. An empty listing, or one whose count disagrees with the PR's, is ineligible but
+    inconclusive. Ineligibility keeps a PR out of fingerprint and dispatch; only ``revocable`` lets
+    the caller dismiss its approval, and ``forced_shadow`` never makes an eligible PR revocable.
     """
 
     def __init__(
@@ -90,8 +93,10 @@ class Authority:
         cancel_event: threading.Event,
         recorded: Collection[int],
         target: Target | None = None,
+        forced_shadow: bool = False,
     ) -> None:
         self._rules = rules
+        self._forced_shadow = forced_shadow
         self._authors = dict(authors)
         self._fetch_pr = fetch_pr
         self._failed = failed
@@ -109,24 +114,26 @@ class Authority:
     def abandoned(self) -> frozenset[int]:
         return frozenset(self._abandoned)
 
-    def shadow(self, number: int) -> bool:
+    def eligible(self, number: int) -> bool:
         memoized = self._memo.get(number)
-        if memoized is not None:
-            return memoized
-        if number not in self._authors:
-            return True
-        answer = self._decide(number)
-        self._memo[number] = answer
-        return answer
+        if memoized is None:
+            if number not in self._authors:
+                return False
+            memoized = self._decide(number)
+            self._memo[number] = memoized
+        return not memoized
+
+    def shadow(self, number: int) -> bool:
+        return self._forced_shadow or not self.eligible(number)
 
     def revocable(self, number: int) -> bool:
         """Whether a conclusive answer makes the PR ineligible, so its approval may be dismissed.
 
         An undetermined PR or an inconclusive listing (empty, or a count that disagrees, as a push
         mid-read leaves it) decides nothing about the author, and a dismissal is never restored
-        without a push.
+        without a push. ``forced_shadow`` never revokes an eligible PR.
         """
-        return self.shadow(number) and number not in self._unrevocable
+        return not self.eligible(number) and number not in self._unrevocable
 
     def assessed_head(self, number: int) -> str | None:
         """The head the PR's files were judged at, or None when no files decided it."""

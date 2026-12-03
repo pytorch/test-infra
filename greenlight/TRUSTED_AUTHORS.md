@@ -16,7 +16,7 @@ offboarding, and the risks this design accepts.
 
 ## The rule
 
-A PR is authoritative only when one rule in `pytorch/pytorch`'s `merge_rules.yaml` both names its
+A PR is authoritative only when one rule in its repo's `merge_rules.yaml` both names its
 author and covers every file the PR changes (`cohort.assess_coverage`), and trymerge accepts its base
 (`merge_authz.accepts_base`): a PR based on `main`, a ghstack PR, one whose head branch is named
 `gh/<user>/<N>/head`, or a PR in a GitHub-native stack whose trunk is `main`. Team refs are expanded
@@ -59,7 +59,7 @@ Where it is checked:
 - **The `--pr` gate** (`authz_gates.admit_target`) runs the full check on the PR it fetches, reading
   its files for an author only path-scoped rules name. A refused target is never fingerprinted or
   dispatched, but one with an author login still goes through the revert guard.
-- **The verdict** (`verdict.has_eligible_author`) runs the full check again for every `LAND` or
+- **The verdict** (`author_eligibility.has_eligible_author`) runs the full check again for every `LAND` or
   `NO_LAND` recorded without `--shadow`: once a valid rule names the author, one fresh read of the PR
   must find the reviewed head on a base trymerge accepts. For an author only path-scoped rules name,
   the files are listed from that read, and a second read after the listing must find the same head
@@ -85,9 +85,9 @@ all shadow therefore also gets a non-shadow `REVERTED` row and a Dr. CI poke.
 
 ## Onboarding and offboarding
 
-Both are a `merge_rules.yaml` change in `pytorch/pytorch`, with no greenlight deploy. The scheduled
-scan resolves the rules afresh on every pass (about every 5 minutes), a `--loop` daemon once its
-cached copy is older than `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS`, and the verdict on every run.
+Both are a `merge_rules.yaml` change in the repo, with no greenlight deploy. The scan resolves the
+rules afresh once its cached copy, kept between scans in one process (the Lambda's and a `--loop`
+daemon's), is older than `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS`, and the verdict on every run.
 A login gains authority only where a rule names it in its exact GitHub casing, and the per-PR reason
 catches a miscased entry.
 

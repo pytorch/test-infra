@@ -3,19 +3,19 @@ from __future__ import annotations
 import gzip
 import json
 import logging
-import textwrap
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NoReturn
 
 import pytest
-from github import GithubException, UnknownObjectException
+from github import GithubException, RateLimitExceededException
 
-from greenlight import comment_format, constants, github_client, verdict, verdict_input
+from greenlight import comment_format, constants, github_client, repo_config, verdict, verdict_input
 
-# has_eligible_author is imported rather than read off the module: conftest swaps the module attribute
-# for a refusing guard in every test, while this name keeps the real function for the fake clients.
-from greenlight.verdict import VerdictRequest, has_eligible_author
+# has_eligible_author is imported rather than read off verdict: conftest swaps verdict's attribute for
+# a refusing guard in every test, while this name keeps the real function for the fake clients.
+from greenlight.author_eligibility import has_eligible_author
+from greenlight.verdict import VerdictRequest
+from tests.eligibility_fakes import REVIEWED, FakeRulesClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -633,7 +633,7 @@ def test_land_whose_lookup_refuses_the_moved_head_is_shadow_and_approves_nothing
 
     # Stands in for the lookup, which answers only while the live head is the one it was handed.
     def eligible_on_the_live_head_only(
-        token: str, repo: str, pr_number: int, head_sha: str, author: str | None
+        token: str, repo: str, pr_number: int, head_sha: str, author: str | None, *, eligibility: str
     ) -> bool:
         return head_sha == pr.head.sha
 
@@ -1187,7 +1187,9 @@ def test_no_land_dismisses_before_a_failing_eligibility_lookup_and_records_nothi
         repo="pytorch/vision", pr_number=59, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
     )
 
-    def failing_lookup(token: str, repo: str, pr_number: int, head_sha: str, author: str | None) -> NoReturn:
+    def failing_lookup(
+        token: str, repo: str, pr_number: int, head_sha: str, author: str | None, *, eligibility: str
+    ) -> NoReturn:
         rec.events.append("lookup")
         raise RuntimeError("merge rules unreadable")
 
@@ -1222,8 +1224,8 @@ def test_marker_ignores_pr_author_and_honours_requested_shadow(make_config, requ
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
     # The comment path fetched the PR, so an untrusted author was right there to be read -- and the
-    # stamped value still follows the request rather than the author.
-    assert rec.events == ["emit", "comment"]
+    # stamped value still follows the request rather than the author. A shadow marker posts no comment.
+    assert rec.events == (["emit"] if requested_shadow else ["emit", "comment"])
     assert _decode(emit.row_gzip)["shadow"] is requested_shadow
 
 
@@ -1959,360 +1961,20 @@ def test_a_marker_leaves_the_labels_alone(make_config, status):
     assert pr.label_names() == ["GL/approved"]
 
 
-_REVIEWED = "b" * 40
-_MERGE_RULES = textwrap.dedent(
-    """
-    - name: Superusers
-      patterns: ["*"]
-      approved_by: [CatchAll]
-    - name: Docs Maintainers
-      patterns: ["docs/**"]
-      approved_by: [Scoped, pytorch/doc-writers]
-    - name: Tools Maintainers
-      patterns: ["tools/**"]
-      approved_by: [Scoped]
-    - name: Broken
-      patterns: ["docs/{a,b}/**"]
-      approved_by: [OnlyBroken]
-    """
-)
-_UNEXPECTED_PR_READ = AssertionError("the PR was read")
-_DOCS_FILES = ["docs/index.md"]
-
-
-class _FakeContent:
-    def __init__(self, text: str) -> None:
-        self.decoded_content = text.encode("utf-8")
-
-
-class _FakeMember:
-    def __init__(self, login: str) -> None:
-        self.login = login
-
-
-class _FakeTeam:
-    def get_members(self) -> list[_FakeMember]:
-        return [_FakeMember("TeamMember"), _FakeMember("Concealed")]
-
-
-class _FakeOrg:
-    def get_team_by_slug(self, slug: str) -> _FakeTeam:
-        return _FakeTeam()
-
-
-class _FakeLivePR:
-    def __init__(
-        self,
-        client: _FakeRulesClient,
-        *,
-        live_head: str,
-        head_ref: str,
-        base_ref: str,
-        trunk: str | None,
-    ) -> None:
-        self._client = client
-        listed = client.files if isinstance(client.files, Sequence) else ()
-        self.changed_files = len(listed) if client.changed_files is None else client.changed_files
-        self.head = _FakeHead(live_head, head_ref)
-        self.base = _FakeRef(base_ref)
-        self.raw_data: dict[str, object] = {} if trunk is None else {"stack": {"base": {"ref": trunk}}}
-
-    def get_files(self) -> list[_FakeFile]:
-        files = self._client.files
-        if files is None:
-            raise AssertionError("the PR's files were listed")
-        self._client.files_reads += 1
-        if isinstance(files, Exception):
-            raise files
-        return [_FakeFile(*entry) if isinstance(entry, tuple) else _FakeFile(entry) for entry in files]
-
-
-class _FakeRulesClient:
-    """Serves merge_rules.yaml, one team and PR #7 as it reads live: ``live_head``, its refs and stack trunk.
-
-    A ``None`` trunk is a PR in no native stack. ``then`` overrides that state for every read after the
-    first, and ``reread_error`` fails them; ``pull_error`` fails every PR read. ``files`` is what a file
-    listing returns or raises, a ``(path, previous path)`` pair being a rename; ``None`` makes any
-    listing fail the test. ``changed_files`` overrides the PR's reported count, which defaults to the
-    listing's length.
-    """
-
-    def __init__(
-        self,
-        *,
-        merge_rules: str | Exception = _MERGE_RULES,
-        pull_error: Exception | None = None,
-        reread_error: Exception | None = None,
-        files: Sequence[str | tuple[str, str]] | Exception | None = None,
-        changed_files: int | None = None,
-        live_head: str = _REVIEWED,
-        head_ref: str = "feature",
-        base_ref: str = constants.TARGET_BRANCH,
-        trunk: str | None = None,
-        then: dict[str, str | None] | None = None,
-    ) -> None:
-        self.merge_rules = merge_rules
-        self.pull_error = pull_error
-        self.reread_error = reread_error
-        self.files = files
-        self.changed_files = changed_files
-        self.first: dict[str, str | None] = {
-            "live_head": live_head,
-            "head_ref": head_ref,
-            "base_ref": base_ref,
-            "trunk": trunk,
-        }
-        self.then = then or {}
-        self.pull_reads = 0
-        self.files_reads = 0
-
-    def get_repo(self, full_name_or_id: str) -> _FakeRulesClient:
-        return self
-
-    def get_contents(self, path: str) -> _FakeContent:
-        if isinstance(self.merge_rules, Exception):
-            raise self.merge_rules
-        return _FakeContent(self.merge_rules)
-
-    def get_pull(self, number: int) -> _FakeLivePR:
-        self.pull_reads += 1
-        if self.pull_error is not None:
-            raise self.pull_error
-        if self.pull_reads == 1:
-            state = self.first
-        elif self.reread_error is not None:
-            raise self.reread_error
-        else:
-            state = {**self.first, **self.then}
-        return _FakeLivePR(
-            self,
-            live_head=str(state["live_head"]),
-            head_ref=str(state["head_ref"]),
-            base_ref=str(state["base_ref"]),
-            trunk=state["trunk"],
-        )
-
-    def get_organization(self, login: str) -> _FakeOrg:
-        return _FakeOrg()
-
-
-@pytest.fixture
-def eligible(monkeypatch):
-    def check(client: _FakeRulesClient, author: str | None) -> bool:
-        monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
-        return has_eligible_author("tok", constants.TARGET_REPO, 7, _REVIEWED, author)
-
-    return check
-
-
-def test_has_eligible_author_passes_a_catch_all_author_with_one_pr_read_and_no_file_listing(eligible):
-    client = _FakeRulesClient()
-
-    assert eligible(client, "CatchAll") is True
-    assert client.pull_reads == 1
-    assert client.files_reads == 0
-
-
-@pytest.mark.parametrize("author", ["Scoped", "TeamMember"])
-def test_has_eligible_author_passes_a_path_scoped_author_whose_rule_covers_every_file(eligible, author):
-    client = _FakeRulesClient(files=_DOCS_FILES)
-
-    assert eligible(client, author) is True
-    # One read for the head and base, one listing, and one re-read after it.
-    assert client.pull_reads == 2
-    assert client.files_reads == 1
-
-
-@pytest.mark.parametrize(
-    ("files", "reason"),
-    [
-        pytest.param(
-            ["docs/index.md", "setup.py"],
-            "no single merge rule naming this login covers all changed files (2)",
-            id="file-outside-every-rule",
-        ),
-        pytest.param(
-            ["docs/index.md", "tools/build.py"],
-            "no single merge rule naming this login covers all changed files (2)",
-            id="covered-only-by-two-rules-together",
-        ),
-        pytest.param(
-            [("docs/functional.py", "torch/functional.py")],
-            "no single merge rule naming this login covers all changed files (2)",
-            id="rename-out-of-another-path",
-        ),
-        pytest.param(
-            [f"docs/page{index}.md" for index in range(constants.MAX_DIFF_FILES + 1)],
-            "file listing unavailable",
-            id="over-the-file-cap",
-        ),
-        pytest.param([], "file listing unavailable", id="empty-listing"),
-    ],
-)
-def test_has_eligible_author_refuses_a_path_scoped_author_no_single_rule_covers(eligible, caplog, files, reason):
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert eligible(_FakeRulesClient(files=files), "Scoped") is False
-
-    assert f"author 'Scoped' is not eligible: {reason}" in caplog.text
-
-
-def test_has_eligible_author_refuses_a_listing_whose_count_differs_from_the_prs(eligible, caplog):
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert eligible(_FakeRulesClient(files=_DOCS_FILES, changed_files=2), "Scoped") is False
-
-    assert "author 'Scoped' is not eligible: file listing unavailable" in caplog.text
-
-
-@pytest.mark.parametrize("author", ["mallory", "catchall", "OnlyBroken", None])
-def test_has_eligible_author_refuses_an_author_no_valid_rule_names_without_reading_the_pr(eligible, author):
-    client = _FakeRulesClient(pull_error=_UNEXPECTED_PR_READ)
-
-    assert eligible(client, author) is False
-    assert client.pull_reads == 0
-
-
-@pytest.mark.parametrize(
-    "live",
-    [
-        pytest.param({"head_ref": "gh/scoped/1/head", "base_ref": "gh/scoped/1/base"}, id="ghstack-off-main"),
-        pytest.param({"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH}, id="native-stack-on-main"),
-        pytest.param({"trunk": "release/2.9"}, id="main-based-in-a-stack-off-main"),
-    ],
-)
-@pytest.mark.parametrize("author", ["CatchAll", "Scoped"])
-def test_has_eligible_author_passes_a_pr_on_any_base_trymerge_accepts(eligible, live, author):
-    assert eligible(_FakeRulesClient(files=_DOCS_FILES, **live), author) is True
-
-
-@pytest.mark.parametrize(
-    ("live", "reason"),
-    [
-        pytest.param({"live_head": "c" * 40}, "head moved", id="head-moved"),
-        pytest.param({"base_ref": "release/2.9"}, "base not accepted", id="release-base"),
-        pytest.param({"base_ref": "scoped/part-1", "trunk": "release/2.9"}, "base not accepted", id="stack-off-main"),
-        pytest.param({"base_ref": "scoped/part-1"}, "base not accepted", id="stack-left"),
-    ],
-)
-@pytest.mark.parametrize("author", ["CatchAll", "Scoped"])
-def test_has_eligible_author_refuses_any_author_off_the_reviewed_head_or_on_a_refused_base(
-    eligible, caplog, live, reason, author
-):
-    # files=None: a refusal before the listing never lists the files.
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert eligible(_FakeRulesClient(**live), author) is False
-
-    assert f"author {author!r} is not eligible: {reason}" in caplog.text
-
-
-@pytest.mark.parametrize(
-    ("live", "then"),
-    [
-        pytest.param({}, {"live_head": "c" * 40}, id="head-moved"),
-        pytest.param({}, {"base_ref": "release/2.9"}, id="base-moved"),
-        pytest.param(
-            {"head_ref": "gh/scoped/1/head", "base_ref": "gh/scoped/1/base"},
-            {"base_ref": "gh/scoped/2/base"},
-            id="ghstack-base-renamed",
-        ),
-        pytest.param(
-            {"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH},
-            {"base_ref": "scoped/part-2"},
-            id="native-stack-base-renamed",
-        ),
-        pytest.param(
-            {"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH}, {"trunk": None}, id="stack-unstacked"
-        ),
-        pytest.param(
-            {"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH},
-            {"trunk": "release/2.9"},
-            id="stack-trunk-changed",
-        ),
-    ],
-)
-def test_has_eligible_author_refuses_a_path_scoped_author_whose_head_or_base_moved_during_the_listing(
-    eligible, caplog, live, then
-):
-    client = _FakeRulesClient(files=_DOCS_FILES, then=then, **live)
-
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert eligible(client, "Scoped") is False
-
-    assert client.pull_reads == 2
-    assert "author 'Scoped' is not eligible: head or base moved" in caplog.text
-
-
-@pytest.mark.parametrize(
-    ("head_ref", "base", "trunks"),
-    [
-        pytest.param("feature", constants.TARGET_BRANCH, (None, constants.TARGET_BRANCH), id="main-based-stacked"),
-        pytest.param("feature", constants.TARGET_BRANCH, (constants.TARGET_BRANCH, None), id="main-based-unstacked"),
-        pytest.param("gh/scoped/1/head", "gh/scoped/1/base", (None, constants.TARGET_BRANCH), id="ghstack-stacked"),
-        pytest.param("gh/scoped/1/head", "gh/scoped/1/base", ("release/2.9", None), id="ghstack-unstacked"),
-    ],
-)
-def test_has_eligible_author_ignores_a_stack_trunk_change_on_a_main_based_or_ghstack_pr(
-    eligible, head_ref, base, trunks
-):
-    first, then = trunks
-    client = _FakeRulesClient(files=_DOCS_FILES, head_ref=head_ref, base_ref=base, trunk=first, then={"trunk": then})
-
-    assert eligible(client, "Scoped") is True
-
-
-@pytest.mark.parametrize(
-    "client",
-    [
-        pytest.param(_FakeRulesClient(merge_rules=UnknownObjectException(404)), id="merge-rules"),
-        pytest.param(_FakeRulesClient(pull_error=GithubException(502)), id="pull"),
-    ],
-)
-def test_has_eligible_author_raises_a_read_failure(eligible, client):
-    with pytest.raises(GithubException):
-        eligible(client, "CatchAll")
-
-
-@pytest.mark.parametrize(
-    "client",
-    [
-        pytest.param(_FakeRulesClient(files=GithubException(502)), id="file-listing"),
-        pytest.param(_FakeRulesClient(files=_DOCS_FILES, reread_error=GithubException(502)), id="re-read"),
-    ],
-)
-def test_has_eligible_author_raises_a_read_failure_of_a_path_scoped_author(eligible, client):
-    with pytest.raises(GithubException):
-        eligible(client, "Scoped")
-
-
-def test_has_eligible_author_logs_its_decision_without_naming_a_rule_a_team_member_or_a_file(eligible, caplog):
-    with caplog.at_level(logging.DEBUG, logger="greenlight"):
-        assert eligible(_FakeRulesClient(files=_DOCS_FILES), "TeamMember") is True
-        assert eligible(_FakeRulesClient(base_ref="release/2.9"), "Concealed") is False
-        assert eligible(_FakeRulesClient(files=["docs/index.md", "secret/plan.py"]), "Concealed") is False
-
-    # The record job's log is public: a rule name can imply a team membership, and Concealed reaches
-    # greenlight through the team alone, so only its login, never the team, rule or a file, may appear.
-    assert "merge-rule eligibility" in caplog.text
-    assert not [
-        word
-        for word in ("Superusers", "Docs Maintainers", "Tools Maintainers", "doc-writers", "secret/plan.py")
-        if word in caplog.text
-    ]
-
-
 def _record_land(
     make_config: Callable[..., Config],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    client: _FakeRulesClient,
+    client: FakeRulesClient,
     rec: _Recorder,
     emit: _FakeEmit,
 ) -> _FakePR:
     monkeypatch.setattr(verdict, "has_eligible_author", has_eligible_author)
     monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
-    pr = _FakePR(_REVIEWED, rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)], author="CatchAll")
+    pr = _FakePR(REVIEWED, rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)], author="CatchAll")
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
     req = VerdictRequest(
-        repo=constants.TARGET_REPO, pr_number=7, head_sha=_REVIEWED, eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
+        repo=constants.TARGET_REPO, pr_number=7, head_sha=REVIEWED, eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
     )
     verdict.run(
         req,
@@ -2337,7 +1999,7 @@ def test_a_catch_all_authors_land_off_the_reviewed_head_or_on_a_refused_base_is_
     rec = _Recorder()
     emit = _FakeEmit(rec)
 
-    pr = _record_land(make_config, tmp_path, monkeypatch, _FakeRulesClient(**live), rec, emit)
+    pr = _record_land(make_config, tmp_path, monkeypatch, FakeRulesClient(**live), rec, emit)
 
     assert _decode(emit.row_gzip)["shadow"] is True
     assert pr.created_reviews == []
@@ -2347,7 +2009,7 @@ def test_a_catch_all_authors_land_off_the_reviewed_head_or_on_a_refused_base_is_
 def test_a_record_time_pr_read_failure_fails_the_verdict_and_writes_no_row(make_config, tmp_path, monkeypatch):
     rec = _Recorder()
     emit = _FakeEmit(rec)
-    client = _FakeRulesClient(pull_error=GithubException(502))
+    client = FakeRulesClient(pull_error=GithubException(502))
 
     with pytest.raises(GithubException):
         _record_land(make_config, tmp_path, monkeypatch, client, rec, emit)
@@ -2355,3 +2017,269 @@ def test_a_record_time_pr_read_failure_fails_the_verdict_and_writes_no_row(make_
     assert client.pull_reads == 1
     assert emit.row_gzip is None
     assert rec.events == []
+
+
+def _vision_entry(**fields: str) -> repo_config.RepoEntry:
+    base = {"status_comment": "greenlight", "safety": "gate", "eligibility": "merge_rules", "mode": "active"}
+    return repo_config.RepoEntry("pytorch/vision", **{**base, **fields})  # type: ignore[arg-type]
+
+
+def _land(
+    tmp_path: Path, *, repo: str = "pytorch/vision", status: str = "LAND", reason: str = "clean"
+) -> VerdictRequest:
+    vf = _write_verdict(tmp_path, status=status, reason=reason, message="LGTM")
+    return VerdictRequest(repo=repo, pr_number=70, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+
+
+def _valid(entry: repo_config.RepoEntry, *, served: bool = True) -> repo_config.Settings:
+    return repo_config.Settings(entry.repo, "valid", entry, served=served)
+
+
+_NO_FILE = repo_config.Settings("pytorch/vision", "absent", None, served=False)
+_REFUSED = repo_config.Settings("pytorch/vision", "invalid", None, served=False, problem="invalid config, refused: x")
+_UNREADABLE = repo_config.Settings("pytorch/vision", "unreadable", None, served=False, problem="unreadable: 502")
+_PRIMARY_UNREADABLE = repo_config.Settings(
+    constants.TARGET_REPO, "unreadable", repo_config.BUILTIN_PYTORCH, served=False, problem="unreadable: 502"
+)
+_PRIMARY_INVALID = repo_config.Settings(
+    constants.TARGET_REPO, "invalid", repo_config.BUILTIN_PYTORCH, served=False, problem="invalid: x"
+)
+
+
+@pytest.mark.parametrize(
+    ("entry", "served"),
+    [
+        pytest.param(_vision_entry(mode="shadow"), True, id="shadow-mode"),
+        pytest.param(_vision_entry(mode="off"), True, id="off-mode"),
+        pytest.param(_vision_entry(), False, id="safety-only"),
+    ],
+)
+def test_land_on_a_repo_not_served_and_active_is_shadow_with_no_lookup_and_no_comment(
+    make_config, tmp_path, set_repo_settings, eligibility, entry, served
+):
+    set_repo_settings("pytorch/vision", _valid(entry, served=served))
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+
+    assert pr.created_reviews == []
+    assert rec.events == ["emit"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert eligibility.calls == []
+
+
+def test_land_on_an_active_repo_resolves_its_configured_eligibility(
+    make_config, tmp_path, eligibility, set_repo_settings
+):
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert eligibility.calls == [("tok", "pytorch/vision", 70, "h", _TRUSTED_AUTHOR)]
+    assert eligibility.eligibilities == ["merge_rules"]
+    assert rec.events == ["emit", "review:APPROVE", "comment"]
+    assert set_repo_settings.calls == [("tok", "pytorch/vision")]
+
+
+def test_land_on_the_primary_with_an_invalid_file_is_shadow(make_config, tmp_path, set_repo_settings, eligibility):
+    set_repo_settings(constants.TARGET_REPO, _PRIMARY_INVALID)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+
+    verdict.run(
+        _land(tmp_path, repo=constants.TARGET_REPO),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+
+    assert pr.created_reviews == []
+    assert rec.events == ["emit", "dismiss:1"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert eligibility.calls == []
+
+
+@pytest.mark.parametrize(
+    ("repo", "settings", "match"),
+    [
+        pytest.param("pytorch/vision", _NO_FILE, "no .github/greenlight/config.yml", id="absent"),
+        pytest.param("pytorch/vision", _REFUSED, "invalid config, refused", id="invalid"),
+        pytest.param("pytorch/vision", _UNREADABLE, "unreadable: 502", id="unreadable"),
+        pytest.param(constants.TARGET_REPO, _PRIMARY_UNREADABLE, "unreadable: 502", id="primary-unreadable"),
+        pytest.param(constants.TARGET_REPO, RateLimitExceededException(403), None, id="rate-limit"),
+    ],
+)
+def test_land_with_no_usable_settings_fails_with_no_row_and_no_approval(
+    make_config, tmp_path, set_repo_settings, eligibility, repo, settings, match
+):
+    set_repo_settings(repo, settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec)
+
+    with pytest.raises((ValueError, RateLimitExceededException), match=match):
+        verdict.run(
+            _land(tmp_path, repo=repo),
+            make_config(github_token="tok"),
+            build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert emit.row_gzip is None
+    assert rec.events == []
+    assert eligibility.calls == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(_NO_FILE, id="absent"),
+        pytest.param(_REFUSED, id="invalid"),
+        pytest.param(_UNREADABLE, id="unreadable"),
+        pytest.param(GithubException(502), id="read-raises"),
+    ],
+)
+def test_no_land_with_no_usable_settings_dismisses_first_then_fails(make_config, tmp_path, set_repo_settings, settings):
+    set_repo_settings("pytorch/vision", settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+
+    with pytest.raises((ValueError, GithubException)):
+        verdict.run(
+            _land(tmp_path, status="NO_LAND", reason="unclear_intent"),
+            make_config(github_token="tok"),
+            build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert rec.events == ["dismiss:1"]
+    assert emit.row_gzip is None
+
+
+def test_no_land_reads_the_settings_only_after_dismissing(make_config, tmp_path, set_repo_settings):
+    rec = _Recorder()
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+
+    def build_github(_token: str) -> _FakeGithub:
+        assert set_repo_settings.calls == []
+        return _FakeGithub(_FakeRepo(pr))
+
+    verdict.run(
+        _land(tmp_path, status="NO_LAND", reason="unclear_intent"),
+        make_config(github_token="tok"),
+        build_github=build_github,
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert set_repo_settings.calls == [("tok", "pytorch/vision")]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(_NO_FILE, id="absent"),
+        pytest.param(_REFUSED, id="invalid"),
+        pytest.param(_UNREADABLE, id="unreadable"),
+        pytest.param(RateLimitExceededException(403), id="rate-limit"),
+        pytest.param(GithubException(403, {"message": "forbidden"}), id="forbidden"),
+    ],
+)
+def test_a_marker_never_fails_on_the_settings_read_and_is_shadow_off_the_primary(
+    make_config, set_repo_settings, settings
+):
+    set_repo_settings("pytorch/vision", settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    req = VerdictRequest(repo="pytorch/vision", pr_number=71, head_sha="h", status="CANCELLED", bot_login=_BOT)
+
+    verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert rec.events == ["emit"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+
+
+@pytest.mark.parametrize(
+    ("settings", "token"),
+    [
+        pytest.param(_PRIMARY_UNREADABLE, "tok", id="unreadable"),
+        pytest.param(RateLimitExceededException(403), "tok", id="rate-limit"),
+        pytest.param(_PRIMARY_UNREADABLE, None, id="no-token"),
+    ],
+)
+def test_a_marker_on_the_primary_falls_back_to_the_builtin_served(make_config, set_repo_settings, settings, token):
+    set_repo_settings(constants.TARGET_REPO, settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    req = VerdictRequest(repo=constants.TARGET_REPO, pr_number=71, head_sha="h", status="AI_REVIEW_STARTED")
+
+    verdict.run(req, make_config(github_token=token), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert _decode(emit.row_gzip)["shadow"] is False
+
+
+def test_a_marker_with_no_token_is_shadow_off_the_primary_and_reads_nothing(make_config, set_repo_settings):
+    emit = _FakeEmit(_Recorder())
+    req = VerdictRequest(repo="pytorch/vision", pr_number=71, head_sha="h", status="AI_REVIEW_STARTED")
+
+    verdict.run(req, make_config(), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert set_repo_settings.calls == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "served"),
+    [
+        pytest.param(_vision_entry(mode="shadow"), True, id="shadow-mode"),
+        pytest.param(_vision_entry(), False, id="safety-only"),
+    ],
+)
+def test_marker_on_a_repo_not_served_and_active_is_shadow_and_posts_no_comment(
+    make_config, set_repo_settings, entry, served
+):
+    set_repo_settings("pytorch/vision", _valid(entry, served=served))
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    req = VerdictRequest(repo="pytorch/vision", pr_number=72, head_sha="h", status="AI_REVIEW_STARTED", bot_login=_BOT)
+
+    verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert rec.events == ["emit"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+
+
+def test_a_drci_entry_never_gets_greenlights_own_comment(make_config, tmp_path, set_repo_settings):
+    set_repo_settings("pytorch/vision", _valid(_vision_entry(status_comment="drci")))
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert rec.events == ["emit", "review:APPROVE"]
