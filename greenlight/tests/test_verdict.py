@@ -2215,7 +2215,7 @@ def test_a_writers_land_is_approved_through_the_live_permission_check(
 
     _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit)
 
-    assert client.permission_reads == ["Writer"]
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
     assert client.pull_reads == 1
     assert client.files_reads == 0
     assert client.contents_reads == 0
@@ -2224,14 +2224,14 @@ def test_a_writers_land_is_approved_through_the_live_permission_check(
 
 
 @pytest.mark.parametrize(
-    ("author_type", "permission", "reads"),
+    ("author_type", "permission", "urls"),
     [
         pytest.param("Bot", "write", [], id="bot-typed-author"),
-        pytest.param("User", "read", ["Writer"], id="read-only-author"),
+        pytest.param("User", "read", ["/repos/pytorch/vision/collaborators/Writer/permission"], id="read-only-author"),
     ],
 )
 def test_a_land_by_a_bot_or_a_reader_on_a_write_permission_repo_is_shadow(
-    make_config, tmp_path, monkeypatch, set_repo_settings, author_type, permission, reads
+    make_config, tmp_path, monkeypatch, set_repo_settings, author_type, permission, urls
 ):
     rec = _Recorder()
     emit = _FakeEmit(rec)
@@ -2240,7 +2240,7 @@ def test_a_land_by_a_bot_or_a_reader_on_a_write_permission_repo_is_shadow(
 
     _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit)
 
-    assert client.permission_reads == reads
+    assert client.requester.urls == urls
     assert client.pull_reads == 0
     assert _decode(emit.row_gzip)["shadow"] is True
     assert pr.created_reviews == []
@@ -2258,7 +2258,6 @@ def test_a_land_on_a_maintain_role_repo_carries_authority_only_for_a_maintainer(
     _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit, "maintain")
 
     assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
-    assert client.permission_reads == []
     assert _decode(emit.row_gzip)["shadow"] is shadow
     assert pr.created_reviews == ([] if shadow else [("APPROVE", "")])
 

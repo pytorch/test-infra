@@ -43,14 +43,14 @@ skipped without fingerprinting unless it has an in-flight or retry-eligible (can
 review to re-check; an explicit `@greenlight recheck` (the `--pr` path) reviews it regardless. An
 in-flight review — one marked `AI_REVIEW_STARTED` — is left alone until the `--timeout-minutes`
 re-dispatch window elapses.
-The listing scan also skips a PR a human has already decided — approved by a merge-authorized
-login (any `approved_by` in the scanned repo's `merge_rules.yaml`, taken across all rules
-regardless of the PR's changed paths, bots excluded) or with changes requested by any non-bot
-reviewer — without fingerprinting or dispatching it. No state is written for such a skip, so the
-scan resumes on its own once the situation changes (for example the changes-requested review is
-dismissed). `verdict` records a single PR-review verdict and acts on the PR, `drci-poke` refreshes
-Dr. CI's comment on `status_comment: drci` repos (both below), and `check-config` validates a
-repo's config offline ([REPOS.md](REPOS.md)).
+The listing scan also skips a PR a human has already decided — approved by a merge-authorized login
+(any `approved_by` in `merge_rules.yaml` across all rules regardless of changed paths, or on a
+`write_permission` repo a holder of its minimum role, bots excluded) or with changes requested by
+any non-bot reviewer — without fingerprinting or dispatching it. No state is written for such a
+skip, so the scan resumes on its own once the situation changes (for example the changes-requested
+review is dismissed). `verdict` records a single PR-review verdict and acts on the PR, `drci-poke`
+refreshes Dr. CI's comment on `status_comment: drci` repos (both below), and `check-config`
+validates a repo's config offline ([REPOS.md](REPOS.md)).
 
 Which open PRs a listing scan reads depends on the tick. A **full tick** lists every open PR. It
 runs on every tick until one completes, and again 15 minutes (less 30 s of tolerance;

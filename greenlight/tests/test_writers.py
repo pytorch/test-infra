@@ -36,21 +36,13 @@ class _Pages:
 
 
 class _FakeRepo:
-    def __init__(self, collaborators: _Pages, permission: str | Exception = "write") -> None:
+    def __init__(self, collaborators: _Pages) -> None:
         self._collaborators = collaborators
-        self._permission = permission
         self.collaborator_queries: list[dict[str, str]] = []
-        self.permission_reads: list[str] = []
 
     def get_collaborators(self, affiliation: str = "", permission: str = "") -> _Pages:
         self.collaborator_queries.append({"affiliation": affiliation, "permission": permission})
         return self._collaborators
-
-    def get_collaborator_permission(self, collaborator: str) -> str:
-        self.permission_reads.append(collaborator)
-        if isinstance(self._permission, Exception):
-            raise self._permission
-        return self._permission
 
 
 class _FakeClient:
@@ -64,10 +56,8 @@ class _FakeClient:
         return self.repo
 
 
-def _client(
-    *pages: list[SimpleNamespace], permission: str | Exception = "write", permission_data: object = None
-) -> _FakeClient:
-    return _FakeClient(_FakeRepo(_Pages(*pages), permission), permission_data)
+def _client(*pages: list[SimpleNamespace], permission_data: object = None) -> _FakeClient:
+    return _FakeClient(_FakeRepo(_Pages(*pages)), permission_data)
 
 
 def test_resolve_writers_lists_every_push_collaborator_of_the_repo_across_every_page():
@@ -162,7 +152,7 @@ def test_assess_coverage_passes_for_writers_snapshot_without_reading_files(minim
 
 @pytest.mark.parametrize("bad_repo", ["", "pytorch", "pytorch/a/b", "../evil", "pytorch/vision?x=1"])
 def test_resolve_writers_and_author_holds_role_reject_invalid_repo_slugs(bad_repo):
-    client = _client([_user("Alice")], permission="admin", permission_data=permission_data(maintain=True))
+    client = _client([_user("Alice")], permission_data=permission_data(maintain=True))
 
     with pytest.raises(ValueError, match="owner/name"):
         writers.resolve_writers(client, bad_repo, minimum_role="write")
@@ -176,7 +166,7 @@ def test_resolve_writers_and_author_holds_role_reject_invalid_repo_slugs(bad_rep
 
 @pytest.mark.parametrize("permission", ["admin", "write"])
 def test_author_holds_role_accepts_admin_and_write_with_one_permission_read(permission):
-    client = _client(permission=permission)
+    client = _client(permission_data=permission_data(permission=permission))
 
     rule, reason = writers.author_holds_role(client, "pytorch/vision", "Alice", "User", minimum_role="write")
 
@@ -186,16 +176,19 @@ def test_author_holds_role_accepts_admin_and_write_with_one_permission_read(perm
     assert rule.patterns == ("**",)
     assert rule.covers_all is True
     assert reason == "eligible"
-    assert client.repo_names == ["pytorch/vision"]
-    assert client.repo.permission_reads == ["Alice"]
+    assert client.repo_names == []
     assert client.repo.collaborator_queries == []
-    assert client.requester.urls == []
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Alice/permission"]
 
 
 @pytest.mark.parametrize("permission", ["read", "none"])
 def test_author_holds_role_refuses_read_and_none_without_naming_the_level(permission):
     rule, reason = writers.author_holds_role(
-        _client(permission=permission), "pytorch/vision", "Alice", "User", minimum_role="write"
+        _client(permission_data=permission_data(permission=permission)),
+        "pytorch/vision",
+        "Alice",
+        "User",
+        minimum_role="write",
     )
 
     assert rule is None
@@ -211,7 +204,6 @@ def test_author_holds_role_refuses_any_account_but_a_user_without_reading_its_pe
 
     assert rule is None
     assert reason == f"account type {author_type!r} is not 'User'"
-    assert client.repo.permission_reads == []
     assert client.requester.urls == []
 
 
@@ -223,14 +215,13 @@ def test_author_holds_role_refuses_a_pr_with_no_author_without_reading(author, m
     rule, reason = writers.author_holds_role(client, "pytorch/vision", author, "User", minimum_role=minimum_role)
 
     assert (rule, reason) == (None, "no author")
-    assert client.repo.permission_reads == []
     assert client.requester.urls == []
 
 
 @pytest.mark.parametrize("minimum_role", ["write", "maintain"])
 @pytest.mark.parametrize("author", [GREENLIGHT_APP_SLUG, "PyTorchGreenLight", "pytorchbot"])
 def test_author_holds_role_refuses_greenlight_and_bots_through_assess_rules(author, minimum_role):
-    client = _client(permission="admin", permission_data=permission_data(maintain=True))
+    client = _client(permission_data=permission_data(maintain=True))
 
     rule, reason = writers.author_holds_role(client, "pytorch/vision", author, "User", minimum_role=minimum_role)
 
@@ -248,7 +239,30 @@ def test_author_holds_role_accepts_a_maintain_role_with_one_raw_permission_read(
     assert rule.covers_all is True
     assert reason == "eligible"
     assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Alice/permission"]
-    assert client.repo.permission_reads == []
+
+
+@pytest.mark.parametrize("minimum_role", ["write", "maintain"])
+def test_author_holds_role_percent_encodes_reserved_url_characters(minimum_role):
+    client = _client(permission_data=permission_data(maintain=True))
+
+    rule, reason = writers.author_holds_role(
+        client, "pytorch/vision", "alice/admin?x=1#frag", "User", minimum_role=minimum_role
+    )
+
+    assert rule is not None
+    assert reason == "eligible"
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/alice%2Fadmin%3Fx%3D1%23frag/permission"]
+
+
+@pytest.mark.parametrize("minimum_role", ["write", "maintain"])
+@pytest.mark.parametrize("dot_login", [".", ".."])
+def test_author_holds_role_rejects_dot_segment_logins_without_calling_requester(minimum_role, dot_login):
+    client = _client(permission_data=permission_data(maintain=True))
+
+    with pytest.raises(ValueError, match="invalid GitHub login"):
+        writers.author_holds_role(client, "pytorch/vision", dot_login, "User", minimum_role=minimum_role)
+
+    assert client.requester.urls == []
 
 
 @pytest.mark.parametrize(
@@ -280,6 +294,24 @@ def test_author_holds_role_reads_the_maintain_flag_else_the_role_name(data, held
     [
         pytest.param({}, id="empty"),
         pytest.param(None, id="no-body"),
+        pytest.param(["not", "a", "dict"], id="list-body"),
+        pytest.param({"permission": None}, id="null-permission"),
+        pytest.param({"permission": 5}, id="permission-not-a-string"),
+    ],
+)
+def test_author_holds_role_raises_on_malformed_write_permission_response(data):
+    with pytest.raises(ValueError, match="collaborators/Alice/permission returned an unexpected shape"):
+        writers.author_holds_role(
+            _client(permission_data=data), "pytorch/vision", "Alice", "User", minimum_role="write"
+        )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param(None, id="no-body"),
+        pytest.param(["not", "a", "dict"], id="list-body"),
         pytest.param({"user": "Alice"}, id="user-not-a-mapping"),
         pytest.param({"user": {"permissions": {"maintain": "true"}}}, id="flag-not-a-bool"),
         pytest.param({"permission": "admin", "role_name": 5}, id="role-not-a-string"),
@@ -294,18 +326,19 @@ def test_author_holds_role_raises_on_a_permission_response_with_neither_the_flag
 
 @pytest.mark.parametrize("minimum_role", ["triage", "admin", ""])
 def test_author_holds_role_and_the_listing_fail_closed_on_an_unknown_role(minimum_role):
-    client = _client([_user("Alice")], permission="admin", permission_data=permission_data(maintain=True))
+    client = _client([_user("Alice")], permission_data=permission_data(maintain=True))
 
     with pytest.raises(AssertionError, match="Expected code to be unreachable"):
         writers.author_holds_role(client, "pytorch/vision", "Alice", "User", minimum_role=minimum_role)
     with pytest.raises(AssertionError, match="Expected code to be unreachable"):
         writers.resolve_writers(client, "pytorch/vision", minimum_role=minimum_role)
     assert client.repo.collaborator_queries == []
+    assert client.requester.urls == []
 
 
 @pytest.mark.parametrize("minimum_role", ["write", "maintain"])
 def test_author_holds_role_raises_a_permission_read_failure(minimum_role):
-    client = _client(permission=GithubException(404), permission_data=GithubException(502))
+    client = _client(permission_data=GithubException(502))
 
     with pytest.raises(GithubException):
         writers.author_holds_role(client, "pytorch/vision", "Alice", "User", minimum_role=minimum_role)

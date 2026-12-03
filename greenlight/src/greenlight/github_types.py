@@ -164,7 +164,7 @@ if TYPE_CHECKING:
 
 
 class IdentityClient(Protocol):
-    """Structural GitHub client exposing ``requester`` for ``GET /repos/{repo}`` identity checks."""
+    """Structural GitHub client exposing ``requester`` for raw GitHub REST reads."""
 
     @property
     def requester(self) -> _Requester: ...

@@ -59,13 +59,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="scan one configured repo's open PRs from the evaluation cohort and dispatch the AI review workflow",
         description=(
             "Scan the open PRs from the evaluation cohort in --repo (every merge_rules.yaml "
-            "approver, minus bots and greenlight itself), read each PR's latest recorded state, and "
-            "dispatch the review workflow for new or changed PRs whose author is eligible under the "
-            "merge rules: one valid rule naming the author covers every file the PR changes, on a base "
-            "trymerge accepts, the same rule a verdict needs to carry authority. Requires "
-            "PYTORCH_GREENLIGHT_GITHUB_TOKEN and CLICKHOUSE_* read credentials. The repo must have a "
-            f"GreenLight config at {REPO_CONFIG_PATH} (pytorch/pytorch has a built-in one), read from its "
-            "default branch every scan; its mode decides what the scan does (REPOS.md)."
+            "approver, or on a write_permission repo every User account holding its minimum_role, "
+            "minus bots and greenlight itself), read each PR's latest recorded state, and dispatch "
+            "the review workflow for new or changed PRs whose author is eligible under the repo's "
+            "configured eligibility source (one valid merge_rules.yaml rule covering every changed "
+            "file, or a write_permission minimum_role holder) on a base trymerge accepts, the same "
+            "rule a verdict needs to carry authority. Requires PYTORCH_GREENLIGHT_GITHUB_TOKEN and "
+            f"CLICKHOUSE_* read credentials. The repo must have a GreenLight config at {REPO_CONFIG_PATH} "
+            "(pytorch/pytorch has a built-in one), read from its default branch every scan; its mode "
+            "decides what the scan does (REPOS.md)."
         ),
     )
     review_parser.add_argument(
@@ -77,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "scan only this PR number (skips the listing; the PR's author must still be eligible for it "
-            "under the merge rules)"
+            "under the repo's configured eligibility source)"
         ),
     )
     review_parser.add_argument(
@@ -103,7 +105,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "login that requested this review (@greenlight recheck); must be in the evaluation cohort "
-            "(a merge_rules.yaml approver, minus bots and greenlight itself), or the run refuses"
+            "(a merge_rules.yaml approver or write_permission minimum_role holder, minus bots and "
+            "greenlight itself), or the run refuses"
         ),
     )
     review_parser.add_argument(
@@ -111,8 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "LOCAL USE ONLY: waive the eligibility requirement on the --pr target, reviewing it even "
-            "when no valid merge rule naming its author covers every file it changes, or trymerge refuses "
-            "its base. Eligibility is still "
+            "when the author is not eligible under the repo's configured eligibility source "
+            "(merge_rules.yaml or write_permission), or trymerge refuses its base. Eligibility is still "
             "resolved and still decides shadow, so such a PR is reviewed in shadow and never approved "
             "(never exposed as a workflow input)"
         ),
@@ -125,9 +128,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Record a single PR-review verdict: emit the row for S3 -> ClickHouse ingestion and, "
             "for LAND/NO_LAND, post the GitHub review. Runs once outside the daemon loop and lock. "
             "Requires PYTORCH_GREENLIGHT_GITHUB_TOKEN for LAND/NO_LAND, which, unless --shadow, also use "
-            "it to check the merge rules (with their team members) and, when one names the author, the "
-            "PR's head and base; "
-            "if that check fails, the command fails without writing the row."
+            "it to check the repo's configured eligibility source (merge_rules.yaml with team members, "
+            "or write_permission against minimum_role) and, when the author qualifies, the PR's head "
+            "and base; if that check fails, the command fails without writing the row."
         ),
     )
     verdict_parser.add_argument("--repo", type=validate_repo, default=TARGET_REPO, help="owner/name of the repository")

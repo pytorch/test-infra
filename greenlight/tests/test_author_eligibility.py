@@ -273,11 +273,10 @@ def test_a_write_permission_author_with_write_access_is_eligible_with_one_permis
     client = FakeRulesClient(permission=permission)
 
     assert writer_eligible(client, "Writer") is True
-    assert client.permission_reads == ["Writer"]
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
     assert client.pull_reads == 1
     assert client.files_reads == 0
     assert client.contents_reads == 0
-    assert client.requester.urls == []
 
 
 def test_a_maintain_role_author_is_eligible_with_one_raw_permission_read_and_one_pr_read(writer_eligible, caplog):
@@ -287,7 +286,6 @@ def test_a_maintain_role_author_is_eligible_with_one_raw_permission_read_and_one
         assert writer_eligible(client, "Maintainer", minimum_role="maintain") is True
 
     assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Maintainer/permission"]
-    assert client.permission_reads == []
     assert client.pull_reads == 1
     assert client.files_reads == 0
     assert "maintain-permission eligibility on pytorch/vision#7: author 'Maintainer' is eligible" in caplog.text
@@ -319,21 +317,26 @@ def test_a_write_permission_author_without_write_access_is_refused_without_readi
 
 
 @pytest.mark.parametrize(
-    ("author", "author_type", "reads"),
+    ("author", "author_type", "urls"),
     [
         pytest.param("renovate", "Bot", [], id="bot-typed"),
         pytest.param("someone", None, [], id="no-type"),
         pytest.param(None, "User", [], id="no-author"),
-        pytest.param("pytorchgreenlight", "User", ["pytorchgreenlight"], id="greenlight-itself"),
+        pytest.param(
+            "pytorchgreenlight",
+            "User",
+            ["/repos/pytorch/vision/collaborators/pytorchgreenlight/permission"],
+            id="greenlight-itself",
+        ),
     ],
 )
 def test_a_write_permission_author_greenlight_excludes_is_refused_without_reading_the_pr(
-    writer_eligible, author, author_type, reads
+    writer_eligible, author, author_type, urls
 ):
     client = FakeRulesClient(pull_error=_UNEXPECTED_PR_READ)
 
     assert writer_eligible(client, author, author_type) is False
-    assert client.permission_reads == reads
+    assert client.requester.urls == urls
 
 
 @pytest.mark.parametrize(
@@ -353,12 +356,8 @@ def test_a_write_permission_author_off_the_reviewed_head_or_on_a_refused_base_is
 
 
 def test_a_write_permission_read_failure_raises(writer_eligible):
-    class _FailingPermission(FakeRulesClient):
-        def get_collaborator_permission(self, collaborator: str) -> str:
-            raise GithubException(502)
-
     with pytest.raises(GithubException):
-        writer_eligible(_FailingPermission(), "Writer")
+        writer_eligible(FakeRulesClient(permission=GithubException(502)), "Writer")
 
 
 @pytest.mark.parametrize("eligibility", ["write", "Merge_Rules", ""])
@@ -378,7 +377,7 @@ def test_an_unknown_eligibility_fails_closed_before_any_read(monkeypatch, eligib
             author_type="User",
         )
 
-    assert (client.permission_reads, client.contents_reads, client.requester.urls) == ([], 0, [])
+    assert (client.contents_reads, client.requester.urls) == (0, [])
 
 
 @pytest.mark.parametrize("bad_repo", ["", "pytorch", "../evil", "pytorch/vision?x=1"])

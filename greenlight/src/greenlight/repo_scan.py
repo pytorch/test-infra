@@ -14,7 +14,7 @@ the work they still allow ran.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, assert_never
 
 from greenlight import drain, github_client, merge_authz, review, writers
 from greenlight.constants import REPO_CONFIG_PATH, TARGET_BRANCH, validate_repo
@@ -72,19 +72,23 @@ def identity_problem(entry: RepoEntry, identity: RepoIdentity) -> str | None:
 
 def eligibility_resolver(entry: RepoEntry) -> Callable[[Github], MergeRulesSnapshot]:
     """The fetch of ``entry``'s eligibility source: its merge rules, or its minimum role's holders as one rule."""
-    if entry.eligibility == "write_permission":
+    match entry.eligibility:
+        case "write_permission":
 
-        def resolve_writers(client: Github) -> MergeRulesSnapshot:
-            return writers.resolve_writers(client, entry.repo, minimum_role=entry.minimum_role)
+            def resolve_writers(client: Github) -> MergeRulesSnapshot:
+                return writers.resolve_writers(client, entry.repo, minimum_role=entry.minimum_role)
 
-        resolve_writers.__name__ = f"{entry.minimum_role}-role writers of {entry.repo}"
-        return resolve_writers
+            resolve_writers.__name__ = f"{entry.minimum_role}-role writers of {entry.repo}"
+            return resolve_writers
+        case "merge_rules":
 
-    def resolve(client: Github) -> MergeRulesSnapshot:
-        return merge_authz.resolve_merge_rules(client, entry.repo)
+            def resolve(client: Github) -> MergeRulesSnapshot:
+                return merge_authz.resolve_merge_rules(client, entry.repo)
 
-    resolve.__name__ = f"merge rules of {entry.repo}"
-    return resolve
+            resolve.__name__ = f"merge rules of {entry.repo}"
+            return resolve
+        case _:
+            assert_never(entry.eligibility)
 
 
 def eligibility_client(entry: RepoEntry, token: str) -> Callable[[], Github]:

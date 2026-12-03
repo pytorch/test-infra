@@ -28,10 +28,16 @@ _MERGE_RULES = textwrap.dedent(
 )
 
 
-def permission_data(*, maintain: bool) -> dict[str, object]:
-    """GET /repos/{repo}/collaborators/{user}/permission as GitHub answers it for an admin or a writer."""
-    role = "admin" if maintain else "write"
-    flags = {"admin": maintain, "maintain": maintain, "push": True, "triage": True, "pull": True}
+def permission_data(*, permission: str = "write", maintain: bool = False) -> dict[str, object]:
+    """GET /repos/{repo}/collaborators/{user}/permission as GitHub answers it."""
+    role = "admin" if maintain else permission
+    flags = {
+        "admin": maintain or permission == "admin",
+        "maintain": maintain or permission == "admin",
+        "push": maintain or permission in {"admin", "write"},
+        "triage": maintain or permission in {"admin", "write", "triage"},
+        "pull": maintain or permission != "none",
+    }
     return {"permission": role, "role_name": role, "user": {"login": "Alice", "permissions": flags}}
 
 
@@ -127,7 +133,7 @@ class FakeRulesClient:
         base_ref: str = constants.TARGET_BRANCH,
         trunk: str | None = None,
         then: dict[str, str | None] | None = None,
-        permission: str = "write",
+        permission: str | Exception = "write",
         maintain: bool = False,
     ) -> None:
         self.merge_rules = merge_rules
@@ -142,12 +148,15 @@ class FakeRulesClient:
             "trunk": trunk,
         }
         self.then = then or {}
-        self.permission = permission
-        self.requester = FakeRequester(permission_data(maintain=maintain))
+        data: object = (
+            permission
+            if isinstance(permission, Exception)
+            else permission_data(permission=permission, maintain=maintain)
+        )
+        self.requester = FakeRequester(data)
         self.repos_read: list[str] = []
         self.pull_reads = 0
         self.files_reads = 0
-        self.permission_reads: list[str] = []
         self.contents_reads = 0
 
     def get_repo(self, full_name_or_id: str) -> FakeRulesClient:
@@ -180,7 +189,3 @@ class FakeRulesClient:
 
     def get_organization(self, login: str) -> _FakeOrg:
         return _FakeOrg()
-
-    def get_collaborator_permission(self, collaborator: str) -> str:
-        self.permission_reads.append(collaborator)
-        return self.permission

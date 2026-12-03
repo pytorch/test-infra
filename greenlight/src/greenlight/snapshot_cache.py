@@ -1,10 +1,10 @@
 """A lazy, TTL-bounded snapshot of something read from GitHub, with a per-failure stale policy.
 
-Each repo's eligibility source (its merge rules) is read through one of these. A snapshot is
-fetched on first use and again once ``ttl_seconds`` have passed, measured on the wall clock: a
-monotonic clock may not advance while Lambda freezes the execution environment between invocations.
-Each fetch builds its own client from the builder passed to ``snapshot`` (tokens change between
-ticks) and closes it as soon as the fetch returns.
+Each repo's eligibility source (its merge_rules.yaml or write_permission collaborator list) is read
+through one of these. A snapshot is fetched on first use and again once ``ttl_seconds`` have passed,
+measured on the wall clock: a monotonic clock may not advance while Lambda freezes the execution
+environment between invocations. Each fetch builds its own client from the builder passed to
+``snapshot`` (tokens change between ticks) and closes it as soon as the fetch returns.
 
 A failed refresh is judged by its class:
 

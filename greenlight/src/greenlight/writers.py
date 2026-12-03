@@ -11,9 +11,10 @@ read.
 
 from __future__ import annotations
 
+import urllib.parse
 from typing import TYPE_CHECKING, Any, Protocol, assert_never
 
-from greenlight import cohort, constants, merge_authz
+from greenlight import cohort, constants, github_types, merge_authz
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -28,10 +29,6 @@ if TYPE_CHECKING:
 
     class _WritersRepo(Protocol):
         def get_collaborators(self, affiliation: str = ..., permission: str = ...) -> Iterable[_Collaborator]: ...
-        def get_collaborator_permission(self, collaborator: str) -> str: ...
-
-    class _Requester(Protocol):
-        def requestJsonAndCheck(self, verb: str, url: str) -> tuple[dict[str, Any], Any]: ...
 
 
 __all__ = ["REPO_ROLE_RULE", "WritersClient", "author_holds_role", "resolve_writers"]
@@ -45,13 +42,10 @@ _WRITE_PERMISSIONS = frozenset({"admin", "write"})
 _MAINTAIN_ROLE_NAMES = frozenset({"maintain", "admin"})
 
 
-class WritersClient(Protocol):
+class WritersClient(github_types.IdentityClient, Protocol):
     """Structural GitHub client for write_permission eligibility; the real ``github.Github`` satisfies it."""
 
     def get_repo(self, full_name_or_id: str) -> _WritersRepo: ...
-
-    @property
-    def requester(self) -> _Requester: ...
 
 
 def _role_rule(logins: frozenset[str]) -> merge_authz.MergeRule:
@@ -86,33 +80,53 @@ def resolve_writers(client: WritersClient, repo: str, *, minimum_role: MinimumRo
     )
 
 
-def _holds_maintain(client: WritersClient, repo: str, author: str) -> bool:
-    """Whether ``author`` holds the maintain or admin role on ``repo``.
+def _permission_url(repo: str, author: str) -> str:
+    if author in {".", ".."}:
+        raise ValueError(f"invalid GitHub login: {author!r}")
+    encoded = urllib.parse.quote(author, safe="")
+    return f"/repos/{repo}/collaborators/{encoded}/permission"
+
+
+def _fetch_permission(client: WritersClient, repo: str, author: str) -> dict[str, Any]:
+    url = _permission_url(repo, author)
+    _headers, data = client.requester.requestJsonAndCheck("GET", url)
+    if not isinstance(data, dict):
+        raise ValueError(f"GET {url} returned an unexpected shape")
+    return data
+
+
+def _holds_write(body: dict[str, Any], repo: str, author: str) -> bool:
+    if isinstance(permission := body.get("permission"), str):
+        return permission in _WRITE_PERMISSIONS
+    raise ValueError(f"GET {_permission_url(repo, author)} returned an unexpected shape")
+
+
+def _holds_maintain(body: dict[str, Any], repo: str, author: str) -> bool:
+    """Whether a permission response shows the maintain or admin role.
 
     The legacy ``permission`` field reports maintain as write, so it cannot tell the two apart; GitHub's
     schema marks ``user.permissions`` optional, so ``role_name`` answers when it is absent. Raises
     ``ValueError`` on a response with neither.
     """
-    url = f"/repos/{repo}/collaborators/{author}/permission"
-    _headers, data = client.requester.requestJsonAndCheck("GET", url)
-    body = data if isinstance(data, dict) else {}
     user = body.get("user")
     permissions = user.get("permissions") if isinstance(user, dict) else None
     if isinstance(permissions, dict) and isinstance(maintain := permissions.get("maintain"), bool):
         return maintain
     if isinstance(role_name := body.get("role_name"), str):
         return role_name in _MAINTAIN_ROLE_NAMES
-    raise ValueError(f"GET {url} returned an unexpected shape")
+    raise ValueError(f"GET {_permission_url(repo, author)} returned an unexpected shape")
 
 
 def _holds(client: WritersClient, repo: str, author: str, minimum_role: MinimumRole) -> bool:
     match minimum_role:
         case "write":
-            return client.get_repo(repo).get_collaborator_permission(author) in _WRITE_PERMISSIONS
+            check = _holds_write
         case "maintain":
-            return _holds_maintain(client, repo, author)
+            check = _holds_maintain
         case _:
             assert_never(minimum_role)
+    body = _fetch_permission(client, repo, author)
+    return check(body, repo, author)
 
 
 def author_holds_role(

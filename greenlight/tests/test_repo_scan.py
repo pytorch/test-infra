@@ -143,6 +143,14 @@ def _unexpected_merge_rules_read(_client: object, repo: str) -> NoReturn:
     raise AssertionError(f"a write_permission entry read the merge rules of {repo}")
 
 
+@pytest.mark.parametrize("eligibility", ["write", "Merge_Rules", ""])
+def test_eligibility_resolver_fails_closed_on_an_unknown_eligibility(eligibility):
+    entry = dataclasses.replace(_VISION, eligibility=eligibility)
+
+    with pytest.raises(AssertionError, match="Expected code to be unreachable"):
+        repo_scan.eligibility_resolver(entry)
+
+
 def test_the_primary_reads_its_eligibility_patiently_and_others_fail_fast(monkeypatch):
     built: list[tuple[str, str]] = []
     monkeypatch.setattr(github_client, "build_authz_client", lambda token: built.append(("patient", token)))
