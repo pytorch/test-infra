@@ -20,6 +20,15 @@ CONFIG = load_resolved(RELEASE)
 CONFIG["steps"] = [
     step for step in CONFIG["steps"] if step["id"] in {"2.1", "2.12", "4.6", "4.9"}
 ]
+# Step 2.12 is a docs_build check; keep an informational RC-scoped url_exists step in its place.
+CONFIG["steps"][1] = {
+    **CONFIG["steps"][1],
+    "informational": True,
+    "check": {
+        "type": "url_exists",
+        "url": "https://docs-preview.pytorch.org/pytorch/pytorch/{minor}",
+    },
+}
 
 
 class Response:

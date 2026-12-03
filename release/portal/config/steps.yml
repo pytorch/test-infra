@@ -313,11 +313,9 @@ steps:
     name: Docs build for the RC
     tier: A
     owner: docs-team
-    # The preview URL is shared across RCs and cannot identify a particular build.
-    informational: true
     rc_scoped: true
     depends_on: ["2.1"]
-    check: {type: url_exists, url: "https://docs-preview.pytorch.org/pytorch/pytorch/{minor}"}
+    check: {type: docs_build, repo: pytorch/pytorch, workflow: docs-build.yml, docs_repo: pytorch/docs, docs_branch: site, docs_path: "{minor}"}
 
   - id: "2.13"
     phase: 2
