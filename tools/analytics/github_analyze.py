@@ -357,6 +357,98 @@ def gh_get_milestone_issues(
     return fetch_multipage_json(url, {"milestone": milestone_idx, "state": state})
 
 
+# The merged pull requests that reference each issue of a milestone, as GitHub's
+# cross-references record them: a PR whose title, body or a comment mentions the issue.
+MILESTONE_ISSUE_PRS_QUERY = """
+query($owner: String!, $name: String!, $milestone: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    milestone(number: $milestone) {
+      issues(first: 50, after: $after, states: [OPEN, CLOSED]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          number
+          timelineItems(first: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
+            nodes {
+              ... on CrossReferencedEvent {
+                source {
+                  ... on PullRequest {
+                    number merged baseRefName repository { nameWithOwner }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def gh_milestone_issue_prs_on_branch(
+    org: str, project: str, milestone_idx: int, branch: str
+) -> Dict[int, List[int]]:
+    """
+    For each issue of the milestone, the pull requests of the repo merged into the
+    branch that reference it, for example {207185: [207578]}. A pick to the release branch often
+    names the issue only in its PR body, which the squashed commit does not keep, so
+    the commit messages alone miss it.
+
+    GitHub's GraphQL API needs a token: without GITHUB_TOKEN, or if the query fails,
+    this is {} and the milestone is scanned from the commit messages alone.
+    """
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print("GITHUB_TOKEN is not set: not looking for picks that reference issues")
+        return {}
+    prs: Dict[int, List[int]] = {}
+    after = None
+    try:
+        while True:
+            request = Request(
+                "https://api.github.com/graphql",
+                data=json.dumps(
+                    {
+                        "query": MILESTONE_ISSUE_PRS_QUERY,
+                        "variables": {
+                            "owner": org,
+                            "name": project,
+                            "milestone": milestone_idx,
+                            "after": after,
+                        },
+                    }
+                ).encode(),
+                headers={"Authorization": f"bearer {token}"},
+            )
+            with urlopen(request) as data:
+                response = json.load(data)
+            if response.get("errors"):
+                raise RuntimeError(response["errors"])
+            issues = response["data"]["repository"]["milestone"]["issues"]
+            for issue in issues["nodes"]:
+                numbers = sorted(
+                    {
+                        source["number"]
+                        for event in issue["timelineItems"]["nodes"]
+                        if (source := event.get("source"))
+                        and source.get("merged")
+                        and source.get("baseRefName") == branch
+                        # not a PR of another repo with a branch of the same name
+                        and source.get("repository", {}).get("nameWithOwner")
+                        == f"{org}/{project}"
+                    }
+                )
+                if numbers:
+                    prs[issue["number"]] = numbers
+            if not issues["pageInfo"]["hasNextPage"]:
+                return prs
+            after = issues["pageInfo"]["endCursor"]
+    except Exception as err:
+        print(f"Could not look for picks that reference issues: {err}")
+        return {}
+
+
 def gh_get_ref_statuses(org: str, project: str, ref: str) -> Dict[str, Any]:
     url = f"https://api.github.com/repos/{org}/{project}/commits/{ref}/status"
     params = {"page": 1, "per_page": 100}
@@ -504,17 +596,25 @@ def milestone_issue_statuses(
 ) -> List[Dict[str, Any]]:
     """
     The status of every issue and PR in a milestone, as {"issue": <GitHub issue>,
-    "outstanding": bool, "reason": str}. The reasons:
+    "outstanding": bool, "reason": str, "fixed_by": [PR numbers]}. The reasons:
 
     - feature_request: labelled release-feature-request, not counted
     - ignored_issue: an issue (not a PR) that is an [RFC], the release tracker or the
       validation issue (IGNORED_MILESTONE_ISSUE), open or not, not counted
+    - open_fixed_on_release_branch: still open, but a PR merged into the release
+      branch references it (fixed_by), so it is probably fixed and needs closing;
+      still counted, since a PR can mention an issue without fixing it
     - open: still open
     - closed_before_cut: closed, and the release branch is not cut yet (so there is
       nothing to pick)
     - landed_before_cut: closed, and not mentioned by a commit on main after the cut
-    - on_release_branch: closed, landed on main after the cut, and picked
+    - on_release_branch: closed, landed on main after the cut, and picked: a commit
+      on the release branch mentions it, or a PR merged into the release branch
+      references it (fixed_by)
     - not_on_release_branch: closed, landed on main after the cut, and not picked
+
+    fixed_by is the PRs merged into the release branch that reference the issue
+    (gh_milestone_issue_prs_on_branch), looked up once the branch is cut.
     """
     branch_cut = repo.ref_exists(branch)
     main_commits: Dict[str, GitCommit] = {}
@@ -528,18 +628,26 @@ def milestone_issue_statuses(
         release_commits = get_commits_dict(orig_branch, branch)
     print(f"len(main_commits)={len(main_commits)}")
     print(f"len(release_commits)={len(release_commits)}")
+    prs_on_branch = (
+        gh_milestone_issue_prs_on_branch("pytorch", "pytorch", milestone_idx, branch)
+        if branch_cut
+        else {}
+    )
     statuses = []
     for issue in gh_get_milestone_issues(
         "pytorch", "pytorch", milestone_idx, IssueState.ALL
     ):
         labels = [label["name"] for label in issue.get("labels", [])]
         issue_url, state = issue["html_url"], issue["state"]
+        fixed_by = prs_on_branch.get(issue["number"], [])
         if "release-feature-request" in labels:
             outstanding, reason = False, "feature_request"
         elif "pull_request" not in issue and IGNORED_MILESTONE_ISSUE.search(
             issue["title"]
         ):
             outstanding, reason = False, "ignored_issue"
+        elif state != "closed" and fixed_by:
+            outstanding, reason = True, "open_fixed_on_release_branch"
         elif state != "closed":
             outstanding, reason = True, "open"
         elif not branch_cut:
@@ -549,14 +657,21 @@ def milestone_issue_statuses(
         ):
             # not mentioned after the cut, so it must be present in the release branch
             outstanding, reason = False, "landed_before_cut"
-        elif any(
+        elif fixed_by or any(
             commit.is_issue_mentioned(issue_url) for commit in release_commits.values()
         ):
             # mentioned in the release branch, so it was picked already
             outstanding, reason = False, "on_release_branch"
         else:
             outstanding, reason = True, "not_on_release_branch"
-        statuses.append({"issue": issue, "outstanding": outstanding, "reason": reason})
+        statuses.append(
+            {
+                "issue": issue,
+                "outstanding": outstanding,
+                "reason": reason,
+                "fixed_by": fixed_by,
+            }
+        )
     return statuses
 
 
@@ -624,6 +739,7 @@ def milestone_step_rows(
                     "url": status["issue"]["html_url"],
                     "state": status["issue"]["state"],
                     "reason": status["reason"],
+                    "fixed_by": status.get("fixed_by", []),
                 }
                 for status in outstanding
             ],
@@ -938,6 +1054,12 @@ def write_step_summary(
         f.write("\n".join(lines) + "\n\n")
 
 
+def _fixed_by_note(status: Dict[str, Any]) -> str:
+    """ "; fixed by #N" for an issue a PR merged into the release branch references."""
+    prs = status.get("fixed_by") or []
+    return f"; fixed by {', '.join(f'#{n}' for n in prs)}" if prs else ""
+
+
 def record_milestone_steps(
     repo: GitRepo,
     release: str,
@@ -994,6 +1116,7 @@ def record_milestone_steps(
         issue = status["issue"]
         print(
             f"{issue['html_url']} ;{issue['title']};{issue['state']};{status['reason']}"
+            f"{_fixed_by_note(status)}"
         )
     for row in rows:
         print(f"step {row['step_id']}: {row['status']}: {row['evidence_text']}")
@@ -1007,6 +1130,7 @@ def record_milestone_steps(
         [
             f"- [#{status['issue']['number']}]({status['issue']['html_url']}) "
             f"{_markdown_cell(status['issue']['title'])} ({status['reason']})"
+            f"{_fixed_by_note(status)}"
             for status in outstanding
         ],
     )

@@ -505,6 +505,162 @@ class MilestoneIgnoredIssues(TestCase):
         self.assertEqual(reasons[3], ("open", True))
 
 
+class MilestonePicksReferencingIssues(TestCase):
+    """#207185: the pick to release/2.16 (#207578) named the issue only in its PR body,
+    which its squashed commit did not keep, while the revert on main kept the URL."""
+
+    ISSUE = "https://github.com/pytorch/pytorch/issues/207185"
+
+    def statuses(self, state, fixed_by):
+        def commit(sha, body):
+            return github_analyze.GitCommit(
+                sha, "a", datetime(2026, 12, 2), "Revert something", body, ""
+            )
+
+        class _Repo:
+            def ref_exists(self, ref):
+                return True
+
+            def get_commit_list(self, from_ref, to_ref):
+                if to_ref == "main":
+                    return [commit("main1", f"due to confirmed caused {self_.ISSUE}")]
+                return [commit("rel1", "Reverted on main by main1.")]
+
+        self_ = self
+        issue = {
+            "number": 207185,
+            "title": "[aarch64] static TLS",
+            "html_url": self.ISSUE,
+            "state": state,
+            "labels": [],
+        }
+        with (
+            patch(
+                "analytics.github_analyze.gh_get_milestone_issues",
+                return_value=[issue],
+            ),
+            patch(
+                "analytics.github_analyze.gh_milestone_issue_prs_on_branch",
+                return_value={207185: fixed_by} if fixed_by else {},
+            ) as prs,
+        ):
+            statuses = milestone_issue_statuses(
+                _Repo(), "release/2.16", "orig/release/2.16", 71
+            )
+        prs.assert_called_once_with("pytorch", "pytorch", 71, "release/2.16")
+        return statuses[0]
+
+    def test_a_closed_issue_a_merged_pick_references_is_on_the_branch(self):
+        status = self.statuses("closed", [207578])
+        self.assertEqual(status["reason"], "on_release_branch")
+        self.assertFalse(status["outstanding"])
+        self.assertEqual(status["fixed_by"], [207578])
+
+    def test_without_the_reference_the_closed_issue_is_missing(self):
+        status = self.statuses("closed", [])
+        self.assertEqual(status["reason"], "not_on_release_branch")
+        self.assertTrue(status["outstanding"])
+
+    def test_an_open_issue_a_merged_pick_references_needs_closing(self):
+        status = self.statuses("open", [207578])
+        self.assertEqual(status["reason"], "open_fixed_on_release_branch")
+        self.assertTrue(status["outstanding"])
+        row = milestone_step_rows(
+            "2.16.0",
+            "release/2.16",
+            71,
+            [{"id": "3.1", "check": {"max_outstanding": 0}}],
+            [status],
+            True,
+            "0" * 40,
+            "1",
+            "url",
+            datetime(2026, 12, 2, tzinfo=timezone.utc),
+        )[0]
+        self.assertEqual(
+            json.loads(row["details"])["outstanding"][0]["fixed_by"], [207578]
+        )
+
+    def test_the_query_keeps_only_merged_prs_into_the_branch(self):
+        def source(number, merged, base, repo="pytorch/pytorch"):
+            return {
+                "source": {
+                    "number": number,
+                    "merged": merged,
+                    "baseRefName": base,
+                    "repository": {"nameWithOwner": repo},
+                }
+            }
+
+        response = {
+            "data": {
+                "repository": {
+                    "milestone": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [
+                                {
+                                    "number": 207185,
+                                    "timelineItems": {
+                                        "nodes": [
+                                            source(207578, True, "release/2.16"),
+                                            source(207191, False, "main"),
+                                            source(205894, True, "main"),
+                                            source(207000, False, "release/2.16"),
+                                            source(
+                                                9011,
+                                                True,
+                                                "release/2.16",
+                                                "pytorch/audio",
+                                            ),
+                                            {"source": {}},  # an issue, not a PR
+                                        ]
+                                    },
+                                },
+                                {
+                                    "number": 1,
+                                    "timelineItems": {
+                                        "nodes": [source(2, True, "main")]
+                                    },
+                                },
+                            ],
+                        }
+                    }
+                }
+            }
+        }
+        reply = MagicMock()
+        reply.__enter__.return_value = reply
+        reply.read.return_value = json.dumps(response).encode()
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "t"}),
+            patch("analytics.github_analyze.urlopen", return_value=reply),
+        ):
+            prs = github_analyze.gh_milestone_issue_prs_on_branch(
+                "pytorch", "pytorch", 71, "release/2.16"
+            )
+        self.assertEqual(prs, {207185: [207578]})
+
+    def test_the_query_is_skipped_without_a_token_or_on_errors(self):
+        with patch.dict(os.environ, {"GITHUB_TOKEN": ""}):
+            self.assertEqual(
+                github_analyze.gh_milestone_issue_prs_on_branch(
+                    "pytorch", "pytorch", 71, "release/2.16"
+                ),
+                {},
+            )
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "t"}),
+            patch("analytics.github_analyze.urlopen", side_effect=OSError("offline")),
+        ):
+            self.assertEqual(
+                github_analyze.gh_milestone_issue_prs_on_branch(
+                    "pytorch", "pytorch", 71, "release/2.16"
+                ),
+                {},
+            )
+
+
 class GithubIssueStateCli(TestCase):
     def test_issue_state_dry_run_uses_the_shared_collector_without_a_checkout(self):
         issue_step = {

@@ -138,6 +138,14 @@ is out (an `[RFC]`, the release tracker and the validation issue, found by their
 not counted. It works for a patch release too: 2.15.1 and 2.16.0 each
 have their own milestone, so both are checked at the same time.
 
+A pick often names its issue only in the PR body, which the squashed commit on the release
+branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the
+release branch reference each issue of the milestone (one GraphQL query, through
+`GITHUB_TOKEN`). A closed issue such a PR references is on the release branch. An open
+one is still outstanding but gets the reason `open_fixed_on_release_branch`, with the PRs in
+`fixed_by`: it is probably fixed and needs closing. Without a token, or if the query fails,
+the scan reads the commit messages alone.
+
 Once the release is out (its `v<version>` tag exists) these steps are done whatever is left in
 the milestone, and the evidence still lists the leftover items. The milestone of a shipped
 release is often left open, so the daily job scans a shipped release of the latest release
