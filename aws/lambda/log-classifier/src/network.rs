@@ -6,7 +6,7 @@ use aws_sdk_s3 as s3;
 use aws_sdk_s3::primitives::ByteStream;
 use bytes::buf::Buf;
 use bytes::Bytes;
-use dynamodb::types::{AttributeAction, AttributeValueUpdate};
+use dynamodb::operation::update_item::UpdateItemError;
 use flate2::read::GzDecoder;
 use serde_dynamo::aws_sdk_dynamodb_1::to_attribute_value;
 use std::io::Read;
@@ -77,6 +77,14 @@ pub async fn upload_classification_s3(
 }
 
 /// Mutates the DynamoDB object for `job_id` to include the `SerializedMatch`.
+///
+/// The write only lands on a job item that already holds its `id`, i.e. one the
+/// workflow_job webhook has stored. Without that condition an early
+/// classification (keep-going temp logs are classified while the job runs)
+/// creates a key-only item, which the DynamoDB->ClickHouse replicator turns
+/// into an `id = 0` row in `default.workflow_job` that is never replaced. The
+/// webhook's later whole-item `put` would overwrite such an early
+/// classification anyway, so skipping it loses nothing.
 pub async fn upload_classification_dynamo(
     client: &dynamodb::Client,
     repo: &str,
@@ -84,25 +92,187 @@ pub async fn upload_classification_dynamo(
     best_match: &SerializedMatch,
     is_temp_log: bool,
 ) -> Result<()> {
-    let update = AttributeValueUpdate::builder()
-        .action(AttributeAction::Put)
-        .value(to_attribute_value(best_match)?)
-        .build();
     let attribute_name = if is_temp_log {
         "torchci_classification_temp"
     } else {
         "torchci_classification"
     };
-    client
+    let result = client
         .update_item()
         .table_name("torchci-workflow-job")
         .key(
             "dynamoKey",
             to_attribute_value(format!("{}/{}", repo, job_id))?,
         )
-        .attribute_updates(attribute_name, update)
+        .update_expression("SET #attr = :classification")
+        .condition_expression("attribute_exists(#id)")
+        .expression_attribute_names("#attr", attribute_name)
+        .expression_attribute_names("#id", "id")
+        .expression_attribute_values(":classification", to_attribute_value(best_match)?)
         .send()
-        .await?;
-    info!("SUCCESS upload classification to dynamo for job {}", job_id);
-    Ok(())
+        .await;
+    match result {
+        Ok(_) => {
+            info!("SUCCESS upload classification to dynamo for job {}", job_id);
+            Ok(())
+        }
+        Err(err)
+            if matches!(
+                err.as_service_error(),
+                Some(UpdateItemError::ConditionalCheckFailedException(_))
+            ) =>
+        {
+            info!(
+                "SKIP upload {} to dynamo for job {}: no full job item yet",
+                attribute_name, job_id
+            );
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use aws_sdk_dynamodb::config::{Credentials, Region};
+    use aws_smithy_runtime_api::client::http::{
+        http_client_fn, HttpConnector, HttpConnectorFuture, SharedHttpConnector,
+    };
+    use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
+    use aws_smithy_runtime_api::http::StatusCode;
+    use aws_smithy_types::body::SdkBody;
+    use std::sync::{Arc, Mutex};
+
+    /// Answers every request with one canned response and records the bodies sent.
+    #[derive(Debug, Clone)]
+    struct ReplayDynamo {
+        status: u16,
+        payload: String,
+        sent: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl HttpConnector for ReplayDynamo {
+        fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+            let body = String::from_utf8_lossy(
+                request
+                    .body()
+                    .bytes()
+                    .expect("an UpdateItem request body is buffered, not streaming"),
+            )
+            .into_owned();
+            self.sent.lock().unwrap().push(body);
+            HttpConnectorFuture::ready(Ok(HttpResponse::new(
+                StatusCode::try_from(self.status).unwrap(),
+                SdkBody::from(self.payload.clone()),
+            )))
+        }
+    }
+
+    /// A real DynamoDB client on a replayed transport, retries off so every
+    /// recorded request is one the classifier made.
+    fn replay_dynamo(status: u16, payload: &str) -> (dynamodb::Client, Arc<Mutex<Vec<String>>>) {
+        let replay = ReplayDynamo {
+            status,
+            payload: payload.to_string(),
+            sent: Arc::new(Mutex::new(Vec::new())),
+        };
+        let sent = replay.sent.clone();
+        let config = dynamodb::Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("ak", "sk", None, None, "test"))
+            .retry_config(dynamodb::config::retry::RetryConfig::disabled())
+            .http_client(http_client_fn(move |_, _| {
+                SharedHttpConnector::new(replay.clone())
+            }))
+            .build();
+        (dynamodb::Client::from_conf(config), sent)
+    }
+
+    fn a_match() -> SerializedMatch {
+        SerializedMatch {
+            rule: "Python ModuleNotFoundError".into(),
+            line: "ModuleNotFoundError: No module named 'triton'".into(),
+            line_num: 42,
+            captures: vec!["triton".into()],
+            context: vec![],
+        }
+    }
+
+    fn dynamo_error(error_type: &str) -> String {
+        serde_json::json!({
+            "__type": format!("com.amazonaws.dynamodb.v20120810#{error_type}"),
+            "message": "boom"
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn update_only_lands_on_an_item_that_holds_its_id() {
+        let (client, sent) = replay_dynamo(200, "{}");
+
+        upload_classification_dynamo(&client, "pytorch/pytorch", 143671251365, &a_match(), true)
+            .await
+            .unwrap();
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
+        assert_eq!(body["TableName"], "torchci-workflow-job");
+        assert_eq!(
+            body["Key"]["dynamoKey"]["S"],
+            "pytorch/pytorch/143671251365"
+        );
+        assert_eq!(body["ConditionExpression"], "attribute_exists(#id)");
+        assert_eq!(body["UpdateExpression"], "SET #attr = :classification");
+        assert_eq!(body["ExpressionAttributeNames"]["#id"], "id");
+        assert_eq!(
+            body["ExpressionAttributeNames"]["#attr"],
+            "torchci_classification_temp"
+        );
+        assert_eq!(
+            body["ExpressionAttributeValues"][":classification"]["M"]["rule"]["S"],
+            "Python ModuleNotFoundError"
+        );
+        // The legacy parameter cannot be combined with expressions.
+        assert!(body.get("AttributeUpdates").is_none());
+    }
+
+    #[tokio::test]
+    async fn final_log_writes_torchci_classification() {
+        let (client, sent) = replay_dynamo(200, "{}");
+
+        upload_classification_dynamo(&client, "pytorch/vision", 7, &a_match(), false)
+            .await
+            .unwrap();
+
+        let body: serde_json::Value = serde_json::from_str(&sent.lock().unwrap()[0]).unwrap();
+        assert_eq!(body["Key"]["dynamoKey"]["S"], "pytorch/vision/7");
+        assert_eq!(
+            body["ExpressionAttributeNames"]["#attr"],
+            "torchci_classification"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_job_item_is_skipped_not_failed() {
+        let (client, sent) = replay_dynamo(400, &dynamo_error("ConditionalCheckFailedException"));
+
+        let result =
+            upload_classification_dynamo(&client, "pytorch/pytorch", 1, &a_match(), true).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn other_dynamo_errors_still_fail() {
+        let (client, _) = replay_dynamo(400, &dynamo_error("ResourceNotFoundException"));
+
+        let result =
+            upload_classification_dynamo(&client, "pytorch/pytorch", 1, &a_match(), false).await;
+
+        assert!(result.is_err());
+    }
 }

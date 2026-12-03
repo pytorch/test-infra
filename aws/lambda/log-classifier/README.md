@@ -6,6 +6,9 @@ The log classifier:
 2. Classifies it, according to rules defined in `ruleset.toml`.
 3. Uploads the classification to DynamoDB, mutating the `torchci-workflow-job`
    table, which in turn populates the `workflow_job` collection in ClickHouse.
+   The write only lands on a job item the webhook has already stored (one with
+   an `id`); otherwise it is skipped, since a key-only item would replicate as
+   an `id = 0` row in ClickHouse.
 
 It is written in a natively compiled language for efficiency/tail latency
 reasons (there was a Python implementation at one point which had quite bad tail

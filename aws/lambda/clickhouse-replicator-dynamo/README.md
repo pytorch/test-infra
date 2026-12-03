@@ -9,6 +9,10 @@ datatype annotation ([link](https://docs.aws.amazon.com/amazondynamodb/latest/AP
 The lambda performs some transformation to convert it back to a regular
 JSON data structure.
 
+Records for `workflow_job` and `workflow_run` whose item has no `id` are
+skipped with a warning: both tables are sorted by `id`, so such a record would
+land as an `id = 0` row that the full row never replaces.
+
 ### Deployment
 
 A new version of the lambda can be deployed using `make deploy` and it
