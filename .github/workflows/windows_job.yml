@@ -71,6 +71,17 @@ on:
         required: false
         default: ''
         type: string
+      upload-test-run-reports:
+        description: |
+          Upload *.report.jsonl files produced in RUNNER_TEST_RUN_REPORTS_DIR to torchci.
+          Enable only for trusted job scripts, repository/ref and test-infra-repository/test-infra-ref
+          checkouts, and trusted AWS runners with existing S3 credentials; does not configure credentials.
+          RUNNER_TEST_RUN_REPORTS_DIR is a drive-qualified native host path for non-container scripts,
+          usable by native Python as well as Git Bash (for example C:/runner temp/test-run-reports).
+          Upload stages only top-level regular, non-symlink reports.
+          Disabled for fork pull_request runs and all pull_request_target runs.
+        type: boolean
+        default: false
       gpu-arch-type:
         description: "GPU arch type to use"
         default: "cpu"
@@ -140,6 +151,28 @@ jobs:
           binary-matrix: ${{ inputs.binary-matrix }}
           target-os: "windows"
 
+      - name: Prepare test run reports
+        id: test-run-reports
+        if: ${{ inputs.upload-test-run-reports && github.event_name != 'pull_request_target' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        continue-on-error: true
+        shell: bash
+        env:
+          REPORT_JOB_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${REPORT_JOB_ID}" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::warning::Test reporting skipped: job check-run ID unavailable'
+            exit 0
+          fi
+          # The job script runs in Git Bash; convert the runner's native Windows path.
+          report_dir="$(cygpath -u "${RUNNER_TEMP}")/test-run-reports"
+          rm -rf "${report_dir}"
+          mkdir -p "${report_dir}"
+          # Native Python does not understand /c/... paths; publish C:/... instead.
+          native_report_dir="$(cygpath -m "${report_dir}")"
+          printf 'JOB_ID=%s\nRUNNER_TEST_RUN_REPORTS_DIR=%s\n' "${REPORT_JOB_ID}" "${native_report_dir}" >> "${GITHUB_ENV}"
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+
       - name: Run script
         shell: bash -l {0}
         continue-on-error: ${{ inputs.continue-on-error }}
@@ -151,17 +184,17 @@ jobs:
             echo "set -eou pipefail";
             # Source conda so it's available to the script environment
             echo "source /c/Jenkins/Miniconda3/etc/profile.d/conda.sh";
-            echo 'export PATH="/c/Jenkins/Miniconda3/Scripts:${PATH}"'
+            echo "export PATH=\"/c/Jenkins/Miniconda3/Scripts:\${PATH}\""
           } > "${EXEC_SCRIPT}"
           if [[ ${{ inputs.gpu-arch-type }} == cuda ]]; then
             {
               echo 'export CUDA_HOME="/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v${{ inputs.gpu-arch-version }}"'
-              echo 'export CUDA_PATH="${CUDA_HOME}"'
-              echo 'export PATH="${CUDA_PATH}/bin:${PATH}"'
+              echo "export CUDA_PATH=\"\${CUDA_HOME}\""
+              echo "export PATH=\"\${CUDA_PATH}/bin:\${PATH}\""
             } >> "${EXEC_SCRIPT}"
           fi
           echo "${SCRIPT}" >> "${EXEC_SCRIPT}"
-          while read line; do
+          while read -r line; do
             eval "export ${line}"
           done < "${RUNNER_TEMP}/github_env_${GITHUB_RUN_ID}"
           bash "${EXEC_SCRIPT}"
@@ -172,6 +205,44 @@ jobs:
         with:
           path: ${{ env.RUNNER_TEST_RESULTS_DIR }}
           fail-on-empty: false
+
+      # The uploader expands descendants of matching directories and follows symlinks.
+      # Stage only flat regular reports to prevent unrelated files from being included.
+      - name: Stage test run reports
+        id: stage-test-run-reports
+        if: ${{ always() && inputs.upload-test-run-reports && github.event_name != 'pull_request_target' && job.check_run_id && steps.test-run-reports.outputs.ready == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          report_temp="$(cygpath -u "${RUNNER_TEMP}")"
+          report_dir="${report_temp}/test-run-reports"
+          upload_dir="${report_temp}/test-run-reports-upload"
+          rm -rf "${upload_dir}"
+          mkdir -p "${upload_dir}"
+          if [[ ! -d "${report_dir}" || -L "${report_dir}" ]]; then
+            echo '::warning::Test reporting skipped: report directory unavailable or symlinked'
+            exit 0
+          fi
+          for report in "${report_dir}/"*.report.jsonl; do
+            if [[ -f "${report}" && ! -L "${report}" ]]; then
+              cp "${report}" "${upload_dir}/"
+            fi
+          done
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+
+      # Reuse runner credentials, just like the existing S3 artifact upload below.
+      # Runners without them skip reporting failures without affecting the tests.
+      - name: Upload test run reports
+        if: ${{ always() && inputs.upload-test-run-reports && github.event_name != 'pull_request_target' && job.check_run_id && steps.test-run-reports.outputs.ready == 'true' && steps.stage-test-run-reports.outputs.ready == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        continue-on-error: true
+        uses: pytorch/test-infra/.github/actions/upload-artifact-s3@main
+        with:
+          s3-bucket: gha-artifacts
+          s3-prefix: torchci-reports/${{ github.repository }}/${{ github.run_id }}/${{ job.check_run_id }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/test-run-reports-upload/*.report.jsonl
 
       - name: Check if there are potential artifacts and move them to the correct artifact location
         shell: bash -l {0}
