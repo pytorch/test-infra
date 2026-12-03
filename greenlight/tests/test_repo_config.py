@@ -4,6 +4,8 @@ import dataclasses
 import http.server
 import json
 import logging
+import os
+import stat
 import threading
 import time
 from typing import TYPE_CHECKING, NoReturn
@@ -485,7 +487,7 @@ def test_check_file_reports_an_unreadable_or_unparsable_file(tmp_path: Path) -> 
     assert repo_config.check_file(tmp_path / "bad.yml", _VISION) == ["the top level must be a mapping, got list"]
 
 
-def test_check_file_rejects_symlinks_and_oversized_files_before_reading(
+def test_check_file_rejects_symlinks_non_regular_and_oversized_before_opening(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = tmp_path / "real.yml"
@@ -496,17 +498,41 @@ def test_check_file_rejects_symlinks_and_oversized_files_before_reading(
     dangling.symlink_to(tmp_path / "nonexistent.yml")
     oversized = tmp_path / "huge.yml"
     oversized.write_bytes(b"#" * (CONFIG_MAX_BYTES + 1))
+    pipe = tmp_path / "pipe.yml"
+    os.mkfifo(pipe)
 
-    from pathlib import Path as _Path
+    def _boom_open(path: object, *_args: object, **_kwargs: object) -> NoReturn:
+        raise AssertionError(f"os.open should not be called for {path}")
 
-    def _boom_read_bytes(self: _Path) -> NoReturn:
-        raise AssertionError(f"read_bytes should not be called for {self}")
-
-    monkeypatch.setattr(_Path, "read_bytes", _boom_read_bytes)
+    monkeypatch.setattr(os, "open", _boom_open)
 
     assert repo_config.check_file(link, _VISION) == ["it is a symlink, not a file"]
     assert repo_config.check_file(dangling, _VISION) == ["it is a symlink, not a file"]
+    assert repo_config.check_file(pipe, _VISION) == ["it is not a regular file"]
     assert repo_config.check_file(oversized, _VISION) == [
+        f"the file is {CONFIG_MAX_BYTES + 1} bytes, over the {CONFIG_MAX_BYTES}-byte limit"
+    ]
+
+    from pathlib import Path as _Path
+
+    big_dir_stat = os.stat_result((stat.S_IFDIR | 0o755, 0, 0, 2, 0, 0, CONFIG_MAX_BYTES + 1, 0, 0, 0))
+    monkeypatch.setattr(_Path, "lstat", lambda _self: big_dir_stat)
+    [dir_error] = repo_config.check_file(tmp_path, _VISION)
+    assert dir_error.startswith("cannot read")
+    assert "Is a directory" in dir_error
+
+
+def test_check_file_bounds_read_when_file_grows_past_stat_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    growing = tmp_path / "growing.yml"
+    growing.write_bytes(b"#" * (CONFIG_MAX_BYTES + 10))
+    small_reg = os.stat_result((stat.S_IFREG | 0o644, 0, 0, 1, 0, 0, 10, 0, 0, 0))
+
+    from pathlib import Path as _Path
+
+    monkeypatch.setattr(_Path, "lstat", lambda _self: small_reg)
+    monkeypatch.setattr(os, "fstat", lambda _fd: small_reg)
+
+    assert repo_config.check_file(growing, _VISION) == [
         f"the file is {CONFIG_MAX_BYTES + 1} bytes, over the {CONFIG_MAX_BYTES}-byte limit"
     ]
 

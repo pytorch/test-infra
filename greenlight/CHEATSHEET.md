@@ -161,7 +161,7 @@ fingerprint covers, or a local `just review --pr N --force` re-reviews it. Unlik
 has a changes-requested review it does not review but posts a single comment that it will not
 re-review while a reviewer's requested changes stand, reconsidering once the reviewer dismisses or
 resolves that review. That refusal comment carries its own marker and is posted by greenlight on
-every repo, `pytorch/pytorch` included — only the status comment is delegated to Dr. CI. The
+every non-shadow repo, `pytorch/pytorch` included — only the status comment is delegated to Dr. CI. The
 command is not yet advertised in the status surface.
 
 Daemon mode loops the phase on an interval:

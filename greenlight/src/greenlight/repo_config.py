@@ -9,8 +9,11 @@ ignored). A non-primary file with unknown keys is safety-only. See REPOS.md.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import logging
+import os
 import reprlib
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, cast, get_args
@@ -316,8 +319,7 @@ def read_settings(client: _ContentsClient, repo: str, *, last: Settings | None =
 
 
 def fetch_settings(token: str, repo: str) -> Settings:
-    """``read_settings`` with a client of its own on ``token``: the patient one the verdict's eligibility
-    check uses (``build_authz_client``), which rides out a short rate limit."""
+    """``read_settings`` with its own patient ``build_authz_client(token)`` that rides out a short rate limit."""
     client = github_client.build_authz_client(token)
     try:
         return read_settings(client, repo)
@@ -335,11 +337,8 @@ def record_entry(token: str, repo: str) -> tuple[RepoEntry, bool]:
 
 
 def marker_entry(token: str | None, repo: str) -> tuple[RepoEntry, bool]:
-    """``repo``'s entry and whether it is served, for a marker. Never raises.
-
-    A failed or unreadable read falls back to the primary's built-in entry, served, and to a shadow entry
-    anywhere else, as does a repo with no usable settings.
-    """
+    """``repo``'s entry and whether it is served, for a marker. Never raises; on unreadable/missing config falls
+    back to ``BUILTIN_PYTORCH`` (served) on the primary and an unserved shadow entry elsewhere."""
     settings: Settings | None = None
     try:
         if not token:
@@ -354,15 +353,28 @@ def marker_entry(token: str | None, repo: str) -> tuple[RepoEntry, bool]:
     return settings.entry, settings.served
 
 
+def _check_stat(st: os.stat_result, path: Path) -> None:
+    if stat.S_ISLNK(st.st_mode):
+        raise _Invalid("it is a symlink, not a file")
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(errno.EISDIR, "Is a directory", str(path))
+    if not stat.S_ISREG(st.st_mode):
+        raise _Invalid("it is not a regular file")
+    if st.st_size > CONFIG_MAX_BYTES:
+        raise _Invalid(_too_big(st.st_size))
+
+
 def check_file(path: Path, repo: str) -> list[str]:
     """Every problem of the config file at ``path`` for ``repo``; for the primary also what of it is ignored."""
     try:
-        if path.is_symlink():
-            raise _Invalid("it is a symlink, not a file")
-        size = path.lstat().st_size
-        if size > CONFIG_MAX_BYTES:
-            raise _Invalid(_too_big(size))
-        raw = _load(path.read_bytes())
+        _check_stat(path.lstat(), path)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            _check_stat(os.fstat(handle.fileno()), path)
+            data = handle.read(CONFIG_MAX_BYTES + 1)
+        if len(data) > CONFIG_MAX_BYTES:
+            raise _Invalid(_too_big(len(data)))
+        raw = _load(data)
     except OSError as exc:
         return [f"cannot read {path}: {exc}"]
     except _Invalid as exc:

@@ -372,7 +372,7 @@ entirely, because Dr. CI already renders the same state from the emitted row ins
 comment and two comments saying the same thing is worse than one. The `LAND` approving review
 and the `NO_LAND` dismissal are the merge gate and are unaffected on every repo. Only the status
 comment is delegated: the scan's `@greenlight recheck` refusal (its own marker, see "Rechecking
-a PR") is still posted by greenlight on every repo, `pytorch/pytorch` included.
+a PR") is still posted by greenlight on every non-shadow repo, `pytorch/pytorch` included.
 
 The two surfaces are wired by separate allowlists that must agree: greenlight suppresses on the
 repos whose config says `drci`, held to `constants.DRCI_STATUS_COMMENT_REPOS`, and the HUD renders on `GREENLIGHT_REPOS`
