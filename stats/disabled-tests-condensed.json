@@ -1218,13 +1218,6 @@
       "xpu"
     ]
   ],
-  "test_power_draw_returns_float (__main__.TestXpu)": [
-    "205324",
-    "https://github.com/pytorch/pytorch/issues/205324",
-    [
-      "xpu"
-    ]
-  ],
   "test_profiler_experimental_tree (__main__.TestProfilerTreeXPU)": [
     "207274",
     "https://github.com/pytorch/pytorch/issues/207274",
