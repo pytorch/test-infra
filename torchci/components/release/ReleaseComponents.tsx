@@ -18,6 +18,7 @@ const RELEASE_LINK_ORDER = [
   "docs",
   "release_notes",
   "build_matrix",
+  "hud",
   "artifacts",
 ] as const;
 
@@ -42,6 +43,7 @@ const LINK_LABELS: Record<string, string> = {
   artifacts: "Artifacts",
   build_matrix: "Build matrix",
   docs: "Docs",
+  hud: "HUD",
   libtorch: "LibTorch",
   milestone: "Milestone",
   release_notes: "Release notes",

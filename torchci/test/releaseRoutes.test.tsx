@@ -81,6 +81,7 @@ const board: ReleaseBoard = {
   links: {
     artifacts: "https://hud.pytorch.org/release/2.16.0/artifacts",
     docs: null,
+    hud: "https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50",
     milestone: "https://github.com/pytorch/pytorch/milestone/1",
     tracker_issue: "https://github.com/pytorch/pytorch/issues/1",
     validation_issue: null,
@@ -324,6 +325,9 @@ describe("release routes", () => {
     expect(html).toContain("release-stat-blocked");
     expect(html).toContain("Build RC binaries");
     expect(html).toContain("Artifacts");
+    expect(html).toContain(
+      'href="https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50"'
+    );
     // a step for information says "info", not a state, and what to look at
     expect(html).toContain("No performance regressions");
     expect(html).toContain(">info<");

@@ -397,6 +397,9 @@ export function buildBoard(
       milestone: found.milestone?.url ?? null,
       ...resourceLinks(config, out),
       // absolute, like the tests API's hud_url, so a program can hand it on as it is
+      hud: `${hudOrigin()}/hud/pytorch/pytorch/${encodeURIComponent(
+        config.branch
+      )}/1?per_page=50`,
       artifacts: `${hudOrigin()}/release/${config.release}/artifacts`,
     },
     stats: {
