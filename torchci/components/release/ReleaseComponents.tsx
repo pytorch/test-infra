@@ -62,6 +62,12 @@ function humanizeLinkLabel(key: string): string {
   );
 }
 
+const STAT_ACCENT_COLOR = {
+  default: "divider",
+  blocked: "error.main",
+  warning: "warning.main",
+} as const;
+
 export function ReleaseStatCard({
   label,
   value,
@@ -69,7 +75,7 @@ export function ReleaseStatCard({
 }: {
   label: string;
   value: ReactNode;
-  accent?: "default" | "blocked";
+  accent?: "default" | "blocked" | "warning";
 }) {
   return (
     <Card
@@ -77,7 +83,7 @@ export function ReleaseStatCard({
       variant="outlined"
       sx={{
         borderLeft: 4,
-        borderLeftColor: accent === "blocked" ? "error.main" : "divider",
+        borderLeftColor: STAT_ACCENT_COLOR[accent],
         minWidth: 148,
         p: 1.5,
       }}
