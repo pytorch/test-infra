@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 from greenlight.authority import Target
 from greenlight.cohort import assess_coverage
-from greenlight.constants import TARGET_REPO
 from greenlight.merge_authz import accepts_base, changed_files
 
 if TYPE_CHECKING:
@@ -40,6 +39,7 @@ def admit_target(
     client: Github,
     pr: int,
     *,
+    repo: str,
     rules: Sequence[CoveringRule],
     get_pr: Callable[[Github, str, int], VerdictPR],
     allow_untrusted_author: bool,
@@ -57,7 +57,7 @@ def admit_target(
     local flag revoke a real one. A failed read propagates, failing the pass before the revert guard
     runs for the target.
     """
-    target = get_pr(client, TARGET_REPO, pr)
+    target = get_pr(client, repo, pr)
     user = target.user
     author = user.login if user is not None else None
     if not accepts_base(target):

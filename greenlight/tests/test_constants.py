@@ -1,8 +1,9 @@
+import logging
 from datetime import timedelta
 
 import pytest
 
-from greenlight import constants, verdict_labels
+from greenlight import constants, drci_poke, verdict_labels
 
 
 def test_status_string_values():
@@ -203,14 +204,63 @@ def test_normalize_repo_does_not_repair_whitespace_around_the_separator():
     # closed. Pinned on both sides: repairing it here alone would suppress greenlight's comment
     # on a key the HUD's own gate still misses.
     assert constants.normalize_repo("  pytorch  /  pytorch  ") == "pytorch  /  pytorch"
-    assert constants.delegates_status_comment_to_drci("  pytorch  /  pytorch  ") is False
+    assert constants.normalize_repo("  pytorch  /  pytorch  ") not in constants.DRCI_STATUS_COMMENT_REPOS
 
 
 @pytest.mark.parametrize("repo", ["pytorch/pytorch", "PyTorch/PyTorch", "  pytorch/pytorch  "])
-def test_delegates_status_comment_to_drci_accepts_target_repo(repo):
-    assert constants.delegates_status_comment_to_drci(repo) is True
+def test_drci_status_comment_repos_match_the_target_repo_in_any_case(repo):
+    assert constants.normalize_repo(repo) in constants.DRCI_STATUS_COMMENT_REPOS
 
 
 @pytest.mark.parametrize("repo", ["pytorch/vision", "pytorch/test-infra", "", "pytorch", "pytorch/pytorch-fork"])
-def test_delegates_status_comment_to_drci_rejects_other_repos(repo):
-    assert constants.delegates_status_comment_to_drci(repo) is False
+def test_drci_status_comment_repos_exclude_other_repos(repo):
+    assert constants.normalize_repo(repo) not in constants.DRCI_STATUS_COMMENT_REPOS
+
+
+def test_pytorchbot_guarded_repos_is_only_the_target_repo():
+    assert frozenset({constants.TARGET_REPO}) == constants.PYTORCHBOT_GUARDED_REPOS
+
+
+@pytest.mark.parametrize(
+    "repo",
+    ["pytorch/pytorch", "meta-pytorch/torchcodec", "org_1/repo.name-2", "A.B/c_d-e"],
+)
+def test_validate_repo_accepts_owner_name_slugs(repo):
+    assert constants.validate_repo(repo) == repo
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "pytorch",
+        "/pytorch",
+        "pytorch/",
+        "pytorch/a/b",
+        "../etc",
+        "pytorch/..",
+        "./pytorch",
+        "pytorch/.",
+        "../..",
+        "pytorch/a?b=1",
+        "pytorch/a#frag",
+        " pytorch/pytorch",
+        "pytorch/pytorch ",
+        "pytorch/pytorch\n",
+        "pytorch/a b",
+    ],
+)
+def test_validate_repo_rejects_malformed_or_traversal_slugs(bad):
+    with pytest.raises(ValueError, match="invalid repository"):
+        constants.validate_repo(bad)
+
+
+@pytest.mark.parametrize("bad", ["../etc", "pytorch/..", "./pytorch", "pytorch/a/b", "pytorch/a?x=1", "pytorch/a#b"])
+def test_drci_poke_rejects_bad_repo_slugs_without_requesting(bad, make_config, caplog):
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("should not be called")
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        drci_poke.poke(bad, 1, make_config(drci_token="k", drci_poke_delay_seconds=0.0), sleep=_boom, post=_boom)  # type: ignore[arg-type]
+
+    assert any("is not in owner/name form" in record.getMessage() for record in caplog.records)

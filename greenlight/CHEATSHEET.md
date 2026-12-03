@@ -7,9 +7,10 @@ directory. `just` is the front-end for every workflow — run `just` or
 PyTorch Green Light runs one iteration of its `review` phase and exits (cron-like), or
 loops as a daemon with `--loop`; in production the scheduled scan runs as the `greenlight-scan`
 AWS Lambda (EventBridge `rate(5 minutes)`), with the CLI modes kept for local use. It also has the
-one-shot `verdict` and `drci-poke` subcommands:
+one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
 
-- `review` — scan the open PRs from the evaluation cohort in `pytorch/pytorch` (every
+- `review` — scan the open PRs from the evaluation cohort in `--repo` (default `pytorch/pytorch`;
+  its `.github/greenlight/config.yml` decides the mode, `check-config PATH --repo R` validates one, [REPOS.md](REPOS.md)) (every
   `approved_by` login in `merge_rules.yaml`, team refs expanded, minus bots and minus greenlight
   itself); for each, compute its fingerprint (`eval_hash`), read its latest state from
   `misc.greenlight_pr_state`, and dispatch the reviewer workflow
@@ -58,14 +59,15 @@ one-shot `verdict` and `drci-poke` subcommands:
   rule the verdict and the `--pr` gate apply, checked at the head the files were read at, so a review
   it dispatches is recorded in shadow only after a retarget, a push past that head, or a `--pr` race. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
-  latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
+  latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — a
+  repo whose config is not served and `active` (`mode: shadow`, `mode: off`, or safety-only), the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —
-  is never approved, always dismisses any prior greenlight approval, is filtered out of both
-  Dr. CI's render and the land-time merge gate, and is not poked to Dr. CI; a `REVERTED` row on a
-  PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
+  is never approved, always dismisses any prior greenlight approval, posts no GreenLight status
+  comment (shadow markers included), is filtered out of both Dr. CI's render and the land-time merge
+  gate, and is not poked to Dr. CI; a `REVERTED` row on a PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
   `--pr` needs an eligible target (see below). Onboarding or offboarding
-  an author is a `merge_rules.yaml` change in `pytorch/pytorch`, live on the scheduled scan's next
-  pass (a `--loop` daemon caches the rules for `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS`); an
+  an author is a `merge_rules.yaml` change in the repo, live on the scan once its cached rules are
+  `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS` old (kept between scans in one process); an
   author no rule names drops out of the listing and keeps any approval until it is dismissed by
   hand. [TRUSTED_AUTHORS.md](TRUSTED_AUTHORS.md) has the details. Every listing tick that reaches its
   dispatch phase without a rate limit also supersedes, restores or re-applies the `GL/*` labels of its
@@ -75,20 +77,24 @@ one-shot `verdict` and `drci-poke` subcommands:
 - `verdict` — record a PR-review verdict to `misc.greenlight_pr_state` (storing the
   passed-in `eval_hash` verbatim) and, for `LAND`/`NO_LAND`, act on the PR (approve, or
   dismiss greenlight's prior approval, then set the `GL/approved` or `GL/human` label unless
-  shadow). It also upserts the status comment, except on
-  `pytorch/pytorch`, where Dr. CI renders that state in its own comment instead. `--shadow`
-  records the verdict with no authority; for `LAND`/`NO_LAND` the flag is OR-ed with an eligibility
-  check at record time (a valid rule naming the author, and the PR still at the reviewed head on a
+  shadow). It also upserts the status comment, except for a shadow row and on a `status_comment: drci`
+  repo (`pytorch/pytorch`), where Dr. CI renders that state in its own comment instead. `--shadow`
+  records the verdict with no authority, as does a repo whose config, read at record time, is not served and
+  `active`; for `LAND`/`NO_LAND` the flag is OR-ed with an eligibility
+  check at record time (one valid rule naming the author covering every changed file, and the PR still at the reviewed head on a
   base trymerge accepts), so a disagreement withholds the approval, and a check that cannot complete fails the
   command with no row emitted. Runs once, never as a daemon.
 - `drci-poke` — ask Dr. CI to rebuild one PR's comment now rather than at its next
   15-minute sweep. Waits `PYTORCH_GREENLIGHT_DRCI_POKE_DELAY_SECONDS` first so the
   just-written state row reaches ClickHouse. Never fails: every error is logged and
   swallowed. Runs once, never as a daemon.
+- `check-config` — validate a repo's `.github/greenlight/config.yml` offline (`check-config PATH
+  --repo OWNER/NAME`), reporting every problem and, for `pytorch/pytorch`, every value its built-in
+  entry pins or ignores. Exits non-zero on any problem ([REPOS.md](REPOS.md)).
 
 The delegation has a side the greenlight repo does not control: the HUD renders the Green Light
 section for the repos in `GREENLIGHT_REPOS` (`torchci/lib/greenlight/greenlightConfig.ts`), and
-greenlight suppresses its own comment for the repos in `constants.DRCI_STATUS_COMMENT_REPOS`. A
+greenlight suppresses its own comment for its `drci` entries, held to `constants.DRCI_STATUS_COMMENT_REPOS`. A
 repo in the second list but not the first is auto-approved with no status anywhere, so change
 both together; `greenlight/tests/test_render_sync.py` fails when they drift apart.
 
@@ -155,7 +161,7 @@ fingerprint covers, or a local `just review --pr N --force` re-reviews it. Unlik
 has a changes-requested review it does not review but posts a single comment that it will not
 re-review while a reviewer's requested changes stand, reconsidering once the reviewer dismisses or
 resolves that review. That refusal comment carries its own marker and is posted by greenlight on
-every repo, `pytorch/pytorch` included — only the status comment is delegated to Dr. CI. The
+every non-shadow repo, `pytorch/pytorch` included — only the status comment is delegated to Dr. CI. The
 command is not yet advertised in the status surface.
 
 Daemon mode loops the phase on an interval:
@@ -172,12 +178,12 @@ only between iterations.
 
 Config comes from `PYTORCH_GREENLIGHT_*` env vars plus the unprefixed `BOT_LOGIN`; CLI flags
 `--interval`, `--log-level`, and `--lock-path` override the matching env vars, and `review` adds
-the scan flags `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
+the scan flags `--repo`, `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BOT_LOGIN` | unset | The App's own `<slug>[bot]` login; author-scopes the recheck-refusal comment and picks out greenlight's approvals to revoke on a reverted or ineligible PR. Must be App-shaped when set; either revocation refuses the scan without it |
-| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra` plus PR write on `pytorch/pytorch` (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels); `verdict` needs PR write (approval, dismissal, `GL/*` label) plus Contents: read on `pytorch/pytorch` and Members: read on the `pytorch` org (for its merge-rule check) |
+| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra` plus Contents: read (its `.github/greenlight/config.yml`) and PR write on the scanned repo (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels); `verdict` needs PR write (approval, dismissal, `GL/*` label) plus Contents: read on the PR's repo and Members: read on the `pytorch` org (for its merge-rule check) |
 | `PYTORCH_GREENLIGHT_INTERVAL_SECONDS` | `60` | Seconds between iterations in `--loop` mode |
 | `PYTORCH_GREENLIGHT_LOG_LEVEL` | `INFO` | Logging level (`INFO`, `DEBUG`, ...) |
 | `PYTORCH_GREENLIGHT_LOCK_PATH` | unset | Single-instance lock file (unset = no lock) |

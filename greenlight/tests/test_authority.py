@@ -86,6 +86,7 @@ def _authority(
     cancel_event: threading.Event | None = None,
     reads: list[int] | None = None,
     counts: dict[int, int] | None = None,
+    forced_shadow: bool = False,
 ) -> authority.Authority:
     def fetch_pr(number: int) -> Any:
         if reads is not None:
@@ -105,6 +106,7 @@ def _authority(
         cancel_event=threading.Event() if cancel_event is None else cancel_event,
         recorded=recorded,
         target=target,
+        forced_shadow=forced_shadow,
     )
 
 
@@ -252,3 +254,52 @@ def test_a_pr_past_the_file_cap_is_firmly_ineligible_and_revocable():
     # verdict refuses it too, so an approval granted before the push must go.
     assert judge.shadow(1) is True
     assert judge.revocable(1) is True
+
+
+def test_eligible_is_the_converse_of_shadow_when_nothing_forces_it():
+    judge = _authority(
+        {1: _CATCH_ALL_AUTHOR, 2: "mallory"}, target=authority.Target(9, _CATCH_ALL_AUTHOR, shadow=False)
+    )
+
+    assert [judge.eligible(number) for number in (1, 2, 3, 9)] == [True, False, False, True]
+
+
+def test_a_forced_shadow_stamps_every_pr_shadow_but_keeps_eligibility_and_revocability():
+    judge = _authority(
+        {
+            1: _CATCH_ALL_AUTHOR,
+            2: _SCOPED_AUTHOR,
+            3: _SCOPED_AUTHOR,
+            4: "mallory",
+            5: _SCOPED_AUTHOR,
+            6: _SCOPED_AUTHOR,
+        },
+        files={2: (_DOCS_FILE,), 3: (_DOCS_FILE, _TORCH_FILE), 5: (_TORCH_FILE,)},
+        counts={5: 2},
+        errors={6: RuntimeError("boom")},
+        recorded=frozenset({1, 4}),
+        forced_shadow=True,
+    )
+
+    assert [judge.eligible(number) for number in (1, 2, 3, 4, 5, 6)] == [True, True, False, False, False, False]
+    assert [judge.shadow(number) for number in (1, 2, 3, 4, 5, 6)] == [True, True, True, True, True, True]
+    # Eligible PRs (1, 2) are never revocable in shadow mode; conclusively ineligible PRs (3, 4)
+    # remain revocable; inconclusive (5) and undetermined (6) PRs stay unrevocable.
+    assert [judge.revocable(number) for number in (1, 2, 3, 4, 5, 6)] == [False, False, True, True, False, False]
+    # A REVERTED row can only deny, so it stays visible on a recorded PR even in shadow mode.
+    assert [judge.reverted_shadow(number) for number in (1, 4, 7)] == [False, False, True]
+
+
+def test_forced_shadow_reverted_shadow_short_circuits_on_unrecorded_prs_without_reading_files():
+    reads: list[int] = []
+    judge = _authority(
+        {1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR},
+        files={1: (_DOCS_FILE,), 2: (_DOCS_FILE,)},
+        recorded=frozenset({1}),
+        reads=reads,
+        forced_shadow=True,
+    )
+
+    assert judge.reverted_shadow(1) is False
+    assert judge.reverted_shadow(2) is True
+    assert reads == []

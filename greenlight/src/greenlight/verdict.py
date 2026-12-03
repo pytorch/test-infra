@@ -14,7 +14,9 @@ and NO_LAND upsert one canonical verdict comment -- edited in place across runs,
 marker and restricted to greenlight's own account (``bot_login``); LAND additionally posts an
 approving review unless the verdict is shadow or greenlight already holds a live approval on the PR,
 and NO_LAND additionally dismisses greenlight's own prior approval (both matched by ``bot_login``).
-A LAND or NO_LAND is shadow when ``--shadow`` is passed or ``has_eligible_author`` finds no valid
+A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's settings read from its own
+``.github/greenlight/config.yml`` on its default branch (``repo_config``) are safety-only or not
+``active``, or ``has_eligible_author`` finds no valid
 merge rule that names its author and covers every changed file, or finds the PR off the reviewed head
 or on a base trymerge refuses; a failed check fails the command before the row is written, after a
 NO_LAND has already dismissed. A shadow verdict carries no authority, and that is absolute rather
@@ -32,11 +34,13 @@ and, when a ``bot_login`` and token are both present, best-effort upsert that sa
 to show the run as in-progress (AI_REVIEW_STARTED) or not-completed (CANCELLED / FAILED). The
 command never writes to ClickHouse directly.
 
-Every comment upsert above is suppressed on the repos in ``constants.DRCI_STATUS_COMMENT_REPOS``,
-where Dr. CI renders the same state from the emitted row and the ``drci-poke`` command refreshes
-that render instead. Everywhere else greenlight posts the comment itself, so no PR is left with a
-recorded verdict and no visible status. The row emit, the LAND approving review, and the NO_LAND
-dismissal are unaffected on every repo.
+A LAND or NO_LAND on a repo with no valid settings, or whose file cannot be read, fails the command
+with no row (a NO_LAND still dismisses first); a marker never fails on that read (``repo_config.marker_entry``).
+Every comment upsert above is skipped for a shadow row or marker, and on the repos whose entry's
+``status_comment`` is ``drci``, where Dr. CI renders the same state from the emitted row and the
+``drci-poke`` command refreshes that render instead. Everywhere else greenlight posts the comment
+itself, so no PR is left with a recorded verdict and no visible status. The row emit, the LAND
+approving review, and the NO_LAND dismissal are unaffected on every repo.
 """
 
 from __future__ import annotations
@@ -47,23 +51,25 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from greenlight import (
-    cohort,
     comment_format,
     constants,
     github_client,
-    merge_authz,
     redact,
+    repo_config,
+    repo_scan,
     state_emit,
     verdict_input,
     verdict_labels,
 )
+from greenlight.author_eligibility import has_eligible_author as has_eligible_author
 from greenlight.constants import ALLOWED_REASONS, STATUS_LAND, STATUS_NO_LAND, TERMINAL_STATUSES, VERDICT_STATUSES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from greenlight.config import Config
-    from greenlight.github_types import VerdictClient, VerdictPR
+    from greenlight.github_types import VerdictClient, VerdictIdentityClient, VerdictPR
+    from greenlight.repo_config import RepoEntry
 
 
 __all__ = ["ALLOWED_REASONS", "VERDICT_STATUSES", "VerdictRequest", "run"]
@@ -140,18 +146,24 @@ def _default_emit(row_gzip: bytes, key: str) -> None:
         fh.write(key)
 
 
+def _authoritative(request: VerdictRequest, entry: RepoEntry, served: bool) -> bool:
+    return not request.shadow and served and entry.mode == "active"
+
+
 def _best_effort_upsert(
     request: VerdictRequest,
     config: Config,
     body: str,
     *,
+    entry: RepoEntry,
+    shadow: bool,
     build_github: Callable[[str], VerdictClient],
     pr: VerdictPR | None = None,
 ) -> None:
     """Upsert the canonical verdict comment as a best-effort, cosmetic write.
 
-    Skipped entirely on the repos Dr. CI renders (``constants.delegates_status_comment_to_drci``),
-    because Dr. CI shows the same state from the emitted row and the ``drci-poke`` command
+    Skipped for a ``shadow`` row or marker, and on a repo whose entry's ``status_comment`` is
+    ``drci``, because Dr. CI shows the same state from the emitted row and the ``drci-poke`` command
     refreshes that render instead.
 
     The emitted row is authoritative; the comment is cosmetic. A raise here would fail the CLI
@@ -160,8 +172,11 @@ def _best_effort_upsert(
     action (the LAND review / NO_LAND dismiss); otherwise the client and PR are fetched here so a
     transient fetch failure is swallowed too.
     """
-    if constants.delegates_status_comment_to_drci(request.repo):
+    if entry.status_comment == "drci":
         logger.info("Dr. CI renders the status comment on %s; skipping upsert", request.repo)
+        return
+    if shadow:
+        logger.info("shadow row on %s#%d; skipping the status comment", request.repo, request.pr_number)
         return
     try:
         if pr is None:
@@ -195,15 +210,18 @@ def _run_marker(
     if request.dry_run:
         logger.info("[dry-run] would emit %s marker payload for %s#%d", status, request.repo, request.pr_number)
         return
-    # Markers take request.shadow verbatim and never look the author up. Both jobs that reach here
-    # mint the App token with continue-on-error, so a lookup can fail, and fail-closed derivation
-    # would hide a trusted author's in-flight marker from the merge gate -- a WAIT, then a DENY.
-    key = _emit_payload(request, status, "", "", shadow=request.shadow, now=now, emit=emit, new_emit_id=new_emit_id)
+    # Markers take request.shadow and the repo's settings, which never fail closed, and never look the
+    # author up. Both jobs that reach here mint the App token with continue-on-error, so a lookup can fail,
+    # and fail-closed derivation would hide a trusted author's in-flight marker from the merge gate -- a
+    # WAIT, then a DENY.
+    entry, served = repo_config.marker_entry(config.github_token, request.repo)
+    shadow = not _authoritative(request, entry, served)
+    key = _emit_payload(request, status, "", "", shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s marker payload for %s#%d -> %s", status, request.repo, request.pr_number, key)
     if not request.bot_login:
         return
     body = comment_format.marker_body(status, request.agent_job_url or request.eval_job_url, request.run_id)
-    _best_effort_upsert(request, config, body, build_github=build_github)
+    _best_effort_upsert(request, config, body, entry=entry, shadow=shadow, build_github=build_github)
 
 
 def _dismiss_prior_approvals(request: VerdictRequest, pr: VerdictPR) -> None:
@@ -218,59 +236,6 @@ def _dismiss_prior_approvals(request: VerdictRequest, pr: VerdictPR) -> None:
         logger.info("no prior greenlight approval to dismiss on %s#%d", request.repo, request.pr_number)
 
 
-def has_eligible_author(token: str, repo: str, pr_number: int, head_sha: str, author: str | None) -> bool:
-    """True when one valid merge rule names ``author`` and covers the PR as reviewed. Every failure raises.
-
-    ``cohort.assess_rules`` decides on the author first. One fresh read of the PR must then find its head
-    still at ``head_sha``, the reviewed commit, on a base ``merge_authz.accepts_base`` accepts, so a PR
-    reviewed for its native stack on main must still be in one. ``cohort.assess_coverage`` then decides on
-    the files: for an author no ``covers_all`` rule names, ``merge_authz.changed_files`` lists them from
-    that read, and a second read must find the same head commit and base branch name on a base
-    ``accepts_base`` still accepts; ``changed_files`` leaves them unknown past ``constants.MAX_DIFF_FILES``.
-    A push to the base branch is not caught.
-    """
-    client = github_client.build_authz_client(token)
-    moved: str | None = None
-    try:
-        rules = merge_authz.resolve_merge_rules(client).rules
-        rule, reason = cohort.assess_rules(author, rules)
-        if rule is not None:
-            pull = client.get_repo(repo).get_pull(pr_number)
-
-            def files() -> tuple[str, ...] | None:
-                nonlocal moved
-                listing = merge_authz.changed_files(pull)
-                if listing is None:
-                    return None
-                fresh = client.get_repo(repo).get_pull(pr_number)
-                if (
-                    fresh.head.sha != pull.head.sha
-                    or fresh.base.ref != pull.base.ref
-                    or not merge_authz.accepts_base(fresh)
-                ):
-                    moved = "head or base moved"
-                    return None
-                return listing
-
-            if pull.head.sha != head_sha:
-                rule, reason = None, "head moved"
-            elif not merge_authz.accepts_base(pull):
-                rule, reason = None, "base not accepted"
-            else:
-                rule, reason = cohort.assess_coverage(author, rules, files)
-    finally:
-        github_client.close_client(client)
-    # The record job's log is public: the reason names no rule, team or file, and none may be added.
-    logger.info(
-        "merge-rule eligibility on %s#%d: author %r is %s",
-        repo,
-        pr_number,
-        author,
-        "eligible" if rule is not None else f"not eligible: {moved or reason}",
-    )
-    return rule is not None
-
-
 def _run_full(
     request: VerdictRequest,
     config: Config,
@@ -278,7 +243,8 @@ def _run_full(
     reason: str,
     message: str,
     *,
-    build_github: Callable[[str], VerdictClient],
+    build_github: Callable[[str], VerdictIdentityClient],
+    get_identity: Callable[[VerdictIdentityClient, str], repo_scan.RepoIdentity],
     emit: Callable[[bytes, str], None],
     now: Callable[[], datetime],
     new_emit_id: Callable[[], str],
@@ -300,17 +266,23 @@ def _run_full(
     pr = github_client.get_pr(client, request.repo, request.pr_number)
     author = pr.user.login if pr.user is not None else None
     if status == STATUS_NO_LAND:
-        # A NO_LAND dismisses whatever the lookup below answers, so it goes first: a lookup that fails
+        # A NO_LAND dismisses whatever the lookups below answer, so it goes first: a lookup that fails
         # must not leave greenlight's approval standing on a PR the review just rejected.
         _dismiss_prior_approvals(request, pr)
+    entry, served = repo_config.record_entry(token, request.repo)
+    problem = repo_scan.identity_problem(entry, get_identity(client, request.repo))
+    if problem is not None:
+        raise ValueError(f"{request.repo}: {problem}; no row is recorded")
     # OR, never AND: the caller's value and this one are derived independently, so a disagreement
     # means the approval was withheld. Stamping the row non-shadow anyway would render a LAND in
     # Dr. CI and offer the merge gate an authorization that no review backs. The short circuit also
-    # keeps a shadow request from resolving eligibility at all. The lookup is handed the reviewed
-    # head, not the live one, but its file listing is not pinned to a SHA: a push and a push-back
-    # (A->B->A) inside the listing window, seconds for a large PR, pass both head checks while the
-    # listing may reflect B.
-    shadow = request.shadow or not has_eligible_author(token, request.repo, request.pr_number, request.head_sha, author)
+    # keeps a shadow request, or a repo not served and active, from resolving eligibility at all. The
+    # lookup is handed the reviewed head, not the live one, but its file listing is not pinned to a
+    # SHA: a push and a push-back (A->B->A) inside the listing window, seconds for a large PR, pass
+    # both head checks while the listing may reflect B.
+    shadow = not _authoritative(request, entry, served) or not has_eligible_author(
+        token, request.repo, request.pr_number, request.head_sha, author, eligibility=entry.eligibility
+    )
     key = _emit_payload(request, status, reason, message, shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s verdict payload for %s#%d -> %s", status, request.repo, request.pr_number, key)
     job_url = request.agent_job_url or request.eval_job_url
@@ -343,18 +315,20 @@ def _run_full(
             logger.info("approved %s#%d", request.repo, request.pr_number)
     if not shadow:
         verdict_labels.label_verdict(pr, status, reviewed_head=request.head_sha, number=request.pr_number)
-    _best_effort_upsert(request, config, body, build_github=build_github, pr=pr)
+    _best_effort_upsert(request, config, body, entry=entry, shadow=shadow, build_github=build_github, pr=pr)
 
 
 def run(
     request: VerdictRequest,
     config: Config,
     *,
-    build_github: Callable[[str], VerdictClient] = github_client.build_client,
+    build_github: Callable[[str], VerdictIdentityClient] = github_client.build_client,
+    get_identity: Callable[[VerdictIdentityClient, str], repo_scan.RepoIdentity] = repo_scan.fetch_identity,
     emit: Callable[[bytes, str], None] = _default_emit,
     now: Callable[[], datetime] = _utcnow,
     new_emit_id: Callable[[], str] = state_emit.default_emit_id,
 ) -> None:
+    constants.validate_repo(request.repo)
     status, reason, message = verdict_input._resolve_verdict(request)
     if status in verdict_input._MARKER_STATUSES:
         _run_marker(request, config, status, build_github=build_github, emit=emit, now=now, new_emit_id=new_emit_id)
@@ -382,6 +356,7 @@ def run(
         reason,
         message,
         build_github=build_github,
+        get_identity=get_identity,
         emit=emit,
         now=now,
         new_emit_id=new_emit_id,

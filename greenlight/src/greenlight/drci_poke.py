@@ -1,8 +1,8 @@
 """Ask Dr. CI to rebuild one pull request's comment so a fresh greenlight state shows up promptly.
 
-On the repositories that delegate their status comment to Dr. CI
-(``constants.delegates_status_comment_to_drci``) greenlight posts no status comment of its own;
-Dr. CI renders the recorded state inside its comment instead. That comment is otherwise only
+On the repositories whose GreenLight config sets ``status_comment`` to ``drci`` (``repo_config``)
+greenlight posts no status comment of its own; Dr. CI renders the recorded state inside its comment
+instead. That comment is otherwise only
 rebuilt by a scheduled 15-minute sweep, and the probot handler blanks its results section on every
 push, so without this poke a just-pushed or just-reviewed PR shows nothing for up to a quarter of
 an hour.
@@ -34,7 +34,7 @@ import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
-from greenlight.constants import DRCI_ENDPOINT
+from greenlight.constants import DRCI_ENDPOINT, validate_repo
 from greenlight.guards import IterationTimeout
 
 if TYPE_CHECKING:
@@ -94,10 +94,12 @@ def poke(
     from that: it belongs to the caller's watchdog, not to the poke. Neither current call path can
     raise one here (see the module docstring).
     """
-    org, _, name = repo.partition("/")
-    if not org or not name:
+    try:
+        validate_repo(repo)
+    except ValueError:
         logger.error("cannot poke Dr. CI: repo %r is not in owner/name form", repo)
         return
+    org, _, name = repo.partition("/")
     token = config.drci_token
     if not token:
         logger.warning("no Dr. CI token configured; skipping Dr. CI poke for %s#%d", repo, pr_number)
