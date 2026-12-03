@@ -11,7 +11,8 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
 
 - `review` — scan the open PRs from the evaluation cohort in `--repo` (default `pytorch/pytorch`;
   its `.github/greenlight/config.yml` decides the mode, `check-config PATH --repo R` validates one, [REPOS.md](REPOS.md)) (every
-  `approved_by` login in `merge_rules.yaml`, team refs expanded, minus bots and minus greenlight
+  `approved_by` login in `merge_rules.yaml`, team refs expanded, or on a `write_permission` repo every
+  User account with push access, or maintain with `minimum_role: maintain`, minus bots and minus greenlight
   itself); for each, compute its fingerprint (`eval_hash`), read its latest state from
   `misc.greenlight_pr_state`, and dispatch the reviewer workflow
   (`greenlight-pr-review.yml` on `pytorch/test-infra`) for new or changed eligible PRs. A full tick
@@ -49,13 +50,15 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   `updated_at` is older than `PYTORCH_GREENLIGHT_REVIEW_WINDOW_HOURS` (default 24), or that carries
   the `Stale` label, is skipped without fingerprinting unless a review is in-flight or retry-eligible
   (cancelled/failed); an explicit `@greenlight recheck` (the `--pr` path) reviews it regardless. A PR a
-  human has already decided — approved by a `merge_rules.yaml` approver (bots excluded) or with
+  human has already decided — approved by a `merge_rules.yaml` approver or, on a `write_permission` repo,
+  a holder of its minimum role (bots excluded) or with
   changes requested by any non-bot reviewer — is also skipped without fingerprinting or dispatch,
   and no state is written, so the scan resumes if that changes. Needs
   `PYTORCH_GREENLIGHT_GITHUB_TOKEN`; any scan with at least one PR also reads ClickHouse
   (`CLICKHOUSE_*`). Only a PR on a base trymerge accepts by branch name — `main`, a ghstack PR's, or
   a GitHub-native stack's whose trunk is `main` — and whose author is named by one valid
-  `merge_rules.yaml` rule that covers every file it changes is fingerprinted and dispatched: the same
+  `merge_rules.yaml` rule that covers every file it changes (or, on a `write_permission` repo, a User
+  with write access, or maintain per `minimum_role`, covering every path) is fingerprinted and dispatched: the same
   rule the verdict and the `--pr` gate apply, checked at the head the files were read at, so a review
   it dispatches is recorded in shadow only after a retarget, a push past that head, or a `--pr` race. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
   state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
@@ -66,7 +69,8 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   comment (shadow markers included), is filtered out of both Dr. CI's render and the land-time merge
   gate, and is not poked to Dr. CI; a `REVERTED` row on a PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
   `--pr` needs an eligible target (see below). Onboarding or offboarding
-  an author is a `merge_rules.yaml` change in the repo, live on the scan once its cached rules are
+  an author is a `merge_rules.yaml` change in the repo (on a `write_permission` repo, a change to who holds
+  its minimum role: push access, or maintain with `minimum_role: maintain`), live on the scan once its cached rules are
   `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS` old (kept between scans in one process); an
   author no rule names drops out of the listing and keeps any approval until it is dismissed by
   hand. [TRUSTED_AUTHORS.md](TRUSTED_AUTHORS.md) has the details. Every listing tick that reaches its
@@ -81,7 +85,8 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   repo (`pytorch/pytorch`), where Dr. CI renders that state in its own comment instead. `--shadow`
   records the verdict with no authority, as does a repo whose config, read at record time, is not served and
   `active`; for `LAND`/`NO_LAND` the flag is OR-ed with an eligibility
-  check at record time (one valid rule naming the author covering every changed file, and the PR still at the reviewed head on a
+  check at record time (one valid rule naming the author covering every changed file, or on a `write_permission`
+  repo a User holding its minimum role, and the PR still at the reviewed head on a
   base trymerge accepts), so a disagreement withholds the approval, and a check that cannot complete fails the
   command with no row emitted. Runs once, never as a daemon.
 - `drci-poke` — ask Dr. CI to rebuild one PR's comment now rather than at its next
@@ -216,7 +221,7 @@ the other lambda zips -> pin that tag in the `pytorch-gha-infra-2` `runners/comm
 
 The end-to-end flow, per cohort PR:
 
-1. `review` reads `merge_rules.yaml`, then scans the open PRs it lists (every one on a full tick;
+1. `review` reads `merge_rules.yaml` (or a `write_permission` repo's writers), then scans the open PRs it lists (every one on a full tick;
    on a fast tick, the recently updated ones plus the open `Reverted`-labelled ones),
    dropping any draft PR from the listing outright — never fingerprinted or dispatched, though
    a `--pr` run still reviews a draft. It
@@ -227,7 +232,8 @@ The end-to-end flow, per cohort PR:
    For each remaining PR it computes its fingerprint (`eval_hash`) — unless
    the PR's `updated_at` is older than `PYTORCH_GREENLIGHT_REVIEW_WINDOW_HOURS` (default 24) or it
    carries the `Stale` label, and it has no in-flight or retry-eligible (cancelled/failed) review,
-   or a human has already decided it (approved by a `merge_rules.yaml` approver with bots excluded,
+   or a human has already decided it (approved by a `merge_rules.yaml` approver or, on a
+   `write_permission` repo, a holder of its minimum role, bots excluded,
    or changes requested by any non-bot reviewer), in which case it is skipped without fingerprinting
    (an explicit `@greenlight recheck` via `--pr` reviews it regardless). A PR that is not
    eligible is held out before that human-decision check — after the revert guard, so the

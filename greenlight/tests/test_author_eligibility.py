@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import logging
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 
 import pytest
 from github import GithubException, UnknownObjectException
 
 from greenlight import constants, github_client
+
+# Imported rather than read off ``verdict``: conftest swaps ``verdict.has_eligible_author`` for a refusing
+# guard in every test, while this name keeps the real function for the fake clients.
 from greenlight.author_eligibility import has_eligible_author
 from tests.eligibility_fakes import DOCS_FILES, REVIEWED, FakeRulesClient
+
+if TYPE_CHECKING:
+    from greenlight.repo_config import MinimumRole
 
 _UNEXPECTED_PR_READ = AssertionError("the PR was read")
 
@@ -21,7 +27,16 @@ def _boom_build_github(*_args: object, **_kwargs: object) -> NoReturn:
 def eligible(monkeypatch):
     def check(client: FakeRulesClient, author: str | None, *, repo: str = constants.TARGET_REPO) -> bool:
         monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
-        return has_eligible_author("tok", repo, 7, REVIEWED, author, eligibility="merge_rules")
+        return has_eligible_author(
+            "tok",
+            repo,
+            7,
+            REVIEWED,
+            author,
+            eligibility="merge_rules",
+            minimum_role="write",
+            author_type="User",
+        )
 
     return check
 
@@ -227,8 +242,148 @@ def test_has_eligible_author_reads_merge_rules_and_pr_from_the_named_repo(eligib
     assert client.repos_read == ["pytorch/vision", "pytorch/vision", "pytorch/vision"]
 
 
-def test_has_eligible_author_refuses_write_permission_eligibility(monkeypatch):
+@pytest.fixture
+def writer_eligible(monkeypatch):
+    def check(
+        client: FakeRulesClient,
+        author: str | None,
+        author_type: str | None = "User",
+        minimum_role: MinimumRole = "write",
+    ) -> bool:
+        monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
+        return has_eligible_author(
+            "tok",
+            "pytorch/vision",
+            7,
+            REVIEWED,
+            author,
+            eligibility="write_permission",
+            minimum_role=minimum_role,
+            author_type=author_type,
+        )
+
+    return check
+
+
+@pytest.mark.parametrize("permission", ["admin", "write"])
+def test_a_write_permission_author_with_write_access_is_eligible_with_one_permission_and_one_pr_read(
+    writer_eligible, permission
+):
+    # files=None: write_permission never lists the PR's files.
+    client = FakeRulesClient(permission=permission)
+
+    assert writer_eligible(client, "Writer") is True
+    assert client.permission_reads == ["Writer"]
+    assert client.pull_reads == 1
+    assert client.files_reads == 0
+    assert client.contents_reads == 0
+    assert client.requester.urls == []
+
+
+def test_a_maintain_role_author_is_eligible_with_one_raw_permission_read_and_one_pr_read(writer_eligible, caplog):
+    client = FakeRulesClient(maintain=True, permission="write")
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert writer_eligible(client, "Maintainer", minimum_role="maintain") is True
+
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Maintainer/permission"]
+    assert client.permission_reads == []
+    assert client.pull_reads == 1
+    assert client.files_reads == 0
+    assert "maintain-permission eligibility on pytorch/vision#7: author 'Maintainer' is eligible" in caplog.text
+
+
+def test_a_writer_without_the_maintain_role_is_refused_on_a_maintain_repo_without_reading_the_pr(
+    writer_eligible, caplog
+):
+    client = FakeRulesClient(maintain=False, permission="write", pull_error=_UNEXPECTED_PR_READ)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert writer_eligible(client, "Writer", minimum_role="maintain") is False
+
+    assert "author 'Writer' is not eligible: no maintain permission" in caplog.text
+
+
+@pytest.mark.parametrize("permission", ["read", "none"])
+def test_a_write_permission_author_without_write_access_is_refused_without_reading_the_pr(
+    writer_eligible, caplog, permission
+):
+    client = FakeRulesClient(permission=permission, pull_error=_UNEXPECTED_PR_READ)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert writer_eligible(client, "Reader") is False
+
+    assert "write-permission eligibility on pytorch/vision#7: author 'Reader' is not eligible: no write permission" in (
+        caplog.text
+    )
+
+
+@pytest.mark.parametrize(
+    ("author", "author_type", "reads"),
+    [
+        pytest.param("renovate", "Bot", [], id="bot-typed"),
+        pytest.param("someone", None, [], id="no-type"),
+        pytest.param(None, "User", [], id="no-author"),
+        pytest.param("pytorchgreenlight", "User", ["pytorchgreenlight"], id="greenlight-itself"),
+    ],
+)
+def test_a_write_permission_author_greenlight_excludes_is_refused_without_reading_the_pr(
+    writer_eligible, author, author_type, reads
+):
+    client = FakeRulesClient(pull_error=_UNEXPECTED_PR_READ)
+
+    assert writer_eligible(client, author, author_type) is False
+    assert client.permission_reads == reads
+
+
+@pytest.mark.parametrize(
+    ("live", "reason"),
+    [
+        pytest.param({"live_head": "c" * 40}, "head moved", id="head-moved"),
+        pytest.param({"base_ref": "release/2.9"}, "base not accepted", id="release-base"),
+    ],
+)
+def test_a_write_permission_author_off_the_reviewed_head_or_on_a_refused_base_is_refused(
+    writer_eligible, caplog, live, reason
+):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert writer_eligible(FakeRulesClient(**live), "Writer") is False
+
+    assert f"author 'Writer' is not eligible: {reason}" in caplog.text
+
+
+def test_a_write_permission_read_failure_raises(writer_eligible):
+    class _FailingPermission(FakeRulesClient):
+        def get_collaborator_permission(self, collaborator: str) -> str:
+            raise GithubException(502)
+
+    with pytest.raises(GithubException):
+        writer_eligible(_FailingPermission(), "Writer")
+
+
+@pytest.mark.parametrize("eligibility", ["write", "Merge_Rules", ""])
+def test_an_unknown_eligibility_fails_closed_before_any_read(monkeypatch, eligibility):
+    client = FakeRulesClient(pull_error=_UNEXPECTED_PR_READ)
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
+
+    with pytest.raises(AssertionError, match="Expected code to be unreachable"):
+        has_eligible_author(
+            "tok",
+            "pytorch/vision",
+            7,
+            REVIEWED,
+            "Writer",
+            eligibility=eligibility,
+            minimum_role="write",
+            author_type="User",
+        )
+
+    assert (client.permission_reads, client.contents_reads, client.requester.urls) == ([], 0, [])
+
+
+@pytest.mark.parametrize("bad_repo", ["", "pytorch", "../evil", "pytorch/vision?x=1"])
+def test_has_eligible_author_rejects_invalid_repo_before_opening_client(monkeypatch, bad_repo):
     monkeypatch.setattr(github_client, "build_authz_client", _boom_build_github)
 
-    with pytest.raises(ValueError, match="write_permission eligibility is not supported by this release"):
-        has_eligible_author("tok", "pytorch/vision", 7, REVIEWED, "alice", eligibility="write_permission")
+    with pytest.raises(ValueError, match="owner/name"):
+        has_eligible_author("tok", bad_repo, 7, REVIEWED, "Writer", eligibility="write_permission")

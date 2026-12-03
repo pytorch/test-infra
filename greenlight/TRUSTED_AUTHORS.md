@@ -9,8 +9,9 @@ author is not eligible for it, Dr. CI says its changes can't be reviewed due to 
 restrictions, or are too big to review when the PR is oversized. Either line also replaces
 a greenlight verdict on an older commit, but never one on the PR's current head; in every other case
 — an eligible author's PR that is not oversized, a draft, an author no rule names, a failed check —
-an outdated verdict stays. Eligibility comes from the merge rules, the PR's changed files and its
-base, and an ineligible author is what `--allow-untrusted-author` calls untrusted: that local-only
+an outdated verdict stays. Eligibility comes from the repo's eligibility source (its merge rules,
+or write permission), the PR's changed files (for path-scoped merge rules) and its base, and an
+ineligible author is what `--allow-untrusted-author` calls untrusted: that local-only
 flag reviews such a PR anyway, in shadow. This document covers who is eligible, onboarding and
 offboarding, and the risks this design accepts.
 
@@ -40,6 +41,24 @@ to merge on. Each
 rule must cover every file alone: two rules naming the author that cover the PR only together do
 not qualify it.
 
+A repo whose `.github/greenlight/config.yml` says `eligibility: write_permission` ([REPOS.md](REPOS.md)) has no
+merge rules to read: its writers stand in for them (`writers.py`). The scan lists every collaborator
+with push access, of any affiliation, keeps only User accounts (never a Bot or an App), and treats
+them as one valid catch-all rule (`**`, `covers_all`), so the cohort, the fingerprint's comment
+filter, the human-decided skip, `cohort.assess_rules` and `cohort.assess_coverage` work as above
+without reading PR files. The verdict asks GitHub for the author's own permission (one call): it
+must be `admin` or `write`, which includes `maintain`, and the PR's author must be a User account;
+`cohort.assess_rules` then applies the bot and greenlight exclusions. Write permission is broader
+than any merge rule, and that breadth is accepted.
+
+A write_permission repo's owners can narrow it with `minimum_role: maintain` in the same file
+(the default, `write`, is the push access described above). The scan then lists only collaborators with the
+maintain or admin role, and the verdict reads the author's raw permission object and requires
+GitHub's `user.permissions.maintain` boolean to be true (which it is for maintain and admin), falling
+back to `role_name` (`maintain` or `admin`) when `user.permissions.maintain` is absent and raising if
+neither is present. The legacy `permission` field cannot be used there, since it reports maintain as
+`write`. The scan keeps a separate eligibility cache per role.
+
 A rule with any pattern trymerge rejects — a brace, parenthesis, bracket or backslash, or patterns
 that do not compile as a regex — is logged and qualifies nobody (`merge_authz.MergeRule.valid`).
 The base test matches trymerge's base rule by branch names alone: GitHub's pull request object
@@ -60,24 +79,27 @@ Where it is checked:
   its files for an author only path-scoped rules name. A refused target is never fingerprinted or
   dispatched, but one with an author login still goes through the revert guard.
 - **The verdict** (`author_eligibility.has_eligible_author`) runs the full check again for every `LAND` or
-  `NO_LAND` recorded without `--shadow`: once a valid rule names the author, one fresh read of the PR
-  must find the reviewed head on a base trymerge accepts. For an author only path-scoped rules name,
-  the files are listed from that read, and a second read after the listing must find the same head
-  and base branch, on a base trymerge still accepts. Any failure fails the command before the row is
-  written.
+  `NO_LAND` recorded without `--shadow`: once the author qualifies, one fresh read of the PR
+  must find the reviewed head on a base trymerge accepts. On a `merge_rules` repo, for an author only
+  path-scoped rules name, the files are listed from that read, and a second read after the listing
+  must find the same head and base branch, on a base trymerge still accepts; on a `write_permission`
+  repo no files are listed. Any failure fails the command before the row is written.
 
 All three log their answer with a reason that names no rule, team or file: the scan
 `PR #<n> by <login>: <reason>` and the `--pr` gate `--pr <n> by <login>: <reason>` for every PR they
 check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: trymerge refuses its base`
 for a refused base), the verdict `merge-rule eligibility on <repo>#<n>: author '<login>' is eligible`
-or `... is not eligible: <reason>`. Besides `eligible`, a reason is one of `no author`,
-`excluded (bot or greenlight)` and `no merge rule names '<login>' in exact case` (followed by
-`; a rule names '<Variant>'` when a valid rule names a case variant); the scan, the `--pr` gate and
-the verdict add `file listing unavailable` (more than 200 listed files, none, or a count that differs
-from the PR's) and `no single merge rule naming this login covers all changed files (<N>)`, and the verdict
-adds `head moved`, `base not accepted` and `head or base moved`. The scan's lines are in the
-`greenlight-scan` Lambda's CloudWatch logs; for one PR, a `pytorch/test-infra` writer can dispatch
-`greenlight-review.yml` with its `pr` input and read the run's log.
+(`write-permission eligibility` on a write_permission repo, `maintain-permission eligibility` with
+`minimum_role: maintain`) or `... is not eligible: <reason>`. Besides `eligible`, a reason is one of
+`no author`, `excluded (bot or greenlight)` and `no merge rule names '<login>' in exact case`
+(followed by `; a rule names '<Variant>'` when a valid rule names a case variant); the scan, the
+`--pr` gate and the verdict add `file listing unavailable` (more than 200 listed files, none, or a
+count that differs from the PR's) and `no single merge rule naming this login covers all changed files (<N>)`,
+and the verdict adds `head moved`, `base not accepted`, `head or base moved`, and on a
+write_permission repo `account type '<type>' is not 'User'` and `no write permission`, which never
+names the level, or `no maintain permission` with `minimum_role: maintain`. The scan's lines are in
+the `greenlight-scan` Lambda's CloudWatch logs; for one PR, a `pytorch/test-infra` writer can
+dispatch `greenlight-review.yml` with its `pr` input and read the run's log.
 
 A `REVERTED` row can only deny, so on a PR with a recorded row it is stamped non-shadow whatever its
 author, base or files show; on a PR with none it follows the PR's authority. A PR whose recorded rows are
@@ -85,9 +107,11 @@ all shadow therefore also gets a non-shadow `REVERTED` row and a Dr. CI poke.
 
 ## Onboarding and offboarding
 
-Both are a `merge_rules.yaml` change in the repo, with no greenlight deploy. The scan resolves the
-rules afresh once its cached copy, kept between scans in one process (the Lambda's and a `--loop`
-daemon's), is older than `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS`, and the verdict on every run.
+Both are a `merge_rules.yaml` change in the repo, or on a write_permission repo a change to who
+holds the repo's minimum role (push access, or maintain with `minimum_role: maintain`), with no
+greenlight deploy. The scan resolves the source afresh once its cached copy, kept between scans in
+one process (the Lambda's and a `--loop` daemon's), is older than
+`PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS`, and the verdict on every run.
 A login gains authority only where a rule names it in its exact GitHub casing, and the per-PR reason
 catches a miscased entry.
 

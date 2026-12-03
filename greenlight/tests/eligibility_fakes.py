@@ -28,6 +28,29 @@ _MERGE_RULES = textwrap.dedent(
 )
 
 
+def permission_data(*, maintain: bool) -> dict[str, object]:
+    """GET /repos/{repo}/collaborators/{user}/permission as GitHub answers it for an admin or a writer."""
+    role = "admin" if maintain else "write"
+    flags = {"admin": maintain, "maintain": maintain, "push": True, "triage": True, "pull": True}
+    return {"permission": role, "role_name": role, "user": {"login": "Alice", "permissions": flags}}
+
+
+class FakeRequester:
+    """Answers GET /repos/{repo}/collaborators/{user}/permission with ``data`` (raised when an exception),
+    recording each URL."""
+
+    def __init__(self, data: object) -> None:
+        self.data = data
+        self.urls: list[str] = []
+
+    def requestJsonAndCheck(self, verb: str, url: str) -> tuple[dict[str, str], object]:
+        assert verb == "GET"
+        self.urls.append(url)
+        if isinstance(self.data, Exception):
+            raise self.data
+        return {}, self.data
+
+
 class _FakeContent:
     def __init__(self, text: str) -> None:
         self.decoded_content = text.encode("utf-8")
@@ -82,7 +105,7 @@ class _FakeLivePR:
 
 
 class FakeRulesClient:
-    """Serves merge_rules.yaml, one team, and PR #7 as it reads live: ``live_head``, its refs and stack trunk.
+    """Serves merge_rules.yaml, one team, every author's ``permission`` and maintain flag, and PR #7 live.
 
     A ``None`` trunk is a PR in no native stack. ``then`` overrides that state for every read after the
     first, and ``reread_error`` fails them; ``pull_error`` fails every PR read. ``files`` is what a file
@@ -104,6 +127,8 @@ class FakeRulesClient:
         base_ref: str = constants.TARGET_BRANCH,
         trunk: str | None = None,
         then: dict[str, str | None] | None = None,
+        permission: str = "write",
+        maintain: bool = False,
     ) -> None:
         self.merge_rules = merge_rules
         self.pull_error = pull_error
@@ -117,15 +142,20 @@ class FakeRulesClient:
             "trunk": trunk,
         }
         self.then = then or {}
+        self.permission = permission
+        self.requester = FakeRequester(permission_data(maintain=maintain))
         self.repos_read: list[str] = []
         self.pull_reads = 0
         self.files_reads = 0
+        self.permission_reads: list[str] = []
+        self.contents_reads = 0
 
     def get_repo(self, full_name_or_id: str) -> FakeRulesClient:
         self.repos_read.append(full_name_or_id)
         return self
 
     def get_contents(self, path: str) -> _FakeContent:
+        self.contents_reads += 1
         if isinstance(self.merge_rules, Exception):
             raise self.merge_rules
         return _FakeContent(self.merge_rules)
@@ -150,3 +180,7 @@ class FakeRulesClient:
 
     def get_organization(self, login: str) -> _FakeOrg:
         return _FakeOrg()
+
+    def get_collaborator_permission(self, collaborator: str) -> str:
+        self.permission_reads.append(collaborator)
+        return self.permission
