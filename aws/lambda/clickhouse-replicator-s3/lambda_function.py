@@ -1275,11 +1275,13 @@ WITH
 """
 
 # (table, columns, select), in order: the catalogs get rows only for ids they
-# lack (read with FINAL, as their schema requires), so first_seen_at stays the
-# first sighting and a repeat inserts nothing; runs then gets every run, and its
-# deduplication token makes a repeat of the same report a no-op. Holding all of
-# tests' ids for every report is costly, and grows with the catalog, so its
-# lookup holds only the report's own ids.
+# lack, so first_seen_at stays the first sighting and a repeat inserts nothing;
+# runs then gets every run, and its deduplication token makes a repeat of the
+# same report a no-op. A lookup only asks whether an id is present, which merges
+# never change, so it reads without FINAL: the schema's FINAL rule is for
+# returning one row per id, and FINAL made each ci.tests insert merge the
+# catalog's parts. Holding all of tests' ids for every report is costly, and
+# grows with the catalog, so its lookup holds only the report's own ids.
 TEST_RUN_REPORTS_STATEMENTS = [
     (
         "tests",
@@ -1288,7 +1290,7 @@ TEST_RUN_REPORTS_STATEMENTS = [
         select repo, file, suite, case_name, declared_case_name, language
         from report_rows
         where tests_id not in (
-            select id from {database}.tests final
+            select id from {database}.tests
             where id in (select tests_id from report_rows)
         )
         limit 1 by tests_id
@@ -1300,7 +1302,7 @@ TEST_RUN_REPORTS_STATEMENTS = [
         """
         select {environment_columns}, device_count
         from report_rows
-        where environments_id not in (select id from {database}.environments final)
+        where environments_id not in (select id from {database}.environments)
         limit 1 by environments_id
         """,
     ),
@@ -1310,7 +1312,7 @@ TEST_RUN_REPORTS_STATEMENTS = [
         """
         select env_vars
         from report_rows
-        where env_vars_id not in (select id from {database}.env_vars final)
+        where env_vars_id not in (select id from {database}.env_vars)
         limit 1 by env_vars_id
         """,
     ),
