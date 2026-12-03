@@ -19,6 +19,14 @@ describe("release components", () => {
     expect(html).toContain('data-testid="release-stat-blocked"');
   });
 
+  test("uses the warning accent", () => {
+    const html = renderToStaticMarkup(
+      <ReleaseStatCard accent="warning" label="Size-anomalous" value={16} />
+    );
+
+    expect(html).toContain('data-testid="release-stat-warning"');
+  });
+
   test.each([
     ["done", "Done"],
     ["blocked", "Blocked"],

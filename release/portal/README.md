@@ -114,6 +114,7 @@ cannot read the state, scans the release as before.
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
 | `rc_binaries` | `repo` | the wheel, libtorch and docker builds of the newest release candidate tag of the release are green (below) |
+| `docs_build` | `repo`, `workflow`, `docs_repo`, `docs_branch`, `docs_path` | `workflow` is green on the commit of the newest release candidate tag, and `docs_path` exists on `docs_branch` of `docs_repo` (below) |
 | `triton_release_branch` | none | `triton-lang/triton` has the release branch `release/X.Y.x` of `versions.triton`, and the triton pin of pytorch is on it (below) |
 | `pypi_release` | `package`, `version` | `version` of the package is on PyPI |
 | `dev_discuss_post` | `title_starts_with` (a prefix or a list of them, or one of those per release type), `carries_dates` (optional) | a post whose title starts with one of the prefixes exists in the Release Announcements category of dev-discuss (below) |
@@ -224,6 +225,13 @@ are not binary builds), and are judged as the nightly is: the step is done when 
 libtorch and docker builds all ran and none failed, and blocked otherwise, so a red candidate
 shows in red on the board. It is RC-scoped: the row is the newest candidate's, and a new candidate
 starts the step again.
+
+`docs_build` (step 2.12) is checked by the same script, for the same newest release candidate.
+The tag does not start the docs workflow; the push of its commit to the release branch does, so
+the runs read are the push runs of `workflow` (`docs-build.yml`) whose head is the tag's commit.
+The step is in progress while that run is going, blocked when it failed, in progress when it is
+green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`site`) of
+`docs_repo` (`pytorch/docs`), and done when both hold.
 
 A **blocked** step is the red flag: the collector writes it with the blocking flag, the board
 counts it in the blocking steps, shows the row in red and shows the release as blocked. A step

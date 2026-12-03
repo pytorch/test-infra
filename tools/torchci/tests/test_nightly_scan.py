@@ -9,6 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analytics"))
 
 from analytics.nightly_scan import (  # noqa: E402
+    docs_build_result,
+    docs_published,
+    docs_runs,
+    docs_step_rows,
     failed_job_lines,
     job_category,
     JOBS_PER_PAGE,
@@ -855,7 +859,110 @@ class TestRunJobs(TestCase):
         self.assertEqual(len(urls), 3)
 
 
+DOCS_TAG = "v2.16.0-rc2"
+DOCS_CHECK = {
+    "type": "docs_build",
+    "repo": "pytorch/pytorch",
+    "workflow": "docs-build.yml",
+    "docs_repo": "pytorch/docs",
+    "docs_branch": "site",
+    "docs_path": "2.16",
+}
+DOCS_SITE = "https://github.com/pytorch/docs/tree/site/2.16"
+
+
+class TestDocsBuild(TestCase):
+    def docs(self, runs, published=True):
+        return docs_build_result(DOCS_CHECK, DOCS_TAG, runs, published)
+
+    def test_done_when_green_and_published(self):
+        status, text, url, details = self.docs(
+            [workflow_run(7, "2026-12-03T00:26:50Z", "success")]
+        )
+        self.assertEqual(status, "done")
+        self.assertIn(f"run 7 on {DOCS_TAG} green", text)
+        self.assertEqual(url, DOCS_SITE)
+        self.assertEqual((details["run_id"], details["published"]), (7, True))
+
+    def test_green_but_not_published_is_in_progress(self):
+        status, text, url, _ = self.docs(
+            [workflow_run(7, "2026-12-03T00:26:50Z", "success")], published=False
+        )
+        self.assertEqual(status, "in_progress")
+        self.assertIn(f"{DOCS_SITE} not found", text)
+        self.assertEqual(url, "https://github.com/actions/runs/7")
+
+    def test_a_failed_run_is_blocked(self):
+        status, text, _, _ = self.docs(
+            [workflow_run(7, "2026-12-03T00:26:50Z", "failure")]
+        )
+        self.assertEqual(status, "blocked")
+        self.assertIn("failure", text)
+
+    def test_a_running_run_is_in_progress(self):
+        running = workflow_run(7, "2026-12-03T00:26:50Z", None, status="in_progress")
+        self.assertEqual(self.docs([running])[0], "in_progress")
+
+    def test_the_latest_run_wins_and_cancelled_runs_are_ignored(self):
+        runs = [
+            workflow_run(6, "2026-12-03T00:00:00Z", "failure"),
+            workflow_run(7, "2026-12-03T01:00:00Z", "success"),
+            workflow_run(8, "2026-12-03T02:00:00Z", "cancelled"),
+        ]
+        status, _, _, details = self.docs(runs)
+        self.assertEqual((status, details["run_id"]), ("done", 7))
+
+    def test_no_run_is_todo(self):
+        status, text, url, _ = self.docs(
+            [workflow_run(8, "2026-12-03T02:00:00Z", "cancelled")]
+        )
+        self.assertEqual((status, url), ("todo", ""))
+        self.assertIn(f"no docs-build.yml run on {DOCS_TAG}", text)
+
+    def test_runs_are_the_push_runs_of_the_commit(self):
+        with mock.patch(
+            "analytics.nightly_scan.github_get", return_value={"workflow_runs": []}
+        ) as get:
+            docs_runs("pytorch/pytorch", "docs-build.yml", "c" * 40)
+        url = get.call_args.args[0]
+        self.assertIn("actions/workflows/docs-build.yml/runs?event=push", url)
+        self.assertIn(f"head_sha={'c' * 40}", url)
+
+    def test_published_reads_the_path_on_the_site_branch(self):
+        with mock.patch(
+            "analytics.nightly_scan.github_get",
+            side_effect=[[{"name": "index.html"}], None],
+        ) as get:
+            self.assertTrue(docs_published("pytorch/docs", "site", "2.16"))
+            self.assertFalse(docs_published("pytorch/docs", "site", "2.17"))
+        self.assertEqual(
+            get.call_args_list[0].args[0], "repos/pytorch/docs/contents/2.16?ref=site"
+        )
+        self.assertTrue(get.call_args_list[0].kwargs["allow_404"])
+
+    def test_the_row_is_rc_scoped_and_none_before_the_first_candidate(self):
+        config = {"steps": [{"id": "2.12", "check": DOCS_CHECK}]}
+
+        def rows(found):
+            return docs_step_rows(
+                "2.16.0", config, lambda check: found, "0" * 40, "1-1", "", NOW
+            )
+
+        blocked = rows(("rc2", ("blocked", "failure", "", {})))
+        self.assertEqual(
+            {k: blocked[0][k] for k in ("step_id", "rc", "blocking", "check_type")},
+            {"step_id": "2.12", "rc": "rc2", "blocking": 1, "check_type": "docs_build"},
+        )
+        self.assertEqual(rows(None), [])
+
+
 class TestConfig(TestCase):
+    def test_step_2_12_checks_the_docs_of_the_release_candidate(self):
+        steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(steps["2.12"]["check"], {**DOCS_CHECK, "docs_path": "{minor}"})
+        self.assertTrue(steps["2.12"]["rc_scoped"])
+        self.assertFalse(steps["2.12"].get("informational", False))
+
     def test_workflow_checks_follow_the_release_branch(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
         for step_id in ("2.5", "2.6", "3.4"):

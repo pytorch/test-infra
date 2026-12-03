@@ -233,7 +233,12 @@ export function ReleaseArtifactsPageContent({
             <ReleaseStatCard label="Expected" value={page.summary.expected} />
           </Grid>
           <Grid size={{ xs: 6, md: 3 }}>
-            <ReleaseStatCard label="Present" value={page.summary.present} />
+            {/* Size-anomalous artifacts were found: they count as present, and
+                only missing artifacts count against the expected total. */}
+            <ReleaseStatCard
+              label="Present"
+              value={page.summary.present + page.summary.size_anomalous}
+            />
           </Grid>
           <Grid size={{ xs: 6, md: 3 }}>
             <ReleaseStatCard
@@ -244,7 +249,7 @@ export function ReleaseArtifactsPageContent({
           </Grid>
           <Grid size={{ xs: 6, md: 3 }}>
             <ReleaseStatCard
-              accent="blocked"
+              accent="warning"
               label="Size-anomalous"
               value={page.summary.size_anomalous}
             />

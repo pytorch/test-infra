@@ -410,7 +410,13 @@ describe("release routes", () => {
       "Showing final-release artifacts and test-channel observations for rc3."
     );
     expect(html).toContain("Expected");
-    expect(html).toContain("Size-anomalous");
+    // Present includes the size-anomalous artifact; only missing counts against.
+    expect(html).toMatch(
+      /data-testid="release-stat-default"[^]*?<span[^>]*>Present<\/span><div[^>]*>2<\/div>/
+    );
+    expect(html).toMatch(
+      /data-testid="release-stat-warning"[^]*?<span[^>]*>Size-anomalous<\/span><div[^>]*>1<\/div>/
+    );
     expect(html).toContain("1 unexpected artifact in this selection.");
     expect(html).toContain("910 MB");
     expect(html).toContain("+41%");
