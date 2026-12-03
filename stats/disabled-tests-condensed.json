@@ -171,6 +171,13 @@
       "xpu"
     ]
   ],
+  "test_codegen_structure_three_stream_pipeline (__main__.TestUserStreamCompile)": [
+    "181318",
+    "https://github.com/pytorch/pytorch/issues/181318",
+    [
+      "linux"
+    ]
+  ],
   "test_collective_hang (__main__.ProcessGroupGlooWrapperTest)": [
     "195960",
     "https://github.com/pytorch/pytorch/issues/195960",
