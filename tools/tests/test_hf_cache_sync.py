@@ -95,8 +95,19 @@ class TestCacheDir(TestCase):
         for spec in ("datasets/kalomaze/alpha", "dataset/kalomaze/alpha"):
             self.assertEqual(m.cache_dir(spec), "datasets--kalomaze--alpha")
 
+    def test_kernel_repo(self) -> None:
+        # The `kernels` library caches with repo_type="kernel".
+        self.assertEqual(
+            m.cache_dir("kernels/kernels-community/rotary"),
+            "kernels--kernels-community--rotary",
+        )
+
+    def test_rejects_bare_kernel_name(self) -> None:
+        with self.assertRaises(ValueError):
+            m.cache_dir("kernels/rotary")
+
     def test_already_encoded_passes_through(self) -> None:
-        for name in ("models--a--b", "datasets--a--b", "spaces--a--b"):
+        for name in ("models--a--b", "datasets--a--b", "spaces--a--b", "kernels--a--b"):
             self.assertEqual(m.cache_dir(name), name)
 
     def test_trailing_slash_is_stripped(self) -> None:
@@ -153,6 +164,7 @@ class TestListRepos(TestCase):
             {
                 "hub/models--a--b/refs/main": 1,
                 "hub/datasets--c--d/refs/main": 1,
+                "hub/kernels--e--f/refs/v2": 1,
                 "hub/blobs/deadbeef": 1,
                 "hub/.locks/whatever": 1,
             }
@@ -160,8 +172,41 @@ class TestListRepos(TestCase):
         with fake_clients({"meta-prod-aws-ue1": s3}):
             self.assertEqual(
                 m.list_repos("meta-prod-aws-ue1"),
-                {"models--a--b", "datasets--c--d"},
+                {"models--a--b", "datasets--c--d", "kernels--e--f"},
             )
+
+
+class TestSplitRevision(TestCase):
+    def test_no_revision(self) -> None:
+        self.assertEqual(m.split_revision("Qwen/Qwen3-0.6B"), ("Qwen/Qwen3-0.6B", None))
+
+    def test_revision(self) -> None:
+        self.assertEqual(
+            m.split_revision("kernels/kernels-community/rotary@v2"),
+            ("kernels/kernels-community/rotary", "v2"),
+        )
+
+    def test_rejects_empty_revision(self) -> None:
+        with self.assertRaises(ValueError):
+            m.split_revision("Qwen/Qwen3-0.6B@")
+
+
+class TestDownloadFromHub(TestCase):
+    def download(self, repo_dir: str, revision: Optional[str]) -> Dict[str, Any]:
+        calls: List[Dict[str, Any]] = []
+        fake = mock.MagicMock(snapshot_download=lambda **kw: calls.append(kw))
+        hub = mock.patch.dict(sys.modules, {"huggingface_hub": fake})
+        with hub, tempfile.TemporaryDirectory() as tmp:
+            local = m.download_from_hub(repo_dir, tmp, revision)
+            self.assertEqual(local, os.path.join(tmp, repo_dir))
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
+    def test_kernel_branch(self) -> None:
+        kw = self.download("kernels--kernels-community--rotary", "v2")
+        self.assertEqual(kw["repo_id"], "kernels-community/rotary")
+        self.assertEqual(kw["repo_type"], "kernel")
+        self.assertEqual(kw["revision"], "v2")
 
 
 class TestCopyRepo(TestCase):
@@ -731,6 +776,10 @@ class TestHfRevision(TestCase):
             self.fetch("datasets--org--name", "pr/1"),
             base + "datasets/org/name/revision/pr%2F1",
         )
+        self.assertEqual(
+            self.fetch("kernels--kernels-community--rotary", "v2"),
+            base + "kernels/kernels-community/rotary/revision/v2",
+        )
 
     def test_errors_mean_no_answer(self) -> None:
         with mock.patch.object(
@@ -798,6 +847,37 @@ class TestRunSync(TestCase):
 
         with fake_clients({"a": a, "b": b}), mock.patch.object(m, "copy_object", flaky):
             self.assertEqual(m.run_sync(["a", "b"], apply=True), 1)
+
+
+class TestRepoArgs(TestCase):
+    def run_main(self, *args: str) -> None:
+        with mock.patch.object(sys, "argv", ["hf_cache_sync.py", *args]):
+            m.main()
+
+    def test_revision_needs_from_hub(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_main("--repo", "kernels/kernels-community/rotary@v2")
+
+    def test_revision_is_passed_to_the_download(self) -> None:
+        with mock.patch.object(
+            m, "download_from_hub", return_value="/nowhere"
+        ) as download, mock.patch.object(m, "upload_tree", return_value=(0, 0)):
+            self.run_main(
+                "--repo",
+                "kernels/kernels-community/rotary@v2",
+                "--repo",
+                "Qwen/Qwen3-0.6B",
+                "--from-hub",
+                "--to",
+                "meta-prod-aws-ue1",
+            )
+        self.assertEqual(
+            [(c.args[0], c.args[2]) for c in download.call_args_list],
+            [
+                ("kernels--kernels-community--rotary", "v2"),
+                ("models--Qwen--Qwen3-0.6B", None),
+            ],
+        )
 
 
 class TestSyncArgs(TestCase):

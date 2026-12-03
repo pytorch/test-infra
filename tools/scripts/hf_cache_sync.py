@@ -31,6 +31,10 @@ Examples::
     # Nothing has it yet (a brand new model): fetch from HuggingFace instead.
     hf_cache_sync.py --repo Qwen/Qwen3-8B --from-hub --to meta-prod-aws-ue1 --apply
 
+    # Hub kernels (the `kernels` library, which transformers loads by default)
+    # resolve a major version through a vN branch, so fetch that branch.
+    hf_cache_sync.py --repo kernels/kernels-community/rotary@v2 --from-hub --apply
+
     # Bring a whole cluster up to another's contents. Carries both top-level
     # prefixes -- the hub/ repos and the datasets/ cache -- which is what a
     # brand new region needs.
@@ -74,6 +78,16 @@ PROD = [c for c in CLUSTERS if c.startswith("meta-prod-")]
 # The mount serves the bucket as HF_HUB_CACHE, so every repo lives under hub/.
 HUB = "hub"
 
+# The hub cache's per-repo directory prefixes, one per HuggingFace repo type.
+# Anything else directly under hub/ (blobs/, .locks/) is not a repo.
+REPO_KINDS = {
+    "models": "model",
+    "datasets": "dataset",
+    "spaces": "space",
+    "kernels": "kernel",
+}
+REPO_PREFIXES = tuple(f"{kind}--" for kind in REPO_KINDS)
+
 # Second top-level prefix, and not repo-structured: it is the `datasets`
 # library's arrow/lock cache, which linux_job_v3 copies into a writable
 # HF_DATASETS_CACHE on every job. A cluster seeded with only hub/ fails in
@@ -111,27 +125,29 @@ def cache_dir(repo: str) -> str:
     """Repo id -> the directory name HuggingFace gives it in the hub cache.
 
     Accepts ``org/name`` (a model), ``datasets/org/name`` or ``dataset/org/name``
-    (a dataset), a bare ``name`` for the legacy un-namespaced repos (``gpt2``,
-    ``t5-base``, ``albert-base-v2``), and passes an already-encoded
-    ``models--org--name`` through.
+    (a dataset), ``kernels/org/name`` (a hub kernel), a bare ``name`` for the
+    legacy un-namespaced repos (``gpt2``, ``t5-base``, ``albert-base-v2``), and
+    passes an already-encoded ``models--org--name`` through.
 
     The bare form is not a synonym for the namespaced one: ``gpt2`` caches as
     ``models--gpt2`` while ``openai-community/gpt2`` caches as
     ``models--openai-community--gpt2``, so a cache holding one still misses a
     job that asks for the other.
     """
-    if repo.startswith(("models--", "datasets--", "spaces--")):
+    if repo.startswith(REPO_PREFIXES):
         return repo.rstrip("/")
     parts = repo.strip("/").split("/")
     kind = "models"
     if parts[0] in ("datasets", "dataset"):
         kind, parts = "datasets", parts[1:]
+    elif parts[0] == "kernels":
+        kind, parts = "kernels", parts[1:]
     if len(parts) == 1 and kind == "models" and parts[0]:
         return f"{kind}--{parts[0]}"
     if len(parts) != 2:
         raise ValueError(
             f"cannot parse repo id {repo!r}; expected org/name, a bare name, "
-            "or datasets/org/name"
+            "datasets/org/name or kernels/org/name"
         )
     return f"{kind}--{parts[0]}--{parts[1]}"
 
@@ -146,7 +162,7 @@ def list_repos(cluster: str) -> Set[str]:
         for entry in page.get("CommonPrefixes", []):
             name = entry["Prefix"][len(HUB) + 1 :].rstrip("/")
             # hub/blobs and hub/.locks are not repos
-            if name.startswith(("models--", "datasets--", "spaces--")):
+            if name.startswith(REPO_PREFIXES):
                 repos.add(name)
     return repos
 
@@ -289,11 +305,7 @@ def is_synced(key: str) -> bool:
     if key.startswith(f"{DATASETS}/"):
         return is_hub_dataset_cache(key)
     parts = key.split("/", 2)
-    return (
-        len(parts) == 3
-        and parts[0] == HUB
-        and parts[1].startswith(("models--", "datasets--", "spaces--"))
-    )
+    return len(parts) == 3 and parts[0] == HUB and parts[1].startswith(REPO_PREFIXES)
 
 
 def is_ref(key: str) -> bool:
@@ -457,20 +469,29 @@ def run_sync(clusters: List[str], apply: bool) -> int:
     return failed
 
 
-def download_from_hub(repo_dir: str, dest_dir: str) -> str:
-    """Populate dest_dir with a hub-cache layout for repo_dir."""
+def download_from_hub(
+    repo_dir: str, dest_dir: str, revision: Optional[str] = None
+) -> str:
+    """Populate dest_dir with a hub-cache layout for repo_dir at revision.
+
+    A branch or tag revision also lands as refs/<revision>, which is how an
+    offline job finds it (`kernels` resolves version N through refs/vN).
+    """
     try:
         from huggingface_hub import snapshot_download  # type: ignore[import-untyped]
     except ImportError:
         sys.exit("--from-hub needs huggingface_hub: pip install huggingface_hub")
 
     kind, rest = repo_dir.split("--", 1)
-    repo_type = {"models": "model", "datasets": "dataset", "spaces": "space"}[kind]
+    repo_type = REPO_KINDS[kind]
     # A legacy un-namespaced model is one segment ("models--gpt2"), everything
     # else is two ("models--openai--clip-vit-base-patch32").
     repo_id = rest.replace("--", "/", 1)
-    print(f"  downloading {repo_id} ({repo_type}) from HuggingFace")
-    snapshot_download(repo_id=repo_id, repo_type=repo_type, cache_dir=dest_dir)
+    at = f"@{revision}" if revision else ""
+    print(f"  downloading {repo_id}{at} ({repo_type}) from HuggingFace")
+    snapshot_download(
+        repo_id=repo_id, repo_type=repo_type, revision=revision, cache_dir=dest_dir
+    )
     return os.path.join(dest_dir, repo_dir)
 
 
@@ -544,6 +565,14 @@ def show_diff(clusters: List[str], repos: Optional[List[str]]) -> None:
         print(f"  {drifted} repos are missing from at least one cluster")
 
 
+def split_revision(spec: str) -> Tuple[str, Optional[str]]:
+    """``org/name@rev`` -> (``org/name``, ``rev``); no ``@`` means no revision."""
+    repo, sep, revision = spec.partition("@")
+    if sep and not revision:
+        raise ValueError(f"empty revision in {spec!r}")
+    return repo, revision or None
+
+
 def pick_source(repo_dir: str, clusters: Iterable[str]) -> Optional[str]:
     for c in clusters:
         if repo_dir in list_repos(c):
@@ -560,7 +589,8 @@ def main() -> None:
         action="append",
         default=[],
         metavar="ID",
-        help="HF repo to seed: org/name, or datasets/org/name. Repeatable.",
+        help="HF repo to seed: org/name, datasets/org/name or kernels/org/name, "
+        "with an optional @revision (--from-hub only). Repeatable.",
     )
     parser.add_argument(
         "--to",
@@ -621,11 +651,23 @@ def main() -> None:
     if args.repo and args.mirror:
         parser.error("--repo and --mirror are mutually exclusive")
 
+    revisions: Dict[str, Optional[str]] = {}
     if args.mirror:
         repo_dirs = sorted(list_repos(args.source))
         print(f"{args.source} holds {len(repo_dirs)} repos")
     else:
-        repo_dirs = [cache_dir(r) for r in args.repo]
+        repo_dirs = []
+        for spec in args.repo:
+            try:
+                repo, revision = split_revision(spec)
+                repo_dir = cache_dir(repo)
+            except ValueError as e:
+                parser.error(str(e))
+            if revision and not args.from_hub:
+                # A cluster-to-cluster copy carries every ref the source holds.
+                parser.error(f"{spec!r}: a @revision needs --from-hub")
+            repo_dirs.append(repo_dir)
+            revisions[repo_dir] = revision
 
     targets = args.to or PROD
     total_objects = total_bytes = 0
@@ -640,7 +682,7 @@ def main() -> None:
 
         if args.from_hub:
             with tempfile.TemporaryDirectory() as tmp:
-                local = download_from_hub(repo_dir, tmp)
+                local = download_from_hub(repo_dir, tmp, revisions.get(repo_dir))
                 for dest in dests:
                     n, b = upload_tree(local, dest, repo_dir, args.apply)
                     total_objects, total_bytes = total_objects + n, total_bytes + b
