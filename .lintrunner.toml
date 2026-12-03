@@ -290,6 +290,7 @@ include_patterns = [
 ]
 exclude_patterns = [
     '.github/workflows/linux_job_v3.yml',
+    '.github/workflows/macos_job.yml',
     '.github/workflows/td-scorer.yml',
 ]
 command = [
@@ -309,12 +310,13 @@ init_command = [
     '--output-name=actionlint',
 ]
 
-# job.check_run_id (linux_job_v3.yml) and the vars context (td-scorer.yml) need
-# actionlint >= 1.7.8; retain legacy checks elsewhere.
+# job.check_run_id (Linux and macOS reporting) and the vars context
+# (td-scorer.yml) need actionlint >= 1.7.8; retain legacy checks elsewhere.
 [[linter]]
 code = 'ACTIONLINT_REPORTS'
 include_patterns = [
     '.github/workflows/linux_job_v3.yml',
+    '.github/workflows/macos_job.yml',
     '.github/workflows/td-scorer.yml',
 ]
 command = [
