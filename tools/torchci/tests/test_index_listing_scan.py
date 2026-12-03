@@ -30,7 +30,7 @@ KEY = ArtifactKey("wheel", "torch", "cpu", "3.11", "linux", "x86_64")
 URL = "https://download.pytorch.org/whl/test/cpu/torch.whl"
 TARGET = {"release": RELEASE, "ref": "v2.16.0-rc1", "sha": "a" * 40, "rc": "rc1"}
 EVIDENCE = {
-    "method": "completed_rc_binary_workflows",
+    "method": "successful_rc_binary_workflows",
     "ref": TARGET["ref"],
     "sha": TARGET["sha"],
     "runs": [],
@@ -156,7 +156,7 @@ class TestObservations(TestCase):
         self.assertEqual(details["size_comparison_unavailable"], 1)
         self.assertIn("1 unexpected", event["evidence_text"])
 
-    def test_older_or_unknown_upload_time_is_accepted_after_workflows_complete(self):
+    def test_older_or_unknown_upload_time_is_accepted_after_successful_workflows(self):
         for upload in (None, "2026-11-30T10:00:00Z"):
             with self.subTest(upload=upload):
                 rows, event = scan.observation_rows(
@@ -174,7 +174,7 @@ class TestObservations(TestCase):
                 self.assertEqual(json.loads(event["details"])["rc_evidence"], EVIDENCE)
 
     def test_test_artifacts_require_workflow_evidence(self):
-        with self.assertRaisesRegex(ValueError, "completed workflow evidence"):
+        with self.assertRaisesRegex(ValueError, "successful workflow evidence"):
             scan.observation_rows(
                 RELEASE, "rc1", STEP, [ExpectedArtifact(KEY, URL)], [], {}, {}
             )
@@ -347,19 +347,123 @@ class TestRcEvidence(TestCase):
             [*self.runs[:-1], {**self.runs[-1], "status": "in_progress"}],
         ):
             runs.return_value = result
-            self.assertIsNone(scan.rc_workflow_evidence(TARGET, self.pytorch_path))
+            evidence, problems = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+            self.assertIsNone(evidence)
+            self.assertTrue(problems)
 
     @patch.object(scan, "rc_runs")
-    def test_completed_workflows_record_the_rc_and_each_run(self, runs):
+    def test_successful_workflows_record_the_rc_and_each_run(self, runs):
         runs.return_value = self.runs
-        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
-        self.assertEqual(evidence["method"], "completed_rc_binary_workflows")
+        evidence, problems = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertEqual(problems, [])
+        self.assertEqual(evidence["method"], "successful_rc_binary_workflows")
         self.assertEqual(evidence["sha"], TARGET["sha"])
         self.assertEqual(
             {run["url"] for run in evidence["runs"]},
             {run["html_url"] for run in self.runs},
         )
         runs.assert_called_once_with(scan.REPO, TARGET["ref"], TARGET["sha"])
+
+    @patch.object(scan, "rc_runs")
+    def test_completed_unsuccessful_runs_return_links_instead_of_rc_provenance(
+        self, runs
+    ):
+        for conclusion in (
+            "failure",
+            "cancelled",
+            "timed_out",
+            "skipped",
+            "neutral",
+            "action_required",
+            None,
+        ):
+            with self.subTest(conclusion=conclusion):
+                unsuccessful = {
+                    **self.runs[0],
+                    "conclusion": conclusion,
+                    "run_attempt": 2,
+                }
+                runs.return_value = [unsuccessful, *self.runs[1:]]
+                evidence, problems = scan.rc_workflow_evidence(
+                    TARGET, self.pytorch_path
+                )
+                self.assertIsNone(evidence)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(unsuccessful["html_url"], problems[0])
+                self.assertIn(conclusion or "no conclusion", problems[0])
+                self.assertIn("attempt 2", problems[0])
+
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    def test_unattributed_rc_never_reads_or_writes_stale_test_channel_artifacts(self):
+        target = {**TARGET, "ref": f"v{RELEASE}-rc2", "rc": "rc2"}
+        stale_url = f"https://download.pytorch.org/whl/test/cpu/torch-{RELEASE}+cpu-cp311-cp311-linux_x86_64.whl"
+        cases = {
+            "failure": [*self.runs[:-1], {**self.runs[-1], "conclusion": "failure"}],
+            "cancelled": [
+                *self.runs[:-1],
+                {**self.runs[-1], "conclusion": "cancelled"},
+            ],
+            "timed_out": [
+                *self.runs[:-1],
+                {**self.runs[-1], "conclusion": "timed_out"},
+            ],
+            "running": [
+                *self.runs[:-1],
+                {**self.runs[-1], "status": "in_progress", "conclusion": None},
+            ],
+            "missing": self.runs[:-1],
+        }
+        for reason, runs in cases.items():
+            with self.subTest(reason=reason):
+                summary = self.pytorch_path / f"summary-{reason}.md"
+                writer = Mock()
+                collector = Mock(
+                    return_value=(
+                        [ExpectedArtifact(KEY, URL)],
+                        [ListedArtifact(KEY, stale_url, 100, "2026-11-30T10:00:00Z")],
+                        [],
+                    )
+                )
+                with patch.dict(
+                    scan.os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}
+                ), patch.multiple(
+                    scan,
+                    release_target=Mock(return_value=target),
+                    load_build_matrix=Mock(return_value=object()),
+                    load_resolved=Mock(return_value={"steps": [STEP]}),
+                    previous_release=Mock(return_value=None),
+                    open_release_milestones=Mock(return_value={RELEASE}),
+                    collection_stop_reason=Mock(return_value=None),
+                    rc_runs=Mock(return_value=runs),
+                    collect_step=collector,
+                    insert_clickhouse_rows=writer,
+                ), patch.object(
+                    scan.subprocess, "check_output", return_value=target["sha"]
+                ), redirect_stdout(io.StringIO()) as output:
+                    result = scan.main(
+                        [
+                            "--release",
+                            RELEASE,
+                            "--pytorch-path",
+                            str(self.pytorch_path),
+                            "--write-to-clickhouse",
+                        ]
+                    )
+                self.assertEqual(result, 1)
+                collector.assert_not_called()
+                writer.assert_not_called()
+                self.assertIn("::error::", output.getvalue())
+                self.assertIn(
+                    "no RC artifact or step observations were written",
+                    summary.read_text(),
+                )
+                if reason == "missing":
+                    self.assertIn(self.paths[-1], summary.read_text())
+                else:
+                    self.assertIn(self.runs[-1]["html_url"], output.getvalue())
+                    self.assertIn(
+                        f"]({self.runs[-1]['html_url']})", summary.read_text()
+                    )
 
     @patch.object(scan, "rc_runs")
     def test_latest_run_of_each_required_workflow_decides_readiness(self, runs):
@@ -370,14 +474,18 @@ class TestRcEvidence(TestCase):
             "conclusion": None,
         }
         runs.return_value = [*self.runs, pending]
-        self.assertIsNone(scan.rc_workflow_evidence(TARGET, self.pytorch_path))
+        evidence, problems = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertIsNone(evidence)
+        self.assertTrue(problems)
         failed = {**pending, "status": "completed", "conclusion": "failure"}
         runs.return_value[-1] = failed
-        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
-        self.assertIn("failure", [run["conclusion"] for run in evidence["runs"]])
+        evidence, problems = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertIsNone(evidence)
+        self.assertIn("failure", problems[0])
         retry = {**failed, "id": 100, "conclusion": "success"}
         runs.return_value.append(retry)
-        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        evidence, problems = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertEqual(problems, [])
         self.assertIn(100, [run["id"] for run in evidence["runs"]])
 
     def test_missing_workflow_configuration_cannot_pass(self):
@@ -402,7 +510,10 @@ class TestRcEvidence(TestCase):
                         "conclusion": "failure",
                     },
                 ]
-                evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+                evidence, problems = scan.rc_workflow_evidence(
+                    TARGET, self.pytorch_path
+                )
+                self.assertEqual(problems, [])
                 self.assertIsNotNone(evidence)
                 self.assertEqual(
                     {run["workflow"] for run in evidence["runs"]}, set(self.paths)
@@ -418,7 +529,8 @@ class TestRcEvidence(TestCase):
         }
         retry = {**self.runs[0], "run_started_at": "2026-12-01T12:00:00Z"}
         runs.return_value = [*self.runs[1:], newer_failure, retry]
-        evidence = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        evidence, problems = scan.rc_workflow_evidence(TARGET, self.pytorch_path)
+        self.assertEqual(problems, [])
         self.assertIsNotNone(evidence)
         self.assertIn(retry["id"], [run["id"] for run in evidence["runs"]])
 
@@ -621,7 +733,9 @@ class TestCommand(TestCase):
                 load_build_matrix=Mock(return_value=object()),
                 load_resolved=Mock(return_value={"steps": [STEP]}),
                 previous_release=Mock(return_value=None),
-                rc_workflow_evidence=Mock(return_value=None),
+                rc_workflow_evidence=Mock(
+                    return_value=(None, ["No successful binary workflow evidence"])
+                ),
                 insert_clickhouse_rows=writer,
             ), patch.object(
                 scan.subprocess, "check_output", return_value=TARGET["sha"]
@@ -630,7 +744,9 @@ class TestCommand(TestCase):
             self.assertEqual(result, 1)
             self.assertIn("::error::", output.getvalue())
             self.assertIn("Artifact collection skipped", summary.read_text())
-            self.assertIn("no artifact observations were written", summary.read_text())
+            self.assertIn(
+                "no RC artifact or step observations were written", summary.read_text()
+            )
             writer.assert_not_called()
 
     def test_stray_nightly_links_are_reported_with_and_without_the_correct_wheel(self):
@@ -670,7 +786,7 @@ class TestCommand(TestCase):
                     load_build_matrix=Mock(return_value=object()),
                     load_resolved=Mock(return_value={"steps": [step]}),
                     previous_release=Mock(return_value=None),
-                    rc_workflow_evidence=Mock(return_value=EVIDENCE),
+                    rc_workflow_evidence=Mock(return_value=(EVIDENCE, [])),
                     pypi_expectations=Mock(return_value=[]),
                     wheel_expectations=Mock(return_value=[ExpectedArtifact(KEY, URL)]),
                     download_wheels=partial(download_wheels, read=read),
@@ -759,32 +875,17 @@ class TestCommand(TestCase):
         self,
     ):
         sha = "a" * 40
-        failed_evidence = {
-            **EVIDENCE,
-            "runs": [
-                {
-                    "workflow": "binary.yml",
-                    "id": 9,
-                    "url": "https://example.test/run/9",
-                    "attempt": 2,
-                    "conclusion": "failure",
-                }
-            ],
-        }
         for evidence, upload in (
             (None, None),
             (EVIDENCE, None),
             (EVIDENCE, "2026-11-30T10:00:00Z"),
-            (failed_evidence, None),
         ):
             with self.subTest(evidence=evidence, upload=upload):
                 writer = Mock()
                 collector = Mock(
                     return_value=(
                         [ExpectedArtifact(KEY, URL)],
-                        []
-                        if evidence is failed_evidence
-                        else [ListedArtifact(KEY, URL, 100, upload)],
+                        [ListedArtifact(KEY, URL, 100, upload)],
                         ["rejected wheel link from nightly"],
                     )
                 )
@@ -801,7 +902,14 @@ class TestCommand(TestCase):
                     load_build_matrix=Mock(return_value=object()),
                     load_resolved=Mock(return_value={"steps": [STEP]}),
                     previous_release=Mock(return_value=None),
-                    rc_workflow_evidence=Mock(return_value=evidence),
+                    rc_workflow_evidence=Mock(
+                        return_value=(
+                            evidence,
+                            []
+                            if evidence
+                            else ["No successful binary workflow evidence"],
+                        )
+                    ),
                     open_release_milestones=Mock(return_value={RELEASE}),
                     collection_stop_reason=Mock(return_value=None),
                     collect_step=collector,
@@ -828,14 +936,6 @@ class TestCommand(TestCase):
                 else:
                     self.assertEqual(result, 0)
                     self.assertEqual(writer.call_count, 2)
-                    if evidence is failed_evidence:
-                        self.assertEqual(
-                            writer.call_args_list[0].args[1][0]["verdict"], "missing"
-                        )
-                        self.assertEqual(
-                            writer.call_args_list[1].args[1][0]["status"], "todo"
-                        )
-                        self.assertIn("completed with failure", output.getvalue())
                     self.assertIn(
                         "::warning::rejected wheel link from nightly", output.getvalue()
                     )

@@ -163,7 +163,8 @@ def previous_release(release: str) -> Optional[str]:
 
 def rc_workflow_evidence(
     target: Dict[str, str], pytorch_path: Path
-) -> Optional[Dict[str, Any]]:
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Return successful RC provenance or linked reasons attribution is unsafe."""
     required = {
         path.relative_to(pytorch_path).as_posix()
         for path in (pytorch_path / ".github/workflows").glob("*.yml")
@@ -178,12 +179,21 @@ def rc_workflow_evidence(
         run["path"]: run
         for run in sorted(runs, key=lambda run: (run_started_at(run), run["id"]))
     }
-    if required - latest.keys() or any(
-        latest[path].get("status") != "completed" for path in required
-    ):
-        return None
+    problems = []
+    for path in sorted(required):
+        run = latest.get(path)
+        if run is None:
+            problems.append(f"{path}: no run found for {target['ref']}")
+        elif run.get("status") != "completed" or run.get("conclusion") != "success":
+            problems.append(
+                f"[{path}]({run['html_url']}): {run.get('status') or 'unknown'} / {run.get('conclusion') or 'no conclusion'} (attempt {run.get('run_attempt', 1)})"
+            )
+    # Test-channel filenames are reused between RCs. Completion alone cannot
+    # establish that an earlier RC's files were replaced by this RC's uploads.
+    if problems:
+        return None, problems
     return {
-        "method": "completed_rc_binary_workflows",
+        "method": "successful_rc_binary_workflows",
         "ref": target["ref"],
         "sha": target["sha"],
         "runs": [
@@ -196,7 +206,7 @@ def rc_workflow_evidence(
             }
             for path in sorted(required)
         ],
-    }
+    }, []
 
 
 def observed_wheels(
@@ -398,7 +408,7 @@ def observation_rows(
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     if rc and rc_evidence is None:
         raise ValueError(
-            "completed workflow evidence is required to attribute test artifacts to an RC"
+            "successful workflow evidence is required to attribute test artifacts to an RC"
         )
     artifacts = reconcile(expected, observed, previous_sizes)
     observed_by_key = {artifact.key: artifact for artifact in observed}
@@ -516,23 +526,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     previous = previous_release(args.release)
     events = []
     ok = True
-    rc_evidence = (
-        rc_workflow_evidence(target, args.pytorch_path) if target["rc"] else None
+    rc_evidence, attribution_problems = (
+        rc_workflow_evidence(target, args.pytorch_path) if target["rc"] else (None, [])
     )
     if target["rc"] and rc_evidence is None:
-        message = f"{args.release} {target['rc']}: artifact collection skipped because required binary workflows are missing or still running; no artifact observations were written"
+        message = f"{args.release} {target['rc']}: artifact collection skipped because successful build/test/upload evidence is unavailable; no RC artifact or step observations were written"
         print(f"::error::{message}")
+        for problem in attribution_problems:
+            print(f"::error::{problem}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a") as output:
                 output.write(f"\n### Artifact collection skipped\n\n{message}.\n")
-        return 1
-    if rc_evidence:
-        for run in rc_evidence["runs"]:
-            if run["conclusion"] != "success":
-                print(
-                    f"::warning::{run['workflow']} completed with {run['conclusion']}: {run['url']}; collecting the published artifacts"
+                output.write(
+                    "\n".join(f"- {problem}" for problem in attribution_problems) + "\n"
                 )
+        return 1
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != "index_listing" or step.get("informational"):

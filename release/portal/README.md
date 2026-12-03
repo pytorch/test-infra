@@ -277,16 +277,19 @@ libtorch archives and Docker images retain the relative-size check. A missing co
 has null previous size and delta, is counted in the evidence, and displays as unavailable
 on the artifact page. Size warnings include the artifact URL, size and limit in event details.
 
-RC collection waits for the generated binary workflows in the pinned checkout to finish
-for the latest RC tag and commit. Those workflows contain the wheel/libtorch build, test
-and upload stages. Docker does not gate the download.pytorch.org check. Completed binary
-workflows permit collection regardless of conclusion, so failed builds can produce missing
-artifact rows. Run discovery reads all pages and uses the latest run of each binary workflow.
-Missing or running binary workflows skip collection, emit an error annotation and job
-summary, and exit nonzero so missing evidence is visible. Upload timestamps remain metadata
-and do not gate attribution. The event records workflow IDs/URLs, attempts and conclusions,
-RC tag/commit, configuration/build revisions, previous release and comparison coverage.
-The separate Validate Binaries check (2.5) continues to depend on artifact availability (2.4).
+RC attribution requires every generated binary workflow in the pinned checkout to finish
+successfully for the latest RC tag and commit. Those workflows contain the wheel/libtorch
+build, test and upload stages. Docker does not gate the download.pytorch.org check. This
+follows the [RC attribution contract in #9592](https://github.com/pytorch/test-infra/issues/9592#issuecomment-7312164802).
+Test-channel filenames are reused between RCs, so a completed failed build can leave files
+from an earlier RC. Failed, cancelled, missing or running binary workflows leave the RC
+unattributed and write no artifact or step observations. The command exits nonzero and
+reports the reasons in error annotations and a job summary, linking to the unsuccessful
+workflow runs. Run discovery reads all pages and uses the latest run of each binary workflow.
+Upload timestamps remain metadata and do not gate attribution. The event records workflow
+IDs/URLs, attempts and conclusions, RC tag/commit, configuration/build revisions, previous
+release and comparison coverage. The separate Validate Binaries check (2.5) continues to
+depend on artifact availability (2.4).
 
 The artifact reader selects the latest collection separately for each release, channel,
 RC and source before applying package, OS or verdict filters. A snapshot is identified by
