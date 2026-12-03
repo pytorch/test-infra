@@ -49,8 +49,8 @@ def list_binaries(package, version, html, include_suffix="*"):
     """(folder, filename, key) of every file the s3 include pattern would match.
 
     key is the S3 key relative to whl/test/. The index links to "/<key>" with each
-    "+" in the S3 key written as "%2B" (sanitize_key in s3_management/manage_v2.py,
-    likewise manage.py), so that is undone to get the key S3 lists. folder and
+    "+" in the S3 key written as "%2B" (sanitize_key in s3_management/manage_v2.py),
+    so that is undone to get the key S3 lists. folder and
     filename are unescaped, for display.
     """
     found = set()
