@@ -220,6 +220,11 @@ function NavBar() {
             </Link>
           </li>
           <li>
+            <Link prefetch={false} href="/release">
+              Release
+            </Link>
+          </li>
+          <li>
             <Link prefetch={false} href="/kpis">
               KPIs
             </Link>
