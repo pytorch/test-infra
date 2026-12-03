@@ -249,7 +249,7 @@ describe("buildBoard", () => {
     expect(withoutRc["1.1"].runbook).toBeNull();
   });
 
-  test("the links are what the rows evidence, then the configured resources, then the artifacts page", () => {
+  test("the links are what the rows evidence, then the configured resources, then the branch's HUD and the artifacts page", () => {
     const board = buildBoard(
       MINOR,
       [
@@ -266,6 +266,7 @@ describe("buildBoard", () => {
       milestone: "https://github.com/pytorch/pytorch/milestone/71",
       wheels: "https://download.pytorch.org/whl/test/",
       docs: "https://docs.pytorch.org/docs/2.16/",
+      hud: "https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50",
       artifacts: "https://hud.pytorch.org/release/2.16.0/artifacts",
     });
   });
