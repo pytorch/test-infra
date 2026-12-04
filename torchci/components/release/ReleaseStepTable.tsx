@@ -38,7 +38,7 @@ type ReleasePhase = ReleaseBoard["phases"][number];
 
 // The steps whose row expands into a table of the items behind their evidence.
 const MILESTONE_STEP_IDS = new Set(["1.2", "2.9", "3.1"]);
-const REVERT_STEP_IDS = new Set(["2.13"]);
+const REVERT_STEP_IDS = new Set(["2.14"]);
 
 type StepDetails = "milestone" | "reverts";
 

@@ -247,7 +247,7 @@ class RevertStepRows(TestCase):
         return revert_step_rows(
             "2.15.1",
             "release/2.15",
-            [{"id": "2.13"}],
+            [{"id": "2.14"}],
             {"main_only": 9, "branch_only": 1, "reverts": reverts},
             "0" * 40,
             "1-1",
@@ -263,7 +263,7 @@ class RevertStepRows(TestCase):
                 _revert("cherry_picked"),
             ]
         )
-        self.assertEqual((row["step_id"], row["status"]), ("2.13", "in_progress"))
+        self.assertEqual((row["step_id"], row["status"]), ("2.14", "in_progress"))
         self.assertIn("#11", row["evidence_text"])
         self.assertEqual(row["check_type"], "reverts_missing_from_branch")
         self.assertEqual(row["rc"], "")
@@ -365,7 +365,7 @@ class RevertStepRows(TestCase):
         (row,) = revert_step_rows(
             "2.15.1",
             "release/2.15",
-            [{"id": "2.13"}],
+            [{"id": "2.14"}],
             {"main_only": 0, "branch_only": 0, "reverts": []},
             "0" * 40,
             "-1",
@@ -1011,7 +1011,7 @@ def _tutorials_issue(number, title, state="closed", merged_at=None, pull=True):
 
 
 class ReleaseTestPr(TestCase):
-    """Step 2.16: the tutorials PR that tests the RC, like pytorch/tutorials#4008."""
+    """Step 2.13: the tutorials PR that tests the RC, like pytorch/tutorials#4008."""
 
     TITLE = "Enable nightly build to test 2.16"
     # as in steps.yml
@@ -1022,7 +1022,7 @@ class ReleaseTestPr(TestCase):
             "2.16.0",
             "pytorch/tutorials",
             "release-test",
-            [{"id": "2.16"}],
+            [{"id": "2.13"}],
             prs,
             "0" * 40,
             "1-1",
@@ -1041,7 +1041,7 @@ class ReleaseTestPr(TestCase):
 
     def test_a_merged_pr_makes_the_step_done(self):
         (row,) = self.rows([_pr(4008, self.TITLE, "closed", "2026-12-04T10:00:00Z")])
-        self.assertEqual((row["step_id"], row["status"]), ("2.16", "done"))
+        self.assertEqual((row["step_id"], row["status"]), ("2.13", "done"))
         self.assertEqual(row["check_type"], "release_test_pr")
         self.assertEqual((row["blocking"], row["rc"]), (0, ""))
         self.assertIn("pytorch/tutorials#4008", row["evidence_text"])
@@ -1103,7 +1103,7 @@ class ReleaseTestPr(TestCase):
     def test_the_steps_yml_check_finds_the_tutorials_pr(self):
         from torchci.release_portal_config import load_resolved
 
-        (step,) = [s for s in load_resolved("2.16.0")["steps"] if s["id"] == "2.16"]
+        (step,) = [s for s in load_resolved("2.16.0")["steps"] if s["id"] == "2.13"]
         self.assertEqual(step["phase"], 2)
         check = step["check"]
         self.assertEqual(
@@ -1119,7 +1119,7 @@ class ReleaseTestPr(TestCase):
             )
         self.assertEqual([pr["number"] for pr in found], [4008])
         # a patch release has no tutorials PR of its own
-        self.assertNotIn("2.16", [s["id"] for s in load_resolved("2.15.1")["steps"]])
+        self.assertNotIn("2.13", [s["id"] for s in load_resolved("2.15.1")["steps"]])
 
 
 def _check_step(step_id, check_type, **check):

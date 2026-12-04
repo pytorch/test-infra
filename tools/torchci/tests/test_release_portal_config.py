@@ -164,7 +164,9 @@ class TestValidateShared(TestCase):
         steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
         for step_id in ("1.3", "1.7", "2.10", "2.11", "4.8", "5.3"):
             self.assertIs(steps[step_id]["informational"], True, step_id)
-        self.assertNotIn("3.9", steps)
+        # the go/no-go step 3.9 is gone; its id now holds the Triton PyPI step
+        self.assertEqual(steps["3.9"]["check"]["type"], "pypi_release")
+        self.assertEqual(steps["3.9"]["phase"], 3)
         self.assertNotIn("5.2", steps)
         self.assertEqual(steps["4.1"]["depends_on"], ["3.4", "3.5", "3.7"])
 
@@ -272,13 +274,13 @@ class TestApplicability(TestCase):
         ids = {s["id"] for s in cfg.load_resolved("2.15.1")["steps"]}
         self.assertNotIn("1.8", ids)
         self.assertIn("1.2", ids)  # the milestone is checked for a patch release too
-        self.assertIn("2.13", ids)  # and so are the reverts missing from the branch
+        self.assertIn("2.14", ids)  # and so are the reverts missing from the branch
 
     def test_the_milestone_is_checked_all_the_time_and_reverts_only_in_a_window(self):
         for version in ("2.15.1", "2.16.0"):
             steps = {s["id"]: s for s in cfg.load_resolved(version)["steps"]}
             self.assertEqual(
-                steps["2.13"]["window"], {"opens": "branch_cut", "closes": "ga"}
+                steps["2.14"]["window"], {"opens": "branch_cut", "closes": "ga"}
             )
             for sid in ("1.2", "2.9", "3.1"):
                 self.assertEqual(

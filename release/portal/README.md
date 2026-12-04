@@ -165,7 +165,7 @@ and once the release is out it is done whatever is left, like the milestone step
 `dev_discuss_post` is checked by `tools/analytics/dev_discuss_scan.py`, the `dev-discuss-scan`
 job of GitHub Analytics Daily, for every release in flight (an open milestone of the latest
 release lines with no `v<version>` tag yet). The announcement steps are 1.13 key dates, 1.14
-branch cut, 2.14 RC1, 3.10 final RC and 4.7 GA; each is to do until its post exists. A post is found by the start
+branch cut, 2.15 RC1, 3.10 final RC and 4.7 GA; each is to do until its post exists. A post is found by the start
 of its title, ignoring case and runs of whitespace, so a title can go on after the prefix:
 "PyTorch 2.16 Branch Cut is Complete and RC1 is Produced for PyTorch" is both the branch
 cut post and the RC1 post. A prefix that ends in a version must end the version there, so
@@ -185,7 +185,7 @@ merged, and in progress until then (the evidence says whether the PR is open, cl
 not there yet). `--release X.Y.Z --release-only-changes` runs the scan for one release, with
 `--write-to-clickhouse` to record it.
 
-`release_test_pr` (step 2.16, minor releases) is checked by the same scan, once the release
+`release_test_pr` (step 2.13, minor releases) is checked by the same scan, once the release
 branch is cut. It looks for the pull request that points another repo's CI at the release
 candidate: for tutorials, the PR that pins `torch==X.Y.0` from the test channel in the nightly
 tutorials build, like pytorch/tutorials#4008 for 2.16. It is found by its label (`release-test`)
