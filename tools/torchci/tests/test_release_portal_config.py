@@ -75,7 +75,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 47)
+        self.assertEqual(len(resolved["steps"]), 48)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_every_step_id_is_unique_and_in_its_phase(self):
@@ -440,6 +440,25 @@ class TestChecks(TestCase):
             {**good, "title_regex": "("},
             {**good, "branch": "release/2.15"},
             {**good, "workflow": "x"},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
+    def test_the_release_test_pr_check(self):
+        good = {
+            "type": "release_test_pr",
+            "repo": "pytorch/tutorials",
+            "label": "release-test",
+            "title_regex": r"(?<![\d.]){minor}(?:\.0)?(?!\.?\d)",
+        }
+        self.assertEqual(self.errors(good), [])
+        for bad in (
+            {k: v for k, v in good.items() if k != "label"},
+            {k: v for k, v in good.items() if k != "title_regex"},
+            {**good, "repo": "tutorials"},
+            {**good, "label": ""},
+            {**good, "title_regex": "({minor}"},
+            {**good, "branch": "main"},
         ):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])

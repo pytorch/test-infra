@@ -316,6 +316,16 @@ steps:
     rc_scoped: true
     depends_on: ["2.1"]
     check: {type: docs_build, repo: pytorch/pytorch, workflow: docs-build.yml, docs_repo: pytorch/docs, docs_branch: site, docs_path: "{minor}"}
+  - id: "2.16"
+    phase: 2
+    name: Tutorials tested against the RC
+    types: [minor]
+    tier: M
+    owner: release-manager
+    depends_on: ["2.1"]
+    # The tutorials PR that pins the RC in the nightly tutorials build, like
+    # pytorch/tutorials#4008, labelled release-test; done once it is merged.
+    check: {type: release_test_pr, repo: pytorch/tutorials, label: release-test, title_regex: '(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
 
   - id: "2.13"
     phase: 2

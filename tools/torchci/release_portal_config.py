@@ -82,6 +82,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repo", "title_regex"},
         "optional": set(),
     },
+    "release_test_pr": {
+        "required": {"repo", "label", "title_regex"},
+        "optional": set(),
+    },
     "github_ref_exists": {
         "required": {"repos", "ref", "kind"},
         "optional": set(),
@@ -326,6 +330,23 @@ def _check_errors(where: str, check: Any) -> List[str]:
             except re.error as err:
                 errors.append(
                     f"{where}: check release_only_changes `title_regex` is not a valid pattern: {err}"
+                )
+    elif ctype == "release_test_pr":
+        for key in ("repo", "label", "title_regex"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check release_test_pr `{key}` must be a non-empty string"
+                )
+        repo = check.get("repo")
+        if isinstance(repo, str) and repo and "/" not in repo:
+            errors.append(f"{where}: check release_test_pr `repo` must be owner/name")
+        pattern = check.get("title_regex")
+        if isinstance(pattern, str) and pattern:
+            try:
+                re.compile(_PLACEHOLDER.sub("0", pattern))
+            except re.error as err:
+                errors.append(
+                    f"{where}: check release_test_pr `title_regex` is not a valid pattern: {err}"
                 )
     elif ctype == "pypi_release":
         for key in ("package", "version"):
