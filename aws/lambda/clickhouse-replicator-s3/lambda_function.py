@@ -1167,6 +1167,28 @@ def pr_review_finding_reactions_adapter(table, bucket, key):
     general_adapter(table, bucket, key, schema, ["none"], "JSONEachRow")
 
 
+def pr_review_finding_relevance_adapter(table, bucket, key):
+    # Order must match misc.pr_review_finding_relevance: general_adapter
+    # inserts positionally.
+    schema = """
+        `schema_version` UInt16,
+        `judged_at` DateTime64(3),
+        `repo` String,
+        `pr_number` Int64,
+        `comment_id` Int64,
+        `review_id` Int64,
+        `comment_url` String,
+        `path` String,
+        `finding_created_at` DateTime64(3),
+        `reviewed_sha` String,
+        `blocking` Bool,
+        `label` String,
+        `reason` String,
+        `judge_model` String
+    """
+    general_adapter(table, bucket, key, schema, ["none"], "JSONEachRow")
+
+
 # Test run reports (pytorch/pytorch torch/testing/_internal/torchci/README.md):
 # each test process writes one JSONL report, and each test job uploads its
 # reports when it ends, one object each, to
@@ -1443,6 +1465,7 @@ SUPPORTED_PATHS = {
     "pr_review_verdicts": "misc.pr_review_verdicts",
     "pr_review_eval_targets": "misc.pr_review_eval_targets",
     "pr_review_finding_reactions": "misc.pr_review_finding_reactions",
+    "pr_review_finding_relevance": "misc.pr_review_finding_relevance",
     # fbossci-cloudwatch-metrics bucket
     "ghci-related": "infra_metrics.cloudwatch_metrics",
     "test_jsons_while_running": "tests.all_test_runs",
@@ -1476,6 +1499,7 @@ OBJECT_CONVERTER = {
     "misc.pr_review_verdicts": pr_review_verdicts_adapter,
     "misc.pr_review_eval_targets": pr_review_eval_targets_adapter,
     "misc.pr_review_finding_reactions": pr_review_finding_reactions_adapter,
+    "misc.pr_review_finding_relevance": pr_review_finding_relevance_adapter,
     "infra_metrics.cloudwatch_metrics": cloudwatch_metrics_adapter,
     "misc.runner_fleet_count": runner_fleet_count_adapter,
     "misc.greenlight_pr_state": greenlight_pr_state_adapter,
