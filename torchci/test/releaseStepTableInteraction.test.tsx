@@ -286,7 +286,7 @@ const revertPhases: ReleaseBoard["phases"] = [
     steps: [
       {
         ...phases[0].steps[0],
-        id: "2.13",
+        id: "2.14",
         name: "No reverts on main are missing from the release branch",
         status: "in_progress",
       },
@@ -344,7 +344,7 @@ function revertButton(renderer: ReactTestRenderer) {
   return renderer.root
     .findAllByType(Button)
     .find(
-      (button) => button.props["aria-label"] === "Pending reverts for step 2.13"
+      (button) => button.props["aria-label"] === "Pending reverts for step 2.14"
     )!;
 }
 

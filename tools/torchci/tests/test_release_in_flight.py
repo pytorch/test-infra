@@ -17,6 +17,7 @@ import analytics.github_analyze as github_analyze  # noqa: E402
 from analytics.github_analyze import (  # noqa: E402
     find_missing_reverts,
     find_release_only_changes_prs,
+    find_release_test_prs,
     gh_release_candidates,
     github_step_rows,
     GitRepo,
@@ -26,6 +27,7 @@ from analytics.github_analyze import (  # noqa: E402
     recently_shipped_releases,
     release_in_preparation,
     release_only_changes_step_rows,
+    release_test_pr_step_rows,
     releases_in_flight,
     releases_just_shipped,
     revert_step_rows,
@@ -245,7 +247,7 @@ class RevertStepRows(TestCase):
         return revert_step_rows(
             "2.15.1",
             "release/2.15",
-            [{"id": "2.13"}],
+            [{"id": "2.14"}],
             {"main_only": 9, "branch_only": 1, "reverts": reverts},
             "0" * 40,
             "1-1",
@@ -261,7 +263,7 @@ class RevertStepRows(TestCase):
                 _revert("cherry_picked"),
             ]
         )
-        self.assertEqual((row["step_id"], row["status"]), ("2.13", "in_progress"))
+        self.assertEqual((row["step_id"], row["status"]), ("2.14", "in_progress"))
         self.assertIn("#11", row["evidence_text"])
         self.assertEqual(row["check_type"], "reverts_missing_from_branch")
         self.assertEqual(row["rc"], "")
@@ -363,7 +365,7 @@ class RevertStepRows(TestCase):
         (row,) = revert_step_rows(
             "2.15.1",
             "release/2.15",
-            [{"id": "2.13"}],
+            [{"id": "2.14"}],
             {"main_only": 0, "branch_only": 0, "reverts": []},
             "0" * 40,
             "-1",
@@ -995,6 +997,131 @@ class ReleaseOnlyChanges(TestCase):
         self.assertEqual(params["state"], "all")
 
 
+def _tutorials_issue(number, title, state="closed", merged_at=None, pull=True):
+    """An item of GET /repos/pytorch/tutorials/issues: a PR carries pull_request."""
+    issue = {
+        "number": number,
+        "title": title,
+        "state": state,
+        "html_url": f"https://github.com/pytorch/tutorials/pull/{number}",
+    }
+    if pull:
+        issue["pull_request"] = {"merged_at": merged_at}
+    return issue
+
+
+class ReleaseTestPr(TestCase):
+    """Step 2.13: the tutorials PR that tests the RC, like pytorch/tutorials#4008."""
+
+    TITLE = "Enable nightly build to test 2.16"
+    # as in steps.yml
+    PATTERN = r"(?<![\d.]){minor}(?:\.0)?(?!\.?\d)"
+
+    def rows(self, prs):
+        return release_test_pr_step_rows(
+            "2.16.0",
+            "pytorch/tutorials",
+            "release-test",
+            [{"id": "2.13"}],
+            prs,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+
+    def find(self, issues):
+        with patch(
+            "analytics.github_analyze.fetch_multipage_json", return_value=issues
+        ) as fetch:
+            found = find_release_test_prs(
+                "pytorch/tutorials", "release-test", self.PATTERN, "2.16.0"
+            )
+        return found, fetch
+
+    def test_a_merged_pr_makes_the_step_done(self):
+        (row,) = self.rows([_pr(4008, self.TITLE, "closed", "2026-12-04T10:00:00Z")])
+        self.assertEqual((row["step_id"], row["status"]), ("2.13", "done"))
+        self.assertEqual(row["check_type"], "release_test_pr")
+        self.assertEqual((row["blocking"], row["rc"]), (0, ""))
+        self.assertIn("pytorch/tutorials#4008", row["evidence_text"])
+        self.assertIn("2026-12-04", row["evidence_text"])
+        details = json.loads(row["details"])
+        self.assertEqual(details["repo"], "pytorch/tutorials")
+        self.assertEqual(details["label"], "release-test")
+        self.assertEqual(details["pull_requests"][0]["number"], 4008)
+
+    def test_an_open_pr_is_flagged_in_progress_with_its_link(self):
+        pr = _pr(4008, self.TITLE, "open")
+        pr["html_url"] = "https://github.com/pytorch/tutorials/pull/4008"
+        (row,) = self.rows([pr])
+        self.assertEqual(row["status"], "in_progress")
+        self.assertIn("is open", row["evidence_text"])
+        self.assertEqual(
+            row["evidence_url"], "https://github.com/pytorch/tutorials/pull/4008"
+        )
+
+    def test_a_pr_closed_without_merging_keeps_the_step_in_progress(self):
+        (row,) = self.rows([_pr(4008, self.TITLE, "closed", None)])
+        self.assertEqual(row["status"], "in_progress")
+        self.assertIn("closed without merging", row["evidence_text"])
+
+    def test_no_pr_yet_links_to_the_labelled_prs(self):
+        (row,) = self.rows([])
+        self.assertEqual(row["status"], "in_progress")
+        self.assertEqual(
+            row["evidence_text"],
+            "no pytorch/tutorials PR labelled release-test for 2.16.0 yet",
+        )
+        self.assertEqual(
+            row["evidence_url"],
+            "https://github.com/pytorch/tutorials/pulls?q=is%3Apr+label%3Arelease-test",
+        )
+
+    def test_the_labelled_prs_are_filtered_by_the_release_in_the_title(self):
+        found, fetch = self.find(
+            [
+                _tutorials_issue(3983, "Enable nightly build to test 2.15"),
+                _tutorials_issue(4008, self.TITLE, "open"),
+                _tutorials_issue(
+                    4010, "Test 2.16.0 RC2", "closed", "2026-12-08T00:00:00Z"
+                ),
+                _tutorials_issue(4011, "Test 2.160"),
+                _tutorials_issue(4012, "Test 2.16.1"),
+                _tutorials_issue(4013, "Tutorials fail on 2.16", pull=False),
+            ]
+        )
+        self.assertEqual([pr["number"] for pr in found], [4008, 4010])
+        self.assertEqual(found[0]["state"], "open")
+        self.assertIsNone(found[0]["merged_at"])
+        self.assertEqual(found[1]["merged_at"], "2026-12-08T00:00:00Z")
+        url, params = fetch.call_args.args
+        self.assertEqual(url, "https://api.github.com/repos/pytorch/tutorials/issues")
+        self.assertEqual(params["labels"], "release-test")
+        self.assertEqual(params["state"], "all")
+
+    def test_the_steps_yml_check_finds_the_tutorials_pr(self):
+        from torchci.release_portal_config import load_resolved
+
+        (step,) = [s for s in load_resolved("2.16.0")["steps"] if s["id"] == "2.13"]
+        self.assertEqual(step["phase"], 2)
+        check = step["check"]
+        self.assertEqual(
+            (check["type"], check["repo"], check["label"]),
+            ("release_test_pr", "pytorch/tutorials", "release-test"),
+        )
+        with patch(
+            "analytics.github_analyze.fetch_multipage_json",
+            return_value=[_tutorials_issue(4008, self.TITLE, "open")],
+        ):
+            found = find_release_test_prs(
+                check["repo"], check["label"], check["title_regex"], "2.16.0"
+            )
+        self.assertEqual([pr["number"] for pr in found], [4008])
+        # a patch release has no tutorials PR of its own
+        self.assertNotIn("2.13", [s["id"] for s in load_resolved("2.15.1")["steps"]])
+
+
 def _check_step(step_id, check_type, **check):
     return {"id": step_id, "check": {"type": check_type, **check}}
 
@@ -1186,6 +1313,7 @@ class GithubAnalyzeCli(TestCase):
             "write_to_clickhouse": False,
             "release": None,
             "release_only_changes": False,
+            "release_test_pr": False,
             "missing_in_branch": False,
             "missing_in_release": False,
             "milestone_id": "1",

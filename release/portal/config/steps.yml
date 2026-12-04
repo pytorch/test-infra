@@ -316,15 +316,24 @@ steps:
     rc_scoped: true
     depends_on: ["2.1"]
     check: {type: docs_build, repo: pytorch/pytorch, workflow: docs-build.yml, docs_repo: pytorch/docs, docs_branch: site, docs_path: "{minor}"}
-
   - id: "2.13"
+    phase: 2
+    name: Tutorials tested against the RC
+    types: [minor]
+    tier: M
+    owner: release-manager
+    depends_on: ["2.1"]
+    # The tutorials PR that pins the RC in the nightly tutorials build, like
+    # pytorch/tutorials#4008, labelled release-test; done once it is merged.
+    check: {type: release_test_pr, repo: pytorch/tutorials, label: release-test, title_regex: '(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
+  - id: "2.14"
     phase: 2
     name: No reverts on main are missing from the release branch
     tier: A
     owner: release-manager
     window: {opens: branch_cut, closes: ga}
     check: {type: reverts_missing_from_branch, repo: pytorch/pytorch, branch: "{branch}"}
-  - id: "2.14"
+  - id: "2.15"
     phase: 2
     name: RC1 announced on dev-discuss
     types: [minor]
@@ -333,15 +342,6 @@ steps:
     due: {anchor: branch_cut, offset_days: 7}
     depends_on: ["2.1"]
     check: {type: dev_discuss_post, title_starts_with: ["PyTorch {minor} RC1", "PyTorch Release {minor} RC1", "PyTorch {minor} Branch Cut is Complete and RC1", "PyTorch Release {minor} Branch Cut is Complete and RC1"]}
-
-  - id: "2.15"
-    phase: 2
-    name: Triton is released to PyPI
-    tier: M
-    owner: release-manager
-    due: {anchor: final_rc, offset_days: -3}
-    depends_on: ["1.1"]
-    check: {type: pypi_release, package: triton, version: "{triton_version}"}
 
   # ---------------------------------------------------------------- 3. Final release candidate
   - id: "3.1"
@@ -403,6 +403,14 @@ steps:
     owner: release-notes-team
     due: {anchor: ga, offset_days: -3}
     check: {type: manual_link, what_to_check: "Release notes are drafted and reviewed", link: "https://github.com/pytorch/pytorch/releases"}
+  - id: "3.9"
+    phase: 3
+    name: Triton is released to PyPI
+    tier: M
+    owner: release-manager
+    due: {anchor: final_rc, offset_days: -3}
+    depends_on: ["1.1"]
+    check: {type: pypi_release, package: triton, version: "{triton_version}"}
   - id: "3.10"
     phase: 3
     name: Final RC announced on dev-discuss

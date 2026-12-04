@@ -1285,6 +1285,11 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 scans.append(
                     lambda: record_release_only_changes_steps(release, config, write)
                 )
+                # The PR that tests the RC elsewhere (the tutorials PR) is opened at the
+                # cut too, and the step is done once it is merged.
+                scans.append(
+                    lambda: record_release_test_pr_steps(release, config, write)
+                )
             scans.append(
                 lambda: record_milestone_steps(
                     repo, release, config, milestone_idx, write
@@ -1835,6 +1840,172 @@ def record_release_only_changes_steps(
     write_step_summary(f"{release}: release-only changes", rows, write and bool(rows))
 
 
+# ---------------------------------------------------------------- release test PRs
+# The PR that points another repo's CI at the release candidate, like
+# pytorch/tutorials#4008 ("Enable nightly build to test 2.16"): it carries a label
+# (release-test) and names the release in its title.
+
+
+def find_release_test_prs(
+    repo_name: str, label: str, title_regex: str, release: str
+) -> List[Dict[str, Any]]:
+    """
+    The pull requests of repo_name labelled `label` whose title matches title_regex, with
+    {version} and {minor} filled in (escaped), oldest first.
+    """
+    pattern = re.compile(fill_step_template(title_regex, release, "", escape=True))
+    issues = fetch_multipage_json(
+        f"https://api.github.com/repos/{repo_name}/issues",
+        {
+            "labels": label,
+            "state": "all",
+            "sort": "created",
+            "direction": "asc",
+            "per_page": 100,
+        },
+    )
+    return [
+        {
+            "number": issue["number"],
+            "title": issue["title"],
+            "state": issue["state"],
+            "merged_at": issue["pull_request"].get("merged_at"),
+            "html_url": issue["html_url"],
+        }
+        for issue in issues
+        if issue.get("pull_request") and pattern.search(issue["title"])
+    ]
+
+
+def release_test_pr_step_rows(
+    release: str,
+    repo_name: str,
+    label: str,
+    steps: List[Dict[str, Any]],
+    prs: List[Dict[str, Any]],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """
+    The misc.release_event rows for one scan of the release test PRs of a repo: one per
+    release portal step that checks release_test_pr, done once such a PR is merged (the
+    newest one, if there are several), and in progress until then (its evidence says
+    whether the PR is open, closed unmerged or not there yet).
+    """
+    merged = sorted(
+        (pr for pr in prs if pr.get("merged_at")), key=lambda pr: pr["merged_at"]
+    )
+    open_prs = [pr for pr in prs if pr["state"] == "open"]
+    if merged:
+        pr = merged[-1]
+        status = "done"
+        evidence = (
+            f"{repo_name}#{pr['number']} {pr['title']} merged on {pr['merged_at'][:10]}"
+        )
+    elif open_prs:
+        pr = open_prs[-1]
+        status = "in_progress"
+        evidence = f"{repo_name}#{pr['number']} {pr['title']} is open, not merged yet"
+    elif prs:
+        pr = prs[-1]
+        status = "in_progress"
+        evidence = (
+            f"{repo_name}#{pr['number']} {pr['title']} was closed without merging"
+        )
+    else:
+        pr = None
+        status = "in_progress"
+        evidence = f"no {repo_name} PR labelled {label} for {release} yet"
+    details = json.dumps(
+        {
+            "repo": repo_name,
+            "label": label,
+            "pull_requests": [
+                {
+                    "number": candidate["number"],
+                    "title": candidate["title"],
+                    "url": candidate["html_url"],
+                    "state": candidate["state"],
+                    "merged_at": candidate.get("merged_at"),
+                }
+                for candidate in prs
+            ],
+        }
+    )
+    return [
+        {
+            "release": release,
+            "step_id": step["id"],
+            "rc": "",
+            "status": status,
+            "blocking": 0,
+            "evidence_text": evidence,
+            "evidence_url": (
+                pr["html_url"]
+                if pr
+                else f"https://github.com/{repo_name}/pulls?q=is%3Apr+label%3A{label}"
+            ),
+            "check_type": "release_test_pr",
+            "source": "collector",
+            "run_id": run_id,
+            "run_url": run_url,
+            "config_sha": config_sha,
+            "details": details,
+            "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        }
+        for step in steps
+    ]
+
+
+def record_release_test_pr_steps(
+    release: str, config: Dict[str, Any], write: bool
+) -> None:
+    """
+    Look for the release test PRs of the release (e.g. the tutorials PR that tests the
+    RC) and print the state of each release portal step that checks one. With write,
+    record those rows in misc.release_event.
+    """
+    steps = [
+        step for step in config["steps"] if step["check"]["type"] == "release_test_pr"
+    ]
+    if not steps:
+        print(f"{release} has no release_test_pr step")
+        return
+    run_id, run_url = workflow_run_info()
+    # one search per distinct check; the steps that share it share its result
+    by_check: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for step in steps:
+        check = step["check"]
+        key = (check["repo"], check["label"], check["title_regex"])
+        by_check.setdefault(key, []).append(step)
+    rows: List[Dict[str, Any]] = []
+    for (repo_name, label, title_regex), check_steps in by_check.items():
+        prs = find_release_test_prs(repo_name, label, title_regex, release)
+        for pr in prs:
+            print(
+                f"{pr['html_url']} ;{pr['title']};{pr['state']};merged_at={pr.get('merged_at')}"
+            )
+        rows += release_test_pr_step_rows(
+            release,
+            repo_name,
+            label,
+            check_steps,
+            prs,
+            os.environ.get("GITHUB_SHA", "0" * 40),
+            run_id,
+            run_url,
+            datetime.now(timezone.utc),
+        )
+    for row in rows:
+        print(f"step {row['step_id']}: {row['status']}: {row['evidence_text']}")
+    if write and rows:
+        insert_clickhouse_rows("misc.release_event", rows)
+        print(f"Inserted {len(rows)} rows into misc.release_event")
+    write_step_summary(f"{release}: release test PRs", rows, write and bool(rows))
+
+
 # ---------------------------------------------------------------- GitHub refs, issues, versions
 # The release portal steps whose check is one of these are recorded by
 # record_github_steps: a branch or tag exists (github_ref_exists), the tracker or the
@@ -1844,15 +2015,22 @@ GITHUB_STEP_CHECK_TYPES = ("github_ref_exists", "github_issue_state", "version_b
 
 
 def fill_step_template(
-    template: str, release: str, branch: str, rc: Optional[str] = None
+    template: str,
+    release: str,
+    branch: str,
+    rc: Optional[str] = None,
+    escape: bool = False,
 ) -> str:
-    """{version}, {minor}, {branch} and {rc} of a check parameter filled in."""
+    """{version}, {minor}, {branch} and {rc} of a check parameter filled in; with escape,
+    as regex literals (for a parameter that is a pattern)."""
     values = {
         "version": release,
         "minor": ".".join(release.split(".")[:2]),
         "branch": branch,
         "rc": rc or "",
     }
+    if escape:
+        values = {key: re.escape(value) for key, value in values.items()}
     return re.sub(r"\{(version|minor|branch|rc)\}", lambda m: values[m[1]], template)
 
 
@@ -2153,6 +2331,14 @@ def parse_arguments():
         "records them in misc.release_event",
     )
     parser.add_argument(
+        "--release-test-pr",
+        action="store_true",
+        help="With --release, look for the PRs that test its release candidate in another "
+        "repo (e.g. pytorch/tutorials, labelled release-test) and print the state of the "
+        "portal steps that check them. --write-to-clickhouse records them in "
+        "misc.release_event",
+    )
+    parser.add_argument(
         "--github-issue-state",
         action="store_true",
         help="With --release, print the tracker and validation issue step states. "
@@ -2223,6 +2409,9 @@ def main():
     if args.release_only_changes and not args.release:
         print("Error: --release is required with --release-only-changes")
         sys.exit(1)
+    if args.release_test_pr and not args.release:
+        print("Error: --release is required with --release-test-pr")
+        sys.exit(1)
     if args.release:
         # The release portal config says which steps check the milestone, the release
         # branch to check it against and, by default, the milestone's title.
@@ -2234,6 +2423,9 @@ def main():
             record_release_only_changes_steps(
                 args.release, config, args.write_to_clickhouse
             )
+            return
+        if args.release_test_pr:
+            record_release_test_pr_steps(args.release, config, args.write_to_clickhouse)
             return
         if not args.missing_in_branch and not args.missing_in_release:
             record_github_steps(args.release, config, args.write_to_clickhouse)

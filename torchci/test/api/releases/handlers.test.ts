@@ -566,7 +566,7 @@ describe("GET /api/releases/{version}/reverts", () => {
                 last_checked: "2026-12-02 13:50:35.000",
               },
             ]
-        : [stateRow("2.16.0", "2.13")]
+        : [stateRow("2.16.0", "2.14")]
     );
   }
 

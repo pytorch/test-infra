@@ -107,6 +107,7 @@ cannot read the state, scans the release as before.
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
+| `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
@@ -164,7 +165,7 @@ and once the release is out it is done whatever is left, like the milestone step
 `dev_discuss_post` is checked by `tools/analytics/dev_discuss_scan.py`, the `dev-discuss-scan`
 job of GitHub Analytics Daily, for every release in flight (an open milestone of the latest
 release lines with no `v<version>` tag yet). The announcement steps are 1.13 key dates, 1.14
-branch cut, 2.14 RC1, 3.10 final RC and 4.7 GA; each is to do until its post exists. A post is found by the start
+branch cut, 2.15 RC1, 3.10 final RC and 4.7 GA; each is to do until its post exists. A post is found by the start
 of its title, ignoring case and runs of whitespace, so a title can go on after the prefix:
 "PyTorch 2.16 Branch Cut is Complete and RC1 is Produced for PyTorch" is both the branch
 cut post and the RC1 post. A prefix that ends in a version must end the version there, so
@@ -183,6 +184,16 @@ its base (the release's branch) and its title (`title_regex`), and the step is d
 merged, and in progress until then (the evidence says whether the PR is open, closed unmerged, or
 not there yet). `--release X.Y.Z --release-only-changes` runs the scan for one release, with
 `--write-to-clickhouse` to record it.
+
+`release_test_pr` (step 2.13, minor releases) is checked by the same scan, once the release
+branch is cut. It looks for the pull request that points another repo's CI at the release
+candidate: for tutorials, the PR that pins `torch==X.Y.0` from the test channel in the nightly
+tutorials build, like pytorch/tutorials#4008 for 2.16. It is found by its label (`release-test`)
+and its title (`title_regex`, where `{minor}` and `{version}` match literally; the step's
+pattern matches `2.16` and `2.16.0` but not `2.160` or `2.16.1`). The step is done once the PR is merged, as
+the nightly tutorials build then runs against the RC, and in progress until then; the evidence
+links the PR and says whether it is open, closed unmerged, or not there yet. It sits next to
+the docs build of the RC (2.12). `--release X.Y.Z --release-test-pr` runs it for one release.
 
 `reverts_missing_from_branch` is only meaningful between the branch cut and the release, so
 its step has a `window` (below). It finds the reverts on main that are not on the release

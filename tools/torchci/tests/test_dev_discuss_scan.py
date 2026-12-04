@@ -140,7 +140,7 @@ class PostPatterns(TestCase):
             ("1.14", "2.16.0", "PyTorch Release 2.16 Branch Cut is Complete", True),
             ("1.14", "2.16.0", "PyTorch Release 2.15 Branch Cut is Complete", False),
             (
-                "2.14",
+                "2.15",
                 "2.16.0",
                 "PyTorch 2.16 RC1 produced for pytorch, torchvision & torchaudio",
                 True,
@@ -167,31 +167,31 @@ class PostPatterns(TestCase):
                 True,
             ),
             (
-                "2.14",
+                "2.15",
                 "2.16.0",
                 "PyTorch 2.16 Branch Cut is Complete and RC1 is Produced for PyTorch",
                 True,
             ),
             ("1.14", "2.8.0", "PyTorch 2.8 Release Branch Cut is Complete", True),
             ("1.14", "2.16.0", "PyTorch 2.16 RC1 produced for pytorch", False),
-            ("2.14", "2.16.0", "PyTorch Release 2.16 Branch Cut is Complete", False),
+            ("2.15", "2.16.0", "PyTorch Release 2.16 Branch Cut is Complete", False),
             (
-                "2.14",
+                "2.15",
                 "2.11.0",
                 "PyTorch 2.11 RC1 produced for pytorch & torchvision",
                 True,
             ),
             (
-                "2.14",
+                "2.15",
                 "2.5.0",
                 "PyTorch 2.5 RC1 is produced for pytorch, audio, vision",
                 True,
             ),
             # case and runs of whitespace do not matter
-            ("2.14", "2.16.0", "pytorch  2.16 rc1 Produced", True),
+            ("2.15", "2.16.0", "pytorch  2.16 rc1 Produced", True),
             ("3.10", "2.16.0", "PyTorch 2.16 final RC available", True),
             # a prefix ending in a version must end the version there
-            ("2.14", "2.1.0", "PyTorch 2.16 RC1 produced", False),
+            ("2.15", "2.1.0", "PyTorch 2.16 RC1 produced", False),
             ("1.13", "2.15.1", "PyTorch Release 2.15.10", False),
             ("1.13", "2.15.1", "PyTorch Release 2.15.1.1", False),
             ("1.13", "2.15.1", "PyTorch Release 2.15.1 | Key Dates", True),
@@ -248,13 +248,13 @@ class StepRows(TestCase):
                 topic(11, "PyTorch Release 2.16 Branch Cut is Complete"),
             ],
         )
-        self.assertEqual(set(rows), {"1.13", "1.14", "2.14", "3.10", "4.7"})
+        self.assertEqual(set(rows), {"1.13", "1.14", "2.15", "3.10", "4.7"})
         self.assertEqual(
             {k: r["status"] for k, r in rows.items()},
             {
                 "1.13": "done",
                 "1.14": "done",
-                "2.14": "todo",
+                "2.15": "todo",
                 "3.10": "todo",
                 "4.7": "todo",
             },
