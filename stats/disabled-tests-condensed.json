@@ -760,6 +760,13 @@
       "rocm"
     ]
   ],
+  "test_fused_cpu_matches_device_Adam_xpu_float16 (__main__.TestOptimRenewedXPU)": [
+    "208135",
+    "https://github.com/pytorch/pytorch/issues/208135",
+    [
+      "xpu"
+    ]
+  ],
   "test_fused_sdp_priority_order_use_compile_False_cuda (__main__.TestSDPAAcceleratorCUDA)": [
     "197006",
     "https://github.com/pytorch/pytorch/issues/197006",
@@ -1433,6 +1440,20 @@
     "https://github.com/pytorch/pytorch/issues/207436",
     [
       "dynamo"
+    ]
+  ],
+  "test_sigmoid_backward_reduced_precision_xpu_bfloat16 (__main__.TestUnaryUfuncsXPU)": [
+    "208136",
+    "https://github.com/pytorch/pytorch/issues/208136",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sigmoid_backward_reduced_precision_xpu_float16 (__main__.TestUnaryUfuncsXPU)": [
+    "208137",
+    "https://github.com/pytorch/pytorch/issues/208137",
+    [
+      "xpu"
     ]
   ],
   "test_single_dim_strategy_linalg_cond_cpu_float32 (__main__.TestSingleDimStrategiesCPU)": [
