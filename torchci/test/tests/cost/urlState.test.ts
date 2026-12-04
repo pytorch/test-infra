@@ -292,6 +292,24 @@ describe("useCostUrl", () => {
     });
   });
 
+  test("the debug minslot stays through other writes; an invalid one leaves", async () => {
+    const { router, finish } = stubRouter({ minslot: "64" });
+    const write = costUrlWriter(router as unknown as CostRouter);
+    write({ trends: { rollup: "week" } });
+    await tick();
+    expect(lastQuery(router.replace)).toMatchObject({
+      minslot: "64",
+      rollup: "week",
+    });
+    finish();
+    const bad = stubRouter({ minslot: "1500" });
+    costUrlWriter(bad.router as unknown as CostRouter)({
+      drill: { sort: "b" },
+    });
+    await tick();
+    expect(lastQuery(bad.router.replace)).not.toHaveProperty("minslot");
+  });
+
   test("a patch during an in-flight write starts from it, not the router's old query", async () => {
     const { router, finish } = stubRouter();
     const write = costUrlWriter(router as unknown as CostRouter);

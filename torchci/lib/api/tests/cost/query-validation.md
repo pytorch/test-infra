@@ -117,6 +117,27 @@ cost per commit. Over 10-29..11-04:
   the scope ran: for `periodic`, the same 74 cells and 4,101.86 h, plus 7
   zero rows.
 
+The daily totals (`trendDailyQuery`, and the pushes over the same days)
+start at the earliest of January 1 of yesterday's year, the first period
+and `PRESET_LOOKBACK_DAYS` (92) days back (`trendWindow`), so in January
+they still hold every day the presets reach into December and before. The
+SQL is unchanged; only its range grows, and only from January 2 to about
+April 2. Measured 2026-12-03 through `hud_user`, `max_threads` 1, both of
+its scans counted:
+
+| Days read                         | Rows read | Bytes read | Server |
+| --------------------------------- | --------- | ---------- | ------ |
+| Oct 29 – Dec 2 (35)               | 6.33 M    | 109 MB     | 0.32 s |
+| Oct 29 – Nov 11 (14, a month old) | 1.77 M    | 36 MB      | 0.12 s |
+| Nov 19 – Dec 2 (14, recent)       | 3.80 M    | 57 MB      | 0.17 s |
+
+Days a month or more old read about 126 K rows each, so the longest
+January range, Day 14's 57 extra days (Jan 2 – Feb 4), reads about 7.2 M
+rows more, and Day 42's 43 extra days about 5.4 M, fewer each day after
+and none from about April 3: less than the year to date the same query
+reads from then on (about 43 M rows by December). The pushes read every
+row of `default.push` whatever the range (Pushes to main, below).
+
 ## Pushes to main
 
 Pushes per day come from `default.push`: distinct head commits pushed to

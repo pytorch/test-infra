@@ -202,7 +202,7 @@ const HOURS = z.number().min(0);
 export const TrendDailySchema = z
   .object({
     start: DAY.describe(
-      "The first day read, YYYY-MM-DD: January 1 of yesterday's year, or the first period's start if earlier."
+      "The first day read, YYYY-MM-DD: the earliest of January 1 of yesterday's year, the first period's start, and 92 days before end."
     ),
     days: z
       .array(DAY)
@@ -224,7 +224,7 @@ export const TrendDailySchema = z
       ),
   })
   .describe(
-    "Each day's runner-hours by runner label from January 1, for the year to date and the days each period has data."
+    "Each day's runner-hours by runner label from start, for the year to date, the last 92 days (every day of a compare preset such as month over month) and the days each period has data."
   );
 
 export const CostTrendSchema = z

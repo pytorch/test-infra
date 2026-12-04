@@ -78,8 +78,8 @@ const ROLLUPS: { value: Rollup; label: string }[] = [
 ];
 
 const DESCRIPTION = [
-  "Test-job runner-hours per day, week or month, stacked by the scope.",
-  "Pick A or B, then click or drag on the bars.",
+  "Test-job runner-hours per day, week or month, stacked by scope.",
+  "Pick A or B, then click or drag the bars; Home/End scroll.",
   "Per commit: push-to-main hours over pushes to main.",
 ].join("\n");
 
@@ -598,13 +598,14 @@ export default function TrendsPanel(props: TrendsPanelProps) {
         hoverSpan={hoverSpan}
         strip={strip}
         pricer={unit === "usd" ? pricer : null}
+        minSlot={query.minSlot ?? null}
         ariaLabel={`Period picker. A: ${rangeText(
           sel.a,
           false
         )}. B: ${rangeText(
           sel.b,
           false
-        )}. Keys: A or B picks, arrows move, Shift+arrows move by the period's length, brackets resize.`}
+        )}. Keys: A or B picks, arrows move, Shift+arrows move by the period's length, brackets resize, Home and End scroll a long window to its start or end.`}
         onAction={dispatch}
         onDragStart={() => {
           origin.current = picker;
@@ -628,10 +629,10 @@ export default function TrendsPanel(props: TrendsPanelProps) {
         onKey={onKey}
         onWiden={(side) => {
           const n = fitShow(rollup, sel[side], ctx.end);
-          if (n !== null) {
-            showMemory.current[rollup] = n;
-            onQueryChange({ show: n === DEFAULT_SHOW[rollup] ? null : n });
-          }
+          if (n === null || n === show) return false;
+          showMemory.current[rollup] = n;
+          onQueryChange({ show: n === DEFAULT_SHOW[rollup] ? null : n });
+          return true;
         }}
       />
       <Box

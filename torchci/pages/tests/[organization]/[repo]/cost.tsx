@@ -24,14 +24,13 @@ import {
   type RatesSet,
   seriesEcho,
   todayUtc,
-  trendDaysParam,
   trendEcho,
+  trendNeedDays,
   type TrendsQuery,
   type Unit,
 } from "lib/api/tests/cost/contracts";
-import type { RunnerHours } from "lib/api/tests/cost/types";
+import type { CostTrend, RunnerHours } from "lib/api/tests/cost/types";
 import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
-import { FACTS_DAYS } from "lib/tests/cost/drill";
 import {
   costApiUrl,
   costChoices,
@@ -51,6 +50,7 @@ import {
   shownRange,
   trendContext,
 } from "lib/tests/cost/select";
+import { trendNeedRanges } from "lib/tests/cost/trendNeed";
 import { useCostUrl } from "lib/tests/cost/urlState";
 import { useCostTrend, useRunnerHours } from "lib/tests/cost/useCost";
 import { useSettled } from "lib/tests/cost/useSettled";
@@ -98,18 +98,21 @@ export default function Page() {
 
   // ── The trend: one day-rollup fetch; weeks and months fold in the browser.
   // todayUtc() builds only this URL; everything else reads ctx.end. It
-  // holds a week past the facts' days at least, for their owners' share. ──
+  // holds every day the page reads hours on: the bars shown, A and B
+  // wherever they sit, and a week past the facts' days at least, for their
+  // owners' share. The last answer (kept), while it is today's, adds A and B
+  // as it resolves them, where days without data move them off the URL's. ──
+  const [kept, setKept] = useState<CostTrend | undefined>(undefined);
+  const today = todayUtc();
   const trendUrl = repo
     ? costTrendDaysUrl(
         repo,
         workflows,
-        Math.max(
-          FACTS_DAYS + 7,
-          trendDaysParam(shownRange(t.rollup, show, todayUtc()))
-        )
+        trendNeedDays(today, trendNeedRanges(t, today, kept))
       )
     : null;
   const trend = useCostTrend(trendUrl);
+  useEffect(() => setKept(trend.trend), [trend.trend]);
   // The facts read any trend of this repository and workflow scope: a new
   // Show leaves them as they are.
   const factsTrend =

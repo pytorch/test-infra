@@ -49,10 +49,25 @@ export const DEFAULT_SHOW: Record<Rollup, number> = {
   month: 12,
 };
 export const MAX_TREND_DAYS = 400; // /trend?rollup=day&periods= cap (TREND_MAX_PERIODS.day = MAX_CHANGE_DAYS)
-// periods= of the one trend request (rollup=day): the shown days plus a week, so an answer whose end is a day past
-// the clock that built the URL (asked across 00:00 UTC) still holds every bar shownRange(…, answer.end) draws.
-export const trendDaysParam = (shown: DayRange): number =>
-  Math.min(MAX_TREND_DAYS, daysIn(shown) + 7);
+// The headline facts' days: the last FACTS_DAYS whole days with data (drill.ts pageFacts).
+export const FACTS_DAYS = 28;
+// periods= of the one trend request (rollup=day): from the first day the page reads hours on (need: the shown
+// window, A and B; lib/tests/cost/trendNeed.ts) through end − 1, plus a week, so an answer whose end is a day past
+// the clock that built the URL (asked across 00:00 UTC) still holds them all; at least the facts' days and their
+// week, at most MAX_TREND_DAYS (a side reaching further averages the days the answer holds; one wholly past them
+// reads as before the data).
+export function trendNeedDays(
+  end: Day,
+  need: readonly (DayRange | null | undefined)[]
+): number {
+  const last = addDays(end, -1);
+  let from = last;
+  for (const r of need) if (r && r.from < from) from = r.from;
+  return Math.max(
+    FACTS_DAYS + 7,
+    Math.min(MAX_TREND_DAYS, daysIn({ from, to: last }) + 7)
+  );
+}
 export type Per = "day" | "commit";
 export type Unit = "hours" | "usd"; // usd without a rates file reads as hours; never a price in the URL
 export const costUnit = (u: Unit): CostUnit => (u === "usd" ? "cost" : "hours"); // for query.ts' frozen formatters
@@ -64,7 +79,11 @@ export interface TrendsQuery {
   b: DayRange | null; // absolute and kept as asked (days before the data stay); a/b win over cmp
   per: Per;
   unit: Unit;
+  minSlot?: number | null; // debug (URL minslot): the bars' least slot in px; null or absent = MIN_SLOT (trendLayout.ts)
 }
+// The debug minslot's range: 0 lets bars thin without limit (no scrolling), as before the minimum; larger values
+// make a short window overflow, to try the scrolling layout while history is short.
+export const MAX_DEBUG_MIN_SLOT = 1000;
 // A and B snapped outward to whole bars of the rollup and clipped at end − 1; never moved into the data (resolveCompare).
 export interface Compare {
   rollup: Rollup;

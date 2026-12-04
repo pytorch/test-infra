@@ -7,6 +7,7 @@ import {
 } from "lib/api/tests/cost/query";
 import type { CostTrend } from "lib/api/tests/cost/types";
 import {
+  PRESET_LOOKBACK_DAYS,
   TREND_MAX_PERIODS,
   TREND_PERIODS,
   type TrendRollup,
@@ -51,9 +52,10 @@ export function periodStart(rollup: TrendRollup, dayMs: number): number {
 }
 
 // The periods an answer covers, ending with the one holding yesterday, and
-// the days the daily totals read: from January 1 of yesterday's year, or the
-// first period if it starts earlier. Today is never counted: its rollup is
-// still being computed.
+// the days the daily totals read: from January 1 of yesterday's year, the
+// first period, or PRESET_LOOKBACK_DAYS before today, whichever is earliest,
+// so January still knows the presets' days of December and before. Today is
+// never counted: its rollup is still being computed.
 export function trendWindow(rollup: TrendRollup, now: Date, count?: number) {
   const endMs = Date.UTC(
     now.getUTCFullYear(),
@@ -76,7 +78,11 @@ export function trendWindow(rollup: TrendRollup, now: Date, count?: number) {
     );
   }
   const yearStart = Date.UTC(new Date(endMs - DAY_MS).getUTCFullYear(), 0, 1);
-  const dailyStart = Math.min(periods[0], yearStart);
+  const dailyStart = Math.min(
+    periods[0],
+    yearStart,
+    endMs - PRESET_LOOKBACK_DAYS * DAY_MS
+  );
   const spell = (ms: number) =>
     new Date(ms).toISOString().replace("T", " ").slice(0, 23);
   return {

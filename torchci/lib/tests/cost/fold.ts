@@ -75,12 +75,18 @@ function cellsOf(
 }
 
 // /trend?rollup=day: [period, owner, label, h, mainH], a period being a day.
+// Only the periods' days count: the daily totals reach further back (for the
+// presets and the facts) but the cells don't, and an earlier day would add a
+// day without hours to a side reaching there. Such a side averages the days
+// the answer holds, as a /series scope's does.
 export function trendDayCells(t: CostTrend): DayCells {
   if (t.rollup !== "day") throw new Error("trendDayCells needs rollup=day");
+  const pushes = t.daily.pushes ?? [];
+  const held = t.daily.days.flatMap((d, i) => (d >= t.start ? [i] : []));
   const cells = cellsOf(
-    t.daily.days,
-    t.daily.pushes ?? [],
-    t.daily.filling ?? [],
+    held.map((i) => t.daily.days[i]),
+    held.map((i) => pushes[i] ?? 0),
+    (t.daily.filling ?? []).filter((d) => d >= t.start),
     t.owners,
     t.labels,
     t.cells,
