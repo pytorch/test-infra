@@ -1,0 +1,240 @@
+# variant-repack config for the torch 2.16 wheel variants (release/pypi/upload_variant_to_staging.sh).
+#
+# `metadata_configs.torch` replaces the GPU dependencies of the torch 2.16.0 wheels on
+# download.pytorch.org/whl/test with the same requirements limited to the matching variant
+# label. The list was generated from the METADATA of every torch 2.16.0 wheel
+# (cu132, cu134, cu135, xpu, rocm10.1, rocm10.2; Linux and Windows), keeping each
+# requirement and marker as the wheels declare it.
+#
+# deps_remove_list entries match as prefixes of the requirement string, so "triton" also
+# removes triton-rocm and triton-xpu.
+
+[metadata_configs]
+[metadata_configs.torch]
+normalize_package_name = false
+normalize_version = true
+deps_remove_list = [
+  # ====== NVIDIA CUDA ====== #
+  "cuda-bindings",
+  "cuda-pathfinder",
+  "cuda-toolkit",
+  "cupti-python",
+  "nvidia-cublas",
+  "nvidia-cudnn-cu13",
+  "nvidia-cusolver",
+  "nvidia-cusparselt-cu13",
+  "nvidia-nccl-cu13",
+  "nvidia-nvshmem-cu13",
+  "triton",
+
+  # ====== INTEL XPU ====== #
+  "dpcpp-cpp-rt",
+  "intel-cmplr-lib-rt",
+  "intel-cmplr-lib-ur",
+  "intel-cmplr-lic-rt",
+  "intel-opencl-rt",
+  "intel-openmp",
+  "intel-pti",
+  "intel-sycl-rt",
+  "mkl",
+  "modified-libfabric",
+  "oneccl",
+  "onemkl-license",
+  "onemkl-sycl-blas",
+  "onemkl-sycl-dft",
+  "onemkl-sycl-lapack",
+  "onemkl-sycl-rng",
+  "onemkl-sycl-sparse",
+  "pyzes",
+  "tbb",
+  "tcmlib",
+  "triton-xpu",
+  "umf",
+
+  # ====== AMD ROCm ====== #
+  "rocm",
+  "triton-rocm",
+]
+deps_add_list = [
+  # cuda13.2, cuda13.4, cuda13.5
+  'cuda-bindings<14,>=13.0.3; platform_system == "Linux" and python_version < "3.15" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cudnn-cu13==9.28.1.4; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cusparselt-cu13==0.8.1.post1; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-nccl-cu13==2.32.3; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'triton~=3.9.0; platform_system == "Linux" and python_version < "3.16" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'cuda-pathfinder>=1.8.5; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cudnn-cu13==9.28.1.4; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cusparselt-cu13==0.8.1.post1; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+
+  # cuda13.2, cuda13.4
+  'nvidia-nvshmem-cu13==3.8.0; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4")',
+
+  # cuda13.2
+  'cuda-toolkit[cudart,cufft,cufile,cupti,cusparse,nvjitlink,nvrtc,nvtx]==13.2.2; platform_system == "Linux" and variant_label == "cuda13.2"',
+  'nvidia-cublas==13.4.3.11; platform_system == "Linux" and variant_label == "cuda13.2"',
+  'nvidia-cusolver==12.2.0.11; platform_system == "Linux" and variant_label == "cuda13.2"',
+  'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.2.2; platform_system == "Windows" and platform_machine == "AMD64" and variant_label == "cuda13.2"',
+
+  # cuda13.4
+  'cuda-toolkit[cudart,cufft,cufile,cupti,cusparse,nvjitlink,nvrtc,nvtx]==13.4.3; platform_system == "Linux" and variant_label == "cuda13.4"',
+  'nvidia-cublas<=13.8.1.7,>=13.7.0.27; platform_system == "Linux" and variant_label == "cuda13.4"',
+  'nvidia-cusolver==12.3.2.15; platform_system == "Linux" and variant_label == "cuda13.4"',
+  'cupti-python==13.4.0; platform_system == "Linux" and python_version < "3.15" and variant_label == "cuda13.4"',
+  'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.4.3; platform_system == "Windows" and platform_machine == "AMD64" and variant_label == "cuda13.4"',
+
+  # cuda13.5
+  'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.5.0; platform_system == "Linux" and variant_label == "cuda13.5"',
+  'cupti-python==13.5.0; platform_system == "Linux" and python_version < "3.15" and variant_label == "cuda13.5"',
+  'nvidia-nvshmem-cu13==3.7.2; platform_system == "Linux" and variant_label == "cuda13.5"',
+  'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.5.0; platform_system == "Windows" and platform_machine == "AMD64" and variant_label == "cuda13.5"',
+
+  # xpu
+  'intel-cmplr-lib-rt==2026.2.0; variant_label == "xpu"',
+  'intel-cmplr-lib-ur==2026.2.0; variant_label == "xpu"',
+  'intel-cmplr-lic-rt==2026.2.0; variant_label == "xpu"',
+  'intel-sycl-rt==2026.2.0; variant_label == "xpu"',
+  'oneccl-devel==2022.2.1; platform_system == "Linux" and platform_machine == "x86_64" and variant_label == "xpu"',
+  'oneccl==2022.2.1; platform_system == "Linux" and platform_machine == "x86_64" and variant_label == "xpu"',
+  'modified-libfabric==2.6.13; platform_system == "Linux" and platform_machine == "x86_64" and variant_label == "xpu"',
+  'onemkl-license==2026.2.0; platform_system == "Windows" and platform_machine == "AMD64" and variant_label == "xpu"',
+  'onemkl-sycl-blas==2026.2.0; variant_label == "xpu"',
+  'onemkl-sycl-dft==2026.2.0; variant_label == "xpu"',
+  'onemkl-sycl-lapack==2026.2.0; variant_label == "xpu"',
+  'onemkl-sycl-rng==2026.2.0; variant_label == "xpu"',
+  'onemkl-sycl-sparse==2026.2.0; variant_label == "xpu"',
+  'dpcpp-cpp-rt==2026.2.0; variant_label == "xpu"',
+  'intel-opencl-rt==2026.2.0; variant_label == "xpu"',
+  'mkl==2026.2.0; variant_label == "xpu"',
+  'intel-openmp==2026.2.0; variant_label == "xpu"',
+  'tbb==2023.2.0; variant_label == "xpu"',
+  'tcmlib==1.6.0; variant_label == "xpu"',
+  'umf==1.2.0; variant_label == "xpu"',
+  'intel-pti==1.2.1; variant_label == "xpu"',
+  'pyzes==0.1.3; platform_system == "Linux" and platform_machine == "x86_64" and variant_label == "xpu"',
+  'triton-xpu~=3.9.1; python_version < "3.16" and variant_label == "xpu"',
+
+  # rocm10.1, rocm10.2
+  'triton-rocm~=3.9.0; platform_system == "Linux" and python_version < "3.16" and (variant_label == "rocm10.1" or variant_label == "rocm10.2")',
+
+  # rocm10.1
+  'rocm[device-all,libraries]==10.1.*; variant_label == "rocm10.1"',
+
+  # rocm10.2
+  'rocm[device-all,libraries]==10.2.*; variant_label == "rocm10.2"',
+]
+
+# torchvision 0.29 wheels work with any torch>=2.14 (they require `torch>=2.14.0`), so
+# its torch requirement is kept as is.
+[metadata_configs.torchvision]
+normalize_package_name = false
+normalize_version = true
+
+# Compute capabilities of the 2.16 release wheels (SASS only, no PTX):
+#   x86_64 and Windows: 7.5 8.0 8.6 9.0 10.0 12.0
+#   aarch64:            8.0 9.0 10.0 11.0 12.0
+# https://github.com/pytorch/pytorch/blob/release/2.16/.ci/wheel/linux/build_env_setup.py
+# https://github.com/pytorch/pytorch/blob/release/2.16/.ci/wheel/windows/build_env_setup.py
+# A variant label has one set of properties on every platform, so each CUDA variant lists
+# the union. All CUDA 13.x wheels run on a CUDA 13.0 driver (minor version compatibility).
+
+[variant_configs]
+[variant_configs.cu135]
+variant_label = "cuda13.5"
+properties = [
+  { namespace = "nvidia", feature = "cuda_version_lower_bound", value = "13.0" },
+  { namespace = "nvidia", feature = "sm_arch", value = "75_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "80_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "86_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "90_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "100_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "110_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "120_real" },
+  { namespace = "priority", feature = "order", value = "1" },
+]
+
+[variant_configs.cu134]
+variant_label = "cuda13.4"
+properties = [
+  { namespace = "nvidia", feature = "cuda_version_lower_bound", value = "13.0" },
+  { namespace = "nvidia", feature = "sm_arch", value = "75_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "80_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "86_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "90_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "100_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "110_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "120_real" },
+  { namespace = "priority", feature = "order", value = "2" },
+]
+
+[variant_configs.cu132]
+variant_label = "cuda13.2"
+properties = [
+  { namespace = "nvidia", feature = "cuda_version_lower_bound", value = "13.0" },
+  { namespace = "nvidia", feature = "sm_arch", value = "75_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "80_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "86_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "90_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "100_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "110_real" },
+  { namespace = "nvidia", feature = "sm_arch", value = "120_real" },
+  { namespace = "priority", feature = "order", value = "3" },
+]
+
+[variant_configs.xpu]
+variant_label = "xpu"
+properties = [
+  { namespace = "intel", feature = "device_ip", value = "20.4.4" },   # lnl-m
+  { namespace = "intel", feature = "device_ip", value = "20.1.0" },   # bmg
+  { namespace = "intel", feature = "device_ip", value = "12.74.4" },  # arl-h
+  { namespace = "intel", feature = "device_ip", value = "12.71.4" },  # mtl-h
+  { namespace = "intel", feature = "device_ip", value = "12.60.7" },  # pvc
+  { namespace = "intel", feature = "device_ip", value = "12.55.8" },  # dg2
+  { namespace = "intel", feature = "device_ip", value = "30.0.4" },   # ptl, ptl-h
+  { namespace = "intel", feature = "device_ip", value = "30.1.0" },   # ptl-u
+]
+
+# PYTORCH_ROCM_ARCH of the 2.16 ROCm wheels:
+# https://github.com/pytorch/pytorch/blob/release/2.16/.ci/docker/manywheel/build.sh
+[variant_configs.rocm101]
+variant_label = "rocm10.1"
+properties = [
+  { namespace = "amd", feature = "rocm_version", value = "10.1" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx908" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx90a" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx942" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx950" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1030" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1100" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1101" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1102" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1103" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1150" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1151" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1200" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1201" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1250" },
+]
+
+[variant_configs.rocm102]
+variant_label = "rocm10.2"
+properties = [
+  { namespace = "amd", feature = "rocm_version", value = "10.2" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx908" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx90a" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx942" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx950" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1030" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1100" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1101" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1102" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1103" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1150" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1151" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1200" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1201" },
+  { namespace = "amd", feature = "gfx_arch", value = "gfx1250" },
+]
+
+[variant_configs.cpu]
+# No variant_label: the CPU wheels become the null variant.
+properties = []

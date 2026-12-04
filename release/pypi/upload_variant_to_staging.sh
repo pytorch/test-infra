@@ -13,9 +13,12 @@
 #   PLATFORM        - Platform filter (e.g., manylinux_2_28_x86_64)
 #   ARCH            - Architecture (e.g., cpu, cu126, cu128, cu130, rocm7.0, xpu)
 #   VARIANT_CONFIG  - Variant config name in variant_config.toml (default: same as ARCH with dots removed)
-#   PYTORCH_RELEASE - PyTorch release version for configs (default: 2.10)
+#   PYTORCH_RELEASE - PyTorch release version for configs (default: 2.16)
 #   DRY_RUN         - Set to "disabled" to actually upload (default: enabled)
 #   VARIANT_REPACK_DIR - Path to variant-repack checkout (default: ./variant-repack)
+#   VARIANT_CONFIG_DIR - Directory with torch_pyproject.toml and torch_variant_config.toml
+#                     (default: release/variant_configs/torch-${PYTORCH_RELEASE} in test-infra,
+#                     else configs/torch-${PYTORCH_RELEASE} in variant-repack for 2.8-2.10)
 #   OUTPUT_BUCKET   - S3 bucket path for output (default: s3://pytorch/whl/test/variant/)
 
 set -eou pipefail
@@ -30,7 +33,7 @@ PLATFORM=${PLATFORM:-}
 ARCH=${ARCH:-cpu}
 
 # Variant-repack configuration
-PYTORCH_RELEASE=${PYTORCH_RELEASE:-2.10}
+PYTORCH_RELEASE=${PYTORCH_RELEASE:-2.16}
 VARIANT_REPACK_DIR=${VARIANT_REPACK_DIR:-./variant-repack}
 # Remove dots from ARCH to get variant config name (e.g., rocm7.0 -> rocm70)
 VARIANT_CONFIG=${VARIANT_CONFIG:-${ARCH//./}}
@@ -43,9 +46,18 @@ if ! command -v variant_repack &> /dev/null; then
     exit 1
 fi
 
+# Configs for a release live in release/variant_configs/ in test-infra; the ones for
+# 2.8-2.10 are in variant-repack.
+if [[ -z "${VARIANT_CONFIG_DIR:-}" ]]; then
+    VARIANT_CONFIG_DIR="${DIR}/../variant_configs/torch-${PYTORCH_RELEASE}"
+    if [[ ! -d "${VARIANT_CONFIG_DIR}" ]]; then
+        VARIANT_CONFIG_DIR="${VARIANT_REPACK_DIR}/configs/torch-${PYTORCH_RELEASE}"
+    fi
+fi
+
 # Validate config files exist
-PYPROJECT_TOML="${VARIANT_REPACK_DIR}/configs/torch-${PYTORCH_RELEASE}/torch_pyproject.toml"
-VARIANT_CONFIG_TOML="${VARIANT_REPACK_DIR}/configs/torch-${PYTORCH_RELEASE}/torch_variant_config.toml"
+PYPROJECT_TOML="${VARIANT_CONFIG_DIR}/torch_pyproject.toml"
+VARIANT_CONFIG_TOML="${VARIANT_CONFIG_DIR}/torch_variant_config.toml"
 
 if [[ ! -f "${PYPROJECT_TOML}" ]]; then
     echo "ERROR: PyProject config not found: ${PYPROJECT_TOML}"
@@ -67,6 +79,7 @@ echo "Platform:        ${PLATFORM}"
 echo "Architecture:    ${ARCH}"
 echo "Variant Config:  ${VARIANT_CONFIG}"
 echo "PyTorch Release: ${PYTORCH_RELEASE}"
+echo "Config Dir:      ${VARIANT_CONFIG_DIR}"
 echo "Output Bucket:   ${OUTPUT_BUCKET}"
 echo "========================================"
 
