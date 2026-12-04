@@ -3,6 +3,7 @@ import {
   CASES_VIEWS,
   COMPARE_PRESETS,
   DRILL_SORTS,
+  MAX_DEBUG_MIN_SLOT,
   SHOW_OPTIONS,
 } from "lib/api/tests/cost/contracts";
 import { COST_PARAMETER_DEFINITIONS } from "lib/api/tests/cost/parameters";
@@ -78,6 +79,18 @@ export const COST_PAGE_PARAMETER_DEFINITIONS = {
         )} days, ${showMax("week")} weeks or ${showMax(
           "month"
         )} months. 42 days, 52 weeks or 12 months when absent; a count past the rollup's limit reads as absent.`
+      ),
+  },
+  minslot: {
+    encoding: "single",
+    schema: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_DEBUG_MIN_SLOT)
+      .optional()
+      .describe(
+        `For debugging the trend's layout, not offered on the page: the least width of a bar's slot in px, 10 when absent. Past it the bars scroll sideways rather than thin, so a larger value makes a short window scroll (minslot=64 with 35 days on a wide screen); 0 lets the bars thin without limit. Up to ${MAX_DEBUG_MIN_SLOT}; it changes the drawing only, never a figure or a request.`
       ),
   },
   cmp: {

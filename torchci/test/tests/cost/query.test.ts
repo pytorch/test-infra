@@ -51,4 +51,27 @@ describe("cost page query", () => {
     expect(resolveCostQuery({ window: "14d" }).window).toBe("7d");
     expect(costUrlParams(resolveCostQuery({ window: "1d" })).window).toBe("1d");
   });
+
+  test("the debug minslot round-trips in range, 0 included, and else reads as absent", () => {
+    expect(resolveCostQuery({}).trends).not.toHaveProperty("minSlot");
+    expect(costUrlParams(resolveCostQuery({})).minslot).toBeUndefined();
+    for (const [raw, read] of [
+      ["64", 64],
+      ["0", 0],
+      ["1000", 1000],
+    ] as const) {
+      const query = resolveCostQuery({ minslot: raw });
+      expect(query.trends.minSlot).toBe(read);
+      expect(costUrlParams(query).minslot).toBe(raw);
+      expect(resolveCostQuery(costUrlParams(query) as never)).toEqual(query);
+    }
+    for (const raw of ["1001", "1500", "-1", "1.5", "abc", "", "1e2"]) {
+      const query = resolveCostQuery({ minslot: raw });
+      expect(query.trends).not.toHaveProperty("minSlot");
+      expect(costUrlParams(query).minslot).toBeUndefined();
+    }
+    // It travels with the other choices.
+    const both = resolveCostQuery({ minslot: "64", show: "14", rollup: "day" });
+    expect(costUrlParams(both)).toMatchObject({ minslot: "64", show: "14" });
+  });
 });

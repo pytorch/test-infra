@@ -1694,7 +1694,32 @@ query.
   drag to draw, drag an edge to stretch, arrow keys to move, Swap; Show sets
   how many bars. The Quick row's relative presets (day over day, week over
   week, month over month, last 7 vs prior 7, last 28 vs prior 28) keep a
-  bookmark current.
+  bookmark current. No bar's slot is thinner than 10 px
+  (`lib/tests/cost/trendLayout.ts`): a window that fits fills the plot as
+  before, and a longer one (only Day windows: past 113 days on a 1,200 px
+  chart) scrolls sideways under the fixed y-axis, the bars, the rate strip and
+  the axis on one x, opening at the newest bars with B in view. The bars' own
+  scrollbar is hidden and, only then, a thin one under the axis stands for
+  it, as the run grid's footer scrollbar does on the tests page (the same
+  thin bar in the theme's disabled-action grey, the two scrollers kept in
+  step both ways), with A and B as small grey and blue marks along its track
+  where they lie in the whole window. A band scrolled wholly out of view
+  trades its tab for a "◂ A · range" or "B · range ▸" pill at that edge
+  (in date order when both are there), which scrolls the band back into view
+  by the nearest edge and leaves the keys on the chart; tabs keep clear of
+  the pills. A band before the drawn bars keeps its own pill, dashed and
+  titled "… is off the chart · widens Show", which widens Show (disabled
+  when the band is before the data). A drag held within 32 px of the view's
+  edge, once it moves toward it, scrolls on and keeps drawing; a click or the
+  keys bring the band they moved into view; Home and End scroll to the
+  window's ends; the trackpad and Shift+wheel scroll, the vertical wheel
+  still scrolls the page. The y-scale is the whole window's, and the view is
+  the chart's own: it never reaches the URL, A and B, or a request, and the
+  reducer still reaches every bar drawn. For debugging the layout, the URL's
+  `minslot` (px, 0–1,000, not offered on the page) replaces the 10 px:
+  `minslot=64` makes a short window scroll, such as Day 14 or the first weeks
+  of data on a wide screen, and `minslot=0` lets the bars thin without limit,
+  as before the minimum. It changes the drawing only.
 - Drill (`components/tests/cost/drill`), inside Trends: a trail of owner,
   machine and test file pills (By owner or By machine picks what the root
   lists), a head of A and B figures, and a table of A against B row by row

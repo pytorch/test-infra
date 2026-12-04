@@ -15,7 +15,8 @@ import { Fragment, useMemo } from "react";
 
 export interface PageFactsProps {
   // The day trend of the page's repository and workflow scope, any Show
-  // (its daily cells start January 1); undefined while that scope's loads.
+  // (its daily cells hold the year to date and the last 92 days at least);
+  // undefined while that scope's loads.
   trend: CostTrend | undefined;
   // The workflow scope in words: "all workflows", "PR Critical Path".
   scope: string;

@@ -8,6 +8,7 @@ import {
   daysIn,
   type Dim,
   type DrillQuery,
+  FACTS_DAYS,
   type Per,
   type Pill,
   type Pricer,
@@ -1223,14 +1224,16 @@ export function changeSentence(opts: {
 // ── Page facts: the headline numbers ──
 // The facts row under the page's title, for the repository and workflow
 // scope, whatever the trail, A/B and per are: the last FACTS_DAYS whole days
-// with data of the root trend's daily cells (from January 1), fewer while
-// the data holds fewer. Per day is their mean, a year per day × 365 (a
-// month: a twelfth), per commit their push:main hours ÷ pushes to main, and
-// attributed to owners the share of their hours with a named owner. In $
-// each day is priced at its own rate period and divides by the priced days:
-// ≈ when not every day is priced, "no rates" when none is; hours on labels
-// without a rate count $0, and each figure keeps their share.
-export const FACTS_DAYS = 28;
+// with data of the root trend's daily cells (from daily.start: the year to
+// date and the last 92 days at least), fewer while the data holds fewer.
+// Per day is their mean, a year per day × 365 (a month: a twelfth), per
+// commit their push:main hours ÷ pushes to main, and attributed to owners
+// the share of their hours with a named owner. In $ each day is priced at
+// its own rate period and divides by the priced days: ≈ when not every day
+// is priced, "no rates" when none is; hours on labels without a rate count
+// $0, and each figure keeps their share. FACTS_DAYS lives with the trend
+// request it sizes (contracts.ts trendNeedDays).
+export { FACTS_DAYS };
 
 // The root trend's daily series. days: days with data, ascending (the
 // per-day divisor); pushes: each day's pushes to main; cells: [day, label,

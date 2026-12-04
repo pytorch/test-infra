@@ -2,10 +2,15 @@
 // trend.json (14 days of cells Oct 22 – Nov 4, March 1 in the daily totals
 // only) and the live /series answers beside this file: every bar sums its days,
 // counts days with data and pushes, says "n of N days", and the drawn
-// window starts at the first bar with data.
+// window starts at the first bar with data; only the periods' days count, so
+// a side reaching before them averages the days they hold.
 
-import { addDays, type Day } from "lib/api/tests/cost/contracts";
-import { CostTrendSchema } from "lib/api/tests/cost/types";
+import {
+  addDays,
+  type BarsScope,
+  type Day,
+} from "lib/api/tests/cost/contracts";
+import { type CostTrend, CostTrendSchema } from "lib/api/tests/cost/types";
 import {
   daysNote,
   foldBars,
@@ -16,6 +21,7 @@ import {
   trendDayCells,
 } from "lib/tests/cost/fold";
 import { shownRange, trendContext } from "lib/tests/cost/select";
+import { spanTotals, trendStacks } from "lib/tests/cost/stacks";
 import SERIES_OWNER from "./series_owner.json";
 import TREND_JSON from "./trend.json";
 
@@ -38,13 +44,82 @@ function rawHours(fold: ReturnType<typeof foldBars>): number[] {
 }
 
 describe("trendDayCells", () => {
-  it("keeps every cell with its day", () => {
-    expect(cells.days).toEqual(answer.daily.days);
+  it("keeps every cell with its day, and only the periods' days", () => {
+    // March 1 is in the daily totals only, before the periods (Sep 24 on).
+    expect(answer.daily.days[0]).toBe("2026-03-01");
+    expect(cells.days).toEqual(answer.daily.days.slice(1));
+    expect(cells.pushes).toEqual(answer.daily.pushes.slice(1));
     expect(cells.cellH.length).toBe(answer.cells.length);
     answer.cells.forEach(([p, , , h], c) => {
       expect(cells.days[cells.cellDay[c]]).toBe(answer.periods[p]);
       expect(cells.cellH[c]).toBe(h);
     });
+  });
+
+  // The periods Nov 1 – 7 and daily totals from Oct 25, as an answer whose
+  // daily totals reach past its periods (January 1, the presets' days): 10 h
+  // a day, 2.5 h of it on pushes to main, 5 pushes, the earlier week too.
+  const days = Array.from({ length: 14 }, (_, i) => addDays("2026-10-25", i));
+  const periods = days.slice(7);
+  const wide: CostTrend = {
+    repo: "pytorch/pytorch",
+    rollup: "day",
+    workflows: [],
+    start: periods[0],
+    end: "2026-11-08",
+    periods,
+    owners: ["inductor"],
+    labels: ["linux.g6"],
+    cells: periods.map((_, p) => [p, 0, 0, 10, 2.5]),
+    daily: {
+      start: days[0],
+      days,
+      filling: ["2026-10-30", "2026-11-07"],
+      pushes: days.map(() => 5),
+      cells: days.map((_, d) => [d, 0, 10, 2.5]),
+    },
+    query_duration_ms: 0,
+  };
+  const ROOT: BarsScope = {
+    trail: [],
+    root: "o",
+    by: "o",
+    fromTrend: true,
+    preview: false,
+    hover: null,
+  };
+  const totals = (per: "day" | "commit") => {
+    const c = trendContext(wide);
+    const fold = foldBars(
+      trendDayCells(wide),
+      "day",
+      shownRange("day", 7, c.end),
+      c
+    );
+    const stacks = trendStacks(fold, {
+      repo: wide.repo,
+      unit: "hours",
+      per,
+      pricer: null,
+      scope: ROOT,
+      colored: [],
+    });
+    // A: Oct 28 – Nov 3, its first 4 days before the periods.
+    return spanTotals(fold, stacks, { from: "2026-10-28", to: "2026-11-03" });
+  };
+
+  it("drops the daily totals' days before the periods, their pushes and filling", () => {
+    const c = trendDayCells(wide);
+    expect(c.days).toEqual(periods);
+    expect(c.pushes).toEqual(periods.map(() => 5));
+    expect([...c.filling]).toEqual(["2026-11-07"]);
+  });
+
+  it("a side reaching before the periods averages the days they hold, never a day without hours", () => {
+    // 3 held days of 10 h, not 30 h over 7 days.
+    expect(totals("day")).toMatchObject({ days: 3, hours: 30, value: 10 });
+    // 7.5 h of pushes to main over the held days' 15 pushes, not 35.
+    expect(totals("commit")).toMatchObject({ pushes: 15, value: 0.5 });
   });
 });
 

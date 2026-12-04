@@ -11,6 +11,7 @@ import {
   DRILL_SORTS,
   type DrillQuery,
   encodeTrail,
+  MAX_DEBUG_MIN_SLOT,
   type Pill,
   type Rollup,
   rootOf,
@@ -79,6 +80,17 @@ function validShow(rollup: Rollup, show: number | null): number | null {
   return show;
 }
 
+// The debug minslot, kept only as a whole number of px in range; null
+// (MIN_SLOT) otherwise.
+function validMinSlot(minSlot: number | null | undefined): number | null {
+  if (minSlot === null || minSlot === undefined) return null;
+  return Number.isInteger(minSlot) &&
+    minSlot >= 0 &&
+    minSlot <= MAX_DEBUG_MIN_SLOT
+    ? minSlot
+    : null;
+}
+
 // The trends' state as its parameters say. a and b are kept as asked, days
 // before the data included (resolveCompare snaps and clips them); cmp is
 // null when both are set, or when it is the rollup's default.
@@ -89,6 +101,10 @@ function resolveTrends(asked: ReturnType<typeof decodeCostPage>): TrendsQuery {
   const b = parseDayRange(asked.b);
   const cmp = COMPARE_PRESETS.find((p) => p === asked.cmp) ?? null;
   const show = /^\d+$/.test(asked.show ?? "") ? Number(asked.show) : null;
+  // The debug minslot is absent from the state unless the URL sets it.
+  const minSlot = validMinSlot(
+    /^\d+$/.test(asked.minslot ?? "") ? Number(asked.minslot) : null
+  );
   return {
     rollup,
     show: validShow(rollup, show),
@@ -98,6 +114,7 @@ function resolveTrends(asked: ReturnType<typeof decodeCostPage>): TrendsQuery {
     b,
     per: asked.per === "commit" ? "commit" : "day",
     unit: asked.unit === "usd" ? "usd" : "hours",
+    ...(minSlot === null ? {} : { minSlot }),
   };
 }
 
@@ -168,6 +185,7 @@ export function costUrlParams(query: CostQuery) {
       workflow: query.workflows,
       rollup: t.rollup,
       show: validShow(t.rollup, t.show)?.toString(),
+      minslot: validMinSlot(t.minSlot)?.toString(),
       cmp:
         both || t.cmp === null || t.cmp === DEFAULT_PRESET[t.rollup]
           ? undefined

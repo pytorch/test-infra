@@ -275,14 +275,15 @@ GROUP BY period, owner, label
 SETTINGS join_use_nulls = 0`;
 }
 
-// Each day's runner-hours by runner label, for the year to date and the days
-// each period has data: no owners, so no join, since splitting among owners
-// keeps a day's sum. Rows outside the scope fold into one row a day with
-// label '' and 0 h, so a day with data is one the rollup holds, as
-// coverageQuery counts them, not one the scope's workflows ran. A day is
-// filling while its latest computation began less than FILLING_HOURS after
-// the day began: jobs that started on it are still finishing. The day is
-// spelled day_utc: an alias named day would stand for the column in WHERE.
+// Each day's runner-hours by runner label, for the year to date, the last
+// PRESET_LOOKBACK_DAYS and the days each period has data (trendWindow): no
+// owners, so no join, since splitting among owners keeps a day's sum. Rows
+// outside the scope fold into one row a day with label '' and 0 h, so a day
+// with data is one the rollup holds, as coverageQuery counts them, not one
+// the scope's workflows ran. A day is filling while its latest computation
+// began less than FILLING_HOURS after the day began: jobs that started on it
+// are still finishing. The day is spelled day_utc: an alias named day would
+// stand for the column in WHERE.
 export function trendDailyQuery(): string {
   return `
 SELECT toString(day) AS day_utc,

@@ -2,6 +2,12 @@ import { GET } from "app/api/tests/cost/trend/route";
 import { buildOpenApiDocument } from "lib/api/openapi";
 import type { RawQuery } from "lib/api/parameters";
 import { ErrorResponseSchema } from "lib/api/schema";
+import {
+  addDays,
+  COMPARE_PRESETS,
+  type Day,
+  type TrendContext,
+} from "lib/api/tests/cost/contracts";
 import { costTrendQueryParameters } from "lib/api/tests/cost/parameters";
 import {
   trendDailyQuery,
@@ -16,7 +22,9 @@ import {
   trendWindow,
 } from "lib/api/tests/cost/trend";
 import { CostTrendSchema } from "lib/api/tests/cost/types";
+import { PRESET_LOOKBACK_DAYS } from "lib/api/tests/cost/windows";
 import * as clickhouse from "lib/clickhouse";
+import { presetRanges } from "lib/tests/cost/select";
 import { callRoute } from "test/api/routes";
 import TREND_JSON from "test/tests/cost/trend.json";
 
@@ -98,6 +106,66 @@ describe("the trend's periods", () => {
       "2027-01-01",
       "2026-01-01",
     ]);
+  });
+
+  test("from January 2 the daily totals still reach 92 days back, past January 1 and short periods", () => {
+    const jan2 = new Date("2027-01-02T06:00:00Z");
+    // Day 14 asks 35 periods (from Nov 28), Day 42 49 (Nov 14), 28 vs 28
+    // under either 64 (Oct 30): the daily totals start Oct 2 for each.
+    for (const count of [35, 49, 64]) {
+      const w = trendWindow("day", jan2, count);
+      expect(w.start).toBe(addDays("2027-01-02", -count));
+      expect(w.dailyStart).toBe("2026-10-02");
+      expect(w.dailyParams).toEqual({
+        start: "2026-10-02 00:00:00.000",
+        end: "2027-01-02 00:00:00.000",
+      });
+    }
+    // Day 90's 97 periods start earlier: the daily totals with them.
+    expect(trendWindow("day", jan2, 97).dailyStart).toBe("2026-09-27");
+    // March 1: 92 days back is still before January 1.
+    expect(
+      trendWindow("day", new Date("2027-03-01T06:00:00Z"), 49).dailyStart
+    ).toBe("2026-11-29");
+  });
+
+  test("mid-year the daily totals are the year to date, or the periods when they start earlier", () => {
+    const june = new Date("2027-06-15T06:00:00Z");
+    expect(trendWindow("day", june, 35).dailyStart).toBe("2027-01-01");
+    expect(trendWindow("day", june, 49).dailyStart).toBe("2027-01-01");
+    expect(trendWindow("day", june, 372).dailyStart).toBe("2026-06-08");
+    expect(trendWindow("week", june).dailyStart).toBe("2026-12-21");
+  });
+
+  test("the daily totals hold every preset's days on every day of eight years, yesterday filling or not", () => {
+    const ms = (d: Day) => Date.parse(`${d}T00:00:00Z`);
+    const misses: string[] = [];
+    let farthest = 0;
+    for (let end = "2024-01-01"; end <= "2031-12-31"; end = addDays(end, 1)) {
+      // The fewest periods the page asks (the facts' 28 days and a week).
+      const { dailyStart } = trendWindow(
+        "day",
+        new Date(`${end}T06:00:00Z`),
+        35
+      );
+      for (const back of [1, 2]) {
+        const ctx: TrendContext = {
+          end,
+          firstDay: null,
+          lastFull: addDays(end, -back),
+          days: new Set(),
+          filling: new Set(),
+        };
+        for (const id of COMPARE_PRESETS) {
+          const { a } = presetRanges(id, ctx);
+          farthest = Math.max(farthest, (ms(end) - ms(a.from)) / 86_400_000);
+          if (a.from < dailyStart) misses.push(`${end} L−${back} ${id}`);
+        }
+      }
+    }
+    expect(misses).toEqual([]);
+    // The look-back is month over month's farthest reach, and no more.
+    expect(farthest).toBe(PRESET_LOOKBACK_DAYS);
   });
 });
 
@@ -277,6 +345,27 @@ describe("getCostTrend", () => {
       cells: [[25, 0, 0, 4, 1]],
       daily: { start: "2026-01-01", days: ["2026-11-02"], pushes: [48] },
     });
+  });
+
+  test("in January the daily totals and pushes read 92 days back, the cells their periods", async () => {
+    const query = jest
+      .spyOn(clickhouse, "queryClickhouse")
+      .mockResolvedValue([]);
+    const answer = await getCostTrend(
+      { repo: "pytorch/pytorch", rollup: "day", periods: 49 },
+      new Date("2027-01-02T06:00:00Z")
+    );
+    expect(
+      query.mock.calls.map((c) => (c[1] as { start: string }).start)
+    ).toEqual([
+      "2026-11-14 00:00:00.000",
+      "2026-10-02 00:00:00.000",
+      "2026-10-02 00:00:00.000",
+    ]);
+    expect([answer.start, answer.daily.start]).toEqual([
+      "2026-11-14",
+      "2026-10-02",
+    ]);
   });
 
   test("every workflow when none is asked for", async () => {

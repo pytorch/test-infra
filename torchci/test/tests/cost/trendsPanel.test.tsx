@@ -274,9 +274,22 @@ describe("TrendsPanel under SSR", () => {
   });
 });
 
-// A node with a box: 960 px wide, so 42 bars of (960 − 64) / 42 px.
-const nodeMock = (element: { props: Record<string, unknown> }) => ({
-  getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 300 }),
+// A node with a box: the chart 960 px wide, so 42 bars of (960 − 64) / 42
+// px; the plot and its scroller start right of the 56 px y-axis gutter.
+const nodeMock = (element: {
+  type: unknown;
+  props: Record<string, unknown>;
+}) => ({
+  getBoundingClientRect: () => ({
+    left:
+      element.props["data-scroller"] !== undefined ||
+      (element.type === "svg" && element.props.onPointerDown !== undefined)
+        ? 56
+        : 0,
+    top: 0,
+    width: 960,
+    height: 300,
+  }),
   focus: () => {},
   setPointerCapture: () => {},
   // MUI's Tooltip reads back the attribute it put on its child.
