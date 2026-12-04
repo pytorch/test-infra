@@ -20,6 +20,7 @@
 #                     (default: release/variant_configs/torch-${PYTORCH_RELEASE} in test-infra,
 #                     else configs/torch-${PYTORCH_RELEASE} in variant-repack for 2.8-2.10)
 #   OUTPUT_BUCKET   - S3 bucket path for output (default: s3://pytorch/whl/test/variant/)
+#   ARTIFACT_DIR    - If set, keep a copy of each repacked wheel in this directory
 
 set -eou pipefail
 
@@ -38,6 +39,10 @@ VARIANT_REPACK_DIR=${VARIANT_REPACK_DIR:-./variant-repack}
 # Remove dots from ARCH to get variant config name (e.g., rocm7.0 -> rocm70)
 VARIANT_CONFIG=${VARIANT_CONFIG:-${ARCH//./}}
 OUTPUT_BUCKET=${OUTPUT_BUCKET:-s3://pytorch/whl/test/variant/}
+ARTIFACT_DIR=${ARTIFACT_DIR:-}
+if [[ -n "${ARTIFACT_DIR}" ]]; then
+    mkdir -p "${ARTIFACT_DIR}"
+fi
 
 # Validate variant-repack installation
 if ! command -v variant_repack &> /dev/null; then
@@ -182,7 +187,11 @@ for pkg in ${pkgs_to_promote}; do
                 set -x
                 aws s3 cp ${DRY_RUN_FLAG} "${variant_whl}" "${OUTPUT_BUCKET}" --acl public-read
             )
-            rm -f "${variant_whl}"
+            if [[ -n "${ARTIFACT_DIR}" ]]; then
+                mv "${variant_whl}" "${ARTIFACT_DIR}/"
+            else
+                rm -f "${variant_whl}"
+            fi
         fi
     done
 

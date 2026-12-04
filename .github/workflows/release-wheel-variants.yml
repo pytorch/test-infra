@@ -113,8 +113,9 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: test-infra
-          # For PRs, use the merge commit SHA; for workflow_dispatch use the branch
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
+          # PRs and dry runs use the commit that triggered the run, so a dry run
+          # dispatched on a branch tests that branch; real uploads always use main
+          ref: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && github.sha || 'main' }}
 
       - name: Checkout variant-repack
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -201,6 +202,8 @@ jobs:
           ARCH: ${{ matrix.arch }}
           PYTORCH_RELEASE: ${{ inputs.pytorch_release || '2.16' }}
           VARIANT_REPACK_DIR: ./variant-repack
+          # Dry runs keep the repacked wheels for the artifact upload below
+          ARTIFACT_DIR: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && format('{0}/variant-wheels', github.workspace) || '' }}
           # Use workspace for temp files to avoid /tmp space issues with large ROCm wheels
           TMPDIR: ${{ github.workspace }}/tmp
         run: |
@@ -219,8 +222,21 @@ jobs:
           ARCH: ${{ matrix.arch }}
           PYTORCH_RELEASE: ${{ inputs.pytorch_release || '2.16' }}
           VARIANT_REPACK_DIR: ./variant-repack
+          # Dry runs keep the repacked wheels for the artifact upload below
+          ARTIFACT_DIR: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && format('{0}/variant-wheels', github.workspace) || '' }}
           # Use workspace for temp files to avoid /tmp space issues with large ROCm wheels
           TMPDIR: ${{ github.workspace }}/tmp
         run: |
           mkdir -p "${TMPDIR}"
           bash test-infra/release/pypi/upload_variant_to_staging.sh
+
+      - name: Upload the repacked wheels of a dry run
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.dry_run) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: variant-wheels-${{ matrix.arch }}-${{ matrix.platform }}
+          path: variant-wheels/*.whl
+          if-no-files-found: warn
+          retention-days: 7
+          # Wheels are already compressed
+          compression-level: 0
