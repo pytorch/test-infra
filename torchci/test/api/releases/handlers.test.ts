@@ -83,8 +83,8 @@ describe("GET /api/releases", () => {
       ga_date: null,
       status: "in_progress",
     });
-    // 33 steps, of which 1.15, 2.10, 2.11, 2.12 and 5.3 are for information only
-    expect(body.releases[1].progress.total).toBe(28);
+    // 33 steps, of which 1.15, 2.10, 2.11 and 5.3 are for information only
+    expect(body.releases[1].progress.total).toBe(29);
     expect(headers.get("Cache-Control")).toMatch(/^public, /);
   });
 
