@@ -14,14 +14,14 @@
 
 * Windows 11 on Arm, 24H2 or later
 * NVIDIA Windows driver R615 or later
-* CUDA 13.4 and cuDNN 9.26 runtime libraries (the CUDA 13.4 wheels are built against these versions)
+* CUDA 13.5 and cuDNN runtime libraries (the CUDA 13.5 wheels are built against these versions)
 
 ## Installation
 
 ### uv
 
 ```bash
-uv pip install --index https://pypi.nvidia.com/nvtorch_oot/ "torch==2.14.0+cu134" "torchvision==0.29.0+cu134"
+uv pip install --index https://pypi.nvidia.com/nvtorch_oot/ "torch==2.15.0+cu135" "torchvision==0.29.2+cu135"
 ```
 
 Use the `uv` package manager to install PyTorch and TorchVision with CUDA support from the NVIDIA package index. Select your preferred options in the selector above to get the installation command. Nightly builds are available from `https://pypi.nvidia.com/nvtorch_oot_nightly/`.
@@ -50,7 +50,7 @@ else:
 The following, or a similar output, indicates successful installation:
 
 ```bash
-2.14.0+cu134
+2.15.0+cu135
 CUDA is available!
 CUDA devices: 1
 Device name: NVIDIA ...
