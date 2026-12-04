@@ -753,13 +753,6 @@
     "https://github.com/pytorch/pytorch/issues/199725",
     []
   ],
-  "test_fully_shard_force_sum_reduce_scatter (__main__.TestFullyShardForceSumReduction)": [
-    "207906",
-    "https://github.com/pytorch/pytorch/issues/207906",
-    [
-      "rocm"
-    ]
-  ],
   "test_fused_cpu_matches_device_Adam_xpu_float16 (__main__.TestOptimRenewedXPU)": [
     "208135",
     "https://github.com/pytorch/pytorch/issues/208135",
