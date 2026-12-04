@@ -1,0 +1,20 @@
+# Variant providers for the torch 2.16 wheel variants, in the variantlib 0.2 format:
+# a provider's platform marker goes on its `requires` entries (`enable-if` was removed).
+[variant.default-priorities]
+namespace = ["nvidia", "intel", "amd", "priority"]
+
+[variant.providers.nvidia]
+requires = ["nvidia-variant-provider>=0.0.2,<1.0.0; platform_system == 'Linux' or platform_system == 'Windows'"]
+plugin-api = "nvidia_variant_provider.plugin:NvidiaVariantPlugin"
+
+[variant.providers.intel]
+requires = ["intel-variant-provider>=0.0.3,<1.0.0; platform_system == 'Linux' or platform_system == 'Windows'"]
+plugin-api = "intel_variant_provider.plugin:IntelVariantPlugin"
+
+[variant.providers.amd]
+requires = ["amd-variant-provider>=0.0.2,<1.0.0; platform_system == 'Linux'"]
+plugin-api = "amd_variant_provider.plugin:AMDVariantPlugin"
+
+# Orders the CUDA variants when the machine supports more than one: "1" is preferred.
+[variant.providers.priority]
+static-properties.order = ["1", "2", "3"]
