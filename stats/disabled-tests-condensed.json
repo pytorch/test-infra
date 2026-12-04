@@ -753,6 +753,13 @@
     "https://github.com/pytorch/pytorch/issues/199725",
     []
   ],
+  "test_fully_shard_force_sum_reduce_scatter (__main__.TestFullyShardForceSumReduction)": [
+    "207906",
+    "https://github.com/pytorch/pytorch/issues/207906",
+    [
+      "rocm"
+    ]
+  ],
   "test_fused_sdp_priority_order_use_compile_False_cuda (__main__.TestSDPAAcceleratorCUDA)": [
     "197006",
     "https://github.com/pytorch/pytorch/issues/197006",
@@ -888,6 +895,13 @@
     [
       "linux",
       "rocm"
+    ]
+  ],
+  "test_innermost_scope_wins (__main__.TestHostMemPool)": [
+    "207905",
+    "https://github.com/pytorch/pytorch/issues/207905",
+    [
+      "linux"
     ]
   ],
   "test_job_raised_exception_through_the_real_pipe_is_an_error (__main__.TunableOpRealWorkerTest)": [
