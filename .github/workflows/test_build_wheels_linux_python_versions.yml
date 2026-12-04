@@ -53,3 +53,28 @@ jobs:
       package-name: ${{ matrix.package-name }}
       smoke-test-script: ${{ matrix.smoke-test-script }}
       trigger-event: ${{ github.event_name }}
+
+  generate-torchrl-matrix:
+    uses: ./.github/workflows/generate_binary_build_matrix.yml
+    with:
+      package-type: wheel
+      os: linux
+      test-infra-repository: ${{ github.repository }}
+      test-infra-ref: ${{ github.ref }}
+      runner-fleet: osdc
+      with-cuda: disable
+      with-rocm: disable
+      python-versions: '["3.15"]'
+  test-torchrl:
+    needs: generate-torchrl-matrix
+    uses: ./.github/workflows/build_wheels_linux.yml
+    with:
+      repository: pytorch/rl
+      ref: main
+      test-infra-repository: ${{ github.repository }}
+      test-infra-ref: ${{ github.ref }}
+      build-matrix: ${{ needs.generate-torchrl-matrix.outputs.matrix }}
+      env-var-script: .github/scripts/td_script.sh
+      package-name: torchrl
+      smoke-test-script: test/smoke_test.py
+      trigger-event: ${{ github.event_name }}
