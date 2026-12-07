@@ -912,7 +912,17 @@ class GithubIssueStateCli(TestCase):
                         "branch": "{branch}",
                         "max_outstanding": 0,
                     },
-                }
+                },
+                {
+                    "id": "3.3",
+                    "check": {
+                        "type": "release_tracker_cherry_picks",
+                        "repo": "pytorch/pytorch",
+                        "issue": "{tracker_issue}",
+                        "branch": "release/2.15",
+                        "max_outstanding": 0,
+                    },
+                },
             ],
         }
         tracker = {
@@ -948,7 +958,7 @@ class GithubIssueStateCli(TestCase):
             ),
             patch(
                 "analytics.github_analyze.fetch_json",
-                side_effect=[tracker, request],
+                side_effect=[tracker, request, tracker, request],
             ) as fetch,
             patch.object(github_analyze, "write_step_summary") as summary,
         ):
@@ -959,13 +969,18 @@ class GithubIssueStateCli(TestCase):
             [
                 "https://api.github.com/repos/pytorch/pytorch/issues/207155",
                 "https://api.github.com/repos/pytorch/pytorch/pulls/207999",
+                "https://api.github.com/repos/pytorch/pytorch/issues/207155",
+                "https://api.github.com/repos/pytorch/pytorch/pulls/207999",
             ],
         )
         rows = summary.call_args.args[1]
-        self.assertEqual(rows[0]["step_id"], "2.16")
-        self.assertEqual(rows[0]["status"], "in_progress")
+        self.assertEqual([row["step_id"] for row in rows], ["2.16", "3.3"])
+        self.assertEqual([row["status"] for row in rows], ["in_progress", "in_progress"])
         self.assertEqual(
             json.loads(rows[0]["details"])["open"][0]["release_pr"], 207999
+        )
+        self.assertEqual(
+            json.loads(rows[1]["details"])["open"][0]["status"], "wrong_branch"
         )
 
 

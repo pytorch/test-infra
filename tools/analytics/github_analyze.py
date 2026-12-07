@@ -2426,11 +2426,14 @@ def record_github_steps(
         if simple_steps
         else []
     )
-    tracker_groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    tracker_groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
     for step in tracker_steps:
         check = step["check"]
-        tracker_groups.setdefault((check["repo"], str(check["issue"])), []).append(step)
-    for (repo_name, issue), grouped_steps in tracker_groups.items():
+        branch = fill_step_template(check["branch"], release, config["branch"])
+        tracker_groups.setdefault(
+            (check["repo"], str(check["issue"]), branch), []
+        ).append(step)
+    for (repo_name, issue, branch), grouped_steps in tracker_groups.items():
         tracker = issue_for(issue, repo_name)
         comments: Iterable[Dict[str, Any]] = []
         if tracker is not None:
@@ -2447,7 +2450,7 @@ def record_github_steps(
 
         rows += tracker_cherry_pick_step_rows(
             release,
-            config["branch"],
+            branch,
             grouped_steps,
             tracker,
             comments,
