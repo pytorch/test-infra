@@ -151,6 +151,36 @@ class TestValidateShared(TestCase):
                 (types, errors),
             )
 
+    def test_blocks_in_phase_is_a_boolean(self):
+        self.assertEqual(self.errors(_shared(_step("1.1", blocks_in_phase=True))), [])
+        errors = self.errors(_shared(_step("1.1", blocks_in_phase="yes")))
+        self.assertTrue(
+            any("blocks_in_phase must be true or false" in e for e in errors), errors
+        )
+
+    def test_a_phase_can_start_on_a_milestone_date(self):
+        shared = _shared()
+        shared["phases"][1]["starts"] = "final_rc"
+        self.assertEqual(self.errors(shared), [])
+        for bad in ("someday", 3, None):
+            shared["phases"][1]["starts"] = bad
+            errors = self.errors(shared)
+            self.assertTrue(any("a phase must be" in e for e in errors), (bad, errors))
+        shared["phases"][1].pop("starts")
+        shared["phases"][1]["ends"] = "ga"
+        self.assertTrue(any("a phase must be" in e for e in self.errors(shared)))
+
+    def test_the_final_rc_phase_starts_on_its_date_and_blocks_on_open_items(self):
+        resolved = cfg.load_resolved("2.16.0")
+        phases = {p["id"]: p for p in resolved["phases"]}
+        self.assertEqual(phases[3].get("starts"), "final_rc")
+        self.assertEqual([p["id"] for p in resolved["phases"] if "starts" in p], [3])
+        steps = {s["id"]: s for s in resolved["steps"]}
+        self.assertEqual(
+            sorted(s["id"] for s in steps.values() if s.get("blocks_in_phase")),
+            ["3.1", "3.3"],
+        )
+
     def test_the_cancelled_post_step_is_for_patch_releases_only(self):
         patch = {s["id"]: s for s in cfg.load_resolved("2.15.1")["steps"]}
         minor = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}

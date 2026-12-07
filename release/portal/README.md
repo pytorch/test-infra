@@ -40,6 +40,7 @@ python3 -m pytest torchci/tests/test_release_portal_config.py
 version: 1
 phases:
   - {id: 2, name: RC build and validation}
+  - {id: 3, name: Final release candidate, starts: final_rc}   # starts: optional. branch_cut, final_rc or ga
 steps:
   - id: "2.3"                    # "<phase>.<n>", unique, a string
     phase: 2
@@ -50,6 +51,7 @@ steps:
     informational: true          # optional. Shown as information, not as work to do. Default false
     cancels_release: true        # optional, patch releases only (types: [patch]). Once done, the release is cancelled. Default false
     ends_phase: true             # optional. Once done, the release is in the next phase, whatever else of this phase is open. Default false
+    blocks_in_phase: true        # optional. Blocking while not done, once the release is in this phase. Default false
     depends_on: ["2.1"]          # optional. Step ids
     due: {anchor: ga, offset_days: -3}   # optional. branch_cut, final_rc or ga
     runbook: {script: release/promote.sh}   # optional. One of script, skill, url
@@ -86,6 +88,18 @@ stay on the board as they are (the phase is not collapsed). The branch cut annou
 1.14) ends phase 1, so a release moves on to RC build and validation with issues and PRs still
 open in the milestone (step 1.2). Otherwise a phase is over when all its steps that are not
 informational are done.
+
+A phase with **starts** begins on that date of the release file at the latest: from that day
+(UTC) the phases before it are over, and their open steps stay on the board as they are. Phase
+3 starts on `final_rc`, so in the final RC week a release is in the final RC phase although
+steps of RC build and validation (manual tests, tutorials) are still open. A release whose file
+has no such date moves on by its steps alone.
+
+A step with **blocks_in_phase** is blocking once the release is in the step's phase or a later
+one, while its collector records it as not done, whatever blocking flag the collector wrote. The
+open items of the milestone (step 3.1) and the open cherry-picks of the tracker (step 3.3) hold
+the final RC this way. A step its collector has not recorded, like a `manual_link` step, is not
+flagged, so it does not stay red for good.
 
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
 (its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is

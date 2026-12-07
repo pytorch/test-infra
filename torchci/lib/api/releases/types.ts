@@ -438,6 +438,12 @@ const ConfigStepSchema = z
       .describe(
         "Whether the step's blocking flag (shown in red) only counts until the release branch exists. Only for steps of minor releases."
       ),
+    blocks_in_phase: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the step is blocking once the release is in the step's phase (or a later one) and its collector has recorded it as not done, whatever blocking flag the collector wrote."
+      ),
     depends_on: z
       .array(z.string())
       .optional()
@@ -519,6 +525,12 @@ export const ReleaseConfigSchema = z
         z.object({
           id: z.number().int().describe("Phase number."),
           name: z.string().describe("Phase name."),
+          starts: z
+            .enum(["branch_cut", "final_rc", "ga"])
+            .optional()
+            .describe(
+              "The milestone date the phase starts on at the latest: from that date the release is in this phase (or a later one), whatever is still open in the phases before it."
+            ),
         })
       )
       .describe("The phases."),
