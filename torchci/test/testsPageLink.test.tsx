@@ -1,11 +1,7 @@
 // The classic commit and pull request pages' way to a commit's tests page:
 // a "Tests page" link with a "New" badge beside the GitHub and Phabricator
-// links, the same path under /tests, and a tooltip listing what it adds.
-import TestsPageLink, {
-  TESTS_PAGE_FEATURES,
-  TestsPageFeatures,
-  testsPageHref,
-} from "components/commit/TestsPageLink";
+// links, leading to the same path under /tests.
+import TestsPageLink, { testsPageHref } from "components/commit/TestsPageLink";
 import VersionControlLinks from "components/commit/VersionControlLinks";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -25,17 +21,6 @@ describe("TestsPageLink", () => {
       '<a href="/tests/pytorch/pytorch/commit/98de32e5">Tests page</a>'
     );
     expect(html.indexOf("Tests page")).toBeLessThan(html.indexOf("New"));
-  });
-
-  test("its tooltip lists each feature, one short line apiece", () => {
-    const html = renderToStaticMarkup(<TestsPageFeatures />);
-    expect(html.match(/<li/g)).toHaveLength(TESTS_PAGE_FEATURES.length);
-    for (const feature of TESTS_PAGE_FEATURES) {
-      expect(html).toContain(feature);
-      // Changelog items, not sentences.
-      expect(feature.split(" ").length).toBeLessThanOrEqual(3);
-      expect(feature).not.toMatch(/\.$/);
-    }
   });
 });
 

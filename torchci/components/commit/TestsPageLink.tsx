@@ -1,13 +1,5 @@
-import { Box, Tooltip, Typography, useTheme } from "@mui/material";
+import { Box, useTheme } from "@mui/material";
 import { alpha } from "@mui/material/styles";
-
-// What the tests page has that this page lacks, as its tooltip lists them.
-export const TESTS_PAGE_FEATURES = [
-  "Test-level results",
-  "Job timeline",
-  "GreenLight verdict",
-  "Faster load",
-] as const;
 
 // The tests page of a commit: the same path under /tests.
 export function testsPageHref(
@@ -16,19 +8,6 @@ export function testsPageHref(
   sha: string
 ): string {
   return `/tests/${repoOwner}/${repoName}/commit/${sha}`;
-}
-
-// The tooltip's list: one short line a feature.
-export function TestsPageFeatures() {
-  return (
-    <Box component="ul" sx={{ m: 0, pl: 2 }}>
-      {TESTS_PAGE_FEATURES.map((feature) => (
-        <Typography component="li" variant="caption" key={feature}>
-          {feature}
-        </Typography>
-      ))}
-    </Box>
-  );
 }
 
 // A small "New" badge after the link, in the theme's primary color on a
@@ -61,14 +40,12 @@ function NewBadge() {
 }
 
 // The commit's tests page, beside its GitHub and Phabricator links: a plain
-// link like theirs, a "New" badge, and what the page adds in its tooltip.
+// link like theirs, with a "New" badge after it.
 export default function TestsPageLink({ href }: { href: string }) {
   return (
-    <Tooltip title={<TestsPageFeatures />} placement="bottom-start">
-      <span>
-        <a href={href}>Tests page</a>
-        <NewBadge />
-      </span>
-    </Tooltip>
+    <span>
+      <a href={href}>Tests page</a>
+      <NewBadge />
+    </span>
   );
 }
