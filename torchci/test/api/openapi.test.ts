@@ -316,6 +316,7 @@ describe("GET /api/openapi.json", () => {
       "/api/releases",
       "/api/releases/{version}",
       "/api/releases/{version}/artifacts",
+      "/api/releases/{version}/cherry-picks",
       "/api/releases/{version}/config",
       "/api/releases/{version}/crcr",
       "/api/releases/{version}/milestone",
