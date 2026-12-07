@@ -7,13 +7,6 @@
       "macos"
     ]
   ],
-  "test_a_hook_returning_none_keeps_the_default_decision (__main__.MultiTemplateFusionDecisionGpuTest)": [
-    "205130",
-    "https://github.com/pytorch/pytorch/issues/205130",
-    [
-      "rocm"
-    ]
-  ],
   "test_aliasing (__main__.ForeachTests)": [
     "205642",
     "https://github.com/pytorch/pytorch/issues/205642",
@@ -651,14 +644,6 @@
     "201030",
     "https://github.com/pytorch/pytorch/issues/201030",
     [
-      "rocm"
-    ]
-  ],
-  "test_fn_gradgrad_grid_sampler_2d_cuda_float64 (__main__.TestBwdGradientsCUDA)": [
-    "204184",
-    "https://github.com/pytorch/pytorch/issues/204184",
-    [
-      "inductor",
       "rocm"
     ]
   ],
