@@ -14,6 +14,7 @@ import {
   costSeriesUrl,
   costTrendDaysUrl,
   coverageEcho,
+  current,
   decodeTrail,
   ownersEcho,
   scopeEcho,
@@ -58,6 +59,28 @@ describe("scoped routes echo the scope sorted", () => {
       periods: "49",
     });
     expect(trendEcho(body)).toBe(costTrendDaysUrl(REPO, PR, 49));
+  });
+
+  test("trend, with the split it was asked for", async () => {
+    const occupancy = await ask(trendRoute, "/api/tests/cost/trend", {
+      repo: REPO,
+      periods: "49",
+    });
+    const testRatio = await ask(trendRoute, "/api/tests/cost/trend", {
+      repo: REPO,
+      periods: "49",
+      split: "test_ratio",
+    });
+    expect([occupancy.split, testRatio.split]).toEqual([
+      "occupancy",
+      "test_ratio",
+    ]);
+    const url = costTrendDaysUrl(REPO, PR, 49, "test_ratio");
+    expect(trendEcho(testRatio)).toBe(url);
+    expect(trendEcho(occupancy)).toBe(costTrendDaysUrl(REPO, PR, 49));
+    // The previous split's answer is not current for the new URL.
+    expect(current(occupancy, url, trendEcho)).toBeUndefined();
+    expect(current(testRatio, url, trendEcho)).toBe(testRatio);
   });
 
   test("scope, in hours and in $ (day pieces)", async () => {
@@ -107,5 +130,22 @@ describe("scoped routes echo the scope sorted", () => {
       to: B.to,
     });
     expect(coverageEcho(body)).toBe(costCoverageUrl(REPO, PR, B));
+  });
+});
+
+describe("the trend URL's split", () => {
+  test("occupancy, the default, leaves the cost page's URL as it was", () => {
+    const url = costTrendDaysUrl(REPO, PR, 49);
+    expect(url).toBe(
+      "/api/tests/cost/trend?repo=pytorch%2Fpytorch&rollup=day&periods=49&workflow=pull&workflow=trunk"
+    );
+    expect(costTrendDaysUrl(REPO, PR, 49, "occupancy")).toBe(url);
+    expect(url).not.toContain("split");
+  });
+
+  test("test_ratio is asked for by name", () => {
+    expect(costTrendDaysUrl(REPO, [], 49, "test_ratio")).toBe(
+      "/api/tests/cost/trend?repo=pytorch%2Fpytorch&rollup=day&periods=49&split=test_ratio"
+    );
   });
 });

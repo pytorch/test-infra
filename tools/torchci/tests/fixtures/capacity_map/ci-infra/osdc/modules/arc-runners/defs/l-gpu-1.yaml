@@ -1,0 +1,4 @@
+runner:
+  name: l-gpu-1
+  instance_type: g5.4xlarge
+  gpu: 1

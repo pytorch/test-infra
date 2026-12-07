@@ -65,6 +65,7 @@ describe("trendDayCells", () => {
     repo: "pytorch/pytorch",
     rollup: "day",
     workflows: [],
+    split: "occupancy",
     start: periods[0],
     end: "2026-11-08",
     periods,

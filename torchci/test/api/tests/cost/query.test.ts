@@ -17,6 +17,7 @@ import { ownersDaysQuery, ownersQuery } from "lib/api/tests/cost/owners";
 import {
   coverageQuery,
   FILLING_HOURS,
+  MAIN_MS,
   runnerHoursQuery,
   TEST_COST,
   trendDailyQuery,
@@ -24,7 +25,7 @@ import {
   trendQuery,
 } from "lib/api/tests/cost/query";
 import { scopeDaysQuery, scopeQuery } from "lib/api/tests/cost/scope";
-import { TREND_ROLLUPS } from "lib/api/tests/cost/windows";
+import { TREND_ROLLUPS, type TrendRollup } from "lib/api/tests/cost/windows";
 import { CI_DATABASE } from "lib/api/tests/database";
 import { join } from "path";
 
@@ -54,6 +55,12 @@ const READERS: Record<string, string> = {
   coverage: coverageQuery(),
   ...Object.fromEntries(
     TREND_ROLLUPS.map((r) => [`trend ${r}`, trendQuery(r)])
+  ),
+  ...Object.fromEntries(
+    TREND_ROLLUPS.map((r) => [
+      `trend ${r} test_ratio`,
+      trendQuery(r, "test_ratio"),
+    ])
   ),
   trendDaily: trendDailyQuery(),
   // The drill, its bars, the banner and the cases gate.
@@ -90,6 +97,7 @@ const READ = [
   "runner_labels",
   "trigger",
   "occupancy_runner_milliseconds",
+  "test_ratio_runner_milliseconds",
   "computed_at",
 ];
 
@@ -159,7 +167,8 @@ describe("each day as last computed", () => {
       "max(computed_at) OVER (PARTITION BY day)"
     );
     for (const sql of [
-      ...TREND_ROLLUPS.map(trendQuery),
+      ...TREND_ROLLUPS.map((r) => trendQuery(r)),
+      ...TREND_ROLLUPS.map((r) => trendQuery(r, "test_ratio")),
       trendDailyQuery(),
       scopeQuery("sides", [], "o"),
       scopeQuery("days", decodeTrail("m:NVIDIA%20L4"), "o"),
@@ -193,7 +202,7 @@ describe("the two triggers", () => {
     // The part of pushes to main, beside the whole, for cost per commit.
     const part =
       "sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms";
-    for (const sql of TREND_ROLLUPS.map(trendQuery)) {
+    for (const sql of TREND_ROLLUPS.map((r) => trendQuery(r))) {
       expect(sql).toContain("sum(occupancy_runner_milliseconds) AS ms");
       expect(sql).toContain(part);
       expect(sql).toContain("AS main_runner_hours");
@@ -202,6 +211,82 @@ describe("the two triggers", () => {
     for (const sql of [runnerHoursQuery(), coverageQuery()]) {
       expect(sql).not.toMatch(/\btrigger\b/);
     }
+  });
+});
+
+// The trend's SQL for each rollup as it read before the split was added
+// (only the period differs): the cost page's query, which the default
+// split must keep byte for byte.
+const occupancySql = (period: string) => `
+WITH
+  cells AS (
+    SELECT ${period} AS period, test_file,
+      arrayStringConcat(runner_labels, ',') AS label,
+      sum(occupancy_runner_milliseconds) AS ms,
+      sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms
+    FROM ci.test_cost
+    WHERE repo = {repo: String}
+      AND day >= toDate({start: DateTime64(3)}) AND day < toDate({end: DateTime64(3)})
+      AND (empty({workflows: Array(String)})
+      OR lower(replaceRegexpAll(workflow_path, '^.*/|[.]ya?ml$', '')) IN {workflows: Array(String)})
+      AND (day, computed_at) IN (
+    SELECT day, max(computed_at) FROM ci.test_cost
+    WHERE repo = {repo: String}
+      AND day >= toDate({start: DateTime64(3)}) AND day < toDate({end: DateTime64(3)})
+    GROUP BY day
+  )
+    GROUP BY period, test_file, label
+  )
+SELECT period, owner, label,
+  round(sum(ms / length(owner_list)) / 3600000, 4) AS runner_hours,
+  round(sum(main_ms / length(owner_list)) / 3600000, 4) AS main_runner_hours
+FROM (
+  SELECT c.*,
+      multiIf(c.test_file = '', ['unattributed:no_test_reports'],
+        empty(o.owners), ['unattributed:no_owner'], o.owners) AS owner_list
+    FROM cells AS c
+    LEFT JOIN (
+      SELECT file, owners FROM ci.owners FINAL WHERE repo = {repo: String}
+    ) AS o ON o.file = c.test_file
+)
+ARRAY JOIN owner_list AS owner
+GROUP BY period, owner, label
+SETTINGS join_use_nulls = 0`;
+const OCCUPANCY_SQL: Record<TrendRollup, string> = {
+  day: occupancySql("toString(day)"),
+  week: occupancySql("toString(toMonday(day))"),
+  month: occupancySql("toString(toStartOfMonth(day))"),
+};
+
+describe("the split", () => {
+  test("occupancy, the default, keeps the cost page's SQL byte for byte", () => {
+    for (const r of TREND_ROLLUPS) expect(trendQuery(r)).toBe(OCCUPANCY_SQL[r]);
+    expect(MAIN_MS).toBe(
+      "sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms"
+    );
+    for (const r of TREND_ROLLUPS) {
+      const sql = trendQuery(r);
+      expect(trendQuery(r, "occupancy")).toBe(sql);
+      expect(sql).toContain("occupancy_runner_milliseconds");
+      expect(sql).not.toContain("test_ratio");
+    }
+  });
+
+  test("test_ratio reads its column for both sums, and only the column differs", () => {
+    for (const r of TREND_ROLLUPS) {
+      const sql = trendQuery(r, "test_ratio");
+      expect(sql).toContain("sum(test_ratio_runner_milliseconds) AS ms");
+      expect(sql).toContain(
+        "sumIf(test_ratio_runner_milliseconds, trigger = 'push:main') AS main_ms"
+      );
+      expect(sql).not.toContain("occupancy");
+      expect(sql.replaceAll("test_ratio_", "occupancy_")).toBe(trendQuery(r));
+    }
+  });
+
+  test("the daily totals stay on occupancy: a label's day sums the same under either split", () => {
+    expect(trendDailyQuery()).toContain("occupancy_runner_milliseconds");
+    expect(trendDailyQuery()).not.toContain("test_ratio");
   });
 });
 

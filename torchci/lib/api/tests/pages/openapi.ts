@@ -23,6 +23,11 @@ import {
   TESTS_PAGE_UNSUPPORTED_PARAMETERS,
   TestsPageQuerySchema,
 } from "lib/api/tests/pages/parameters";
+import {
+  BACKPRESSURE_PAGE_PARAMETER_DEFINITIONS,
+  BACKPRESSURE_PAGE_PATH,
+  BackpressurePageQuerySchema,
+} from "lib/tests/cost/backpressure/page";
 
 // The HUD pages built on the tests endpoints, in /api/openapi.json under the
 // `pages` tag: HTML for people, listed so that a caller of the API can give
@@ -140,6 +145,26 @@ export const testsPagesOpenApi: ApiResource = {
           ...parameterQueryParameters(
             CostPageQuerySchema,
             COST_PAGE_PARAMETER_DEFINITIONS
+          ),
+        ],
+        responses: { "200": HTML_RESPONSE },
+        security: [],
+      },
+    },
+    [BACKPRESSURE_PAGE_PATH]: {
+      get: {
+        operationId: "testsCostBackpressurePage",
+        tags: [PAGES_TAG],
+        summary:
+          "HUD page (experimental): the backpressure rules replayed on a repository's push:main runner-hours per commit",
+        description: `An experimental simulation, not linked from the cost page: the sustained-growth and surge backpressure rules replayed in the reader's browser on push:main runner-hours per commit (pooled: runner-hours over pushes to main) from GET /api/tests/cost/trend (rollup=day), with series by capacity bucket, machine (the machines of getTestsCost, GET /api/tests/cost, asked for on the first machine view) or runner label, and owners under a cutoff summed into a clustered long tail. Nothing is posted: the page opens no Issue and writes no comment. ${PAGE_NATURE} Every detector setting and view choice is a parameter below, left off at its default; dates are UTC days, written resolved, so a link replays the same days.`,
+        parameters: [
+          ...Object.entries(TESTS_PAGE_PATH_PARAMETERS).map(([name, schema]) =>
+            pathParameter(name, schema)
+          ),
+          ...parameterQueryParameters(
+            BackpressurePageQuerySchema,
+            BACKPRESSURE_PAGE_PARAMETER_DEFINITIONS
           ),
         ],
         responses: { "200": HTML_RESPONSE },

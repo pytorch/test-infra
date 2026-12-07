@@ -1,0 +1,4 @@
+runner:
+  name: l-b200-2
+  instance_type: p6-b200.48xlarge
+  gpu: 2

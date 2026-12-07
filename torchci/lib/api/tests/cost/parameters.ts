@@ -16,8 +16,10 @@ import {
   COST_WINDOWS,
   DEFAULT_COST_WINDOW,
   DEFAULT_TREND_ROLLUP,
+  DEFAULT_TREND_SPLIT,
   TREND_MAX_PERIODS,
   TREND_ROLLUPS,
+  TREND_SPLITS,
 } from "lib/api/tests/cost/windows";
 import {
   exactValues,
@@ -61,7 +63,8 @@ export function costQueryParameters() {
 // The trend takes the repository, the rollup and the page's workflow scope:
 // its answer holds every owner and runner label of each period, so owners
 // are compared and priced from the one answer, while a scope, which the page
-// changes rarely, is asked for.
+// changes rarely, is asked for. So is the split (TREND_SPLITS); the cost
+// page keeps the default, occupancy.
 const PERIODS_ERROR = `periods must be a whole number from 1 to ${TREND_MAX_PERIODS.day}`;
 
 export const COST_TREND_PARAMETER_DEFINITIONS = {
@@ -93,6 +96,17 @@ export const COST_TREND_PARAMETER_DEFINITIONS = {
       .optional()
       .describe(
         "How many periods, the last running through yesterday: 42 days, 26 weeks or 13 months when absent; at most 400 (weeks stop at 60, months at 14)."
+      ),
+  },
+  split: {
+    encoding: "single",
+    schema: z
+      .enum(TREND_SPLITS, {
+        error: `split must be one of: ${TREND_SPLITS.join(", ")}`,
+      })
+      .default(DEFAULT_TREND_SPLIT)
+      .describe(
+        "How each test job's wall time is split among its test files: occupancy (the default, as the cost page shows) splits each moment of a job evenly among the test files running then; test_ratio splits the job's wall time by each file's share of the job's test time, which does not depend on the order tests run in."
       ),
   },
 } as const satisfies Record<string, ParameterDefinition>;

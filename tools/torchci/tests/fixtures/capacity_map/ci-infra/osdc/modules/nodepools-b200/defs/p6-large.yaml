@@ -1,0 +1,5 @@
+fleet:
+  name: p6-large
+  instances:
+    - type: p6-b200.48xlarge
+      capacity_type: reserved

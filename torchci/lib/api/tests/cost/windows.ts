@@ -43,6 +43,15 @@ export const TREND_MAX_PERIODS: Record<TrendRollup, number> = {
   month: 14,
 };
 
+// How the trend splits each test job's wall time among its test files:
+// occupancy, each moment shared evenly by the files running then (the cost
+// page's split), or test_ratio, by each file's share of the job's test time,
+// which does not depend on the order tests run in. Both add up to the job's
+// wall time.
+export const TREND_SPLITS = ["occupancy", "test_ratio"] as const;
+export type TrendSplit = (typeof TREND_SPLITS)[number];
+export const DEFAULT_TREND_SPLIT: TrendSplit = "occupancy";
+
 // How many days before today a trend's daily totals reach at least, so the
 // page's presets (lib/tests/cost/select.ts presetRanges) know every day of
 // their A and B, whatever the periods asked: month over month reaches

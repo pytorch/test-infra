@@ -1,4 +1,8 @@
-import { MAX_CHANGE_DAYS, parseDayRange } from "lib/api/tests/cost/parameters";
+import {
+  MAX_CHANGE_DAYS,
+  parseCostTrendParams,
+  parseDayRange,
+} from "lib/api/tests/cost/parameters";
 
 describe("the periods compared", () => {
   test("from..to, both real days in order, at most 400 days", () => {
@@ -24,6 +28,34 @@ describe("the periods compared", () => {
       "22-10-2026..28-10-2026",
     ]) {
       expect(parseDayRange(bad)).toBeNull();
+    }
+  });
+});
+
+describe("the trend's split", () => {
+  const parse = (query: Record<string, string | string[]>) =>
+    parseCostTrendParams({ repo: "pytorch/pytorch", ...query });
+
+  test("is occupancy when absent, the cost page's split", () => {
+    const parsed = parse({});
+    expect(parsed.success && parsed.data.split).toBe("occupancy");
+  });
+
+  test("takes test_ratio and occupancy", () => {
+    for (const split of ["test_ratio", "occupancy"]) {
+      const parsed = parse({ split });
+      expect(parsed.success && parsed.data.split).toBe(split);
+    }
+  });
+
+  test("rejects any other value, or two", () => {
+    for (const split of [
+      "time",
+      "",
+      "Test_Ratio",
+      ["occupancy", "test_ratio"],
+    ]) {
+      expect(parse({ split }).success).toBe(false);
     }
   });
 });
