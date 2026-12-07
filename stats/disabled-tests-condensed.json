@@ -124,14 +124,6 @@
       "inductor"
     ]
   ],
-  "test_bucketization_int32_overflow_mps (__main__.TestReductionsDeviceMPS)": [
-    "207212",
-    "https://github.com/pytorch/pytorch/issues/207212",
-    [
-      "mac",
-      "macos"
-    ]
-  ],
   "test_builtin_remote_message_dropped_timeout_to_self (__main__.FaultyFaultyAgentRpcTest)": [
     "69179",
     "https://github.com/pytorch/pytorch/issues/69179",
