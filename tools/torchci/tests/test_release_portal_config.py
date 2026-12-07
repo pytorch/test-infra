@@ -174,9 +174,7 @@ class TestValidateShared(TestCase):
         resolved = cfg.load_resolved("2.16.0")
         phases = {p["id"]: p for p in resolved["phases"]}
         self.assertEqual(phases[3].get("starts"), "final_rc")
-        self.assertEqual(
-            [p["id"] for p in resolved["phases"] if "starts" in p], [3]
-        )
+        self.assertEqual([p["id"] for p in resolved["phases"] if "starts" in p], [3])
         steps = {s["id"]: s for s in resolved["steps"]}
         self.assertEqual(
             sorted(s["id"] for s in steps.values() if s.get("blocks_in_phase")),
