@@ -7,11 +7,14 @@ from utils import demotion, jwt_helper
 from utils.config import get_config
 from utils.misc import HTTPException, JSON_HEADERS, parse_lambda_event
 
-from . import callback_handler, cleanup_handler
+from . import callback_handler, cleanup_handler, release_dispatch_handler
 
 
 logging.getLogger().setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
+
+_RELEASE_DISPATCH_PATH = "/github/release-dispatch"
+_ROUTES = frozenset({"/github/callback", _RELEASE_DISPATCH_PATH})
 
 
 def lambda_handler(event, context):
@@ -33,8 +36,8 @@ def lambda_handler(event, context):
 
     logger.info("request method=%s path=%s", method, path)
 
-    if method != "POST" or path != "/github/callback":
-        if path == "/github/callback":
+    if method != "POST" or path not in _ROUTES:
+        if path in _ROUTES:
             return {
                 "statusCode": 405,
                 "headers": JSON_HEADERS,
@@ -56,6 +59,15 @@ def lambda_handler(event, context):
         jwt_helper.load_ci_providers(config)
 
         oidc_claims = jwt_helper.verify_oidc_token(headers.get("authorization", ""))
+        if path == _RELEASE_DISPATCH_PATH:
+            # Not a callback: a workflow of this repo asking for a release run.
+            result = release_dispatch_handler.handle(config, oidc_claims, body)
+            return {
+                "statusCode": 200,
+                "headers": JSON_HEADERS,
+                "body": json.dumps(result),
+            }
+
         # The repo whose rows this callback may touch: the OIDC repository,
         # or for a late report from a configured delegate, the repo it reports for.
         verified_repo = jwt_helper.resolve_reporting_repo(

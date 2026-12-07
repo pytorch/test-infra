@@ -1,11 +1,10 @@
 """GitHub API helpers"""
 
 import logging
+from collections.abc import Mapping
 
 import github
 from github import GithubIntegration
-
-from .misc import EventDispatchPayload
 
 
 logger = logging.getLogger(__name__)
@@ -169,7 +168,7 @@ def create_repository_dispatch(
     token: str,
     repo_full_name: str,
     event_type: str,
-    client_payload: EventDispatchPayload,
+    client_payload: Mapping[str, object],
     timeout: int = 20,
     gh_client: github.Github | None = None,
 ) -> None:

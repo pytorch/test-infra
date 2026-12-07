@@ -1,0 +1,72 @@
+name: CRCR release dispatch
+
+# Asks the downstream repos that opted in (`release` in their CRCR allowlist events) to
+# run their CI against the newest release candidate of pytorch/pytorch, once its binary
+# builds have finished. See "Running a release candidate" in
+# aws/lambda/cross_repo_ci_relay/README.md.
+#
+# The relay trusts this workflow by its OIDC token (the repository and this file on
+# main). If the path or name of this file changes, change release_dispatchers in
+# aws/lambda/cross_repo_ci_relay/config/ci_providers.yml too.
+
+on:
+  # The schedule is commented out util it is tested and ready to be used.
+  # schedule:
+  #   # Every day at 15:00 UTC. The candidate is sent again each day until the next one
+  #   # is tagged.
+  #   - cron: 0 15 * * *
+  pull_request:
+    paths:
+      - .github/workflows/crcr-release-dispatch.yml
+      - tools/analytics/crcr_release_dispatch.py
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Send this tag (vX.Y.Z-rcN or vX.Y.Z) instead of the newest candidate, without waiting for its builds"
+        type: string
+        default: ""
+      dry_run:
+        description: "Only say what would be sent"
+        type: boolean
+        default: false
+
+concurrency:
+  group: crcr-release-dispatch-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'pytorch/test-infra'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the relay authenticates this workflow by its OIDC token
+
+    steps:
+    - name: Checkout test-infra
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      run: python3 -m pip install PyYAML==6.0.3
+
+    - name: Send the newest release candidate to the downstream repos
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        # A pull request only shows what would be sent.
+        DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
+      run: |
+        set -eu
+        args=()
+        if [ -n "${TAG}" ]; then
+          args+=(--tag "${TAG}")
+        fi
+        if [ "${DRY_RUN}" = "true" ]; then
+          args+=(--dry-run)
+        fi
+        python3 tools/analytics/crcr_release_dispatch.py "${args[@]}"

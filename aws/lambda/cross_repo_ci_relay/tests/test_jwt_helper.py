@@ -7,8 +7,10 @@ from utils.jwt_helper import (
     BUILDKITE_ISSUER,
     BUILDKITE_REPO_MAP,
     GITHUB_ISSUER,
+    is_release_dispatcher,
     LATE_REPORT_DELEGATES,
     load_ci_provider_mappings,
+    RELEASE_DISPATCHERS,
     resolve_reporting_repo,
     verify_oidc_token,
 )
@@ -565,6 +567,108 @@ class TestLateReportDelegates(unittest.TestCase):
             "not-a-map",
         )
         self.assertEqual(LATE_REPORT_DELEGATES, [])
+
+
+DISPATCH_WORKFLOW = (
+    "pytorch/test-infra/.github/workflows/crcr-release-dispatch.yml@refs/heads/main"
+)
+
+
+def _dispatcher(**overrides):
+    entry = {"repository": "pytorch/test-infra", "job_workflow_ref": DISPATCH_WORKFLOW}
+    entry.update(overrides)
+    return entry
+
+
+def _load_dispatchers(*entries):
+    load_ci_provider_mappings(
+        {"providers": {"github": {"release_dispatchers": list(entries)}}}
+    )
+
+
+class TestReleaseDispatchers(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(RELEASE_DISPATCHERS.clear)
+        _load_dispatchers(_dispatcher())
+
+    def _claims(self, **overrides):
+        return _fake_github_claims(
+            **{
+                "repository": "pytorch/test-infra",
+                "job_workflow_ref": DISPATCH_WORKFLOW,
+                **overrides,
+            }
+        )
+
+    def test_the_listed_workflow_is_a_dispatcher(self):
+        self.assertTrue(is_release_dispatcher(self._claims()))
+
+    def test_another_workflow_of_the_same_repo_is_not(self):
+        claims = self._claims(
+            job_workflow_ref=DISPATCH_WORKFLOW.replace("crcr-release-dispatch", "x")
+        )
+        self.assertFalse(is_release_dispatcher(claims))
+
+    def test_the_workflow_on_another_ref_is_not(self):
+        for ref in ("refs/heads/my-branch", "refs/pull/1/merge", "refs/tags/v1"):
+            with self.subTest(ref):
+                claims = self._claims(
+                    job_workflow_ref=DISPATCH_WORKFLOW.replace("refs/heads/main", ref)
+                )
+                self.assertFalse(is_release_dispatcher(claims))
+
+    def test_a_fork_with_the_same_workflow_is_not(self):
+        self.assertFalse(
+            is_release_dispatcher(self._claims(repository="someone/test-infra"))
+        )
+
+    def test_a_token_without_job_workflow_ref_is_not(self):
+        # Buildkite tokens have no job_workflow_ref.
+        self.assertFalse(is_release_dispatcher({"repository": "pytorch/test-infra"}))
+
+    def test_nobody_is_a_dispatcher_without_config(self):
+        RELEASE_DISPATCHERS.clear()
+        self.assertFalse(is_release_dispatcher(self._claims()))
+
+    def test_a_late_report_delegate_is_not_a_dispatcher(self):
+        load_ci_provider_mappings(
+            {
+                "providers": {
+                    "github": {
+                        "late_report_delegates": [_delegate()],
+                    }
+                }
+            }
+        )
+        self.addCleanup(LATE_REPORT_DELEGATES.clear)
+        self.assertFalse(
+            is_release_dispatcher(self._claims(job_workflow_ref=TRIAGE_WORKFLOW))
+        )
+
+    def test_reloading_the_config_replaces_the_dispatchers(self):
+        load_ci_provider_mappings({})
+        self.assertEqual(RELEASE_DISPATCHERS, [])
+
+    def test_incomplete_or_unpinned_entries_are_skipped(self):
+        _load_dispatchers(
+            _dispatcher(repository=""),
+            _dispatcher(repository="test-infra"),
+            # No ref: would trust every version of the workflow.
+            _dispatcher(job_workflow_ref="pytorch/test-infra/.github/workflows/x.yml"),
+            "not-a-map",
+        )
+        self.assertEqual(RELEASE_DISPATCHERS, [])
+
+    def test_the_checked_in_config_lists_the_dispatch_workflow(self):
+        from pathlib import Path
+
+        import yaml
+
+        raw = yaml.safe_load(
+            (Path(__file__).parents[1] / "config" / "ci_providers.yml").read_text()
+        )
+        load_ci_provider_mappings(raw)
+        self.assertEqual(RELEASE_DISPATCHERS, [_dispatcher()])
 
 
 if __name__ == "__main__":
