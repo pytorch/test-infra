@@ -42,10 +42,7 @@ const noReverts: ReleaseResource<ReleaseReverts> = {
 const noCherryPicks: ReleaseResource<ReleaseTrackerCherryPicks> = {
   data: {
     version: "2.16.0",
-    branch: "release/2.16",
-    tracker: null,
-    open: [],
-    last_checked: null,
+    steps: {},
   },
   error: undefined,
   isLoading: false,
@@ -308,6 +305,12 @@ const cherryPickPhases: ReleaseBoard["phases"] = [
         name: "No open cherry-pick requests in the release tracker",
         status: "in_progress",
       },
+      {
+        ...phases[0].steps[0],
+        id: "3.3",
+        name: "No outstanding cherry-picks in the tracker",
+        status: "in_progress",
+      },
     ],
   },
 ];
@@ -328,39 +331,76 @@ function cherryPicksResource(
 function openCherryPicks(): ReleaseTrackerCherryPicks {
   return {
     version: "2.16.0",
-    branch: "release/2.16",
-    tracker: {
-      number: 207155,
-      title: "[v.2.16.0] Release Tracker",
-      url: "https://github.com/pytorch/pytorch/issues/207155",
-      state: "open",
-    },
-    open: [
-      {
-        release_pr: 207999,
-        release_pr_url: "https://github.com/pytorch/pytorch/pull/207999",
-        title: "Fix the release blocker",
-        target_branch: "release/2.16",
-        status: "open",
-        comment_url:
-          "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
-        author: "release-manager",
-        category: "release-blocking",
-        trunk_pr: 207900,
-        trunk_pr_url: "javascript:alert(1)",
+    steps: {
+      "2.16": {
+        branch: "release/2.16",
+        tracker: {
+          number: 207155,
+          title: "[v.2.16.0] Release Tracker",
+          url: "https://github.com/pytorch/pytorch/issues/207155",
+          state: "open",
+        },
+        open: [
+          {
+            release_pr: 207999,
+            release_pr_url: "https://github.com/pytorch/pytorch/pull/207999",
+            title: "Fix the release blocker",
+            target_branch: "release/2.16",
+            status: "open",
+            comment_url:
+              "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
+            author: "release-manager",
+            category: "release-blocking",
+            trunk_pr: 207900,
+            trunk_pr_url: "javascript:alert(1)",
+          },
+        ],
+        last_checked: "2026-12-03T10:00:00.000Z",
       },
-    ],
-    last_checked: "2026-12-03T10:00:00.000Z",
+    },
   };
 }
 
-function cherryPickButton(renderer: ReactTestRenderer) {
+function emptyCherryPicks(): ReleaseTrackerCherryPicks {
+  const cherryPicks = openCherryPicks();
+  return {
+    ...cherryPicks,
+    steps: {
+      "2.16": { ...cherryPicks.steps["2.16"], open: [] },
+    },
+  };
+}
+
+function cherryPicksForBothSteps(): ReleaseTrackerCherryPicks {
+  const cherryPicks = openCherryPicks();
+  return {
+    ...cherryPicks,
+    steps: {
+      ...cherryPicks.steps,
+      "3.3": {
+        ...cherryPicks.steps["2.16"],
+        branch: "release/2.15",
+        open: [
+          {
+            ...cherryPicks.steps["2.16"].open[0],
+            release_pr: 208000,
+            release_pr_url: "https://github.com/pytorch/pytorch/pull/208000",
+            title: "Fix the patch release blocker",
+            target_branch: "release/2.15",
+          },
+        ],
+      },
+    },
+  };
+}
+
+function cherryPickButton(renderer: ReactTestRenderer, stepId = "2.16") {
   return renderer.root
     .findAllByType(Button)
     .find(
       (button) =>
         button.props["aria-label"] ===
-        "Open cherry-pick requests for step 2.16"
+        `Open cherry-pick requests for step ${stepId}`
     )!;
 }
 
@@ -393,6 +433,29 @@ test("lists open tracker cherry-pick requests after expanding the step", () => {
   act(() => renderer.unmount());
 });
 
+test("uses the observation for the expanded cherry-pick step", () => {
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(
+      <ReleaseStepTable
+        cherryPicks={cherryPicksResource(cherryPicksForBothSteps())}
+        milestone={noMilestone}
+        phases={cherryPickPhases}
+        reverts={noReverts}
+      />
+    );
+  });
+
+  act(() => cherryPickButton(renderer, "2.16").props.onClick());
+  expect(JSON.stringify(renderer.toJSON())).toContain("#207999");
+  expect(JSON.stringify(renderer.toJSON())).not.toContain("#208000");
+  act(() => cherryPickButton(renderer, "2.16").props.onClick());
+  act(() => cherryPickButton(renderer, "3.3").props.onClick());
+  expect(JSON.stringify(renderer.toJSON())).toContain("#208000");
+  expect(JSON.stringify(renderer.toJSON())).not.toContain("#207999");
+  act(() => renderer.unmount());
+});
+
 test("distinguishes unscanned and empty tracker cherry-pick requests", () => {
   const cases: Array<{
     cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks>;
@@ -407,7 +470,7 @@ test("distinguishes unscanned and empty tracker cherry-pick requests", () => {
       message: "Cherry-pick requests have not been scanned yet",
     },
     {
-      cherryPicks: cherryPicksResource({ ...openCherryPicks(), open: [] }),
+      cherryPicks: cherryPicksResource(emptyCherryPicks()),
       message: "No open cherry-pick requests in the release tracker",
     },
   ];

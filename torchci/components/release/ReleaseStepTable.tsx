@@ -223,8 +223,10 @@ function ResourceUnavailable({
 
 function CherryPickRequests({
   cherryPicks,
+  stepId,
 }: {
   cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks>;
+  stepId: string;
 }) {
   if (cherryPicks.data === undefined) {
     if (cherryPicks.error !== undefined) {
@@ -243,7 +245,8 @@ function CherryPickRequests({
     );
   }
 
-  if (cherryPicks.data.last_checked === null) {
+  const observation = cherryPicks.data.steps[stepId];
+  if (observation === undefined) {
     return (
       <Typography color="text.secondary" variant="body2">
         Cherry-pick requests have not been scanned yet.
@@ -251,7 +254,7 @@ function CherryPickRequests({
     );
   }
 
-  if (cherryPicks.data.tracker === null) {
+  if (observation.tracker === null) {
     return (
       <Typography color="text.secondary" variant="body2">
         The release tracker has not been discovered yet.
@@ -259,7 +262,7 @@ function CherryPickRequests({
     );
   }
 
-  if (cherryPicks.data.open.length === 0) {
+  if (observation.open.length === 0) {
     return (
       <Typography color="text.secondary" variant="body2">
         No open cherry-pick requests in the release tracker.
@@ -282,7 +285,7 @@ function CherryPickRequests({
           </TableRow>
         </TableHead>
         <TableBody>
-          {cherryPicks.data.open.map((request) => (
+          {observation.open.map((request) => (
             <TableRow key={request.release_pr}>
               <TableCell>
                 <SafeLink
@@ -571,7 +574,10 @@ export function ReleaseStepTable({
                             {details === "milestone" ? (
                               <MilestoneItems milestone={milestone} />
                             ) : details === "cherryPicks" ? (
-                              <CherryPickRequests cherryPicks={cherryPicks} />
+                              <CherryPickRequests
+                                cherryPicks={cherryPicks}
+                                stepId={step.id}
+                              />
                             ) : (
                               <PendingReverts reverts={reverts} />
                             )}

@@ -177,7 +177,7 @@ export const releasesApiOpenApi: ApiResource = {
         tags: [RELEASES_TAG],
         security: [],
         summary: "A release tracker's open cherry-pick requests",
-        description: `The latest collector scan of the release tracker comments that use the standard \`Link to release branch PR:\` field. An entry remains open while its release-branch pull request is open. A request targeting a different branch remains visible with \`wrong_branch\`, so the check cannot silently pass. A null \`last_checked\` means the collector has not scanned this release yet. ${CACHE_NOTE}`,
+        description: `The latest collector scan for each release step that reads tracker comments using the standard \`Link to release branch PR:\` field. An entry remains open while its release-branch pull request is open. A request targeting a different branch remains visible with \`wrong_branch\`, so the check cannot silently pass. A missing step means the collector has not scanned it yet. ${CACHE_NOTE}`,
         parameters: releasePathParameters(),
         responses: {
           "200": jsonResponse(

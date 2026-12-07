@@ -174,10 +174,7 @@ const reverts: ReleaseReverts = {
 
 const cherryPicks: ReleaseTrackerCherryPicks = {
   version: "2.16.0",
-  branch: "release/2.16",
-  tracker: null,
-  open: [],
-  last_checked: null,
+  steps: {},
 };
 
 const artifacts: ArtifactPage = {

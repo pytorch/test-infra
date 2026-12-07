@@ -171,7 +171,7 @@ export async function releaseTrackerCherryPicksHandler(
         `The portal has no release ${version}`
       );
     }
-    return ok(await getTrackerCherryPicks(version, release.config.branch));
+    return ok(await getTrackerCherryPicks(version));
   } catch (error) {
     return failQuery(
       "GET /api/releases/{version}/cherry-picks",

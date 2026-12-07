@@ -563,13 +563,17 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
     ],
   });
 
-  function answerCherryPicks(detailsValue: string | null) {
+  function answerCherryPicks(
+    detailsValue: string | null,
+    stepId = "2.16"
+  ) {
     query.mockImplementation(async (sql: string) =>
       sql.includes("check_type = 'release_tracker_cherry_picks'")
         ? detailsValue === null
           ? []
           : [
               {
+                step_id: stepId,
                 details: detailsValue,
                 last_checked: "2026-12-03 10:00:00.000",
               },
@@ -589,10 +593,14 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
     expect(ReleaseTrackerCherryPicksSchema.parse(body)).toEqual(body);
     expect(body).toMatchObject({
       version: "2.16.0",
-      branch: "release/2.16",
-      tracker: { number: 207155 },
-      open: [{ release_pr: 207999, status: "open" }],
-      last_checked: "2026-12-03T10:00:00.000Z",
+      steps: {
+        "2.16": {
+          branch: "release/2.16",
+          tracker: { number: 207155 },
+          open: [{ release_pr: 207999, status: "open" }],
+          last_checked: "2026-12-03T10:00:00.000Z",
+        },
+      },
     });
     expect(headers.get("Cache-Control")).toMatch(/^public, /);
   });
@@ -607,11 +615,42 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
     expect(status).toBe(200);
     expect(body).toEqual({
       version: "2.16.0",
-      branch: "release/2.16",
-      tracker: null,
-      open: [],
-      last_checked: null,
+      steps: {},
     });
+  });
+
+  test("keeps tracker observations scoped to their release steps", async () => {
+    const otherDetails = JSON.stringify({
+      ...JSON.parse(details),
+      branch: "release/2.15",
+      open: [],
+    });
+    query.mockImplementation(async (sql: string) =>
+      sql.includes("check_type = 'release_tracker_cherry_picks'")
+        ? [
+            {
+              step_id: "2.16",
+              details,
+              last_checked: "2026-12-03 10:00:00.000",
+            },
+            {
+              step_id: "3.3",
+              details: otherDetails,
+              last_checked: "2026-12-04 10:00:00.000",
+            },
+          ]
+        : [stateRow("2.16.0", "2.16")]
+    );
+    const { status, body } = await callRoute(
+      getCherryPicks,
+      "/api/releases/{version}/cherry-picks",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(body.steps["2.16"].branch).toBe("release/2.16");
+    expect(body.steps["2.16"].open).toHaveLength(1);
+    expect(body.steps["3.3"].branch).toBe("release/2.15");
+    expect(body.steps["3.3"].open).toEqual([]);
   });
 
   test("does not expose malformed collector details", async () => {

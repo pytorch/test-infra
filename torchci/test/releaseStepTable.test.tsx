@@ -42,10 +42,7 @@ const reverts: ReleaseResource<ReleaseReverts> = {
 const cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks> = {
   data: {
     version: "2.16.0",
-    branch: "release/2.16",
-    tracker: null,
-    open: [],
-    last_checked: null,
+    steps: {},
   },
   error: undefined,
   isLoading: false,

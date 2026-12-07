@@ -368,29 +368,23 @@ export const CollectedTrackerCherryPicksSchema = z.object({
   open: z.array(CherryPickRequestSchema),
 });
 
+const TrackerCherryPickObservationSchema = CollectedTrackerCherryPicksSchema.extend({
+  last_checked: z
+    .string()
+    .describe("When the collector last scanned this tracker step, ISO 8601 UTC."),
+});
+
 export const ReleaseTrackerCherryPicksSchema = z
   .object({
     version: VersionSchema,
-    branch: z
-      .string()
+    steps: z
+      .record(z.string(), TrackerCherryPickObservationSchema)
       .describe(
-        "The release branch the collector expected the pull requests to target."
+        "The latest collector observation for each tracker-check step. An absent step has not been scanned yet."
       ),
-    tracker: ReleaseTrackerSchema.nullable().describe(
-      "The release tracker scanned by the collector; null before the tracker can be discovered."
-    ),
-    open: z
-      .array(CherryPickRequestSchema)
-      .describe(
-        "Open release-branch cherry-pick requests. Entries with a different target branch remain visible as wrong_branch."
-      ),
-    last_checked: z
-      .string()
-      .nullable()
-      .describe("When the collector last scanned the tracker, ISO 8601 UTC."),
   })
   .describe(
-    "The latest scan of open cherry-pick requests declared by a release tracker. A null last_checked means the collector has not scanned the release yet."
+    "The latest open cherry-pick request scans declared by a release tracker, keyed by release-step ID."
   );
 
 // One revert as the collector persists it in the details of a
