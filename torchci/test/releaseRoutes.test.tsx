@@ -4,6 +4,7 @@ import type {
   ReleaseIndex,
   ReleaseMilestoneItems,
   ReleaseReverts,
+  ReleaseTrackerCherryPicks,
 } from "lib/api/releases/types";
 import {
   releaseIndexUrlForNotFound,
@@ -171,6 +172,14 @@ const reverts: ReleaseReverts = {
   last_checked: "2026-11-13T00:00:00Z",
 };
 
+const cherryPicks: ReleaseTrackerCherryPicks = {
+  version: "2.16.0",
+  branch: "release/2.16",
+  tracker: null,
+  open: [],
+  last_checked: null,
+};
+
 const artifacts: ArtifactPage = {
   rc: "rc3",
   summary: {
@@ -316,6 +325,7 @@ describe("release routes", () => {
       <ReleaseBoardPageContent
         version="2.16.0"
         board={resource(board)}
+        cherryPicks={resource(cherryPicks)}
         index={resource(index)}
         milestone={resource(milestone)}
         reverts={resource(reverts)}
@@ -349,6 +359,7 @@ describe("release routes", () => {
           status: 404,
           code: "not_found",
         })}
+        cherryPicks={resource(cherryPicks)}
         index={resource(index)}
         milestone={resource(milestone)}
         reverts={resource(reverts)}
@@ -384,6 +395,7 @@ describe("release routes", () => {
       <ReleaseBoardPageContent
         version="2.15.0"
         board={resource(releasedBoard)}
+        cherryPicks={resource(cherryPicks)}
         index={resource(index)}
         milestone={resource(milestone)}
         reverts={resource(reverts)}
@@ -623,6 +635,7 @@ describe("release routes", () => {
       <ReleaseBoardPageContent
         version="2.16.0"
         board={resource(unsafeBoard)}
+        cherryPicks={resource(cherryPicks)}
         index={resource(index)}
         milestone={resource(milestone)}
         reverts={resource(reverts)}

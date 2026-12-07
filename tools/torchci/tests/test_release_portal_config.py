@@ -75,7 +75,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 48)
+        self.assertEqual(len(resolved["steps"]), 49)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_every_step_id_is_unique_and_in_its_phase(self):
@@ -317,6 +317,11 @@ class TestApplicability(TestCase):
                     steps[sid]["check"]["type"], "milestone_outstanding_items"
                 )
                 self.assertNotIn("window", steps[sid])
+            for sid in ("2.16", "3.3"):
+                self.assertEqual(
+                    steps[sid]["check"]["type"], "release_tracker_cherry_picks"
+                )
+                self.assertNotIn("window", steps[sid])
 
 
 class TestChecks(TestCase):
@@ -555,6 +560,43 @@ class TestChecks(TestCase):
                     "type": "milestone_outstanding_items",
                     "repo": "a/b",
                     "milestone": "{milestone}",
+                    "max_outstanding": 0,
+                }
+            ),
+            [],
+        )
+        for bad in (
+            {
+                "type": "release_tracker_cherry_picks",
+                "repo": "a/b",
+                "issue": "",
+                "branch": "{branch}",
+                "max_outstanding": 0,
+            },
+            {
+                "type": "release_tracker_cherry_picks",
+                "repo": "a/b",
+                "issue": "{tracker_issue}",
+                "branch": "",
+                "max_outstanding": 0,
+            },
+            {
+                "type": "release_tracker_cherry_picks",
+                "repo": "not-a-repo",
+                "issue": "{tracker_issue}",
+                "branch": "{branch}",
+                "max_outstanding": -1,
+            },
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+        self.assertEqual(
+            self.errors(
+                {
+                    "type": "release_tracker_cherry_picks",
+                    "repo": "a/b",
+                    "issue": "{tracker_issue}",
+                    "branch": "{branch}",
                     "max_outstanding": 0,
                 }
             ),

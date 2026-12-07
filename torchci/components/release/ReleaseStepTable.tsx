@@ -20,6 +20,7 @@ import type {
   ReleaseMilestoneItems,
   ReleaseReverts,
   ReleaseStep,
+  ReleaseTrackerCherryPicks,
 } from "lib/api/releases/types";
 import {
   releaseErrorMessage,
@@ -38,9 +39,10 @@ type ReleasePhase = ReleaseBoard["phases"][number];
 
 // The steps whose row expands into a table of the items behind their evidence.
 const MILESTONE_STEP_IDS = new Set(["1.2", "2.9", "3.1"]);
+const TRACKER_CHERRY_PICK_STEP_IDS = new Set(["2.16", "3.3"]);
 const REVERT_STEP_IDS = new Set(["2.14"]);
 
-type StepDetails = "milestone" | "reverts";
+type StepDetails = "milestone" | "cherryPicks" | "reverts";
 
 const STEP_DETAILS_LABELS: Record<
   StepDetails,
@@ -50,11 +52,16 @@ const STEP_DETAILS_LABELS: Record<
     button: "Outstanding items",
     aria: "Outstanding milestone items",
   },
+  cherryPicks: {
+    button: "Cherry-pick requests",
+    aria: "Open cherry-pick requests",
+  },
   reverts: { button: "Pending reverts", aria: "Pending reverts" },
 };
 
 function stepDetails(id: string): StepDetails | null {
   if (MILESTONE_STEP_IDS.has(id)) return "milestone";
+  if (TRACKER_CHERRY_PICK_STEP_IDS.has(id)) return "cherryPicks";
   if (REVERT_STEP_IDS.has(id)) return "reverts";
   return null;
 }
@@ -214,6 +221,105 @@ function ResourceUnavailable({
   );
 }
 
+function CherryPickRequests({
+  cherryPicks,
+}: {
+  cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks>;
+}) {
+  if (cherryPicks.data === undefined) {
+    if (cherryPicks.error !== undefined) {
+      return (
+        <ResourceUnavailable
+          error={cherryPicks.error}
+          retry={cherryPicks.retry}
+          what="open cherry-pick requests"
+        />
+      );
+    }
+    return (
+      <Typography color="text.secondary" variant="body2">
+        Loading open cherry-pick requests…
+      </Typography>
+    );
+  }
+
+  if (cherryPicks.data.last_checked === null) {
+    return (
+      <Typography color="text.secondary" variant="body2">
+        Cherry-pick requests have not been scanned yet.
+      </Typography>
+    );
+  }
+
+  if (cherryPicks.data.tracker === null) {
+    return (
+      <Typography color="text.secondary" variant="body2">
+        The release tracker has not been discovered yet.
+      </Typography>
+    );
+  }
+
+  if (cherryPicks.data.open.length === 0) {
+    return (
+      <Typography color="text.secondary" variant="body2">
+        No open cherry-pick requests in the release tracker.
+      </Typography>
+    );
+  }
+
+  return (
+    <TableContainer component={Paper} variant="outlined">
+      <Table aria-label="Open cherry-pick requests" size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell>Release PR</TableCell>
+            <TableCell>Title</TableCell>
+            <TableCell>Target</TableCell>
+            <TableCell>Category</TableCell>
+            <TableCell>Trunk PR</TableCell>
+            <TableCell>Tracker comment</TableCell>
+            <TableCell>Status</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {cherryPicks.data.open.map((request) => (
+            <TableRow key={request.release_pr}>
+              <TableCell>
+                <SafeLink
+                  url={request.release_pr_url}
+                  text={`#${request.release_pr}`}
+                />
+              </TableCell>
+              <TableCell sx={{ maxWidth: 480, overflowWrap: "anywhere" }}>
+                {request.title}
+              </TableCell>
+              <TableCell>{request.target_branch ?? "unknown"}</TableCell>
+              <TableCell>{request.category ?? "—"}</TableCell>
+              <TableCell>
+                {request.trunk_pr === null ? (
+                  "—"
+                ) : (
+                  <SafeLink
+                    url={request.trunk_pr_url}
+                    text={`#${request.trunk_pr}`}
+                  />
+                )}
+              </TableCell>
+              <TableCell>
+                <SafeLink
+                  url={request.comment_url}
+                  text={request.author ?? "Open"}
+                />
+              </TableCell>
+              <TableCell>{label(request.status)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+}
+
 function SafeLink({ url, text }: { url: string | null; text: string }) {
   return url !== null && isSafeReleaseUrl(url) ? (
     <Link href={url} rel="noreferrer" target="_blank">
@@ -309,10 +415,12 @@ function PendingReverts({
 export function ReleaseStepTable({
   phases,
   milestone,
+  cherryPicks,
   reverts,
 }: {
   phases: ReleasePhase[];
   milestone: ReleaseResource<ReleaseMilestoneItems>;
+  cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks>;
   reverts: ReleaseResource<ReleaseReverts>;
 }) {
   const [expandedByPhase, setExpandedByPhase] = useState<
@@ -462,6 +570,8 @@ export function ReleaseStepTable({
                           <TableCell colSpan={6} id={detailsId}>
                             {details === "milestone" ? (
                               <MilestoneItems milestone={milestone} />
+                            ) : details === "cherryPicks" ? (
+                              <CherryPickRequests cherryPicks={cherryPicks} />
                             ) : (
                               <PendingReverts reverts={reverts} />
                             )}

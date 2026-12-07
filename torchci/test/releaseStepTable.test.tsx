@@ -4,6 +4,7 @@ import type {
   ReleaseMilestoneItems,
   ReleaseReverts,
   ReleaseStep,
+  ReleaseTrackerCherryPicks,
 } from "lib/api/releases/types";
 import type { ReleaseResource } from "lib/releasePortal/api";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -32,6 +33,19 @@ const reverts: ReleaseResource<ReleaseReverts> = {
     by_status: {},
     pending: [],
     last_checked: "2026-12-01T10:00:00.000Z",
+  },
+  error: undefined,
+  isLoading: false,
+  retry: async () => {},
+};
+
+const cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks> = {
+  data: {
+    version: "2.16.0",
+    branch: "release/2.16",
+    tracker: null,
+    open: [],
+    last_checked: null,
   },
   error: undefined,
   isLoading: false,
@@ -105,6 +119,7 @@ describe("release step table", () => {
   test("shows one table with phase headings and unfinished-step guidance", () => {
     const html = renderToStaticMarkup(
       <ReleaseStepTable
+        cherryPicks={cherryPicks}
         milestone={milestone}
         phases={phases}
         reverts={reverts}

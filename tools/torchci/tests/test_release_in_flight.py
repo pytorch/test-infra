@@ -31,6 +31,8 @@ from analytics.github_analyze import (  # noqa: E402
     releases_in_flight,
     releases_just_shipped,
     revert_step_rows,
+    tracker_cherry_pick_step_rows,
+    tracker_cherry_pick_requests,
     write_step_summary,
 )
 
@@ -435,6 +437,144 @@ class MilestoneStepRows(TestCase):
         )
 
 
+class TrackerCherryPickStepRows(TestCase):
+    TRACKER = {
+        "number": 207155,
+        "title": "[v.2.16.0] Release Tracker",
+        "url": "https://github.com/pytorch/pytorch/issues/207155",
+        "state": "open",
+    }
+    COMMENTS = [
+        {
+            "html_url": "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
+            "user": {"login": "release-manager"},
+            "body": """Link to landed trunk PR (if applicable):
+* https://github.com/pytorch/pytorch/pull/207900
+
+Link to release branch PR:
+* https://github.com/pytorch/pytorch/pull/207999
+
+Criteria Category:
+* release-blocking""",
+        },
+        {
+            "html_url": "https://github.com/pytorch/pytorch/issues/207155#issuecomment-2",
+            "user": {"login": "release-manager"},
+            "body": """Link to release branch PR:
+* #208000""",
+        },
+    ]
+
+    def prs(self, number):
+        return {
+            207999: {
+                "state": "open",
+                "html_url": "https://github.com/pytorch/pytorch/pull/207999",
+                "title": "Fix the release blocker",
+                "base": {"ref": "release/2.16"},
+            },
+            208000: {
+                "state": "open",
+                "html_url": "https://github.com/pytorch/pytorch/pull/208000",
+                "title": "Targets main by mistake",
+                "base": {"ref": "main"},
+            },
+        }[number]
+
+    def rows(self, tracker=TRACKER):
+        return tracker_cherry_pick_step_rows(
+            "2.16.0",
+            "release/2.16",
+            [
+                {
+                    "id": "2.16",
+                    "check": {
+                        "repo": "pytorch/pytorch",
+                        "max_outstanding": 0,
+                    },
+                },
+                {
+                    "id": "3.3",
+                    "check": {
+                        "repo": "pytorch/pytorch",
+                        "max_outstanding": 1,
+                    },
+                },
+            ],
+            tracker,
+            self.COMMENTS,
+            self.prs,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+
+    def test_open_requests_are_recorded_for_each_step(self):
+        rows = {row["step_id"]: row for row in self.rows()}
+        self.assertEqual(rows["2.16"]["status"], "in_progress")
+        self.assertEqual(rows["3.3"]["status"], "in_progress")
+        self.assertEqual(
+            rows["2.16"]["evidence_text"],
+            "2 open cherry-pick requests in #207155: #207999, #208000",
+        )
+        requests = json.loads(rows["2.16"]["details"])["open"]
+        self.assertEqual(requests[0]["trunk_pr"], 207900)
+        self.assertEqual(requests[0]["category"], "release-blocking")
+        self.assertEqual(requests[1]["status"], "wrong_branch")
+
+    def test_closed_prs_do_not_stay_outstanding(self):
+        def closed_prs(number):
+            pr = self.prs(number)
+            return {**pr, "state": "closed"}
+
+        rows = tracker_cherry_pick_step_rows(
+            "2.16.0",
+            "release/2.16",
+            [
+                {
+                    "id": "2.16",
+                    "check": {
+                        "repo": "pytorch/pytorch",
+                        "max_outstanding": 0,
+                    },
+                }
+            ],
+            self.TRACKER,
+            self.COMMENTS,
+            closed_prs,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+        self.assertEqual(rows[0]["status"], "done")
+        self.assertEqual(json.loads(rows[0]["details"])["open"], [])
+
+    def test_missing_tracker_keeps_the_steps_todo(self):
+        rows = self.rows(tracker=None)
+        self.assertEqual({row["status"] for row in rows}, {"todo"})
+        self.assertEqual(
+            json.loads(rows[0]["details"]),
+            {"tracker": None, "branch": "release/2.16", "open": []},
+        )
+
+    def test_only_the_standard_tracker_field_is_collected(self):
+        comments = [
+            {
+                "body": "See https://github.com/pytorch/pytorch/pull/207999",
+                "html_url": "https://github.com/pytorch/pytorch/issues/207155#issuecomment-3",
+                "user": {"login": "release-manager"},
+            }
+        ]
+        self.assertEqual(
+            tracker_cherry_pick_requests(
+                comments, "pytorch/pytorch", "release/2.16", self.prs
+            ),
+            [],
+        )
+
+
 def _milestone_item(number, state, reason, pull_request=True):
     item = {
         "number": number,
@@ -756,6 +896,76 @@ class GithubIssueStateCli(TestCase):
         discover.assert_called_once_with(config)
         fetch.assert_called_once_with(
             "https://api.github.com/repos/pytorch/pytorch/issues/199813"
+        )
+
+    def test_shared_collector_records_open_tracker_cherry_picks(self):
+        config = {
+            "branch": "release/2.16",
+            "discovery": {"tracker_issue": {"repo": "pytorch/pytorch"}},
+            "steps": [
+                {
+                    "id": "2.16",
+                    "check": {
+                        "type": "release_tracker_cherry_picks",
+                        "repo": "pytorch/pytorch",
+                        "issue": "{tracker_issue}",
+                        "branch": "{branch}",
+                        "max_outstanding": 0,
+                    },
+                }
+            ],
+        }
+        tracker = {
+            "number": 207155,
+            "title": "Release Tracker",
+            "html_url": "https://github.com/pytorch/pytorch/issues/207155",
+            "state": "open",
+        }
+        request = {
+            "state": "open",
+            "html_url": "https://github.com/pytorch/pytorch/pull/207999",
+            "title": "Fix the release blocker",
+            "base": {"ref": "release/2.16"},
+        }
+        with (
+            patch(
+                "torchci.release_portal_config.discover_issue_links",
+                return_value={
+                    "tracker_issue": "https://github.com/pytorch/pytorch/issues/207155"
+                },
+            ),
+            patch.object(
+                github_analyze,
+                "get_issue_comments",
+                return_value=[
+                    {
+                        "html_url": "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
+                        "user": {"login": "release-manager"},
+                        "body": """Link to release branch PR:
+* https://github.com/pytorch/pytorch/pull/207999""",
+                    }
+                ],
+            ),
+            patch(
+                "analytics.github_analyze.fetch_json",
+                side_effect=[tracker, request],
+            ) as fetch,
+            patch.object(github_analyze, "write_step_summary") as summary,
+        ):
+            github_analyze.record_github_steps("2.16.0", config, False)
+
+        self.assertEqual(
+            [call.args[0] for call in fetch.call_args_list],
+            [
+                "https://api.github.com/repos/pytorch/pytorch/issues/207155",
+                "https://api.github.com/repos/pytorch/pytorch/pulls/207999",
+            ],
+        )
+        rows = summary.call_args.args[1]
+        self.assertEqual(rows[0]["step_id"], "2.16")
+        self.assertEqual(rows[0]["status"], "in_progress")
+        self.assertEqual(
+            json.loads(rows[0]["details"])["open"][0]["release_pr"], 207999
         )
 
 

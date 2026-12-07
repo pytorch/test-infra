@@ -70,6 +70,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repo", "milestone", "max_outstanding"},
         "optional": set(),
     },
+    "release_tracker_cherry_picks": {
+        "required": {"repo", "issue", "branch", "max_outstanding"},
+        "optional": set(),
+    },
     "milestone_prs_on_branch": {
         "required": {"repo", "milestone"},
         "optional": set(),
@@ -355,14 +359,25 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 errors.append(
                     f"{where}: check pypi_release `{key}` must be a non-empty string"
                 )
-    elif ctype == "milestone_outstanding_items":
+    elif ctype in ("milestone_outstanding_items", "release_tracker_cherry_picks"):
+        repo = check.get("repo")
+        if "repo" in check and not (isinstance(repo, str) and "/" in repo):
+            errors.append(f"{where}: check {ctype} `repo` must be owner/name")
+        if ctype == "release_tracker_cherry_picks":
+            for key in ("issue", "branch"):
+                if key in check and not (
+                    isinstance(check[key], str) and check[key]
+                ):
+                    errors.append(
+                        f"{where}: check {ctype} `{key}` must be a non-empty string"
+                    )
         if "max_outstanding" in check and (
             not isinstance(check["max_outstanding"], int)
             or isinstance(check["max_outstanding"], bool)
             or check["max_outstanding"] < 0
         ):
             errors.append(
-                f"{where}: check milestone_outstanding_items `max_outstanding` must be a non-negative integer"
+                f"{where}: check {ctype} `max_outstanding` must be a non-negative integer"
             )
 
     unknown = _placeholders({k: v for k, v in check.items() if k != "type"}) - set(

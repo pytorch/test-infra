@@ -13,6 +13,7 @@ import {
   ReleaseMilestoneItemsSchema,
   ReleaseRevertsSchema,
   ReleaseStepSchema,
+  ReleaseTrackerCherryPicksSchema,
 } from "lib/api/releases/types";
 import type { SchemaRef } from "lib/api/schema";
 import { ApiResource, errorResponse, jsonResponse } from "lib/api/schema";
@@ -48,6 +49,7 @@ export const releasesApiOpenApi: ApiResource = {
     ReleaseArtifact: ArtifactRowSchema,
     ReleaseArtifactPage: ArtifactPageSchema,
     ReleaseMilestoneItems: ReleaseMilestoneItemsSchema,
+    ReleaseTrackerCherryPicks: ReleaseTrackerCherryPicksSchema,
     ReleaseReverts: ReleaseRevertsSchema,
     ReleaseCrcr: ReleaseCrcrSchema,
   },
@@ -160,6 +162,27 @@ export const releasesApiOpenApi: ApiResource = {
           "200": jsonResponse(
             "The latest milestone scan.",
             ref(ReleaseMilestoneItemsSchema)
+          ),
+          ...publicErrors(
+            ref,
+            "A malformed version (invalid_parameters).",
+            "No release has this version (not_found)."
+          ),
+        },
+      },
+    },
+    "/api/releases/{version}/cherry-picks": {
+      get: {
+        operationId: "getReleaseTrackerCherryPicks",
+        tags: [RELEASES_TAG],
+        security: [],
+        summary: "A release tracker's open cherry-pick requests",
+        description: `The latest collector scan of the release tracker comments that use the standard \`Link to release branch PR:\` field. An entry remains open while its release-branch pull request is open. A request targeting a different branch remains visible with \`wrong_branch\`, so the check cannot silently pass. A null \`last_checked\` means the collector has not scanned this release yet. ${CACHE_NOTE}`,
+        parameters: releasePathParameters(),
+        responses: {
+          "200": jsonResponse(
+            "The latest tracker cherry-pick scan.",
+            ref(ReleaseTrackerCherryPicksSchema)
           ),
           ...publicErrors(
             ref,

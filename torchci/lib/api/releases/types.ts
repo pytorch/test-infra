@@ -310,6 +310,89 @@ export const ReleaseMilestoneItemsSchema = z
     "The latest milestone scan for a release. A null milestone and last_checked mean the collector has not scanned it yet, not that it found no outstanding items."
   );
 
+const ReleaseTrackerSchema = z
+  .object({
+    number: z.number().int().positive().describe("GitHub issue number."),
+    title: z.string().describe("GitHub issue title."),
+    url: z.string().describe("GitHub issue URL."),
+    state: z.string().describe("GitHub issue state."),
+  })
+  .describe("The release tracker the collector scanned.");
+
+const CherryPickRequestSchema = z
+  .object({
+    release_pr: z
+      .number()
+      .int()
+      .positive()
+      .describe("The pull request targeting the release branch."),
+    release_pr_url: z.string().describe("That pull request's GitHub URL."),
+    title: z.string().describe("The release-branch pull request title."),
+    target_branch: z
+      .string()
+      .nullable()
+      .describe("The pull request base branch, if GitHub reported one."),
+    status: z
+      .enum(["open", "wrong_branch"])
+      .describe(
+        "open when the PR targets the configured release branch; wrong_branch when it is still open but targets a different branch."
+      ),
+    comment_url: z
+      .string()
+      .nullable()
+      .describe("The release tracker comment that declared the request."),
+    author: z
+      .string()
+      .nullable()
+      .describe("The tracker-comment author, if GitHub reported one."),
+    category: z
+      .string()
+      .nullable()
+      .describe("The tracker comment's Criteria Category, if present."),
+    trunk_pr: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .describe("The linked landed trunk PR, if the comment names one."),
+    trunk_pr_url: z
+      .string()
+      .nullable()
+      .describe("That trunk pull request's GitHub URL, if present."),
+  })
+  .describe("One still-open cherry-pick request declared on the release tracker.");
+
+export const CollectedTrackerCherryPicksSchema = z.object({
+  tracker: ReleaseTrackerSchema.nullable(),
+  branch: z.string(),
+  open: z.array(CherryPickRequestSchema),
+});
+
+export const ReleaseTrackerCherryPicksSchema = z
+  .object({
+    version: VersionSchema,
+    branch: z
+      .string()
+      .describe(
+        "The release branch the collector expected the pull requests to target."
+      ),
+    tracker: ReleaseTrackerSchema.nullable().describe(
+      "The release tracker scanned by the collector; null before the tracker can be discovered."
+    ),
+    open: z
+      .array(CherryPickRequestSchema)
+      .describe(
+        "Open release-branch cherry-pick requests. Entries with a different target branch remain visible as wrong_branch."
+      ),
+    last_checked: z
+      .string()
+      .nullable()
+      .describe("When the collector last scanned the tracker, ISO 8601 UTC."),
+  })
+  .describe(
+    "The latest scan of open cherry-pick requests declared by a release tracker. A null last_checked means the collector has not scanned the release yet."
+  );
+
 // One revert as the collector persists it in the details of a
 // reverts_missing_from_branch step. Rows written before the collector recorded
 // reverted_pr do not have it; the reader takes the number from the title then.
@@ -778,6 +861,9 @@ export type ReleaseConfig = z.infer<typeof ReleaseConfigSchema>;
 export type ArtifactRow = z.infer<typeof ArtifactRowSchema>;
 export type ArtifactPage = z.infer<typeof ArtifactPageSchema>;
 export type ReleaseMilestoneItems = z.infer<typeof ReleaseMilestoneItemsSchema>;
+export type ReleaseTrackerCherryPicks = z.infer<
+  typeof ReleaseTrackerCherryPicksSchema
+>;
 export type ReleaseReverts = z.infer<typeof ReleaseRevertsSchema>;
 export type PendingRevert = z.infer<typeof PendingRevertSchema>;
 export type CollectedRevert = z.infer<typeof CollectedRevertSchema>;
