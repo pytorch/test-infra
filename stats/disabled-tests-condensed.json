@@ -600,31 +600,9 @@
       "linux"
     ]
   ],
-  "test_event_record_after_input_mutation_non_escaping_generator_finally_cuda (__main__.TestStreamsCUDA)": [
-    "205474",
-    "https://github.com/pytorch/pytorch/issues/205474",
-    [
-      "linux",
-      "rocm"
-    ]
-  ],
   "test_event_record_after_input_mutation_non_escaping_generator_local_holder_cuda (__main__.TestStreamsCUDA)": [
     "205475",
     "https://github.com/pytorch/pytorch/issues/205475",
-    [
-      "linux"
-    ]
-  ],
-  "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_False_cuda (__main__.TestStreamsCUDA)": [
-    "204185",
-    "https://github.com/pytorch/pytorch/issues/204185",
-    [
-      "linux"
-    ]
-  ],
-  "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_True_cuda (__main__.TestStreamsCUDA)": [
-    "204333",
-    "https://github.com/pytorch/pytorch/issues/204333",
     [
       "linux"
     ]
@@ -653,13 +631,6 @@
   "test_event_record_after_input_mutation_non_escaping_removed_from_container_container_dict_cuda (__main__.TestStreamsCUDA)": [
     "204186",
     "https://github.com/pytorch/pytorch/issues/204186",
-    [
-      "linux"
-    ]
-  ],
-  "test_event_record_after_input_mutation_non_escaping_removed_from_container_container_set_cuda (__main__.TestStreamsCUDA)": [
-    "204469",
-    "https://github.com/pytorch/pytorch/issues/204469",
     [
       "linux"
     ]
