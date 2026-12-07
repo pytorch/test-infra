@@ -360,7 +360,9 @@ const CherryPickRequestSchema = z
       .nullable()
       .describe("That trunk pull request's GitHub URL, if present."),
   })
-  .describe("One still-open cherry-pick request declared on the release tracker.");
+  .describe(
+    "One still-open cherry-pick request declared on the release tracker."
+  );
 
 export const CollectedTrackerCherryPicksSchema = z.object({
   tracker: ReleaseTrackerSchema.nullable(),
@@ -368,11 +370,14 @@ export const CollectedTrackerCherryPicksSchema = z.object({
   open: z.array(CherryPickRequestSchema),
 });
 
-const TrackerCherryPickObservationSchema = CollectedTrackerCherryPicksSchema.extend({
-  last_checked: z
-    .string()
-    .describe("When the collector last scanned this tracker step, ISO 8601 UTC."),
-});
+const TrackerCherryPickObservationSchema =
+  CollectedTrackerCherryPicksSchema.extend({
+    last_checked: z
+      .string()
+      .describe(
+        "When the collector last scanned this tracker step, ISO 8601 UTC."
+      ),
+  });
 
 export const ReleaseTrackerCherryPicksSchema = z
   .object({

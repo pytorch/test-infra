@@ -365,9 +365,7 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(f"{where}: check {ctype} `repo` must be owner/name")
         if ctype == "release_tracker_cherry_picks":
             for key in ("issue", "branch"):
-                if key in check and not (
-                    isinstance(check[key], str) and check[key]
-                ):
+                if key in check and not (isinstance(check[key], str) and check[key]):
                     errors.append(
                         f"{where}: check {ctype} `{key}` must be a non-empty string"
                     )

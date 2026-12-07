@@ -563,10 +563,7 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
     ],
   });
 
-  function answerCherryPicks(
-    detailsValue: string | null,
-    stepId = "2.16"
-  ) {
+  function answerCherryPicks(detailsValue: string | null, stepId = "2.16") {
     query.mockImplementation(async (sql: string) =>
       sql.includes("check_type = 'release_tracker_cherry_picks'")
         ? detailsValue === null

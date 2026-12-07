@@ -9,7 +9,7 @@ import re
 import sys
 import traceback
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -2118,7 +2118,9 @@ def tracker_cherry_pick_step_rows(
             "open": open_requests,
         }
         if open_requests:
-            numbers = ", ".join(f"#{request['release_pr']}" for request in open_requests)
+            numbers = ", ".join(
+                f"#{request['release_pr']}" for request in open_requests
+            )
             evidence = (
                 f"{len(open_requests)} open cherry-pick request"
                 f"{'s' if len(open_requests) != 1 else ''} in #{tracker['number']}: {numbers}"
@@ -2365,9 +2367,7 @@ def record_github_steps(
     check_types = set(check_types or GITHUB_STEP_CHECK_TYPES)
     steps = [s for s in config["steps"] if s["check"]["type"] in check_types]
     if not steps:
-        print(
-            f"{release} has no GitHub-backed release portal step"
-        )
+        print(f"{release} has no GitHub-backed release portal step")
         return
     simple_steps = [
         step
@@ -2443,8 +2443,11 @@ def record_github_steps(
 
         def pr_for(number: int) -> Dict[str, Any]:
             if number not in prs:
-                prs[number] = fetch_json(
-                    f"https://api.github.com/repos/{repo_name}/pulls/{number}"
+                prs[number] = cast(
+                    Dict[str, Any],
+                    fetch_json(
+                        f"https://api.github.com/repos/{repo_name}/pulls/{number}"
+                    ),
                 )
             return prs[number]
 

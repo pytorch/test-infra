@@ -31,8 +31,8 @@ from analytics.github_analyze import (  # noqa: E402
     releases_in_flight,
     releases_just_shipped,
     revert_step_rows,
-    tracker_cherry_pick_step_rows,
     tracker_cherry_pick_requests,
+    tracker_cherry_pick_step_rows,
     write_step_summary,
 )
 
@@ -975,7 +975,9 @@ class GithubIssueStateCli(TestCase):
         )
         rows = summary.call_args.args[1]
         self.assertEqual([row["step_id"] for row in rows], ["2.16", "3.3"])
-        self.assertEqual([row["status"] for row in rows], ["in_progress", "in_progress"])
+        self.assertEqual(
+            [row["status"] for row in rows], ["in_progress", "in_progress"]
+        )
         self.assertEqual(
             json.loads(rows[0]["details"])["open"][0]["release_pr"], 207999
         )

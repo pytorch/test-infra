@@ -7,13 +7,13 @@ import {
 } from "lib/api/handler";
 import { listArtifacts } from "lib/api/releases/artifacts";
 import { buildBoard, buildIndex } from "lib/api/releases/board";
+import { getTrackerCherryPicks } from "lib/api/releases/cherryPicks";
 import { loadReleaseConfig, loadSharedConfig } from "lib/api/releases/config";
 import { getCrcrResults } from "lib/api/releases/crcr";
 import {
   artifactCursorMatchesQuery,
   decodeArtifactCursor,
 } from "lib/api/releases/cursor";
-import { getTrackerCherryPicks } from "lib/api/releases/cherryPicks";
 import { getMilestoneItems } from "lib/api/releases/milestone";
 import {
   parseArtifactParams,
