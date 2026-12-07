@@ -82,6 +82,27 @@
       "xpu"
     ]
   ],
+  "test_blockwise_mxfp8_special_scales_M_128_xpu (__main__.TestFP8MatmulDeviceXPU)": [
+    "206152",
+    "https://github.com/pytorch/pytorch/issues/206152",
+    [
+      "xpu"
+    ]
+  ],
+  "test_blockwise_mxfp8_special_scales_M_2_xpu (__main__.TestFP8MatmulDeviceXPU)": [
+    "206176",
+    "https://github.com/pytorch/pytorch/issues/206176",
+    [
+      "xpu"
+    ]
+  ],
+  "test_blockwise_mxfp8_special_scales_M_31_xpu (__main__.TestFP8MatmulDeviceXPU)": [
+    "206263",
+    "https://github.com/pytorch/pytorch/issues/206263",
+    [
+      "xpu"
+    ]
+  ],
   "test_bmm_large_batch_dynamic_cuda (__main__.AOTInductorTestDualWrapper)": [
     "186999",
     "https://github.com/pytorch/pytorch/issues/186999",
@@ -163,6 +184,27 @@
     [
       "linux",
       "slow"
+    ]
+  ],
+  "test_comprehensive_nn_functional_adaptive_avg_pool1d_xpu_float16 (__main__.TestInductorOpInfoXPU)": [
+    "206729",
+    "https://github.com/pytorch/pytorch/issues/206729",
+    [
+      "xpu"
+    ]
+  ],
+  "test_comprehensive_nn_functional_adaptive_avg_pool2d_xpu_float16 (__main__.TestInductorOpInfoXPU)": [
+    "206806",
+    "https://github.com/pytorch/pytorch/issues/206806",
+    [
+      "xpu"
+    ]
+  ],
+  "test_comprehensive_nn_functional_bilinear_xpu_float16 (__main__.TestInductorOpInfoXPU)": [
+    "205206",
+    "https://github.com/pytorch/pytorch/issues/205206",
+    [
+      "xpu"
     ]
   ],
   "test_comprehensive_nn_functional_conv3d_cuda_float16 (__main__.TestInductorOpInfoCUDA)": [
@@ -294,6 +336,13 @@
   "test_conv_bias_single_roundtrip_when_saved_bfloat16 (__main__.CudaReproTests)": [
     "202877",
     "https://github.com/pytorch/pytorch/issues/202877",
+    [
+      "xpu"
+    ]
+  ],
+  "test_coo_to_csr_convert_noncontiguous_indices_xpu_float64 (__main__.TestSparseCSRDeviceXPU)": [
+    "205266",
+    "https://github.com/pytorch/pytorch/issues/205266",
     [
       "xpu"
     ]
@@ -655,6 +704,13 @@
     "https://github.com/pytorch/pytorch/issues/199725",
     []
   ],
+  "test_fused_cpu_matches_device_Adam_xpu_float16 (__main__.TestOptimRenewedXPU)": [
+    "208135",
+    "https://github.com/pytorch/pytorch/issues/208135",
+    [
+      "xpu"
+    ]
+  ],
   "test_fused_sdp_priority_order_use_compile_False_cuda (__main__.TestSDPAAcceleratorCUDA)": [
     "197006",
     "https://github.com/pytorch/pytorch/issues/197006",
@@ -760,6 +816,20 @@
     "https://github.com/pytorch/pytorch/issues/191009",
     [
       "inductor"
+    ]
+  ],
+  "test_index_put_sorted_contiguous_size_one_stride_accumulate_False_xpu (__main__.TestIndexingDeviceXPU)": [
+    "206807",
+    "https://github.com/pytorch/pytorch/issues/206807",
+    [
+      "xpu"
+    ]
+  ],
+  "test_index_put_sorted_contiguous_size_one_stride_accumulate_True_xpu (__main__.TestIndexingDeviceXPU)": [
+    "206860",
+    "https://github.com/pytorch/pytorch/issues/206860",
+    [
+      "xpu"
     ]
   ],
   "test_inductor_compiles_under_coor (__main__.TestCompileOnOneRankDeviceAsParameter)": [
@@ -1044,6 +1114,13 @@
       "macos"
     ]
   ],
+  "test_partitioner_activation_memory_budget_with_unbacked_symints_xpu (__main__.ReproTestsDeviceXPU)": [
+    "203837",
+    "https://github.com/pytorch/pytorch/issues/203837",
+    [
+      "xpu"
+    ]
+  ],
   "test_perf_atomic_contention (__main__.TestPartitionedScatterOpt)": [
     "193150",
     "https://github.com/pytorch/pytorch/issues/193150",
@@ -1054,6 +1131,27 @@
   "test_persistent_tma_mm_row_reduction_epilogue_fusion (__main__.TestBlackwellTMALoadFusion)": [
     "207493",
     "https://github.com/pytorch/pytorch/issues/207493",
+    [
+      "xpu"
+    ]
+  ],
+  "test_pointwise_query_producer_head_dims0_xpu (__main__.TestFlexDecodingXPU)": [
+    "198712",
+    "https://github.com/pytorch/pytorch/issues/198712",
+    [
+      "xpu"
+    ]
+  ],
+  "test_pointwise_query_producer_head_dims1_xpu (__main__.TestFlexDecodingXPU)": [
+    "198713",
+    "https://github.com/pytorch/pytorch/issues/198713",
+    [
+      "xpu"
+    ]
+  ],
+  "test_pointwise_query_producer_head_dims2_xpu (__main__.TestFlexDecodingXPU)": [
+    "198714",
+    "https://github.com/pytorch/pytorch/issues/198714",
     [
       "xpu"
     ]
@@ -1084,6 +1182,13 @@
     "188705",
     "https://github.com/pytorch/pytorch/issues/188705",
     []
+  ],
+  "test_regional_fallback_by_default_invoke_subgraph_xpu (__main__.GPUTests)": [
+    "195876",
+    "https://github.com/pytorch/pytorch/issues/195876",
+    [
+      "xpu"
+    ]
   ],
   "test_reinplacement_canonicalizes_philox_result (__main__.TestReinplacingPassCorrectness)": [
     "205674",
@@ -1188,6 +1293,20 @@
     "https://github.com/pytorch/pytorch/issues/207436",
     [
       "dynamo"
+    ]
+  ],
+  "test_sigmoid_backward_reduced_precision_xpu_bfloat16 (__main__.TestUnaryUfuncsXPU)": [
+    "208136",
+    "https://github.com/pytorch/pytorch/issues/208136",
+    [
+      "xpu"
+    ]
+  ],
+  "test_sigmoid_backward_reduced_precision_xpu_float16 (__main__.TestUnaryUfuncsXPU)": [
+    "208137",
+    "https://github.com/pytorch/pytorch/issues/208137",
+    [
+      "xpu"
     ]
   ],
   "test_single_dim_strategy_linalg_cond_cpu_float32 (__main__.TestSingleDimStrategiesCPU)": [
