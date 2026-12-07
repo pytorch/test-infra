@@ -1402,13 +1402,6 @@
       "dynamo"
     ]
   ],
-  "test_unbacked_bindings_for_divisible_u_symint_retraceability_nonstrict (__main__.RetraceExportNonStrictTestExport)": [
-    "205641",
-    "https://github.com/pytorch/pytorch/issues/205641",
-    [
-      "rocm"
-    ]
-  ],
   "test_unbacked_bindings_for_divisible_u_symint_training_ir_to_decomp_nonstrict (__main__.TrainingIRToRunDecompExportNonStrictTestExport)": [
     "190882",
     "https://github.com/pytorch/pytorch/issues/190882",
