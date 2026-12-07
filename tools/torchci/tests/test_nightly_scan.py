@@ -9,6 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analytics"))
 
 from analytics.nightly_scan import (  # noqa: E402
+    docs_build_result,
+    docs_published,
+    docs_runs,
+    docs_step_rows,
     failed_job_lines,
     job_category,
     JOBS_PER_PAGE,
@@ -18,9 +22,14 @@ from analytics.nightly_scan import (  # noqa: E402
     nightly_step_rows,
     rc_runs,
     rc_step_rows,
+    resolved_workflow_check,
     run_jobs,
+    RUNS_PER_PAGE,
     viable_strict_result,
     viable_strict_step_rows,
+    workflow_run_result,
+    workflow_runs,
+    workflow_step_rows,
 )
 
 from torchci import release_portal_config as cfg  # noqa: E402
@@ -46,6 +55,19 @@ def run(
 
 def job(name, conclusion="success"):
     return {"name": name, "conclusion": conclusion, "status": "completed"}
+
+
+def workflow_run(rid, started, conclusion, **overrides):
+    run = {
+        "id": rid,
+        "status": "completed",
+        "conclusion": conclusion,
+        "run_started_at": started,
+        "created_at": started,
+        "html_url": f"https://github.com/actions/runs/{rid}",
+    }
+    run.update(overrides)
+    return run
 
 
 GREEN_JOBS = {
@@ -388,6 +410,27 @@ def rc_result(runs, jobs):
 
 
 class TestRcBinaries(TestCase):
+    def test_rc_run_discovery_reads_every_page(self):
+        def tagged(rid, path):
+            return {"id": rid, "path": path, "event": "push", "head_branch": TAG}
+
+        with mock.patch("analytics.nightly_scan.RUNS_PER_PAGE", 2), mock.patch(
+            "analytics.nightly_scan.github_get",
+            side_effect=[
+                {
+                    "workflow_runs": [
+                        tagged(1, WHEEL),
+                        tagged(2, ".github/workflows/pull.yml"),
+                    ]
+                },
+                {"workflow_runs": [tagged(3, DOCKER)]},
+            ],
+        ) as get:
+            found = rc_runs("pytorch/pytorch", TAG, "d" * 40)
+        self.assertEqual([run["id"] for run in found], [1, 3])
+        self.assertIn("page=1", get.call_args_list[0].args[0])
+        self.assertIn("page=2", get.call_args_list[1].args[0])
+
     def test_green_candidate_is_done_and_links_to_the_release_branch(self):
         status, text, url, details = rc_result(finished(), GREEN_JOBS)
         self.assertEqual(status, "done")
@@ -468,6 +511,21 @@ class TestRcBinaries(TestCase):
             )
         self.assertEqual(calls[1], f"repos/pytorch/pytorch/git/tags/{0:040d}")
 
+    def test_only_the_newest_annotated_candidate_is_followed(self):
+        calls = []
+
+        def get(path):
+            calls.append(path)
+            if "matching-refs" in path:
+                return self.refs(["v2.15.0-rc1", "v2.15.0-rc10", "v2.15.0-rc2"], "tag")
+            return {"object": {"sha": "c" * 40}}
+
+        with mock.patch("analytics.nightly_scan.github_get", get):
+            rc, _, _ = latest_rc("pytorch/pytorch", "2.15.0")
+        self.assertEqual(rc, "rc10")
+        # one lookup for the tags and one for rc10's annotated tag, none for rc1 or rc2
+        self.assertEqual(calls[1:], [f"repos/pytorch/pytorch/git/tags/{1:040d}"])
+
     config = {
         "steps": [
             {"id": "2.1", "check": {"type": "github_ref_exists"}},
@@ -516,6 +574,214 @@ class TestRcBinaries(TestCase):
         lines = failed_job_lines(rows)
         self.assertEqual(lines[0], f"Failed jobs on {TAG}:")
         self.assertIn("wheel-py3_11-cuda13_5-build: failure", lines[2])
+
+
+class TestWorkflowRuns(TestCase):
+    def test_the_release_branch_is_substituted_before_requesting_runs(self):
+        check = resolved_workflow_check(
+            {
+                "type": "github_workflow_run",
+                "repo": "pytorch/test-infra",
+                "workflow": "validate-binaries.yml",
+                "ref": "{branch}",
+            },
+            "release/2.16",
+        )
+        self.assertEqual(check["ref"], "release/2.16")
+
+    def test_all_completed_workflow_run_pages_are_collected(self):
+        first = [
+            workflow_run(index, "2026-11-17T07:00:00Z", "success")
+            for index in range(RUNS_PER_PAGE)
+        ]
+        second = [workflow_run(RUNS_PER_PAGE, "2026-11-16T07:00:00Z", "failure")]
+        calls = []
+
+        def get(path):
+            calls.append(path)
+            return {"workflow_runs": first if path.endswith("page=1") else second}
+
+        with mock.patch("analytics.nightly_scan.github_get", get):
+            runs = workflow_runs(
+                "pytorch/test-infra", "validate-binaries.yml", "release/2.16"
+            )
+        self.assertEqual([run["id"] for run in runs], list(range(RUNS_PER_PAGE + 1)))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("branch=release%2F2.16", calls[0])
+        self.assertIn("status=completed", calls[0])
+
+
+class TestWorkflowRunResult(TestCase):
+    check = {
+        "type": "github_workflow_run",
+        "repo": "pytorch/test-infra",
+        "workflow": "validate-binaries.yml",
+        "ref": "release/2.16",
+    }
+
+    def test_the_latest_actual_result_wins_and_cancelled_runs_are_ignored(self):
+        status, _, url, details = workflow_run_result(
+            self.check,
+            [
+                workflow_run(1, "2026-11-17T07:00:00Z", "success"),
+                workflow_run(2, "2026-11-17T08:00:00Z", "failure"),
+                workflow_run(3, "2026-11-17T09:00:00Z", "cancelled"),
+                workflow_run(4, "2026-11-17T10:00:00Z", "skipped"),
+                workflow_run(
+                    5,
+                    "2026-11-17T11:00:00Z",
+                    "failure",
+                    status="in_progress",
+                ),
+            ],
+        )
+        self.assertEqual(
+            (status, url), ("blocked", "https://github.com/actions/runs/2")
+        )
+        self.assertEqual((details["run_id"], details["conclusion"]), (2, "failure"))
+
+    def test_the_latest_run_is_not_limited_to_a_binary_build_window(self):
+        status, _, _, details = workflow_run_result(
+            self.check,
+            [
+                workflow_run(1, "2026-11-17T07:10:00Z", "failure"),
+                workflow_run(2, "2026-11-17T07:30:00Z", "neutral"),
+                workflow_run(3, "2026-11-17T08:10:00Z", "failure"),
+            ],
+        )
+        self.assertEqual(status, "blocked")
+        self.assertEqual((details["run_id"], details["conclusion"]), (3, "failure"))
+
+    def test_no_qualifying_run_is_todo(self):
+        status, text, url, _ = workflow_run_result(
+            self.check,
+            [workflow_run(1, "2026-11-17T07:00:00Z", "cancelled")],
+        )
+        self.assertEqual((status, url), ("todo", ""))
+        self.assertIn("no qualifying validate-binaries.yml", text)
+
+
+class TestWorkflowStepRows(TestCase):
+    config = {
+        "steps": [
+            {
+                "id": "2.5",
+                "depends_on": ["2.4"],
+                "check": {
+                    "type": "github_workflow_run",
+                    "repo": "pytorch/test-infra",
+                    "workflow": "validate-binaries.yml",
+                    "ref": "release/2.16",
+                },
+            },
+            {
+                "id": "2.6",
+                "depends_on": ["1.8"],
+                "check": {
+                    "type": "github_workflow_run",
+                    "repo": "pytorch/pytorch",
+                    "workflow": "pull.yml",
+                    "ref": "release/2.16",
+                },
+            },
+        ]
+    }
+    candidates = [
+        {
+            "rc": "rc1",
+            "tag": "v2.16.0-rc1",
+        },
+        {
+            "rc": "rc2",
+            "tag": "v2.16.0-rc2",
+        },
+    ]
+
+    def rows(self):
+        def runs_for(check):
+            if check["workflow"] == "validate-binaries.yml":
+                return [
+                    workflow_run(1, "2026-11-17T07:30:00Z", "success"),
+                    workflow_run(2, "2026-11-17T09:10:00Z", "success"),
+                    workflow_run(3, "2026-11-17T09:30:00Z", "failure"),
+                ]
+            return [workflow_run(4, "2026-11-17T10:00:00Z", "failure")]
+
+        return workflow_step_rows(
+            "2.16.0",
+            self.config,
+            self.candidates,
+            runs_for,
+            False,
+            False,
+            "0" * 40,
+            "1-1",
+            "https://run",
+            NOW,
+        )
+
+    def test_a_row_is_written_for_each_workflow_step_for_the_newest_candidate(self):
+        rows = self.rows()
+        self.assertEqual(
+            [(row["step_id"], row["rc"], row["status"]) for row in rows],
+            [
+                ("2.5", "rc2", "blocked"),
+                ("2.6", "rc2", "blocked"),
+            ],
+        )
+        self.assertEqual(
+            [row["check_type"] for row in rows], ["github_workflow_run"] * 2
+        )
+        self.assertEqual([row["blocking"] for row in rows], [1, 1])
+        self.assertEqual(
+            json.loads(rows[0]["details"]),
+            {
+                "repo": "pytorch/test-infra",
+                "workflow": "validate-binaries.yml",
+                "ref": "release/2.16",
+                "run_id": 3,
+                "conclusion": "failure",
+                "started_at": "2026-11-17T09:30:00Z",
+                "head_sha": "",
+                "event": "",
+                "rc": "rc2",
+                "depends_on": ["2.4"],
+            },
+        )
+
+    def test_validate_binaries_can_complete_before_binary_builds_finish(self):
+        rows = workflow_step_rows(
+            "2.16.0",
+            {"steps": [self.config["steps"][0]]},
+            self.candidates,
+            lambda check: [workflow_run(1, "2026-11-17T07:00:00Z", "success")],
+            False,
+            False,
+            "0" * 40,
+            "1-1",
+            "https://run",
+            NOW,
+        )
+        self.assertEqual((rows[0]["rc"], rows[0]["status"]), ("rc2", "done"))
+
+    def test_only_the_newest_candidate_is_written(self):
+        rows = workflow_step_rows(
+            "2.16.0",
+            {"steps": [self.config["steps"][0]]},
+            self.candidates,
+            lambda check: [workflow_run(1, "2026-11-17T09:10:00Z", "success")],
+            False,
+            False,
+            "0" * 40,
+            "1-1",
+            "https://run",
+            NOW,
+        )
+        self.assertEqual(
+            [(row["rc"], row["status"]) for row in rows],
+            [("rc2", "done")],
+        )
+        self.assertEqual(json.loads(rows[0]["details"])["run_id"], 1)
 
 
 class TestSummary(TestCase):
@@ -593,7 +859,116 @@ class TestRunJobs(TestCase):
         self.assertEqual(len(urls), 3)
 
 
+DOCS_TAG = "v2.16.0-rc2"
+DOCS_CHECK = {
+    "type": "docs_build",
+    "repo": "pytorch/pytorch",
+    "workflow": "docs-build.yml",
+    "docs_repo": "pytorch/docs",
+    "docs_branch": "site",
+    "docs_path": "2.16",
+}
+DOCS_SITE = "https://github.com/pytorch/docs/tree/site/2.16"
+
+
+class TestDocsBuild(TestCase):
+    def docs(self, runs, published=True):
+        return docs_build_result(DOCS_CHECK, DOCS_TAG, runs, published)
+
+    def test_done_when_green_and_published(self):
+        status, text, url, details = self.docs(
+            [workflow_run(7, "2026-12-03T00:26:50Z", "success")]
+        )
+        self.assertEqual(status, "done")
+        self.assertIn(f"run 7 on {DOCS_TAG} green", text)
+        self.assertEqual(url, DOCS_SITE)
+        self.assertEqual((details["run_id"], details["published"]), (7, True))
+
+    def test_green_but_not_published_is_in_progress(self):
+        status, text, url, _ = self.docs(
+            [workflow_run(7, "2026-12-03T00:26:50Z", "success")], published=False
+        )
+        self.assertEqual(status, "in_progress")
+        self.assertIn(f"{DOCS_SITE} not found", text)
+        self.assertEqual(url, "https://github.com/actions/runs/7")
+
+    def test_a_failed_run_is_blocked(self):
+        status, text, _, _ = self.docs(
+            [workflow_run(7, "2026-12-03T00:26:50Z", "failure")]
+        )
+        self.assertEqual(status, "blocked")
+        self.assertIn("failure", text)
+
+    def test_a_running_run_is_in_progress(self):
+        running = workflow_run(7, "2026-12-03T00:26:50Z", None, status="in_progress")
+        self.assertEqual(self.docs([running])[0], "in_progress")
+
+    def test_the_latest_run_wins_and_cancelled_runs_are_ignored(self):
+        runs = [
+            workflow_run(6, "2026-12-03T00:00:00Z", "failure"),
+            workflow_run(7, "2026-12-03T01:00:00Z", "success"),
+            workflow_run(8, "2026-12-03T02:00:00Z", "cancelled"),
+        ]
+        status, _, _, details = self.docs(runs)
+        self.assertEqual((status, details["run_id"]), ("done", 7))
+
+    def test_no_run_is_todo(self):
+        status, text, url, _ = self.docs(
+            [workflow_run(8, "2026-12-03T02:00:00Z", "cancelled")]
+        )
+        self.assertEqual((status, url), ("todo", ""))
+        self.assertIn(f"no docs-build.yml run on {DOCS_TAG}", text)
+
+    def test_runs_are_the_push_runs_of_the_commit(self):
+        with mock.patch(
+            "analytics.nightly_scan.github_get", return_value={"workflow_runs": []}
+        ) as get:
+            docs_runs("pytorch/pytorch", "docs-build.yml", "c" * 40)
+        url = get.call_args.args[0]
+        self.assertIn("actions/workflows/docs-build.yml/runs?event=push", url)
+        self.assertIn(f"head_sha={'c' * 40}", url)
+
+    def test_published_reads_the_path_on_the_site_branch(self):
+        with mock.patch(
+            "analytics.nightly_scan.github_get",
+            side_effect=[[{"name": "index.html"}], None],
+        ) as get:
+            self.assertTrue(docs_published("pytorch/docs", "site", "2.16"))
+            self.assertFalse(docs_published("pytorch/docs", "site", "2.17"))
+        self.assertEqual(
+            get.call_args_list[0].args[0], "repos/pytorch/docs/contents/2.16?ref=site"
+        )
+        self.assertTrue(get.call_args_list[0].kwargs["allow_404"])
+
+    def test_the_row_is_rc_scoped_and_none_before_the_first_candidate(self):
+        config = {"steps": [{"id": "2.12", "check": DOCS_CHECK}]}
+
+        def rows(found):
+            return docs_step_rows(
+                "2.16.0", config, lambda check: found, "0" * 40, "1-1", "", NOW
+            )
+
+        blocked = rows(("rc2", ("blocked", "failure", "", {})))
+        self.assertEqual(
+            {k: blocked[0][k] for k in ("step_id", "rc", "blocking", "check_type")},
+            {"step_id": "2.12", "rc": "rc2", "blocking": 1, "check_type": "docs_build"},
+        )
+        self.assertEqual(rows(None), [])
+
+
 class TestConfig(TestCase):
+    def test_step_2_12_checks_the_docs_of_the_release_candidate(self):
+        steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(steps["2.12"]["check"], {**DOCS_CHECK, "docs_path": "{minor}"})
+        self.assertTrue(steps["2.12"]["rc_scoped"])
+        self.assertFalse(steps["2.12"].get("informational", False))
+
+    def test_workflow_checks_follow_the_release_branch(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        for step_id in ("2.5", "2.6", "3.4"):
+            with self.subTest(step_id=step_id):
+                self.assertEqual(steps[step_id]["check"]["ref"], "{branch}")
+
     def test_step_2_3_checks_the_binaries_of_the_release_candidate(self):
         for release in ("2.16.0", "2.15.1"):
             steps = {s["id"]: s for s in cfg.load_resolved(release)["steps"]}

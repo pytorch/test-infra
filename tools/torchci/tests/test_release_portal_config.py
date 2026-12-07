@@ -75,7 +75,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 49)
+        self.assertEqual(len(resolved["steps"]), 48)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_every_step_id_is_unique_and_in_its_phase(self):
@@ -119,6 +119,21 @@ class TestValidateShared(TestCase):
                 (types, errors),
             )
 
+    def test_ends_phase_is_a_boolean(self):
+        self.assertEqual(self.errors(_shared(_step("1.1", ends_phase=True))), [])
+        errors = self.errors(_shared(_step("1.1", ends_phase="yes")))
+        self.assertTrue(
+            any("ends_phase must be true or false" in e for e in errors), errors
+        )
+
+    def test_the_branch_cut_announcement_ends_the_preparation_phase(self):
+        steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertIs(steps["1.14"]["ends_phase"], True)
+        self.assertEqual(
+            [s["id"] for s in steps.values() if s.get("ends_phase")], ["1.14"]
+        )
+        self.assertEqual(steps["1.2"]["name"], "Open issues and PRs in the milestone")
+
     def test_blocks_until_branch_cut_is_a_boolean_for_minor_releases_only(self):
         ok = _step("1.1", blocks_until_branch_cut=True, types=["minor"])
         self.assertEqual(self.errors(_shared(ok)), [])
@@ -149,7 +164,9 @@ class TestValidateShared(TestCase):
         steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}
         for step_id in ("1.3", "1.7", "2.10", "2.11", "4.8", "5.3"):
             self.assertIs(steps[step_id]["informational"], True, step_id)
-        self.assertNotIn("3.9", steps)
+        # the go/no-go step 3.9 is gone; its id now holds the Triton PyPI step
+        self.assertEqual(steps["3.9"]["check"]["type"], "pypi_release")
+        self.assertEqual(steps["3.9"]["phase"], 3)
         self.assertNotIn("5.2", steps)
         self.assertEqual(steps["4.1"]["depends_on"], ["3.4", "3.5", "3.7"])
 
@@ -257,13 +274,13 @@ class TestApplicability(TestCase):
         ids = {s["id"] for s in cfg.load_resolved("2.15.1")["steps"]}
         self.assertNotIn("1.8", ids)
         self.assertIn("1.2", ids)  # the milestone is checked for a patch release too
-        self.assertIn("2.13", ids)  # and so are the reverts missing from the branch
+        self.assertIn("2.14", ids)  # and so are the reverts missing from the branch
 
     def test_the_milestone_is_checked_all_the_time_and_reverts_only_in_a_window(self):
         for version in ("2.15.1", "2.16.0"):
             steps = {s["id"]: s for s in cfg.load_resolved(version)["steps"]}
             self.assertEqual(
-                steps["2.13"]["window"], {"opens": "branch_cut", "closes": "ga"}
+                steps["2.14"]["window"], {"opens": "branch_cut", "closes": "ga"}
             )
             for sid in ("1.2", "2.9", "3.1"):
                 self.assertEqual(
@@ -292,6 +309,19 @@ class TestChecks(TestCase):
         self.assertEqual(
             self.errors({"type": "url_exists", "url": "https://x/{minor}/{rc}"}), []
         )
+        self.assertEqual(
+            self.errors({"type": "url_exists", "url": "https://x/{triton_version}"}), []
+        )
+
+    def test_url_exists_contains(self):
+        self.assertEqual(
+            self.errors(
+                {"type": "url_exists", "url": "https://x", "contains": "{version}"}
+            ),
+            [],
+        )
+        errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
+        self.assertTrue(any("non-empty string" in error for error in errors), errors)
 
     def test_enumerated_parameters(self):
         bad = [
@@ -412,6 +442,64 @@ class TestChecks(TestCase):
             {**good, "title_regex": "("},
             {**good, "branch": "release/2.15"},
             {**good, "workflow": "x"},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
+    def test_the_release_test_pr_check(self):
+        good = {
+            "type": "release_test_pr",
+            "repo": "pytorch/tutorials",
+            "label": "release-test",
+            "title_regex": r"(?<![\d.]){minor}(?:\.0)?(?!\.?\d)",
+        }
+        self.assertEqual(self.errors(good), [])
+        for bad in (
+            {k: v for k, v in good.items() if k != "label"},
+            {k: v for k, v in good.items() if k != "title_regex"},
+            {**good, "repo": "tutorials"},
+            {**good, "label": ""},
+            {**good, "title_regex": "({minor}"},
+            {**good, "branch": "main"},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
+    def test_the_dev_discuss_post_check(self):
+        for good in (
+            {"type": "dev_discuss_post", "title_starts_with": "PyTorch {minor} RC1"},
+            {
+                "type": "dev_discuss_post",
+                "title_starts_with": [
+                    "PyTorch {minor} RC1",
+                    "PyTorch Release {minor} RC1",
+                ],
+            },
+            {
+                "type": "dev_discuss_post",
+                "carries_dates": True,
+                "title_starts_with": {
+                    "minor": ["Release {minor} | Key Dates"],
+                    "patch": "PyTorch Release {version}",
+                },
+            },
+        ):
+            with self.subTest(check=good):
+                self.assertEqual(self.errors(good), [])
+        for bad in (
+            {"type": "dev_discuss_post"},
+            {"type": "dev_discuss_post", "title_regex": "^PyTorch {minor} RC1"},
+            {"type": "dev_discuss_post", "title_starts_with": ""},
+            {"type": "dev_discuss_post", "title_starts_with": []},
+            {"type": "dev_discuss_post", "title_starts_with": ["ok", " "]},
+            {"type": "dev_discuss_post", "title_starts_with": ["ok", 3]},
+            {"type": "dev_discuss_post", "title_starts_with": "PyTorch {branch}"},
+            {"type": "dev_discuss_post", "title_starts_with": {"minor": "x"}},
+            {
+                "type": "dev_discuss_post",
+                "title_starts_with": "x",
+                "carries_dates": "yes",
+            },
         ):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])
@@ -758,6 +846,30 @@ class TestDiscovery(TestCase):
             search=lambda repo, query: (seen.append(query), ISSUES)[1],
         )
         return found, seen
+
+    def test_issue_discovery_does_not_look_up_the_milestone(self):
+        resolved = resolve(_shared(), _release(release="2.15.0"), "2.15.0.yml")
+        seen = []
+        found = cfg.discover_issue_links(
+            resolved,
+            search=lambda repo, query: (seen.append(query), ISSUES)[1],
+        )
+        self.assertEqual(found["tracker_issue"]["number"], 199813)
+        self.assertEqual(found["validation_issue"]["number"], 201644)
+        self.assertEqual(len(seen), 2)
+
+    def test_issue_discovery_preserves_a_numeric_or_url_override(self):
+        for link in (199813, "https://github.com/pytorch/pytorch/issues/199813"):
+            with self.subTest(link=link):
+                resolved = resolve(
+                    _shared(),
+                    _release(release="2.15.0", links={"tracker_issue": link}),
+                    "2.15.0.yml",
+                )
+                found = cfg.discover_issue_links(
+                    resolved, search=lambda repo, query: []
+                )
+                self.assertEqual(found["tracker_issue"], link)
 
     def test_the_milestone_is_the_one_titled_with_the_version(self):
         found, _ = self.discover("2.16.0")

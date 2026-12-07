@@ -18,6 +18,7 @@ import {
 import type {
   ReleaseBoard,
   ReleaseMilestoneItems,
+  ReleaseReverts,
   ReleaseStep,
 } from "lib/api/releases/types";
 import {
@@ -35,7 +36,28 @@ import {
 
 type ReleasePhase = ReleaseBoard["phases"][number];
 
+// The steps whose row expands into a table of the items behind their evidence.
 const MILESTONE_STEP_IDS = new Set(["1.2", "2.9", "3.1"]);
+const REVERT_STEP_IDS = new Set(["2.14"]);
+
+type StepDetails = "milestone" | "reverts";
+
+const STEP_DETAILS_LABELS: Record<
+  StepDetails,
+  { button: string; aria: string }
+> = {
+  milestone: {
+    button: "Outstanding items",
+    aria: "Outstanding milestone items",
+  },
+  reverts: { button: "Pending reverts", aria: "Pending reverts" },
+};
+
+function stepDetails(id: string): StepDetails | null {
+  if (MILESTONE_STEP_IDS.has(id)) return "milestone";
+  if (REVERT_STEP_IDS.has(id)) return "reverts";
+  return null;
+}
 
 function label(value: string): string {
   return value.replaceAll("_", " ");
@@ -101,21 +123,11 @@ function MilestoneItems({
   if (milestone.data === undefined) {
     if (milestone.error !== undefined) {
       return (
-        <Alert
-          severity="error"
-          action={
-            <Button
-              color="inherit"
-              size="small"
-              onClick={() => void milestone.retry()}
-            >
-              Retry
-            </Button>
-          }
-        >
-          Could not load outstanding milestone items:{" "}
-          {releaseErrorMessage(milestone.error)}
-        </Alert>
+        <ResourceUnavailable
+          error={milestone.error}
+          retry={milestone.retry}
+          what="outstanding milestone items"
+        />
       );
     }
     return (
@@ -179,12 +191,129 @@ function MilestoneItems({
   );
 }
 
+function ResourceUnavailable({
+  error,
+  retry,
+  what,
+}: {
+  error: unknown;
+  retry: () => Promise<unknown>;
+  what: string;
+}) {
+  return (
+    <Alert
+      severity="error"
+      action={
+        <Button color="inherit" size="small" onClick={() => void retry()}>
+          Retry
+        </Button>
+      }
+    >
+      {`Could not load ${what}: ${releaseErrorMessage(error)}`}
+    </Alert>
+  );
+}
+
+function SafeLink({ url, text }: { url: string | null; text: string }) {
+  return url !== null && isSafeReleaseUrl(url) ? (
+    <Link href={url} rel="noreferrer" target="_blank">
+      {text}
+    </Link>
+  ) : (
+    <>{text}</>
+  );
+}
+
+function PendingReverts({
+  reverts,
+}: {
+  reverts: ReleaseResource<ReleaseReverts>;
+}) {
+  if (reverts.data === undefined) {
+    if (reverts.error !== undefined) {
+      return (
+        <ResourceUnavailable
+          error={reverts.error}
+          retry={reverts.retry}
+          what="pending reverts"
+        />
+      );
+    }
+    return (
+      <Typography color="text.secondary" variant="body2">
+        Loading pending reverts…
+      </Typography>
+    );
+  }
+
+  if (reverts.data.last_checked === null) {
+    return (
+      <Typography color="text.secondary" variant="body2">
+        Pending reverts have not been scanned yet.
+      </Typography>
+    );
+  }
+
+  if (reverts.data.pending.length === 0) {
+    return (
+      <Typography color="text.secondary" variant="body2">
+        {`No revert of a release candidate commit is missing from ${reverts.data.branch}.`}
+      </Typography>
+    );
+  }
+
+  return (
+    <TableContainer component={Paper} variant="outlined">
+      <Table aria-label="Pending reverts" size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell>Reverted PR</TableCell>
+            <TableCell>Title</TableCell>
+            <TableCell>Revert commit</TableCell>
+            <TableCell>In RC</TableCell>
+            <TableCell>Status</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {reverts.data.pending.map((revert) => (
+            <TableRow key={revert.revert_commit}>
+              <TableCell>
+                {revert.reverted_pr === null ? (
+                  "unknown"
+                ) : (
+                  <SafeLink
+                    url={revert.reverted_pr_url}
+                    text={`#${revert.reverted_pr}`}
+                  />
+                )}
+              </TableCell>
+              <TableCell sx={{ maxWidth: 480, overflowWrap: "anywhere" }}>
+                {revert.title}
+              </TableCell>
+              <TableCell sx={{ fontFamily: "monospace" }}>
+                <SafeLink
+                  url={revert.revert_commit_url}
+                  text={revert.revert_commit.slice(0, 9)}
+                />
+              </TableCell>
+              <TableCell>{revert.rc_tags.join(", ")}</TableCell>
+              <TableCell>{label(revert.status)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+}
+
 export function ReleaseStepTable({
   phases,
   milestone,
+  reverts,
 }: {
   phases: ReleasePhase[];
   milestone: ReleaseResource<ReleaseMilestoneItems>;
+  reverts: ReleaseResource<ReleaseReverts>;
 }) {
   const [expandedByPhase, setExpandedByPhase] = useState<
     Record<number, boolean>
@@ -257,9 +386,9 @@ export function ReleaseStepTable({
               </TableRow>
               {expanded &&
                 phase.steps.map((step) => {
-                  const hasMilestoneItems = MILESTONE_STEP_IDS.has(step.id);
+                  const details = stepDetails(step.id);
                   const detailsExpanded = expandedStepIds[step.id] ?? false;
-                  const detailsId = `milestone-items-${step.id}`;
+                  const detailsId = `step-details-${step.id}`;
                   return (
                     <Fragment key={step.id}>
                       <TableRow
@@ -276,10 +405,10 @@ export function ReleaseStepTable({
                         <TableCell sx={{ minWidth: 220 }}>
                           <Typography fontWeight={500}>{step.name}</Typography>
                           <StepGuidance step={step} statuses={statuses} />
-                          {hasMilestoneItems && (
+                          {details !== null && (
                             <Button
                               aria-expanded={detailsExpanded}
-                              aria-label={`Outstanding milestone items for step ${step.id}`}
+                              aria-label={`${STEP_DETAILS_LABELS[details].aria} for step ${step.id}`}
                               onClick={() =>
                                 setExpandedStepIds((current) => ({
                                   ...current,
@@ -296,7 +425,7 @@ export function ReleaseStepTable({
                               }
                               sx={{ mt: 0.5 }}
                             >
-                              Outstanding items
+                              {STEP_DETAILS_LABELS[details].button}
                             </Button>
                           )}
                         </TableCell>
@@ -306,7 +435,10 @@ export function ReleaseStepTable({
                         <TableCell
                           sx={{ maxWidth: 360, overflowWrap: "anywhere" }}
                         >
-                          <ReleaseEvidenceCell evidence={step.evidence} />
+                          <ReleaseEvidenceCell
+                            evidence={step.evidence}
+                            informational={step.informational}
+                          />
                         </TableCell>
                         <TableCell>
                           <ReleaseTier tier={step.tier} />
@@ -325,10 +457,14 @@ export function ReleaseStepTable({
                           )}
                         </TableCell>
                       </TableRow>
-                      {hasMilestoneItems && detailsExpanded && (
+                      {details !== null && detailsExpanded && (
                         <TableRow>
                           <TableCell colSpan={6} id={detailsId}>
-                            <MilestoneItems milestone={milestone} />
+                            {details === "milestone" ? (
+                              <MilestoneItems milestone={milestone} />
+                            ) : (
+                              <PendingReverts reverts={reverts} />
+                            )}
                           </TableCell>
                         </TableRow>
                       )}

@@ -20,6 +20,7 @@ from greenlight import (
     merge_authz,
     revert_guard,
     review,
+    review_finish,
     scan_runner,
     state_emit,
     verdict_labels,
@@ -31,6 +32,7 @@ from greenlight.constants import (
     FINGERPRINT_QUIET,
     FULL_TICK_INTERVAL,
     FULL_TICK_TOLERANCE,
+    MAX_DIFF_FILES,
     STATUS_AI_REVIEW_STARTED,
     STATUS_CANCELLED,
     STATUS_FAILED,
@@ -41,6 +43,7 @@ from greenlight.constants import (
 )
 from greenlight.guards import IterationTimeout
 from greenlight.pr_listing import OpenPR
+from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
 from greenlight.scan_memory import ScanMemory
 from greenlight.state import PRState
@@ -58,9 +61,12 @@ _CLIENT = cast("Github", object())
 
 _HASH_A = "a" * 64
 _HASH_B = "b" * 64
-# albanD and huydhn are named by a catch-all rule, alice, bob and carol only by a docs rule: either
-# makes their PRs on a base trymerge accepts authoritative, whatever files they change.
+# albanD and huydhn are named by a catch-all rule, alice, bob and carol only by a docs rule: the scan
+# lists and dispatches the PRs of either on a base trymerge accepts, whatever files they change, but
+# the --pr gate admits a docs-rule author's PR only when the docs rule covers every file it changes.
 _SCOPED_AUTHOR = "carol"
+_DOCS_FILE = "docs/source/index.rst"
+_TORCH_FILE = "torch/nn/functional.py"
 # GitHub's casing of the approver the catch-all rule names as albanD: in the evaluation cohort, but
 # rule membership is exact-case, so no rule names this login and its PRs are shadow.
 _MISCASED_AUTHOR = "AlbanD"
@@ -145,6 +151,7 @@ class _FakeUser:
 @dataclass(frozen=True)
 class _FakeFile:
     filename: str
+    previous_filename: str | None = None
 
 
 @dataclass
@@ -153,12 +160,20 @@ class _FakePR:
     head: _FakeHead
     user: _FakeUser | None = None
     files: tuple[str, ...] = ()
+    files_error: Exception | None = None
     files_read: list[int] = field(default_factory=list)
     base: _FakeRef = field(default_factory=lambda: _FakeRef("main"))
     raw_data: dict[str, object] = field(default_factory=dict)
+    changed_files: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.changed_files is None:
+            self.changed_files = len(self.files)
 
     def get_files(self) -> list[_FakeFile]:
         self.files_read.append(self.number)
+        if self.files_error is not None:
+            raise self.files_error
         return [_FakeFile(name) for name in self.files]
 
 
@@ -233,6 +248,7 @@ class _Scan:
     reverted_shadow: list[tuple[int, bool]]
     updated_calls: list[datetime]
     error: Exception | None
+    repos_seen: set[str] = field(default_factory=set)
 
 
 def _run_scan(
@@ -252,6 +268,7 @@ def _run_scan(
     allow_untrusted_author: bool = False,
     author: str | None = "albanD",
     files: dict[int, tuple[str, ...]] | None = None,
+    files_errors: dict[int, Exception] | None = None,
     head_refs: dict[int, str] | None = None,
     base_refs: dict[int, str] | None = None,
     stack_trunks: dict[int, str] | None = None,
@@ -268,9 +285,13 @@ def _run_scan(
     clock: Callable[[], datetime] | None = None,
     fingerprint_errors: dict[int, BaseException] | None = None,
     label_prs: Callable[[verdict_labels.LabelPass], None] | None = None,
+    entry: RepoEntry = BUILTIN_PYTORCH,
+    optional: bool = True,
 ) -> _Scan:
     states = states or {}
+    repos_seen: set[str] = set()
     files = files or {}
+    files_errors = files_errors or {}
     head_refs = head_refs or {}
     base_refs = base_refs or {}
     stack_trunks = stack_trunks or {}
@@ -300,21 +321,23 @@ def _run_scan(
     reverted_shadow: list[tuple[int, bool]] = []
     updated_calls: list[datetime] = []
 
-    def fake_fetch(_client, authors):
+    def fake_fetch(_client, listed_repo, authors):
+        repos_seen.add(listed_repo)
         listed_calls.append(1)
         listed_authors.append(authors)
         if listing_error is not None:
             raise listing_error
         return list(listed)
 
-    def fake_fetch_updated(_client, authors, cutoff):
+    def fake_fetch_updated(_client, _repo, authors, cutoff):
         updated_calls.append(cutoff)
         listed_authors.append(authors)
         if listing_error is not None:
             raise listing_error
         return list(updated)
 
-    def fake_fingerprint(_client, number, authorized_logins, skip_on_approval):
+    def fake_fingerprint(_client, fingerprinted_repo, number, authorized_logins, skip_on_approval):
+        repos_seen.add(fingerprinted_repo)
         fingerprinted.append(number)
         authorized_seen.append(authorized_logins)
         skip_on_approval_seen.append(skip_on_approval)
@@ -324,11 +347,13 @@ def _run_scan(
         return fingerprints[number]
 
     def fake_read_state(repo, numbers):
+        repos_seen.add(repo)
         nums = list(numbers)
         read_calls.append((repo, nums))
         return {n: states[n] for n in nums if n in states}
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
+        repos_seen.add(repo)
         dispatched.append((number, head_sha, eval_hash, dispatch_ref))
         dispatch_shadow.append((number, shadow))
         events.append(f"dispatch:{number}")
@@ -339,9 +364,9 @@ def _run_scan(
 
     def fake_get_pr(_client, _repo, number):
         # The comment upsert and the review dismissal are both faked, so the "PR" object need only
-        # carry back its number, the head_sha the reverted-PR row is written from, the author the
-        # --pr gate reads, and the head, base and stack its eligibility check reads; it records any
-        # files read, which no eligibility check makes.
+        # carry back its number, the head_sha the reverted-PR row is written from, and the author,
+        # head, base, stack and files the --pr gate's eligibility check reads; it records each files
+        # read.
         pr_fetches.append(number)
         trunk = stack_trunks.get(number)
         return _FakePR(
@@ -349,6 +374,7 @@ def _run_scan(
             _FakeHead(f"headsha{number}", head_refs.get(number, "feature-branch")),
             _FakeUser(author) if author is not None else None,
             files=files.get(number, ()),
+            files_error=files_errors.get(number),
             files_read=files_fetched,
             base=_FakeRef(base_refs.get(number, "main")),
             raw_data={} if trunk is None else {"stack": {"base": {"ref": trunk}}},
@@ -395,6 +421,8 @@ def _run_scan(
     def scan() -> None:
         review.run(
             make_config(github_token="t", **(config_kwargs or {})),
+            entry=entry,
+            optional=optional,
             pr=pr,
             max_dispatches=max_dispatches,
             ref=ref,
@@ -456,6 +484,7 @@ def _run_scan(
         reverted_shadow=reverted_shadow,
         updated_calls=updated_calls,
         error=error,
+        repos_seen=repos_seen,
     )
 
 
@@ -1010,7 +1039,7 @@ def test_max_early_stop_limits_fingerprints(make_config):
     # 29 equally stale never-reviewed PRs: staleness ties break on listing order, so PR1 takes the
     # single slot. Early-stop fingerprints only the first worker-sized batch, never all 29.
     assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
-    assert sorted(scan.fingerprinted) == list(range(1, review._FINGERPRINT_WORKERS + 1))
+    assert sorted(scan.fingerprinted) == list(range(1, review_finish._FINGERPRINT_WORKERS + 1))
 
 
 def test_max_dispatches_most_stale_first(make_config):
@@ -1028,8 +1057,8 @@ def test_max_dispatches_most_stale_first(make_config):
 
 
 def test_max_continues_past_non_dispatch_batches(make_config):
-    stale_decided = list(range(1, review._FINGERPRINT_WORKERS + 1))
-    target = review._FINGERPRINT_WORKERS + 1
+    stale_decided = list(range(1, review_finish._FINGERPRINT_WORKERS + 1))
+    target = review_finish._FINGERPRINT_WORKERS + 1
     numbers = [*stale_decided, target]
     scan = _run_scan(
         make_config,
@@ -1056,12 +1085,12 @@ def test_max_fingerprint_failure_still_raises(make_config, caplog):
     numbers = list(range(1, 30))
     dispatched: list[int] = []
 
-    def boom_fingerprint(_client, number, _authorized, _skip):
+    def boom_fingerprint(_client, _repo, number, _authorized, _skip):
         if number == 3:
             raise RuntimeError("fingerprint boom")
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
         dispatched.append(number)
 
     with (
@@ -1072,7 +1101,7 @@ def test_max_fingerprint_failure_still_raises(make_config, caplog):
             make_config(github_token="t"),
             max_dispatches=1,
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(n) for n in numbers],
+            fetch=lambda _client, _repo, _authors: [_open_pr(n) for n in numbers],
             fingerprint=boom_fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1291,10 +1320,10 @@ def test_force_dispatches_decided_pr_via_until_dispatchable(make_config, caplog)
 def test_force_fingerprint_failure_still_raises(make_config, caplog):
     dispatched: list[int] = []
 
-    def boom_fingerprint(_client, _number, _authorized, _skip):
+    def boom_fingerprint(_client, _repo, _number, _authorized, _skip):
         raise RuntimeError("fingerprint boom")
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
         dispatched.append(number)
 
     with (
@@ -1306,7 +1335,7 @@ def test_force_fingerprint_failure_still_raises(make_config, caplog):
             pr=7,
             force=True,
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [],
+            fetch=lambda _client, _repo, _authors: [],
             get_pr=_target_pr("albanD"),
             fetch_labels=lambda _client, _repo, _number: (),
             fingerprint=boom_fingerprint,
@@ -1392,12 +1421,12 @@ def test_no_candidates_dispatches_nothing(make_config):
 def test_poison_pill_isolates_pr_but_scan_still_raises(make_config, caplog):
     dispatched: list[tuple[int, str, str, str]] = []
 
-    def boom_fingerprint(_client, number, _authorized, _skip):
+    def boom_fingerprint(_client, _repo, number, _authorized, _skip):
         if number == 1:
             raise RuntimeError("fingerprint boom")
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
         dispatched.append((number, head_sha, eval_hash, dispatch_ref))
 
     with (
@@ -1407,7 +1436,7 @@ def test_poison_pill_isolates_pr_but_scan_still_raises(make_config, caplog):
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=boom_fingerprint,
             read_state=lambda _repo, _numbers: {2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
             read_reverted=_no_reverted,
@@ -1428,12 +1457,12 @@ def test_poison_pill_isolates_pr_but_scan_still_raises(make_config, caplog):
 def test_concurrent_fingerprint_failures_aggregate_sorted(make_config, caplog):
     dispatched: list[tuple[int, str, str, str]] = []
 
-    def boom_fingerprint(_client, number, _authorized, _skip):
+    def boom_fingerprint(_client, _repo, number, _authorized, _skip):
         if number in (1, 3):
             raise RuntimeError(f"fingerprint boom {number}")
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
         dispatched.append((number, head_sha, eval_hash, dispatch_ref))
 
     with (
@@ -1443,7 +1472,7 @@ def test_concurrent_fingerprint_failures_aggregate_sorted(make_config, caplog):
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(3), _open_pr(1), _open_pr(2)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(3), _open_pr(1), _open_pr(2)],
             fingerprint=boom_fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1464,7 +1493,7 @@ def test_concurrent_fingerprint_failures_aggregate_sorted(make_config, caplog):
 def test_dispatch_failure_isolated_others_still_dispatched(make_config, caplog):
     attempted: list[int] = []
 
-    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         attempted.append(number)
         if number == 2:
             raise RuntimeError("dispatch boom")
@@ -1476,8 +1505,8 @@ def test_dispatch_failure_isolated_others_still_dispatched(make_config, caplog):
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
-            fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
             dispatch=boom_dispatch,
@@ -1496,7 +1525,7 @@ def test_dispatch_failure_isolated_others_still_dispatched(make_config, caplog):
 def test_all_dispatch_failures_all_attempted_then_raise(make_config, caplog):
     attempted: list[int] = []
 
-    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         attempted.append(number)
         raise RuntimeError(f"dispatch boom {number}")
 
@@ -1507,8 +1536,8 @@ def test_all_dispatch_failures_all_attempted_then_raise(make_config, caplog):
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
-            fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
             dispatch=boom_dispatch,
@@ -1525,7 +1554,7 @@ def test_all_dispatch_failures_all_attempted_then_raise(make_config, caplog):
 def test_dispatch_iteration_timeout_propagates_and_halts(make_config):
     attempted: list[int] = []
 
-    def timeout_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def timeout_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         attempted.append(number)
         if number == 1:
             raise IterationTimeout("iteration exceeded")
@@ -1534,8 +1563,8 @@ def test_dispatch_iteration_timeout_propagates_and_halts(make_config):
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
-            fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
             dispatch=timeout_dispatch,
@@ -1552,12 +1581,12 @@ def test_dispatch_iteration_timeout_propagates_and_halts(make_config):
 def test_fingerprint_and_dispatch_failures_surface_together(make_config, caplog):
     attempted: list[int] = []
 
-    def boom_fingerprint(_client, number, _authorized, _skip):
+    def boom_fingerprint(_client, _repo, number, _authorized, _skip):
         if number == 1:
             raise RuntimeError("fingerprint boom")
         return (f"headsha{number}", _HASH_A)
 
-    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         attempted.append(number)
         if number == 2:
             raise RuntimeError("dispatch boom")
@@ -1566,7 +1595,7 @@ def test_fingerprint_and_dispatch_failures_surface_together(make_config, caplog)
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=boom_fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1585,7 +1614,7 @@ def test_fingerprint_and_dispatch_failures_surface_together(make_config, caplog)
 
 
 def test_scan_larger_than_worker_pool_fingerprints_every_pr(make_config):
-    numbers = list(range(1, review._FINGERPRINT_WORKERS + 5))
+    numbers = list(range(1, review_finish._FINGERPRINT_WORKERS + 5))
     scan = _run_scan(
         make_config,
         listed=[_open_pr(n) for n in numbers],
@@ -1601,22 +1630,22 @@ def test_scan_larger_than_worker_pool_fingerprints_every_pr(make_config):
 def test_fingerprints_run_concurrently_across_workers(make_config):
     # Fill the pool to prove full concurrency, but demand >=2 parties even if the pool is
     # shrunk to 1: a 1-party barrier is satisfied by a single serial task and proves nothing.
-    k = max(2, review._FINGERPRINT_WORKERS)
+    k = max(2, review_finish._FINGERPRINT_WORKERS)
     numbers = list(range(1, k + 1))
     barrier = threading.Barrier(k, timeout=5)
     dispatched: list[int] = []
 
-    def barrier_fingerprint(_client, number, _authorized, _skip):
+    def barrier_fingerprint(_client, _repo, number, _authorized, _skip):
         barrier.wait()
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
         dispatched.append(number)
 
     review.run(
         make_config(github_token="t"),
         build_github=lambda _token, **_kwargs: _CLIENT,
-        fetch=lambda _client, _authors: [_open_pr(n) for n in numbers],
+        fetch=lambda _client, _repo, _authors: [_open_pr(n) for n in numbers],
         fingerprint=barrier_fingerprint,
         read_state=lambda _repo, _numbers: {},
         read_reverted=_no_reverted,
@@ -1635,7 +1664,7 @@ def test_fingerprints_run_concurrently_across_workers(make_config):
 def test_worker_clients_are_isolated_and_exclude_main_client(make_config):
     # Force >=2 tasks in flight at once (see the concurrency test): isolation is only
     # meaningful when multiple borrowed clients are held simultaneously.
-    k = max(2, review._FINGERPRINT_WORKERS)
+    k = max(2, review_finish._FINGERPRINT_WORKERS)
     numbers = list(range(1, k + 1))
     barrier = threading.Barrier(k, timeout=5)
     built: list[object] = []
@@ -1647,20 +1676,20 @@ def test_worker_clients_are_isolated_and_exclude_main_client(make_config):
 
     seen: dict[int, object] = {}
 
-    def recording_fingerprint(client, number, _authorized, _skip):
+    def recording_fingerprint(client, _repo, number, _authorized, _skip):
         seen[number] = client
         barrier.wait()
         return (f"headsha{number}", _HASH_A)
 
     dispatched: list[int] = []
 
-    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow):
+    def fake_dispatch(_client, number, head_sha, eval_hash, dispatch_ref, *, shadow, repo):
         dispatched.append(number)
 
     review.run(
         make_config(github_token="t"),
         build_github=factory,
-        fetch=lambda _client, _authors: [_open_pr(n) for n in numbers],
+        fetch=lambda _client, _repo, _authors: [_open_pr(n) for n in numbers],
         fingerprint=recording_fingerprint,
         read_state=lambda _repo, _numbers: {},
         read_reverted=_no_reverted,
@@ -1701,8 +1730,8 @@ def test_run_closes_main_and_worker_clients(make_config):
     review.run(
         make_config(github_token="t"),
         build_github=factory,
-        fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2)],
-        fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+        fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2)],
+        fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
         read_state=lambda _repo, _numbers: {},
         read_reverted=_no_reverted,
         dispatch=lambda *_args, **_kwargs: None,
@@ -1718,7 +1747,7 @@ def test_run_closes_main_and_worker_clients(make_config):
     # The main client (built first) keeps PyGithub's default pacing -- no kwarg passed -- while the
     # two fingerprint worker clients are throttled to bound the fan-out's aggregate request rate.
     assert built[0].seconds_between_requests is None
-    assert [c.seconds_between_requests for c in built[1:]] == [review._FINGERPRINT_SECONDS_BETWEEN_REQUESTS] * 2
+    assert [c.seconds_between_requests for c in built[1:]] == [review_finish._FINGERPRINT_SECONDS_BETWEEN_REQUESTS] * 2
 
 
 def test_fingerprint_throttle_stays_under_burst_limit():
@@ -1727,7 +1756,7 @@ def test_fingerprint_throttle_stays_under_burst_limit():
     # to stay comfortably under GitHub's (undocumented, variable) secondary/burst rate limit. It bounds
     # only this fingerprint fan-out; the listing, dispatch, verdict, and authz clients each pace
     # themselves independently and sit outside this budget.
-    assert review._FINGERPRINT_WORKERS / review._FINGERPRINT_SECONDS_BETWEEN_REQUESTS <= 8
+    assert review_finish._FINGERPRINT_WORKERS / review_finish._FINGERPRINT_SECONDS_BETWEEN_REQUESTS <= 8
 
 
 def test_fingerprint_task_returns_client_on_exception():
@@ -1736,11 +1765,11 @@ def test_fingerprint_task_returns_client_on_exception():
     pool.put(client)
     cancel_event = threading.Event()
 
-    def boom(_client, _number, _authorized, _skip):
+    def boom(_client, _repo, _number, _authorized, _skip):
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
-        scan_runner._fingerprint_task(boom, pool, 1, _AUTHORIZED, True, cancel_event)
+        scan_runner._fingerprint_task(boom, pool, TARGET_REPO, 1, _AUTHORIZED, True, cancel_event)
 
     # The borrowed client must return to the pool even when fingerprint raises; otherwise a scan
     # with more PRs than workers drains the pool and queue.get blocks the scan forever.
@@ -1754,24 +1783,24 @@ def test_rate_limit_abandons_remaining_fingerprints(make_config, monkeypatch, ca
 
     # Pin one worker for a deterministic FIFO order: PR1 runs first and trips the cancel event before
     # PR2/PR3 start, so the "stop starting new tasks" behaviour is observable without racing workers.
-    monkeypatch.setattr(review, "_FINGERPRINT_WORKERS", 1)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
 
-    def fingerprint(_client, number, _authorized, _skip):
+    def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         if number == 1:
             raise RateLimitExceededException(403)
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"), pytest.raises(RuntimeError) as excinfo:
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1797,18 +1826,18 @@ def test_rate_limit_abandons_remaining_fingerprints(make_config, monkeypatch, ca
 def test_rate_limit_defers_completed_candidate_without_dispatching(make_config, monkeypatch, caplog):
     from github import RateLimitExceededException
 
-    monkeypatch.setattr(review, "_FINGERPRINT_WORKERS", 1)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
     poked: list[int] = []
 
-    def fingerprint(_client, number, _authorized, _skip):
+    def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         if number == 2:
             raise RateLimitExceededException(403)
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
 
     def record_poke(_repo, pr_number, _config):
@@ -1818,7 +1847,7 @@ def test_rate_limit_defers_completed_candidate_without_dispatching(make_config, 
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1854,24 +1883,24 @@ def test_rate_limit_on_last_task_skips_dispatch_with_no_abandoned(make_config, m
     # hits the LAST task to run, so no queued task is left to short-circuit to _CANCELLED and `abandoned`
     # stays empty -- yet the event IS set, so dispatch must still be skipped. A regression to `if abandoned:`
     # would pass every other test but wrongly dispatch the completed candidates onto the throttled token here.
-    monkeypatch.setattr(review, "_FINGERPRINT_WORKERS", 1)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
 
-    def fingerprint(_client, number, _authorized, _skip):
+    def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         if number == 3:
             raise RateLimitExceededException(403)
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"), pytest.raises(RuntimeError) as excinfo:
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1895,17 +1924,17 @@ def test_rate_limit_on_last_task_skips_dispatch_with_no_abandoned(make_config, m
 def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeypatch):
     from github import RateLimitExceededException
 
-    monkeypatch.setattr(review, "_FINGERPRINT_WORKERS", 1)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
 
-    def fingerprint(_client, number, _authorized, _skip):
+    def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         if number == 2:
             raise RateLimitExceededException(403)
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
 
     with pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[2\]"):
@@ -1913,7 +1942,7 @@ def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeyp
             make_config(github_token="t"),
             max_dispatches=5,
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1933,22 +1962,22 @@ def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeyp
 def test_normal_scan_dispatches_when_not_rate_limited(make_config, monkeypatch, caplog):
     # Guard against over-gating: with no rate limit the cancel event never trips, so the dispatch phase
     # must run exactly as before -- every completed candidate is dispatched and no deferral warning fires.
-    monkeypatch.setattr(review, "_FINGERPRINT_WORKERS", 1)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
 
-    def fingerprint(_client, number, _authorized, _skip):
+    def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         return (f"headsha{number}", _HASH_A)
 
-    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2), _open_pr(3)],
             fingerprint=fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -1967,7 +1996,7 @@ def test_normal_scan_dispatches_when_not_rate_limited(make_config, monkeypatch, 
 def test_fetch_failure_still_closes_main_client(make_config):
     client = Mock()
 
-    def boom_fetch(_client, _authors):
+    def boom_fetch(_client, _repo, _authors):
         raise RuntimeError("fetch boom")
 
     with pytest.raises(RuntimeError, match="fetch boom"):
@@ -1975,7 +2004,7 @@ def test_fetch_failure_still_closes_main_client(make_config):
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: cast("Github", client),
             fetch=boom_fetch,
-            fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+            fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
             dispatch=lambda *_args, **_kwargs: None,
@@ -2057,7 +2086,7 @@ def test_run_cold_merge_rules_failure_propagates(make_config):
 
     fetched: list[int] = []
 
-    def fetch(_client, _authors):
+    def fetch(_client, _repo, _authors):
         fetched.append(1)
         return [_open_pr(1)]
 
@@ -2068,7 +2097,7 @@ def test_run_cold_merge_rules_failure_propagates(make_config):
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
             fetch=fetch,
-            fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+            fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
             dispatch=lambda *_args, **_kwargs: None,
@@ -2103,11 +2132,11 @@ def test_default_fingerprint_forwards_to_fingerprint_pr(monkeypatch):
 
     monkeypatch.setattr(github_client, "fingerprint_pr", fake_fingerprint_pr)
 
-    result = review._default_fingerprint(_CLIENT, 7, _AUTHORIZED, True)
+    result = review._default_fingerprint(_CLIENT, "pytorch/vision", 7, _AUTHORIZED, True)
 
     assert result == ("headsha", _HASH_A)
     assert captured["client"] is _CLIENT
-    assert captured["repo"] == TARGET_REPO
+    assert captured["repo"] == "pytorch/vision"
     assert captured["pr_number"] == 7
     assert captured["authorized_logins"] is _AUTHORIZED
     # allow_skip is always True; skip_on_approval is forwarded verbatim from the caller.
@@ -2241,9 +2270,12 @@ def test_pr_changes_requested_without_bot_login_logs_and_skips_posting(make_conf
 
 
 _AUTHORITATIVE_VS_SHADOW = [
-    pytest.param(_SCOPED_AUTHOR, "main", False, id="path-scoped-author"),
-    pytest.param("albanD", _REFUSED_BASE, True, id="catch-all-author-on-a-base-trymerge-refuses"),
-    pytest.param(_MISCASED_AUTHOR, "main", True, id="approver-a-rule-names-only-in-another-case"),
+    pytest.param(_SCOPED_AUTHOR, "main", (_DOCS_FILE,), False, id="path-scoped-author-whose-rule-covers-the-pr"),
+    pytest.param(
+        _SCOPED_AUTHOR, "main", (_DOCS_FILE, _TORCH_FILE), True, id="path-scoped-author-whose-rule-misses-a-file"
+    ),
+    pytest.param("albanD", _REFUSED_BASE, (_DOCS_FILE,), True, id="catch-all-author-on-a-base-trymerge-refuses"),
+    pytest.param(_MISCASED_AUTHOR, "main", (_DOCS_FILE,), True, id="approver-a-rule-names-only-in-another-case"),
 ]
 
 
@@ -2274,33 +2306,100 @@ def test_requester_gate_admits_every_evaluation_cohort_member(make_config, caplo
     assert "review requested by evaluation-cohort member alice" in caplog.text
 
 
-@pytest.mark.parametrize(("author", "base", "shadow"), _AUTHORITATIVE_VS_SHADOW)
-def test_pr_target_gate_admits_exactly_the_prs_the_listing_scan_dispatches(make_config, author, base, shadow):
+@pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
+def test_pr_target_gate_admits_exactly_the_prs_the_listing_scan_dispatches(make_config, author, base, changed, shadow):
     listing = _run_scan(
         make_config,
         listed=[_open_pr(5, author=author, base_accepted=base == "main")],
         fingerprints={5: ("headsha5", _HASH_A)},
+        files={5: changed},
     )
-    target = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=author, base_refs={5: base})
+    target = _run_scan(
+        make_config,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=author,
+        base_refs={5: base},
+        files={5: changed},
+    )
 
-    # Both paths ask the same merge-rule and base question of the same author and base, so --pr
-    # reviews exactly what the scheduled scan would, and refuses every PR the scan leaves undispatched.
+    # Both paths ask the same merge-rule, base and coverage question of the same author, base and
+    # files, so --pr reviews exactly what the scheduled scan would, and refuses every PR the scan
+    # leaves undispatched.
     expected = [] if shadow else [(5, False)]
     assert listing.dispatch_shadow == expected
     assert target.dispatch_shadow == expected
 
 
-def test_pr_target_gate_admits_a_path_scoped_authors_pr_whatever_files_it_changes(make_config):
-    # Outside the docs rule's paths and past the 200-file cap: the size gate declines such a diff
-    # after dispatch, but eligibility never looks at the files.
-    many = tuple(f"torch/module{index}.py" for index in range(201))
-    scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, files={5: many})
+def test_pr_target_gate_admits_a_catch_all_authors_pr_without_reading_its_files(make_config):
+    scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, files={5: (_TORCH_FILE,)})
 
-    # One GET yields the author, head and base, and no files are read: the gate's answer seeds the
-    # pass, so nothing downstream reads the PR again.
+    # One GET yields the author, head and base, and a catch-all rule needs no files: the gate's answer
+    # seeds the pass, so nothing downstream reads the PR again.
     assert scan.pr_fetches == [5]
     assert scan.files_fetched == []
     assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_pr_target_gate_admits_a_path_scoped_author_whose_rule_covers_every_file(make_config, caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, files={5: (_DOCS_FILE,)}
+        )
+
+    # The files are read once, from the PR the gate already fetched.
+    assert scan.pr_fetches == [5]
+    assert scan.files_fetched == [5]
+    assert scan.dispatch_shadow == [(5, False)]
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: eligible" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        pytest.param(
+            (_DOCS_FILE, _TORCH_FILE),
+            "no single merge rule naming this login covers all changed files (2)",
+            id="one-file-outside-the-rule",
+        ),
+        pytest.param(
+            tuple(f"docs/page{index}.md" for index in range(MAX_DIFF_FILES + 1)),
+            "file listing unavailable",
+            id="over-the-file-cap",
+        ),
+        pytest.param((), "file listing unavailable", id="empty-listing"),
+    ],
+)
+def test_pr_target_gate_refuses_a_path_scoped_author_whose_rule_does_not_cover_the_pr(
+    make_config, caplog, changed, reason
+):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, files={5: changed}
+        )
+
+    # Being named by a rule is not enough: greenlight's approval would let trymerge merge files the
+    # author's own rule does not cover, so greenlight must not be pointed at the PR either.
+    assert scan.files_fetched == [5]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: {reason}" in caplog.text
+    assert "refusing --pr 5" in caplog.text
+
+
+def test_allow_untrusted_author_reviews_an_uncovered_path_scoped_pr_in_shadow(make_config):
+    scan = _run_scan(
+        make_config,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_TORCH_FILE,)},
+        allow_untrusted_author=True,
+    )
+
+    # The local override waives the refusal, never the coverage check that makes the review shadow.
+    assert scan.files_fetched == [5]
+    assert scan.dispatch_shadow == [(5, True)]
 
 
 @pytest.mark.parametrize(
@@ -2311,7 +2410,14 @@ def test_pr_target_gate_admits_a_path_scoped_authors_pr_whatever_files_it_change
     ],
 )
 def test_pr_target_gate_admits_a_stacked_pr_off_main_that_trymerge_accepts(make_config, pr_refs):
-    scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=_SCOPED_AUTHOR, **pr_refs)
+    scan = _run_scan(
+        make_config,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+        **pr_refs,
+    )
 
     assert scan.dispatch_shadow == [(5, False)]
 
@@ -2329,18 +2435,22 @@ def test_pr_target_gate_refuses_any_author_on_a_base_trymerge_refuses(make_confi
         scan = _run_scan(make_config, pr=5, fingerprints={5: ("headsha5", _HASH_A)}, author=author, **pr_refs)
 
     # Being named by a rule is not enough: trymerge would refuse this PR's merge, so greenlight must
-    # not be pointed at it either.
+    # not be pointed at it either, and its files are never read.
+    assert scan.files_fetched == []
     assert scan.fingerprinted == []
     assert scan.dispatched == []
     assert f"--pr 5 by {author}: trymerge refuses its base" in caplog.text
 
 
-@pytest.mark.parametrize(("author", "base", "shadow"), _AUTHORITATIVE_VS_SHADOW)
-def test_the_listing_fingerprints_dispatches_marks_and_pokes_only_an_eligible_pr(make_config, author, base, shadow):
+@pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
+def test_the_listing_fingerprints_dispatches_marks_and_pokes_only_an_eligible_pr(
+    make_config, author, base, changed, shadow
+):
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1, author=author, base_accepted=base == "main")],
         fingerprints={1: ("headsha1", _HASH_A)},
+        files={1: changed},
     )
 
     # An eligible PR is fingerprinted, dispatched, marked in flight and poked, never as shadow; the
@@ -2352,12 +2462,13 @@ def test_the_listing_fingerprints_dispatches_marks_and_pokes_only_an_eligible_pr
     assert [number for _repo, number, _config in scan.poked] == ([] if shadow else [1])
 
 
-@pytest.mark.parametrize(("author", "base", "shadow"), _AUTHORITATIVE_VS_SHADOW)
-def test_reverted_row_carries_the_prs_shadow_and_gates_the_poke(make_config, author, base, shadow):
+@pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
+def test_reverted_row_carries_the_prs_shadow_and_gates_the_poke(make_config, author, base, changed, shadow):
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1, updated_at=_NEW, labels=("Reverted",), author=author, base_accepted=base == "main")],
         fingerprints={},
+        files={1: changed},
         bot_login="greenlight-app[bot]",
         dismissed_ids={1: [901]},
     )
@@ -2373,8 +2484,13 @@ def test_reverted_row_carries_the_prs_shadow_and_gates_the_poke(make_config, aut
 def test_mixed_cohort_batch_dispatches_only_its_eligible_prs(make_config):
     scan = _run_scan(
         make_config,
-        listed=[_open_pr(1, author=_SCOPED_AUTHOR), _open_pr(2, author=_MISCASED_AUTHOR)],
-        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        listed=[
+            _open_pr(1, author=_SCOPED_AUTHOR),
+            _open_pr(2, author=_MISCASED_AUTHOR),
+            _open_pr(3, author=_SCOPED_AUTHOR),
+        ],
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
+        files={1: (_DOCS_FILE,), 3: (_TORCH_FILE,)},
     )
 
     # Every steady-state scan carries eligible and ineligible PRs at once, so a single per-scan
@@ -2449,21 +2565,105 @@ def test_allow_untrusted_author_with_an_unnameable_author_fails_closed_to_shadow
     assert scan.dispatched == [(5, "headsha5", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
-def test_the_listing_scan_reads_no_pr_from_github_to_judge_any_authors_authority(make_config):
+def test_catch_all_authors_cost_no_github_read_for_their_authority(make_config):
     scan = _run_scan(
         make_config,
         listed=[
             _open_pr(1, updated_at=_NEW),
-            _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
-            _open_pr(3, updated_at=_NEW, author=_MISCASED_AUTHOR),
-            _open_pr(4, updated_at=_NEW, base_accepted=False),
+            _open_pr(2, updated_at=_NEW, author=_MISCASED_AUTHOR),
+            _open_pr(3, updated_at=_NEW, base_accepted=False),
         ],
-        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        fingerprints={1: ("headsha1", _HASH_A)},
     )
 
-    assert scan.dispatch_shadow == [(1, False), (2, False)]
+    # A catch-all rule covers every file, and an author no rule names or a refused base needs no
+    # files to be refused, so none of them costs a GitHub read.
+    assert scan.dispatch_shadow == [(1, False)]
     assert scan.pr_fetches == []
     assert scan.files_fetched == []
+
+
+def test_a_path_scoped_authors_pr_costs_one_files_read_and_is_dispatched_only_when_covered(make_config, caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            listed=[
+                _open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR),
+                _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            ],
+            fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+            files={1: (_DOCS_FILE,), 2: (_DOCS_FILE, _TORCH_FILE)},
+        )
+
+    # The scan asks the verdict's own question, so it never dispatches a review the verdict would
+    # record as shadow; the public log names no rule and no file.
+    assert sorted(scan.files_fetched) == [1, 2]
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, False)]
+    assert "no single merge rule naming this login covers all changed files (2)" in caplog.text
+    assert _DOCS_FILE not in caplog.text
+    assert _TORCH_FILE not in caplog.text
+    assert "docs" not in caplog.text.replace(_DOCS_FILE, "")
+
+
+def test_a_recorded_reverted_pr_is_revoked_without_reading_its_files(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, labels=("Reverted",), author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_DOCS_FILE,)},
+        files_errors={1: RuntimeError("files boom")},
+        bot_login="greenlight-app[bot]",
+        dismissed_ids={1: [901]},
+    )
+
+    # The recorded row already settles the stamp, so the read -- here one that would fail the pass --
+    # is never made.
+    assert scan.files_fetched == []
+    assert scan.dismissals == [(1, "greenlight-app[bot]", revert_guard._DISMISS_MESSAGE)]
+    assert scan.reverted_shadow == [(1, False)]
+    assert [number for _repo, number, _config in scan.poked] == [1]
+
+
+def test_after_a_rate_limit_files_reads_are_skipped_and_those_prs_are_abandoned_not_failed(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        listed=[
+            _open_pr(1, updated_at=_NEW, labels=("Reverted",)),
+            _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(3, updated_at=_NEW),
+        ],
+        fingerprints={3: ("headsha3", _HASH_A)},
+        files={2: (_DOCS_FILE,)},
+        bot_login="greenlight-app[bot]",
+        dismiss_errors={1: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    # PR 1's dismissal hits the rate limit, so PR 2's files are never read on the throttled token: it
+    # is abandoned, like PR 3, whose fingerprint never ran, and neither is dispatched.
+    assert scan.files_fetched == []
+    assert scan.dispatched == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]; 2 PR(s) abandoned due to rate limit: [2, 3]"
+
+
+def test_a_files_read_that_hits_the_rate_limit_trips_the_pass_and_fails_the_pr(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW)],
+        fingerprints={2: ("headsha2", _HASH_A)},
+        files_errors={1: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    # The throttled read decides nothing about PR 1 and stops the fan-out on the throttled token.
+    assert scan.dispatched == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]; 1 PR(s) abandoned due to rate limit: [2]"
 
 
 def test_a_recorded_reverted_pr_is_stamped_non_shadow_even_when_its_author_is_not_eligible(make_config):
@@ -2489,7 +2689,17 @@ def test_a_recorded_reverted_pr_is_stamped_non_shadow_even_when_its_author_is_no
     assert [number for _repo, number, _config in scan.poked] == [1]
 
 
-def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_by_its_author_alone(make_config):
+@pytest.mark.parametrize(
+    ("changed", "base", "shadow"),
+    [
+        pytest.param((_DOCS_FILE,), "main", False, id="covered"),
+        pytest.param((_TORCH_FILE,), "main", True, id="uncovered"),
+        pytest.param((_DOCS_FILE,), _REFUSED_BASE, True, id="covered-on-a-base-trymerge-refuses"),
+    ],
+)
+def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_by_its_files(
+    make_config, changed, base, shadow
+):
     issues_copy = _open_pr(1, updated_at=_NEW, labels=("Reverted",), author=_SCOPED_AUTHOR, base_accepted=None)
     issues_copy = replace(issues_copy, head_sha=None)
 
@@ -2497,26 +2707,31 @@ def test_an_unrecorded_reverted_pr_listed_only_by_the_issues_endpoint_is_judged_
         make_config,
         updated=[issues_copy],
         fingerprints={},
+        files={1: changed},
+        base_refs={1: base},
         bot_login="greenlight-app[bot]",
         dismissed_ids={1: [901]},
         memory=_marked_memory(_NOW - timedelta(minutes=5)),
     )
 
-    # The issues endpoint carries no base, so a path-scoped author's REVERTED row stays visible.
-    assert scan.reverted_shadow == [(1, False)]
-    assert [number for _repo, number, _config in scan.poked] == [1]
+    # The issues endpoint carries no base; the files read checks it, with the coverage.
+    assert scan.reverted_shadow == [(1, shadow)]
+    assert [number for _repo, number, _config in scan.poked] == ([] if shadow else [1])
 
 
-def test_a_candidate_is_dispatched_at_the_head_its_fingerprint_read(make_config):
+def test_a_push_between_the_files_read_and_the_fingerprint_defers_only_a_pr_whose_files_were_read(make_config):
     scan = _run_scan(
         make_config,
-        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
-        fingerprints={1: ("pushed1", _HASH_A)},
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW)],
+        fingerprints={1: ("pushed1", _HASH_A), 2: ("pushed2", _HASH_A)},
+        files={1: (_DOCS_FILE,)},
     )
 
-    # Authority comes from the merge rules and the listed base, not from the head, so a push after
-    # the listing defers nothing: the record job checks the reviewed head against the live one.
-    assert scan.dispatched == [(1, "pushed1", _HASH_A, DEFAULT_DISPATCH_REF)]
+    # PR 1's coverage was checked on the head its files were read at, and the fingerprint saw a newer
+    # head nobody checked, so it waits for the next pass without failing it. PR 2 needed no read, so a
+    # new head changes nothing for it.
+    assert sorted(scan.fingerprinted) == [1, 2]
+    assert scan.dispatched == [(2, "pushed2", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
 def test_a_pr_listed_on_a_base_trymerge_refuses_is_dispatched_for_no_author(make_config):
@@ -2679,6 +2894,7 @@ def test_an_eligible_pr_whose_latest_row_is_a_land_keeps_its_approval_and_is_lef
         listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR), _open_pr(2, updated_at=_NEW)],
         fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_B)},
         states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_DOCS_FILE,)},
         bot_login="greenlight-app[bot]",
     )
 
@@ -2686,6 +2902,122 @@ def test_an_eligible_pr_whose_latest_row_is_a_land_keeps_its_approval_and_is_lef
     assert scan.dismissals == []
     assert sorted(scan.fingerprinted) == [1, 2]
     assert scan.dispatched == [(2, "headsha2", _HASH_B, DEFAULT_DISPATCH_REF)]
+
+
+def test_an_uncovered_pr_whose_latest_row_is_a_land_has_greenlights_approval_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_DOCS_FILE, _TORCH_FILE)},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # An approval granted before the PR grew past its author's rule would still authorize a merge.
+    assert [number for number, _login, _message in scan.dismissals] == [1]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_an_inconclusive_listing_is_neither_dispatched_nor_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={1: ("headsha1", _HASH_B)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: ()},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # An empty listing decides nothing about the author: no review, and the approval stays, since a
+    # dismissal is never restored without a push.
+    assert scan.files_fetched == [1]
+    assert scan.dismissals == []
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_a_pr_pushed_past_the_file_cap_has_greenlights_approval_dismissed(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: tuple(f"docs/page{index}.rst" for index in range(201))},
+        bot_login="greenlight-app[bot]",
+    )
+
+    # Past MAX_DIFF_FILES greenlight can never approve the PR, so the approval it gave before the push
+    # goes, as it does for an uncovered file; the PR is not reviewed.
+    assert [number for number, _login, _message in scan.dismissals] == [1]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_an_undetermined_pr_is_never_dismissed_when_its_files_read_fails(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files_errors={1: RuntimeError("files boom")},
+        bot_login="greenlight-app[bot]",
+        raises=RuntimeError,
+    )
+
+    # A failed read decides nothing about the author, so the approval stands and the pass fails.
+    assert scan.dismissals == []
+    assert scan.fingerprinted == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
+
+
+def test_an_undetermined_pr_is_never_dismissed_when_a_rate_limit_skips_its_files_read(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        listed=[
+            _open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(2, updated_at=_NEW, labels=("Reverted",)),
+        ],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        files={1: (_TORCH_FILE,)},
+        bot_login="greenlight-app[bot]",
+        dismiss_errors={2: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    # PR 2's revert-guard dismissal trips the rate limit, so PR 1's files are never read: undetermined,
+    # and abandoned rather than dismissed.
+    assert scan.dismissals == [(2, "greenlight-app[bot]", revert_guard._DISMISS_MESSAGE)]
+    assert scan.files_fetched == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [2]; 1 PR(s) abandoned due to rate limit: [1]"
+
+
+def test_an_undetermined_pr_reaches_the_label_pass_as_neither_eligible_nor_ineligible(make_config):
+    passes: list[verdict_labels.LabelPass] = []
+
+    scan = _run_scan(
+        make_config,
+        listed=[
+            _open_pr(1, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(2, updated_at=_NEW, author=_SCOPED_AUTHOR),
+            _open_pr(3, updated_at=_NEW),
+        ],
+        fingerprints={3: ("headsha3", _HASH_A)},
+        files={2: (_TORCH_FILE,)},
+        files_errors={1: RuntimeError("files boom")},
+        label_prs=passes.append,
+        raises=RuntimeError,
+    )
+
+    (label_pass,) = passes
+    assert list(label_pass.recent) == [1, 2, 3]
+    assert list(label_pass.eligible) == [3]
+    assert list(label_pass.ineligible) == [2]
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
 
 
 def test_a_failed_dismissal_is_logged_and_fails_the_pass_but_the_scan_goes_on(make_config, caplog):
@@ -3186,7 +3518,7 @@ def test_a_scan_without_a_memory_logs_no_fingerprint_cache_counts(make_config, c
 
 def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_cache_hits(make_config):
     cached = [_open_pr(1, updated_at=_FRESH), _open_pr(2, updated_at=_FRESH)]
-    uncached = [_open_pr(n, updated_at=_FRESH) for n in range(3, 3 + 2 * review._FINGERPRINT_WORKERS)]
+    uncached = [_open_pr(n, updated_at=_FRESH) for n in range(3, 3 + 2 * review_finish._FINGERPRINT_WORKERS)]
     states = {
         **{pr.number: _state(pr.number, STATUS_LAND, _HASH_A, _OLD) for pr in cached},
         **{pr.number: _state(pr.number, STATUS_LAND, _HASH_A, _NEW) for pr in uncached},
@@ -3209,7 +3541,7 @@ def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_
     # first worker-sized batch goes to the changed uncached PRs and the cap of one stops submission there.
     # Submitted with the rest, PRs 1 and 2 would take two of that batch's slots.
     assert scan.dispatched == [(3, "headsha3", _HASH_B, DEFAULT_DISPATCH_REF)]
-    assert sorted(scan.fingerprinted) == list(range(3, 3 + review._FINGERPRINT_WORKERS))
+    assert sorted(scan.fingerprinted) == list(range(3, 3 + review_finish._FINGERPRINT_WORKERS))
 
 
 def test_after_a_rate_limit_a_fast_tick_still_settles_its_cache_hits_and_abandons_the_rest(make_config, caplog):
@@ -3356,8 +3688,8 @@ def test_the_label_pass_reads_a_pr_through_the_get_pr_seam_on_the_scans_main_cli
     review.run(
         make_config(github_token="t"),
         build_github=factory,
-        fetch=lambda _client, _authors: [_open_pr(1)],
-        fingerprint=lambda _client, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+        fetch=lambda _client, _repo, _authors: [_open_pr(1)],
+        fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
         read_state=lambda _repo, _numbers: {},
         read_reverted=_no_reverted,
         dispatch=lambda *_args, **_kwargs: None,
@@ -3402,19 +3734,19 @@ def test_the_label_pass_runs_once_the_revocations_and_the_dispatch_phase_are_don
 def test_prs_that_failed_still_get_the_label_pass_and_the_scan_raises_after_it(make_config):
     passes: list[verdict_labels.LabelPass] = []
 
-    def boom_fingerprint(_client, number, _authorized, _skip):
+    def boom_fingerprint(_client, _repo, number, _authorized, _skip):
         if number == 1:
             raise RuntimeError("fingerprint boom")
         return (f"headsha{number}", _HASH_A)
 
-    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow):
+    def boom_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         raise RuntimeError("dispatch boom")
 
     with pytest.raises(RuntimeError) as excinfo:
         review.run(
             make_config(github_token="t"),
             build_github=lambda _token, **_kwargs: _CLIENT,
-            fetch=lambda _client, _authors: [_open_pr(1), _open_pr(2)],
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2)],
             fingerprint=boom_fingerprint,
             read_state=lambda _repo, _numbers: {},
             read_reverted=_no_reverted,
@@ -3484,3 +3816,125 @@ def test_the_label_pass_lets_its_ledger_read_failure_fail_the_scan(make_config):
     )
 
     assert str(scan.error) == "clickhouse down"
+
+
+_APP_BOT = "greenlight-app[bot]"
+_SHADOW_PYTORCH = replace(BUILTIN_PYTORCH, mode="shadow")
+_VISION = RepoEntry("pytorch/vision", "greenlight", "gate", "merge_rules", "active")
+
+
+def test_a_shadow_repo_still_fingerprints_its_eligible_prs_but_stamps_every_dispatch_shadow(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_SHADOW_PYTORCH,
+        listed=[_open_pr(1), _open_pr(2, author="stranger")],
+        fingerprints={1: ("headsha1", _HASH_A)},
+    )
+
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, True)]
+    assert scan.emit_shadow == [(1, True)]
+    assert scan.poked == []
+
+
+def test_a_shadow_repo_revokes_only_ineligible_approvals(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_SHADOW_PYTORCH,
+        listed=[_open_pr(1, updated_at=_FRESH), _open_pr(2, author="stranger", updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        bot_login=_APP_BOT,
+    )
+
+    assert [number for number, _bot, _message in scan.dismissals] == [2]
+
+
+def test_a_shadow_repo_keeps_the_reverted_row_visible_on_a_recorded_pr(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_SHADOW_PYTORCH,
+        listed=[_open_pr(1), _open_pr(2)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        reverted=frozenset({1, 2}),
+        bot_login=_APP_BOT,
+    )
+
+    assert sorted(scan.reverted_shadow) == [(1, False), (2, True)]
+
+
+def test_a_repo_whose_status_comment_is_greenlights_is_never_poked(make_config):
+    scan = _run_scan(make_config, entry=_VISION, listed=[_open_pr(1)], fingerprints={1: ("headsha1", _HASH_A)})
+
+    assert scan.dispatch_shadow == [(1, False)]
+    assert scan.poked == []
+    assert scan.repos_seen == {"pytorch/vision"}
+    assert [row[0] for row in scan.emitted] == ["pytorch/vision"]
+
+
+def test_safety_only_runs_the_revert_guard_and_the_revoke_and_nothing_optional(make_config):
+    scan = _run_scan(
+        make_config,
+        optional=False,
+        listed=[_open_pr(1, updated_at=_FRESH), _open_pr(2, author="stranger", updated_at=_FRESH), _open_pr(3)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        states={2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        reverted=frozenset({3}),
+        bot_login=_APP_BOT,
+        label_prs=lambda _scan: None,
+    )
+
+    assert sorted(number for number, _bot, _message in scan.dismissals) == [2, 3]
+    assert [row[1] for row in scan.reverted_emitted] == [3]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+    assert "label_pass" not in scan.events
+
+
+def test_safety_only_still_raises_the_safety_works_failures(make_config):
+    scan = _run_scan(
+        make_config,
+        optional=False,
+        listed=[_open_pr(2, author="stranger", updated_at=_FRESH)],
+        fingerprints={},
+        states={2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        bot_login=_APP_BOT,
+        dismiss_errors={2: RuntimeError("boom")},
+        raises=RuntimeError,
+    )
+
+    assert "1 PR(s) failed during scan: [2]" in str(scan.error)
+
+
+def test_safety_only_skips_files_reads_for_non_land_prs_while_revoking_ineligible_land(make_config):
+    scan = _run_scan(
+        make_config,
+        optional=False,
+        listed=[
+            _open_pr(1, updated_at=_FRESH, author=_SCOPED_AUTHOR),
+            _open_pr(2, updated_at=_FRESH, author=_SCOPED_AUTHOR),
+            _open_pr(3, updated_at=_FRESH, author=_SCOPED_AUTHOR),
+        ],
+        fingerprints={},
+        states={
+            2: _state(2, STATUS_NO_LAND, _HASH_A, _NEW),
+            3: _state(3, STATUS_LAND, _HASH_A, _NEW),
+        },
+        files={1: (_DOCS_FILE,), 2: (_TORCH_FILE,), 3: (_TORCH_FILE,)},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.files_fetched == [3]
+    assert [number for number, _bot, _message in scan.dismissals] == [3]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+
+
+def test_the_review_refuses_a_repo_that_is_off(make_config):
+    with pytest.raises(ValueError, match="pytorch/vision is off"):
+        review.run(
+            make_config(github_token="t"),
+            entry=replace(_VISION, mode="off"),
+            resolve_merge_rules=lambda: _SNAPSHOT,
+        )

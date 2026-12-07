@@ -3,6 +3,7 @@ import { ReleaseStepTable } from "components/release/ReleaseStepTable";
 import type {
   ReleaseBoard,
   ReleaseMilestoneItems,
+  ReleaseReverts,
 } from "lib/api/releases/types";
 import type { ReleaseResource } from "lib/releasePortal/api";
 import { act, create, ReactTestRenderer } from "react-test-renderer";
@@ -16,6 +17,20 @@ const noMilestone: ReleaseResource<ReleaseMilestoneItems> = {
     issues: null,
     by_reason: {},
     outstanding: [],
+    last_checked: null,
+  },
+  error: undefined,
+  isLoading: false,
+  retry: async () => {},
+};
+
+const noReverts: ReleaseResource<ReleaseReverts> = {
+  data: {
+    version: "2.16.0",
+    branch: "release/2.16",
+    reverts_on_main_not_on_branch: null,
+    by_status: {},
+    pending: [],
     last_checked: null,
   },
   error: undefined,
@@ -53,7 +68,11 @@ test("completed phases can be expanded and folded again", () => {
   let renderer!: ReactTestRenderer;
   act(() => {
     renderer = create(
-      <ReleaseStepTable milestone={noMilestone} phases={phases} />
+      <ReleaseStepTable
+        milestone={noMilestone}
+        phases={phases}
+        reverts={noReverts}
+      />
     );
   });
   const phaseButton = () => renderer.root.findByType(Button);
@@ -143,6 +162,7 @@ test("shows safe milestone item details only after expanding the related step", 
       <ReleaseStepTable
         milestone={milestoneResource(milestoneItems())}
         phases={milestonePhases}
+        reverts={noReverts}
       />
     );
   });
@@ -184,6 +204,7 @@ test("explains unavailable milestone details and retries a failed request", () =
           retry
         )}
         phases={milestonePhases}
+        reverts={noReverts}
       />
     );
   });
@@ -236,7 +257,11 @@ test("distinguishes pending, unscanned, and empty milestone details", () => {
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(
-        <ReleaseStepTable milestone={milestone} phases={milestonePhases} />
+        <ReleaseStepTable
+          milestone={milestone}
+          phases={milestonePhases}
+          reverts={noReverts}
+        />
       );
     });
     const detailButton = renderer.root
@@ -251,4 +276,158 @@ test("distinguishes pending, unscanned, and empty milestone details", () => {
     expect(JSON.stringify(renderer.toJSON())).toContain(message);
     act(() => renderer.unmount());
   }
+});
+
+const revertPhases: ReleaseBoard["phases"] = [
+  {
+    id: 2,
+    name: "RC build and validation",
+    collapsed: false,
+    steps: [
+      {
+        ...phases[0].steps[0],
+        id: "2.14",
+        name: "No reverts on main are missing from the release branch",
+        status: "in_progress",
+      },
+    ],
+  },
+];
+
+function revertsResource(
+  data: ReleaseReverts | undefined,
+  error: unknown = undefined,
+  retry: () => Promise<void> = async () => {}
+): ReleaseResource<ReleaseReverts> {
+  return {
+    data,
+    error,
+    isLoading: data === undefined && error === undefined,
+    retry,
+  };
+}
+
+function pendingReverts(): ReleaseReverts {
+  return {
+    version: "2.16.0",
+    branch: "release/2.16",
+    reverts_on_main_not_on_branch: 4,
+    by_status: { in_release_candidate: 2, not_needed: 2 },
+    pending: [
+      {
+        reverted_pr: 206196,
+        reverted_pr_url: "https://github.com/pytorch/pytorch/pull/206196",
+        title: "Generalize ensureDeviceGuardSet to any device type",
+        revert_commit: "3e0c2d758bb5d33db7c439d2919a8ebc22cc8c45",
+        revert_commit_url:
+          "https://github.com/pytorch/pytorch/commit/3e0c2d758bb5d33db7c439d2919a8ebc22cc8c45",
+        reverted_commit: "5bfe0ca40fa9a347463e1948e100ebc072579a95",
+        rc_tags: ["v2.16.0-rc1"],
+        status: "in_release_candidate",
+      },
+      {
+        reverted_pr: null,
+        reverted_pr_url: null,
+        title: "Back out a change by hand",
+        revert_commit: "ffffffffffffffffffffffffffffffffffffffff",
+        revert_commit_url: "javascript:alert(1)",
+        reverted_commit: null,
+        rc_tags: ["v2.16.0-rc1"],
+        status: "in_release_candidate",
+      },
+    ],
+    last_checked: "2026-12-02T13:50:35.000Z",
+  };
+}
+
+function revertButton(renderer: ReactTestRenderer) {
+  return renderer.root
+    .findAllByType(Button)
+    .find(
+      (button) => button.props["aria-label"] === "Pending reverts for step 2.14"
+    )!;
+}
+
+test("lists the pending reverts after expanding the revert step", () => {
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(
+      <ReleaseStepTable
+        milestone={noMilestone}
+        phases={revertPhases}
+        reverts={revertsResource(pendingReverts())}
+      />
+    );
+  });
+
+  expect(revertButton(renderer).props["aria-expanded"]).toBe(false);
+  expect(JSON.stringify(renderer.toJSON())).not.toContain("#206196");
+  act(() => revertButton(renderer).props.onClick());
+
+  const details = JSON.stringify(renderer.toJSON());
+  expect(revertButton(renderer).props["aria-expanded"]).toBe(true);
+  expect(details).toContain("Reverted PR");
+  expect(details).toContain("#206196");
+  expect(details).toContain("https://github.com/pytorch/pytorch/pull/206196");
+  expect(details).toContain(
+    "Generalize ensureDeviceGuardSet to any device type"
+  );
+  expect(details).toContain("3e0c2d758");
+  expect(details).toContain("v2.16.0-rc1");
+  expect(details).toContain("in release candidate");
+  expect(details).toContain("unknown");
+  expect(details).not.toContain("javascript:");
+  // the milestone table belongs to other steps
+  expect(details).not.toContain("Outstanding items");
+  act(() => renderer.unmount());
+});
+
+test("distinguishes loading, failed, unscanned, and empty revert scans", () => {
+  const retry = jest.fn(async () => {});
+  const cases: Array<{
+    reverts: ReleaseResource<ReleaseReverts>;
+    message: string;
+  }> = [
+    { reverts: revertsResource(undefined), message: "Loading pending reverts" },
+    {
+      reverts: revertsResource(
+        undefined,
+        { info: "The database is busy" },
+        retry
+      ),
+      message: "Could not load pending reverts",
+    },
+    {
+      reverts: noReverts,
+      message: "Pending reverts have not been scanned yet",
+    },
+    {
+      reverts: revertsResource({ ...pendingReverts(), pending: [] }),
+      message:
+        "No revert of a release candidate commit is missing from release/2.16",
+    },
+  ];
+
+  for (const { reverts, message } of cases) {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <ReleaseStepTable
+          milestone={noMilestone}
+          phases={revertPhases}
+          reverts={reverts}
+        />
+      );
+    });
+    act(() => revertButton(renderer).props.onClick());
+    expect(JSON.stringify(renderer.toJSON())).toContain(message);
+    if (reverts.error !== undefined) {
+      const retryButton = renderer.root
+        .findAllByType(Button)
+        .find((button) => button.props.children === "Retry")!;
+      act(() => retryButton.props.onClick());
+    }
+    act(() => renderer.unmount());
+  }
+  expect(retry).toHaveBeenCalledTimes(1);
 });

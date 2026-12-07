@@ -61,7 +61,7 @@ _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # nothing else is allowed. A check type without parameters has empty sets.
 CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "manual_link": {"required": {"what_to_check", "link"}, "optional": set()},
-    "url_exists": {"required": {"url"}, "optional": set()},
+    "url_exists": {"required": {"url"}, "optional": {"contains"}},
     "github_issue_state": {
         "required": {"repo", "issue", "expect"},
         "optional": set(),
@@ -82,6 +82,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repo", "title_regex"},
         "optional": set(),
     },
+    "release_test_pr": {
+        "required": {"repo", "label", "title_regex"},
+        "optional": set(),
+    },
     "github_ref_exists": {
         "required": {"repos", "ref", "kind"},
         "optional": set(),
@@ -97,6 +101,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "crcr_summary": {"required": set(), "optional": set()},
     "nightly_binaries": {"required": {"repo", "branch"}, "optional": set()},
     "rc_binaries": {"required": {"repo"}, "optional": set()},
+    "docs_build": {
+        "required": {"repo", "workflow", "docs_repo", "docs_branch", "docs_path"},
+        "optional": set(),
+    },
     "viable_strict_lag": {
         "required": {"repo", "branch", "base", "max_hours"},
         "optional": set(),
@@ -104,11 +112,14 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "triton_release_branch": {"required": set(), "optional": set()},
     "pypi_release": {"required": {"package", "version"}, "optional": set()},
     "dev_discuss_post": {
-        "required": {"title_regex"},
+        "required": {"title_starts_with"},
         "optional": {"carries_dates"},
     },
+    "version_bumped": {"required": {"repo", "branch", "path"}, "optional": set()},
 }
-ISSUE_EXPECT = ("open", "closed")
+# "exists": the issue was created, whatever its state now (a tracker is closed when the
+# release is over, and "created" must stay done)
+ISSUE_EXPECT = ("open", "closed", "exists")
 REF_KINDS = ("branch", "tag")
 INDEXES = ("download.pytorch.org", "pypi", "dockerhub")
 CHANNELS = ("test", "release")
@@ -127,6 +138,7 @@ STEP_FIELDS = {
     "rc_scoped",
     "informational",
     "cancels_release",
+    "ends_phase",
     "blocks_until_branch_cut",
     "depends_on",
     "due",
@@ -174,37 +186,35 @@ def _placeholders(value: Any) -> Set[str]:
 
 
 def _dev_discuss_post_errors(where: str, check: Dict[str, Any]) -> List[str]:
-    """`title_regex` is one pattern, or one per release type like a discovery rule's;
-    `carries_dates` says the post is the release's key dates."""
+    """`title_starts_with` is one title prefix or a list of them, or one of those per
+    release type like a discovery rule's title; `carries_dates` says the post is the
+    release's key dates."""
     errors = []
-    patterns = check.get("title_regex")
-    if isinstance(patterns, dict):
-        if set(patterns) != set(RELEASE_TYPES):
-            errors.append(
-                f"{where}: check dev_discuss_post `title_regex` map needs exactly {list(RELEASE_TYPES)}"
-            )
-        patterns = list(patterns.values())
+    key = "check dev_discuss_post `title_starts_with`"
+    prefixes = check.get("title_starts_with")
+    if isinstance(prefixes, dict):
+        if set(prefixes) != set(RELEASE_TYPES):
+            errors.append(f"{where}: {key} map needs exactly {list(RELEASE_TYPES)}")
+        groups = list(prefixes.values())
     else:
-        patterns = [patterns]
-    for pattern in patterns if "title_regex" in check else []:
-        if not (isinstance(pattern, str) and pattern):
+        groups = [prefixes]
+    for group in groups if "title_starts_with" in check else []:
+        group = [group] if isinstance(group, str) else group
+        if not (isinstance(group, list) and group):
             errors.append(
-                f"{where}: check dev_discuss_post `title_regex` must be a non-empty string"
+                f"{where}: {key} must be a non-empty string or a non-empty list of them"
             )
             continue
-        unknown = _placeholders(pattern) - set(DISCOVERY_VARIABLES)
-        if unknown:
-            errors.append(
-                f"{where}: check dev_discuss_post `title_regex` can use only "
-                f"{list(DISCOVERY_VARIABLES)}, not {sorted(unknown)}"
-            )
-            continue
-        try:
-            re.compile(_fill(pattern, "2.16.0", escape=True))
-        except re.error as e:
-            errors.append(
-                f"{where}: check dev_discuss_post `title_regex` is not a valid regex: {e}"
-            )
+        for prefix in group:
+            if not (isinstance(prefix, str) and prefix.strip()):
+                errors.append(f"{where}: {key} must hold non-empty strings")
+                continue
+            unknown = _placeholders(prefix) - set(DISCOVERY_VARIABLES)
+            if unknown:
+                errors.append(
+                    f"{where}: {key} can use only "
+                    f"{list(DISCOVERY_VARIABLES)}, not {sorted(unknown)}"
+                )
     if "carries_dates" in check and not isinstance(check["carries_dates"], bool):
         errors.append(
             f"{where}: check dev_discuss_post `carries_dates` must be a boolean"
@@ -234,7 +244,14 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 f"{where}: check {ctype} `{key}` must be one of {list(allowed)}"
             )
 
-    if ctype == "github_issue_state":
+    if ctype == "url_exists":
+        if "contains" in check and not (
+            isinstance(check["contains"], str) and check["contains"]
+        ):
+            errors.append(
+                f"{where}: check url_exists `contains` must be a non-empty string"
+            )
+    elif ctype == "github_issue_state":
         one_of("expect", ISSUE_EXPECT)
     elif ctype == "github_ref_exists":
         one_of("kind", REF_KINDS)
@@ -274,6 +291,11 @@ def _check_errors(where: str, check: Any) -> List[str]:
         repo = check.get("repo")
         if "repo" in check and not (isinstance(repo, str) and "/" in repo):
             errors.append(f"{where}: check rc_binaries `repo` must be owner/name")
+    elif ctype == "docs_build":
+        for key in ("repo", "docs_repo"):
+            value = check.get(key)
+            if key in check and not (isinstance(value, str) and "/" in value):
+                errors.append(f"{where}: check docs_build `{key}` must be owner/name")
     elif ctype == "viable_strict_lag":
         for key in ("repo", "branch", "base"):
             if key in check and not (isinstance(check[key], str) and check[key]):
@@ -308,6 +330,23 @@ def _check_errors(where: str, check: Any) -> List[str]:
             except re.error as err:
                 errors.append(
                     f"{where}: check release_only_changes `title_regex` is not a valid pattern: {err}"
+                )
+    elif ctype == "release_test_pr":
+        for key in ("repo", "label", "title_regex"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check release_test_pr `{key}` must be a non-empty string"
+                )
+        repo = check.get("repo")
+        if isinstance(repo, str) and repo and "/" not in repo:
+            errors.append(f"{where}: check release_test_pr `repo` must be owner/name")
+        pattern = check.get("title_regex")
+        if isinstance(pattern, str) and pattern:
+            try:
+                re.compile(_PLACEHOLDER.sub("0", pattern))
+            except re.error as err:
+                errors.append(
+                    f"{where}: check release_test_pr `title_regex` is not a valid pattern: {err}"
                 )
     elif ctype == "pypi_release":
         for key in ("package", "version"):
@@ -369,6 +408,8 @@ def _step_errors(where: str, step: Any) -> List[str]:
                 f"{where}: cancels_release is only for patch releases, so it needs "
                 "types: [patch]"
             )
+    if "ends_phase" in step and not isinstance(step["ends_phase"], bool):
+        errors.append(f"{where}: ends_phase must be true or false")
     if "blocks_until_branch_cut" in step:
         if not isinstance(step["blocks_until_branch_cut"], bool):
             errors.append(f"{where}: blocks_until_branch_cut must be true or false")
@@ -878,6 +919,25 @@ def _link(found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     }
 
 
+def discover_issue_links(
+    resolved: Dict[str, Any], search=search_issues
+) -> Dict[str, Any]:
+    """The tracker and validation issue links for a resolved release."""
+    version, release_type = resolved["release"], resolved["type"]
+    found: Dict[str, Any] = {}
+    for kind in ("tracker_issue", "validation_issue"):
+        link = resolved["links"][kind]
+        if link is None:
+            rule = resolved["discovery"][kind]
+            link = _link(
+                match_issue(
+                    search(rule["repo"], rule["query"]), rule, version, release_type
+                )
+            )
+        found[kind] = link
+    return found
+
+
 def discover_links(
     resolved: Dict[str, Any], milestones=fetch_milestones, search=search_issues
 ) -> Dict[str, Any]:
@@ -887,7 +947,7 @@ def discover_links(
     resolved["discovery"]; one that finds nothing is None. `milestones` and `search`
     fetch from GitHub and are parameters so that tests can supply data.
     """
-    version, release_type = resolved["release"], resolved["type"]
+    version = resolved["release"]
     rules = resolved["discovery"]
     found: Dict[str, Any] = dict(resolved["links"])
     if found["milestone"] is None:
@@ -895,14 +955,7 @@ def discover_links(
         found["milestone"] = _link(
             match_milestone(milestones(rule["repo"]), rule, version)
         )
-    for kind in ("tracker_issue", "validation_issue"):
-        if found[kind] is None:
-            rule = rules[kind]
-            found[kind] = _link(
-                match_issue(
-                    search(rule["repo"], rule["query"]), rule, version, release_type
-                )
-            )
+    found.update(discover_issue_links(resolved, search))
     return found
 
 

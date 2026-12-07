@@ -19,6 +19,14 @@ describe("release components", () => {
     expect(html).toContain('data-testid="release-stat-blocked"');
   });
 
+  test("uses the warning accent", () => {
+    const html = renderToStaticMarkup(
+      <ReleaseStatCard accent="warning" label="Size-anomalous" value={16} />
+    );
+
+    expect(html).toContain('data-testid="release-stat-warning"');
+  });
+
   test.each([
     ["done", "Done"],
     ["blocked", "Blocked"],
@@ -61,7 +69,21 @@ describe("release components", () => {
     ).toContain("Manual check");
     expect(
       renderToStaticMarkup(<ReleaseEvidenceCell evidence={null} />)
-    ).toContain("Not checked");
+    ).toContain("Not completed");
+    // an informational step is never completed, so nothing is outstanding
+    const informational = renderToStaticMarkup(
+      <ReleaseEvidenceCell evidence={null} informational />
+    );
+    expect(informational).toContain("N/A");
+    expect(informational).not.toContain("Not completed");
+    expect(
+      renderToStaticMarkup(
+        <ReleaseEvidenceCell
+          evidence={{ text: "Docs preview is up", url: null }}
+          informational
+        />
+      )
+    ).toContain("Docs preview is up");
     const unsafe = renderToStaticMarkup(
       <ReleaseEvidenceCell
         evidence={{ text: "Unsafe evidence", url: "javascript:alert(1)" }}

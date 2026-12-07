@@ -28,7 +28,7 @@ def config(triton="3.9.0", branch="release/2.16"):
             {"id": "1.1", "check": {"type": "triton_release_branch"}},
             {"id": "1.2", "check": {"type": "milestone_outstanding_items"}},
             {
-                "id": "2.15",
+                "id": "3.9",
                 "check": {
                     "type": "pypi_release",
                     "package": "triton",
@@ -125,7 +125,7 @@ class TestPypi(TestCase):
 class TestRows(TestCase):
     def test_one_row_per_triton_step_and_nothing_else(self):
         result = rows(config())
-        self.assertEqual([r["step_id"] for r in result], ["1.1", "2.15"])
+        self.assertEqual([r["step_id"] for r in result], ["1.1", "3.9"])
         first = result[0]
         self.assertEqual(first["status"], "done")
         self.assertEqual(first["check_type"], "triton_release_branch")
@@ -153,7 +153,7 @@ class TestRows(TestCase):
             for s in resolved["steps"]
             if s["check"]["type"] in ("triton_release_branch", "pypi_release")
         }
-        self.assertEqual(ids, {"1.1": "triton_release_branch", "2.15": "pypi_release"})
+        self.assertEqual(ids, {"1.1": "triton_release_branch", "3.9": "pypi_release"})
         patch = cfg.load_resolved("2.15.1")
         self.assertEqual(
             [
@@ -161,7 +161,7 @@ class TestRows(TestCase):
                 for s in patch["steps"]
                 if s["check"]["type"] in ("triton_release_branch", "pypi_release")
             ],
-            ["2.15"],
+            ["3.9"],
         )
 
 

@@ -40,11 +40,17 @@ const PAGE_ROUTES = [
   "/api/tests/commit/{sha}/jobs",
   "/api/tests/commit/{sha}/summary",
   "/api/tests/cost",
-  "/api/tests/cost/changes",
+  "/api/tests/cost/cases",
+  "/api/tests/cost/coverage",
+  "/api/tests/cost/coverage/jobs",
+  "/api/tests/cost/owners",
+  "/api/tests/cost/scope",
+  "/api/tests/cost/series",
   "/api/tests/cost/trend",
   "/api/tests/job/{job_id}",
   "/api/tests/options",
   "/api/tests/pull/{number}",
+  "/api/tests/summary",
   "/api/tests/test/{test_id}",
   "/api/tests/test/{test_id}/runs",
 ];
@@ -202,7 +208,9 @@ describe("the GitHub gate on app/api routes", () => {
       "/api/releases/{version}",
       "/api/releases/{version}/artifacts",
       "/api/releases/{version}/config",
+      "/api/releases/{version}/crcr",
       "/api/releases/{version}/milestone",
+      "/api/releases/{version}/reverts",
     ]);
   });
 

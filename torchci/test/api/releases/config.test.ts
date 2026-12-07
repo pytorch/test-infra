@@ -141,8 +141,8 @@ describe("the committed config", () => {
     const patch = (await loadReleaseConfig("2.15.1")).config;
     expect(ReleaseConfigSchema.parse(minor)).toEqual(minor);
     expect(ReleaseConfigSchema.parse(patch)).toEqual(patch);
-    expect(minor.steps).toHaveLength(49);
-    expect(patch.steps).toHaveLength(35);
+    expect(minor.steps).toHaveLength(48);
+    expect(patch.steps).toHaveLength(33);
     expect(minor.dates).toEqual({
       branch_cut: "2026-11-30",
       final_rc: "2026-12-07",
@@ -158,7 +158,7 @@ describe("the committed config", () => {
     const ids = patch.steps.map((s) => s.id);
     expect(ids).not.toContain("1.8");
     expect(ids).toContain("1.2");
-    expect(ids).toContain("2.13");
+    expect(ids).toContain("2.14");
     const step21 = patch.steps.find((s) => s.id === "2.1");
     expect(step21?.depends_on).toEqual([]);
     const minor = (await loadReleaseConfig("2.16.0")).config;
@@ -185,7 +185,7 @@ describe("the committed config", () => {
   test("the reverts step is live between the branch cut and the release; the milestone steps always", async () => {
     const { steps } = (await loadReleaseConfig("2.16.0")).config;
     const byId = Object.fromEntries(steps.map((s) => [s.id, s]));
-    expect(byId["2.13"].window).toEqual({ opens: "branch_cut", closes: "ga" });
+    expect(byId["2.14"].window).toEqual({ opens: "branch_cut", closes: "ga" });
     for (const id of ["1.2", "2.9", "3.1"]) {
       expect(byId[id].check.type).toBe("milestone_outstanding_items");
       expect(byId[id].window).toBeUndefined();
@@ -200,7 +200,7 @@ describe("the committed config", () => {
       type: "minor",
       branch: "release/2.99",
     });
-    expect(config.steps).toHaveLength(49);
+    expect(config.steps).toHaveLength(48);
   });
 });
 

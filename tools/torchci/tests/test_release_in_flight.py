@@ -4,22 +4,30 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import main, TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from datetime import datetime, timezone
 
+import analytics.github_analyze as github_analyze  # noqa: E402
 from analytics.github_analyze import (  # noqa: E402
+    find_missing_reverts,
     find_release_only_changes_prs,
+    find_release_test_prs,
+    gh_release_candidates,
+    github_step_rows,
     GitRepo,
     milestone_issue_statuses,
     milestone_pr_step_rows,
     milestone_step_rows,
+    recently_shipped_releases,
     release_in_preparation,
     release_only_changes_step_rows,
+    release_test_pr_step_rows,
     releases_in_flight,
     releases_just_shipped,
     revert_step_rows,
@@ -156,6 +164,15 @@ class ReleasesInFlight(TestCase):
             [],
         )
 
+    def test_the_latest_shipped_release_is_found_on_each_recent_release_line(self):
+        for minor in (15, 14, 13):
+            self.branch(f"release/2.{minor}", "main", f"2.{minor}.0a0")
+            self.tag(f"v2.{minor}.0")
+        self.assertEqual(
+            recently_shipped_releases(self.repo()),
+            ["2.15.0", "2.14.0", "2.13.0"],
+        )
+
     def test_nothing_is_just_shipped_without_a_main_version(self):
         self.assertEqual(
             releases_just_shipped(GitRepo(self.tmp.name, "origin"), ["2.15.0"]),
@@ -163,19 +180,50 @@ class ReleasesInFlight(TestCase):
         )
 
 
+class JustCutBranch(TestCase):
+    """A release branch just cut from main has no commits of its own yet."""
+
+    setUp = ReleasesInFlight.setUp
+    tearDown = ReleasesInFlight.tearDown
+    branch = ReleasesInFlight.branch
+    has = ReleasesInFlight.has
+    repo = ReleasesInFlight.repo
+
+    def cut(self, name):
+        git(self.work, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+
+    def test_an_empty_range_has_no_commits(self):
+        self.cut("release/2.16")
+        self.cut("orig/release/2.16")
+        self.assertEqual(self.repo().get_commit_list("main", "release/2.16"), [])
+        self.assertEqual(
+            self.repo().get_commit_list("orig/release/2.16", "release/2.16"), []
+        )
+
+    def test_the_reverts_of_a_branch_with_no_commits_of_its_own(self):
+        self.cut("release/2.16")
+        self.branch("main", "main", "2.17.0a0")
+        found = find_missing_reverts(self.repo(), "release/2.16")
+        self.assertEqual(found["main_only"], 1)
+        self.assertEqual(found["branch_only"], 0)
+        self.assertEqual(found["reverts"], [])
+
+
 class _Commit:
-    def __init__(self, commit_hash, title, pr_url=""):
+    def __init__(self, commit_hash, title, pr_url="", body=""):
         self.commit_hash = commit_hash
         self.title = title
         self.pr_url = pr_url
+        self.body = body
 
 
-def _revert(status, number=None, tags=()):
+def _revert(status, number=None, tags=(), title="Revert something", body=""):
     return {
         "commit": _Commit(
             "a" * 40,
-            "Revert something",
+            title,
             f"https://github.com/pytorch/pytorch/pull/{number}" if number else "",
+            body,
         ),
         "phabricator_revision": None,
         "reverted_commit": "b" * 40,
@@ -184,12 +232,22 @@ def _revert(status, number=None, tags=()):
     }
 
 
+# A mergebot revert's body as parse_fuller_format keeps it: git log --format=fuller
+# indents every line of the message by four spaces.
+MERGEBOT_REVERT_BODY = (
+    "    This reverts commit 5bfe0ca40fa9a347463e1948e100ebc072579a95.\n"
+    "    \n"
+    "    Reverted https://github.com/pytorch/pytorch/pull/206196 on behalf of "
+    "https://github.com/atalman due to breaks aarch64"
+)
+
+
 class RevertStepRows(TestCase):
     def rows(self, reverts):
         return revert_step_rows(
             "2.15.1",
             "release/2.15",
-            [{"id": "2.13"}],
+            [{"id": "2.14"}],
             {"main_only": 9, "branch_only": 1, "reverts": reverts},
             "0" * 40,
             "1-1",
@@ -205,7 +263,7 @@ class RevertStepRows(TestCase):
                 _revert("cherry_picked"),
             ]
         )
-        self.assertEqual((row["step_id"], row["status"]), ("2.13", "in_progress"))
+        self.assertEqual((row["step_id"], row["status"]), ("2.14", "in_progress"))
         self.assertIn("#11", row["evidence_text"])
         self.assertEqual(row["check_type"], "reverts_missing_from_branch")
         self.assertEqual(row["rc"], "")
@@ -246,15 +304,68 @@ class RevertStepRows(TestCase):
         )
         self.assertEqual(details["reverts"][0]["rc_tags"], ["v2.15.0-rc3"])
 
+    def test_a_mergebot_revert_is_named_by_the_pr_it_reverts(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "Generalize ensureDeviceGuardSet to any device type (#206196)"',
+                    MERGEBOT_REVERT_BODY,
+                )
+            ]
+        )
+        self.assertEqual(
+            row["evidence_text"],
+            "1 revert(s) on main of release candidate commits may need to be "
+            "cherry-picked to release/2.15: revert of #206196",
+        )
+        details = json.loads(row["details"])
+        self.assertEqual(details["reverts"][0]["reverted_pr"], 206196)
+
+    def test_the_pr_named_in_mergebots_body_is_found_without_one_in_the_title(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "Generalize ensureDeviceGuardSet to any device type"',
+                    MERGEBOT_REVERT_BODY,
+                )
+            ]
+        )
+        self.assertEqual(
+            json.loads(row["details"])["reverts"][0]["reverted_pr"], 206196
+        )
+
+    def test_a_hand_made_revert_is_named_by_the_pr_in_its_title(self):
+        (row,) = self.rows(
+            [
+                _revert(
+                    "in_release_candidate",
+                    None,
+                    ["v2.16.0-rc1"],
+                    'Revert "[MPS] Fix the amin slowdown (#206241)"',
+                )
+            ]
+        )
+        self.assertIn("revert of #206241", row["evidence_text"])
+        self.assertEqual(
+            json.loads(row["details"])["reverts"][0]["reverted_pr"], 206241
+        )
+
     def test_a_revert_without_a_pr_is_named_by_its_commit(self):
         (row,) = self.rows([_revert("in_release_candidate", None, ["v2.15.0-rc1"])])
         self.assertIn("aaaaaaaaa", row["evidence_text"])
+        self.assertIsNone(json.loads(row["details"])["reverts"][0]["reverted_pr"])
 
     def test_without_a_run_the_evidence_is_the_comparison(self):
         (row,) = revert_step_rows(
             "2.15.1",
             "release/2.15",
-            [{"id": "2.13"}],
+            [{"id": "2.14"}],
             {"main_only": 0, "branch_only": 0, "reverts": []},
             "0" * 40,
             "-1",
@@ -394,6 +505,258 @@ class MilestoneIgnoredIssues(TestCase):
         self.assertEqual(reasons[1], ("open", True))
         self.assertEqual(reasons[2], ("open", True))
         self.assertEqual(reasons[3], ("open", True))
+
+
+class MilestonePicksReferencingIssues(TestCase):
+    """#207185: the pick to release/2.16 (#207578) named the issue only in its PR body,
+    which its squashed commit did not keep, while the revert on main kept the URL."""
+
+    ISSUE = "https://github.com/pytorch/pytorch/issues/207185"
+
+    def statuses(self, state, fixed_by):
+        def commit(sha, body):
+            return github_analyze.GitCommit(
+                sha, "a", datetime(2026, 12, 2), "Revert something", body, ""
+            )
+
+        class _Repo:
+            def ref_exists(self, ref):
+                return True
+
+            def get_commit_list(self, from_ref, to_ref):
+                if to_ref == "main":
+                    return [commit("main1", f"due to confirmed caused {self_.ISSUE}")]
+                return [commit("rel1", "Reverted on main by main1.")]
+
+        self_ = self
+        issue = {
+            "number": 207185,
+            "title": "[aarch64] static TLS",
+            "html_url": self.ISSUE,
+            "state": state,
+            "labels": [],
+        }
+        with (
+            patch(
+                "analytics.github_analyze.gh_get_milestone_issues",
+                return_value=[issue],
+            ),
+            patch(
+                "analytics.github_analyze.gh_milestone_issue_prs_on_branch",
+                return_value={207185: fixed_by} if fixed_by else {},
+            ) as prs,
+        ):
+            statuses = milestone_issue_statuses(
+                _Repo(), "release/2.16", "orig/release/2.16", 71
+            )
+        prs.assert_called_once_with("pytorch", "pytorch", 71, "release/2.16")
+        return statuses[0]
+
+    def test_a_closed_issue_a_merged_pick_references_is_on_the_branch(self):
+        status = self.statuses("closed", [207578])
+        self.assertEqual(status["reason"], "on_release_branch")
+        self.assertFalse(status["outstanding"])
+        self.assertEqual(status["fixed_by"], [207578])
+
+    def test_without_the_reference_the_closed_issue_is_missing(self):
+        status = self.statuses("closed", [])
+        self.assertEqual(status["reason"], "not_on_release_branch")
+        self.assertTrue(status["outstanding"])
+
+    def test_an_open_issue_a_merged_pick_references_needs_closing(self):
+        status = self.statuses("open", [207578])
+        self.assertEqual(status["reason"], "open_fixed_on_release_branch")
+        self.assertTrue(status["outstanding"])
+        row = milestone_step_rows(
+            "2.16.0",
+            "release/2.16",
+            71,
+            [{"id": "3.1", "check": {"max_outstanding": 0}}],
+            [status],
+            True,
+            "0" * 40,
+            "1",
+            "url",
+            datetime(2026, 12, 2, tzinfo=timezone.utc),
+        )[0]
+        self.assertEqual(
+            json.loads(row["details"])["outstanding"][0]["fixed_by"], [207578]
+        )
+
+    def test_the_query_keeps_only_merged_prs_into_the_branch(self):
+        def source(number, merged, base, repo="pytorch/pytorch"):
+            return {
+                "source": {
+                    "number": number,
+                    "merged": merged,
+                    "baseRefName": base,
+                    "repository": {"nameWithOwner": repo},
+                }
+            }
+
+        response = {
+            "data": {
+                "repository": {
+                    "milestone": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [
+                                {
+                                    "number": 207185,
+                                    "timelineItems": {
+                                        "nodes": [
+                                            source(207578, True, "release/2.16"),
+                                            source(207191, False, "main"),
+                                            source(205894, True, "main"),
+                                            source(207000, False, "release/2.16"),
+                                            source(
+                                                9011,
+                                                True,
+                                                "release/2.16",
+                                                "pytorch/audio",
+                                            ),
+                                            {"source": {}},  # an issue, not a PR
+                                        ]
+                                    },
+                                },
+                                {
+                                    "number": 1,
+                                    "timelineItems": {
+                                        "nodes": [source(2, True, "main")]
+                                    },
+                                },
+                            ],
+                        }
+                    }
+                }
+            }
+        }
+        reply = MagicMock()
+        reply.__enter__.return_value = reply
+        reply.read.return_value = json.dumps(response).encode()
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "t"}),
+            patch("analytics.github_analyze.urlopen", return_value=reply),
+        ):
+            prs = github_analyze.gh_milestone_issue_prs_on_branch(
+                "pytorch", "pytorch", 71, "release/2.16"
+            )
+        self.assertEqual(prs, {207185: [207578]})
+
+    def test_the_query_is_skipped_without_a_token_or_on_errors(self):
+        with patch.dict(os.environ, {"GITHUB_TOKEN": ""}):
+            self.assertEqual(
+                github_analyze.gh_milestone_issue_prs_on_branch(
+                    "pytorch", "pytorch", 71, "release/2.16"
+                ),
+                {},
+            )
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "t"}),
+            patch("analytics.github_analyze.urlopen", side_effect=OSError("offline")),
+        ):
+            self.assertEqual(
+                github_analyze.gh_milestone_issue_prs_on_branch(
+                    "pytorch", "pytorch", 71, "release/2.16"
+                ),
+                {},
+            )
+
+
+class GithubIssueStateCli(TestCase):
+    def test_issue_state_dry_run_uses_the_shared_collector_without_a_checkout(self):
+        issue_step = {
+            "id": "1.6",
+            "check": {
+                "type": "github_issue_state",
+                "repo": "pytorch/pytorch",
+                "issue": "{tracker_issue}",
+                "expect": "exists",
+            },
+        }
+        config = {
+            "branch": "release/2.15",
+            "steps": [
+                issue_step,
+                {
+                    "id": "1.8",
+                    "check": {
+                        "type": "github_ref_exists",
+                        "repos": ["pytorch/pytorch"],
+                        "ref": "release/2.15",
+                        "kind": "branch",
+                    },
+                },
+            ],
+        }
+        args = SimpleNamespace(
+            github_issue_state=True,
+            release="2.15.0",
+            write_to_clickhouse=False,
+        )
+        with (
+            patch.object(github_analyze, "parse_arguments", return_value=args),
+            patch("torchci.release_portal_config.load_resolved", return_value=config),
+            patch.object(github_analyze, "record_github_steps") as record,
+            patch.object(github_analyze, "GitRepo") as repo,
+        ):
+            github_analyze.main()
+
+        repo.assert_not_called()
+        record.assert_called_once_with(
+            "2.15.0",
+            {**config, "steps": [issue_step]},
+            False,
+        )
+
+    def test_issue_link_overrides_accept_a_number_or_url(self):
+        self.assertEqual(github_analyze._issue_number(199813), 199813)
+        self.assertEqual(
+            github_analyze._issue_number(
+                "https://github.com/pytorch/pytorch/issues/199813"
+            ),
+            199813,
+        )
+
+    def test_shared_collector_uses_an_issue_link_override(self):
+        config = {
+            "branch": "release/2.15",
+            "discovery": {"tracker_issue": {"repo": "pytorch/pytorch"}},
+            "steps": [
+                {
+                    "id": "1.6",
+                    "check": {
+                        "type": "github_issue_state",
+                        "repo": "pytorch/pytorch",
+                        "issue": "{tracker_issue}",
+                        "expect": "exists",
+                    },
+                }
+            ],
+        }
+        with (
+            patch(
+                "torchci.release_portal_config.discover_issue_links",
+                return_value={
+                    "tracker_issue": "https://github.com/pytorch/pytorch/issues/199813"
+                },
+            ) as discover,
+            patch(
+                "analytics.github_analyze.fetch_json",
+                return_value={
+                    "number": 199813,
+                    "title": "Release Tracker",
+                    "html_url": "https://github.com/pytorch/pytorch/issues/199813",
+                    "state": "open",
+                },
+            ) as fetch,
+        ):
+            github_analyze.record_github_steps("2.15.0", config, False)
+
+        discover.assert_called_once_with(config)
+        fetch.assert_called_once_with(
+            "https://api.github.com/repos/pytorch/pytorch/issues/199813"
+        )
 
 
 class StepSummary(TestCase):
@@ -632,6 +995,513 @@ class ReleaseOnlyChanges(TestCase):
         self.assertEqual(url, "https://api.github.com/repos/pytorch/pytorch/pulls")
         self.assertEqual(params["base"], "release/2.15")
         self.assertEqual(params["state"], "all")
+
+
+def _tutorials_issue(number, title, state="closed", merged_at=None, pull=True):
+    """An item of GET /repos/pytorch/tutorials/issues: a PR carries pull_request."""
+    issue = {
+        "number": number,
+        "title": title,
+        "state": state,
+        "html_url": f"https://github.com/pytorch/tutorials/pull/{number}",
+    }
+    if pull:
+        issue["pull_request"] = {"merged_at": merged_at}
+    return issue
+
+
+class ReleaseTestPr(TestCase):
+    """Step 2.13: the tutorials PR that tests the RC, like pytorch/tutorials#4008."""
+
+    TITLE = "Enable nightly build to test 2.16"
+    # as in steps.yml
+    PATTERN = r"(?<![\d.]){minor}(?:\.0)?(?!\.?\d)"
+
+    def rows(self, prs):
+        return release_test_pr_step_rows(
+            "2.16.0",
+            "pytorch/tutorials",
+            "release-test",
+            [{"id": "2.13"}],
+            prs,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+
+    def find(self, issues):
+        with patch(
+            "analytics.github_analyze.fetch_multipage_json", return_value=issues
+        ) as fetch:
+            found = find_release_test_prs(
+                "pytorch/tutorials", "release-test", self.PATTERN, "2.16.0"
+            )
+        return found, fetch
+
+    def test_a_merged_pr_makes_the_step_done(self):
+        (row,) = self.rows([_pr(4008, self.TITLE, "closed", "2026-12-04T10:00:00Z")])
+        self.assertEqual((row["step_id"], row["status"]), ("2.13", "done"))
+        self.assertEqual(row["check_type"], "release_test_pr")
+        self.assertEqual((row["blocking"], row["rc"]), (0, ""))
+        self.assertIn("pytorch/tutorials#4008", row["evidence_text"])
+        self.assertIn("2026-12-04", row["evidence_text"])
+        details = json.loads(row["details"])
+        self.assertEqual(details["repo"], "pytorch/tutorials")
+        self.assertEqual(details["label"], "release-test")
+        self.assertEqual(details["pull_requests"][0]["number"], 4008)
+
+    def test_an_open_pr_is_flagged_in_progress_with_its_link(self):
+        pr = _pr(4008, self.TITLE, "open")
+        pr["html_url"] = "https://github.com/pytorch/tutorials/pull/4008"
+        (row,) = self.rows([pr])
+        self.assertEqual(row["status"], "in_progress")
+        self.assertIn("is open", row["evidence_text"])
+        self.assertEqual(
+            row["evidence_url"], "https://github.com/pytorch/tutorials/pull/4008"
+        )
+
+    def test_a_pr_closed_without_merging_keeps_the_step_in_progress(self):
+        (row,) = self.rows([_pr(4008, self.TITLE, "closed", None)])
+        self.assertEqual(row["status"], "in_progress")
+        self.assertIn("closed without merging", row["evidence_text"])
+
+    def test_no_pr_yet_links_to_the_labelled_prs(self):
+        (row,) = self.rows([])
+        self.assertEqual(row["status"], "in_progress")
+        self.assertEqual(
+            row["evidence_text"],
+            "no pytorch/tutorials PR labelled release-test for 2.16.0 yet",
+        )
+        self.assertEqual(
+            row["evidence_url"],
+            "https://github.com/pytorch/tutorials/pulls?q=is%3Apr+label%3Arelease-test",
+        )
+
+    def test_the_labelled_prs_are_filtered_by_the_release_in_the_title(self):
+        found, fetch = self.find(
+            [
+                _tutorials_issue(3983, "Enable nightly build to test 2.15"),
+                _tutorials_issue(4008, self.TITLE, "open"),
+                _tutorials_issue(
+                    4010, "Test 2.16.0 RC2", "closed", "2026-12-08T00:00:00Z"
+                ),
+                _tutorials_issue(4011, "Test 2.160"),
+                _tutorials_issue(4012, "Test 2.16.1"),
+                _tutorials_issue(4013, "Tutorials fail on 2.16", pull=False),
+            ]
+        )
+        self.assertEqual([pr["number"] for pr in found], [4008, 4010])
+        self.assertEqual(found[0]["state"], "open")
+        self.assertIsNone(found[0]["merged_at"])
+        self.assertEqual(found[1]["merged_at"], "2026-12-08T00:00:00Z")
+        url, params = fetch.call_args.args
+        self.assertEqual(url, "https://api.github.com/repos/pytorch/tutorials/issues")
+        self.assertEqual(params["labels"], "release-test")
+        self.assertEqual(params["state"], "all")
+
+    def test_the_steps_yml_check_finds_the_tutorials_pr(self):
+        from torchci.release_portal_config import load_resolved
+
+        (step,) = [s for s in load_resolved("2.16.0")["steps"] if s["id"] == "2.13"]
+        self.assertEqual(step["phase"], 2)
+        check = step["check"]
+        self.assertEqual(
+            (check["type"], check["repo"], check["label"]),
+            ("release_test_pr", "pytorch/tutorials", "release-test"),
+        )
+        with patch(
+            "analytics.github_analyze.fetch_multipage_json",
+            return_value=[_tutorials_issue(4008, self.TITLE, "open")],
+        ):
+            found = find_release_test_prs(
+                check["repo"], check["label"], check["title_regex"], "2.16.0"
+            )
+        self.assertEqual([pr["number"] for pr in found], [4008])
+        # a patch release has no tutorials PR of its own
+        self.assertNotIn("2.13", [s["id"] for s in load_resolved("2.15.1")["steps"]])
+
+
+def _check_step(step_id, check_type, **check):
+    return {"id": step_id, "check": {"type": check_type, **check}}
+
+
+class GithubStepRows(TestCase):
+    """Steps 1.6, 1.8, 1.10, 1.12, 2.1, 2.7, 4.5 and 5.1 of 2.16.0, as in steps.yml."""
+
+    PT, TI = "pytorch/pytorch", "pytorch/test-infra"
+    CONFIG = {
+        "branch": "release/2.16",
+        "steps": [
+            _check_step(
+                "1.6",
+                "github_issue_state",
+                repo=PT,
+                issue="{tracker_issue}",
+                expect="exists",
+            ),
+            _check_step(
+                "1.8", "github_ref_exists", repos=[PT], ref="{branch}", kind="branch"
+            ),
+            _check_step(
+                "1.10", "github_ref_exists", repos=[TI], ref="{branch}", kind="branch"
+            ),
+            _check_step("1.11", "release_only_changes", repo=PT, title_regex="x"),
+            _check_step(
+                "1.12", "version_bumped", repo=PT, branch="main", path="version.txt"
+            ),
+            dict(
+                _check_step(
+                    "2.1",
+                    "github_ref_exists",
+                    repos=[PT],
+                    ref="v{version}-{rc}",
+                    kind="tag",
+                ),
+                rc_scoped=True,
+            ),
+            _check_step(
+                "2.7",
+                "github_issue_state",
+                repo=PT,
+                issue="{validation_issue}",
+                expect="exists",
+            ),
+            _check_step(
+                "4.5", "github_ref_exists", repos=[PT], ref="v{version}", kind="tag"
+            ),
+            _check_step(
+                "5.1",
+                "github_issue_state",
+                repo=PT,
+                issue="{tracker_issue}",
+                expect="closed",
+            ),
+        ],
+    }
+    TRACKER = {
+        "number": 207155,
+        "title": "[v.2.16.0] Release Tracker",
+        "url": "https://github.com/pytorch/pytorch/issues/207155",
+        "state": "open",
+    }
+
+    def raw_rows(self, refs=(), issues=None, version="2.17.0a0", rcs=()):
+        issues = issues if issues is not None else {"{tracker_issue}": self.TRACKER}
+        return github_step_rows(
+            "2.16.0",
+            self.CONFIG,
+            lambda repo, ref, kind: (repo, ref, kind) in refs,
+            lambda issue: issues.get(issue),
+            lambda repo, branch, path: version,
+            list(rcs),
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 11, 30, tzinfo=timezone.utc),
+        )
+
+    def rows(self, **kwargs):
+        return {row["step_id"]: row for row in self.raw_rows(**kwargs)}
+
+    CUT = {
+        ("pytorch/pytorch", "release/2.16", "branch"),
+        ("pytorch/test-infra", "release/2.16", "branch"),
+    }
+
+    def test_after_the_cut_the_branches_tracker_and_version_are_done(self):
+        rows = self.rows(refs=self.CUT)
+        for step in ("1.6", "1.8", "1.10", "1.12"):
+            self.assertEqual(rows[step]["status"], "done", step)
+        self.assertEqual(
+            rows["1.8"]["evidence_url"],
+            "https://github.com/pytorch/pytorch/tree/release/2.16",
+        )
+        self.assertEqual(rows["1.10"]["check_type"], "github_ref_exists")
+        # HUD takes the tracker link from this evidence
+        self.assertEqual(rows["1.6"]["evidence_url"], self.TRACKER["url"])
+        self.assertIn("version.txt on main is 2.17.0a0", rows["1.12"]["evidence_text"])
+
+    def test_only_its_own_check_types_get_rows(self):
+        self.assertNotIn("1.11", self.rows(refs=self.CUT))
+
+    def test_before_the_cut_nothing_is_done(self):
+        rows = self.rows(issues={}, version="2.16.0a0")
+        self.assertEqual(rows["1.8"]["status"], "todo")
+        self.assertIn("is not in pytorch/pytorch yet", rows["1.8"]["evidence_text"])
+        self.assertEqual(rows["1.6"]["status"], "todo")
+        self.assertEqual(rows["1.6"]["evidence_text"], "no tracker issue found yet")
+        self.assertEqual(rows["1.12"]["status"], "in_progress")
+        self.assertIn("not past 2.16.0 yet", rows["1.12"]["evidence_text"])
+
+    def test_a_closed_tracker_and_validation_issue_stay_created(self):
+        # 1.6 / 2.7 expect "exists": closing the issues when the release is over
+        # must not undo "created"
+        closed = dict(self.TRACKER, state="closed")
+        validation = {
+            "number": 201644,
+            "title": "Release 2.16 validations checklist and cherry-picks",
+            "url": "https://github.com/pytorch/pytorch/issues/201644",
+            "state": "closed",
+        }
+        rows = self.rows(
+            refs=self.CUT,
+            issues={"{tracker_issue}": closed, "{validation_issue}": validation},
+        )
+        for step in ("1.6", "2.7", "5.1"):
+            self.assertEqual(rows[step]["status"], "done", step)
+        self.assertEqual(
+            rows["1.6"]["evidence_text"], "#207155 [v.2.16.0] Release Tracker is closed"
+        )
+
+    def test_an_open_tracker_is_not_closed_yet(self):
+        row = self.rows(refs=self.CUT)["5.1"]
+        self.assertEqual(row["status"], "in_progress")
+        self.assertIn("is open, not closed yet", row["evidence_text"])
+        closed = dict(self.TRACKER, state="closed")
+        rows = self.rows(refs=self.CUT, issues={"{tracker_issue}": closed})
+        self.assertEqual(rows["5.1"]["status"], "done")
+
+    def test_the_rc_tag_step_is_scoped_to_each_release_candidate(self):
+        rows = self.rows(refs=self.CUT)
+        self.assertEqual((rows["2.1"]["status"], rows["2.1"]["rc"]), ("todo", ""))
+        refs = self.CUT | {("pytorch/pytorch", "v2.16.0-rc2", "tag")}
+        row = self.rows(refs=refs, rcs=("rc2",))["2.1"]
+        self.assertEqual((row["status"], row["rc"]), ("done", "rc2"))
+        self.assertIn("tag v2.16.0-rc2 exists", row["evidence_text"])
+        # an unscoped step keeps rc ""
+        self.assertEqual(self.rows(refs=refs, rcs=("rc2",))["1.8"]["rc"], "")
+
+    def test_the_rc_tag_step_keeps_each_candidate_history(self):
+        rows = self.raw_rows(refs=self.CUT, rcs=("rc1", "rc2", "rc10"))
+        self.assertEqual(
+            [row["rc"] for row in rows if row["step_id"] == "2.1"],
+            ["rc1", "rc2", "rc10"],
+        )
+
+    def test_release_candidates_are_sorted_numerically(self):
+        refs = [
+            {"ref": "refs/tags/v2.16.0-rc10"},
+            {"ref": "refs/tags/v2.16.0-rc2"},
+            {"ref": "refs/tags/v2.16.0-rc1"},
+            {"ref": "refs/tags/v2.16.0-rc1-test"},
+        ]
+        with patch("analytics.github_analyze.fetch_json", return_value=refs):
+            self.assertEqual(
+                gh_release_candidates("pytorch/pytorch", "2.16.0"),
+                ["rc1", "rc2", "rc10"],
+            )
+
+    def test_the_release_tag_marks_4_5_done(self):
+        self.assertEqual(self.rows(refs=self.CUT)["4.5"]["status"], "todo")
+        refs = self.CUT | {("pytorch/pytorch", "v2.16.0", "tag")}
+        self.assertEqual(self.rows(refs=refs)["4.5"]["status"], "done")
+
+    def test_an_unreadable_version_file_is_todo(self):
+        row = self.rows(refs=self.CUT, version=None)["1.12"]
+        self.assertEqual(row["status"], "todo")
+
+
+class GithubAnalyzeCli(TestCase):
+    def args(self, **overrides):
+        values = {
+            "remote": "origin",
+            "repo_path": "/tmp/test-infra",
+            "in_flight": False,
+            "analyze_stacks": False,
+            "analyze_missing_reverts_from_branch": False,
+            "write_to_clickhouse": False,
+            "release": None,
+            "release_only_changes": False,
+            "release_test_pr": False,
+            "missing_in_branch": False,
+            "missing_in_release": False,
+            "milestone_id": "1",
+            "branch": None,
+            "minor_release": None,
+            "date": None,
+            "issue_num": None,
+            "analyze_reverts": False,
+            "contributor_stats": False,
+            "print_reverts": False,
+            "github_issue_state": False,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_release_dry_run_does_not_require_a_local_checkout(self):
+        config = {"branch": "release/2.15", "steps": []}
+        with (
+            patch.object(
+                github_analyze,
+                "parse_arguments",
+                return_value=self.args(release="2.15.0"),
+            ),
+            patch("torchci.release_portal_config.load_resolved", return_value=config),
+            patch.object(github_analyze, "record_github_steps") as record,
+            patch.object(github_analyze, "github_repo") as repo,
+        ):
+            github_analyze.main()
+        repo.assert_not_called()
+        record.assert_called_once_with("2.15.0", config, False)
+
+
+class RecentlyShippedGithubSteps(TestCase):
+    def test_closed_milestones_only_record_ref_and_issue_steps(self):
+        config = {"branch": "release/2.15", "steps": []}
+        with (
+            patch.object(github_analyze, "gh_get_milestones", return_value=[]),
+            patch.object(github_analyze, "releases_in_flight", return_value=[]),
+            patch.object(github_analyze, "releases_just_shipped", return_value=[]),
+            patch.object(
+                github_analyze, "recently_shipped_releases", return_value=["2.15.0"]
+            ),
+            patch(
+                "torchci.release_portal_config.load_resolved", return_value=config
+            ) as load,
+            patch.object(github_analyze, "record_github_steps") as record,
+        ):
+            self.assertTrue(
+                github_analyze.analyze_releases_in_flight(MagicMock(), False)
+            )
+        load.assert_called_once_with("2.15.0")
+        record.assert_called_once_with(
+            "2.15.0",
+            config,
+            False,
+            ("github_ref_exists", "github_issue_state"),
+        )
+
+
+class FinishedReleases(TestCase):
+    CONFIG = {
+        "release": "2.15.1",
+        "branch": "release/2.15",
+        "steps": [
+            {
+                "id": "1.15",
+                "cancels_release": True,
+                "informational": True,
+                "check": {"type": "dev_discuss_post"},
+            },
+            {
+                "id": "2.1",
+                "rc_scoped": True,
+                "check": {
+                    "type": "github_ref_exists",
+                    "kind": "tag",
+                    "ref": "v{version}-{rc}",
+                },
+            },
+            {"id": "2.10", "informational": True, "check": {"type": "manual_link"}},
+            {
+                "id": "4.5",
+                "check": {
+                    "type": "github_ref_exists",
+                    "kind": "tag",
+                    "ref": "v{version}",
+                },
+            },
+            {"id": "5.1", "check": {"type": "github_issue_state"}},
+        ],
+    }
+
+    def outcome(self, states):
+        return github_analyze.release_outcome(self.CONFIG, states)
+
+    def test_a_release_in_progress_is_not_over(self):
+        self.assertIsNone(self.outcome({}))
+        self.assertIsNone(self.outcome({("2.1", "rc1"): "done", ("5.1", ""): "done"}))
+
+    def test_a_done_cancellation_step_cancels_it(self):
+        self.assertEqual(self.outcome({("1.15", ""): "done"}), "Cancelled")
+        self.assertIsNone(self.outcome({("1.15", ""): "todo"}))
+
+    def test_the_done_release_tag_step_releases_it(self):
+        self.assertEqual(self.outcome({("4.5", ""): "done"}), "Released")
+
+    def test_every_counted_step_done_at_the_newest_rc_is_done(self):
+        config = {
+            **self.CONFIG,
+            "steps": [s for s in self.CONFIG["steps"] if s["id"] != "4.5"],
+        }
+        states = {("2.1", "rc2"): "done", ("2.1", "rc10"): "todo", ("5.1", ""): "done"}
+        self.assertIsNone(github_analyze.release_outcome(config, states))
+        states[("2.1", "rc10")] = "done"
+        self.assertEqual(github_analyze.release_outcome(config, states), "Done")
+
+    def test_without_clickhouse_nothing_is_finished(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
+
+    def test_an_unreadable_state_keeps_the_release_scanned(self):
+        with (
+            patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
+            patch(
+                "torchci.release_portal_config.load_resolved", return_value=self.CONFIG
+            ),
+            patch.object(
+                github_analyze, "release_step_states", side_effect=OSError("down")
+            ),
+        ):
+            self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
+
+    def test_finished_releases_are_not_scanned(self):
+        states = {"2.15.0": {("4.5", ""): "done"}, "2.15.1": {("1.15", ""): "done"}}
+        with (
+            patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
+            patch.object(
+                github_analyze,
+                "gh_get_milestones",
+                return_value=[{"title": "2.16.0", "number": 71}],
+            ),
+            patch.object(
+                github_analyze, "releases_in_flight", return_value=["2.16.0", "2.15.1"]
+            ),
+            patch.object(
+                github_analyze, "releases_just_shipped", return_value=["2.15.0"]
+            ),
+            patch.object(
+                github_analyze, "recently_shipped_releases", return_value=["2.15.0"]
+            ),
+            patch(
+                "torchci.release_portal_config.load_resolved", return_value=self.CONFIG
+            ),
+            patch.object(
+                github_analyze,
+                "release_step_states",
+                side_effect=lambda release: states.get(release, {}),
+            ),
+            patch.object(github_analyze, "record_milestone_steps") as milestone,
+            patch.object(github_analyze, "record_github_steps") as record,
+        ):
+            repo = MagicMock()
+            repo.ref_exists.return_value = False
+            self.assertTrue(github_analyze.analyze_releases_in_flight(repo, False))
+        self.assertEqual([c.args[1] for c in milestone.call_args_list], ["2.16.0"])
+        self.assertEqual([c.args[0] for c in record.call_args_list], ["2.16.0"])
+
+    def test_the_other_collectors_skip_finished_releases(self):
+        import analytics.dev_discuss_scan as dev_discuss_scan
+
+        def github_get(path, allow_404=False):
+            if "milestones" in path:
+                return [{"title": "2.16.0"}, {"title": "2.15.1"}]
+            return None  # no v2.16.0 or v2.15.1 tag
+
+        version = MagicMock()
+        version.__enter__.return_value.read.return_value = b"2.17.0a0"
+        with (
+            patch.object(dev_discuss_scan, "urlopen", return_value=version),
+            patch.object(dev_discuss_scan, "github_get", github_get),
+            patch.object(
+                dev_discuss_scan,
+                "finished_releases",
+                return_value={"2.15.1": "Cancelled"},
+            ) as finished,
+        ):
+            self.assertEqual(dev_discuss_scan.releases_in_flight(), ["2.16.0"])
+        finished.assert_called_once_with(["2.16.0", "2.15.1"])
 
 
 if __name__ == "__main__":

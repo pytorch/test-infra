@@ -48,9 +48,11 @@ defer; they block CI.
 
 PyTorch Green Light has one unit of work — the `review` phase:
 
-- `review.run()` — scans the open PRs from the evaluation cohort in `pytorch/pytorch`
-  (`cohort.evaluation_cohort`: every `approved_by` login in `merge_rules.yaml`, team refs
-  expanded, minus bots and minus greenlight itself — that cohort is the match rule); for each PR
+- `review.run()` — scans the open PRs from the evaluation cohort in one repo, run by `repo_scan.scan_repo` once it has
+  read that repo's `.github/greenlight/config.yml` ([REPOS.md](REPOS.md); its mode picks review or drain) (`cohort.evaluation_cohort`: every `approved_by` login in `merge_rules.yaml`, team refs
+  expanded, or on a `write_permission` repo every User account with push access, or maintain with
+  `minimum_role: maintain` (`writers`), minus bots and minus greenlight itself — that cohort is the
+  match rule); for each PR
   it computes the fingerprint (`eval_hash`), reads the PR's latest state from
   `misc.greenlight_pr_state`,
   and dispatches the reviewer workflow (`greenlight-pr-review.yml` on `pytorch/test-infra`)
@@ -61,7 +63,8 @@ PyTorch Green Light has one unit of work — the `review` phase:
   listing scan), and skipping any PR untouched beyond `PYTORCH_GREENLIGHT_REVIEW_WINDOW_HOURS`
   (default 24) or carrying the `Stale` label that has no in-flight or retry-eligible
   (cancelled/failed) review, and skipping — without fingerprinting or dispatching — any PR a human
-  has already decided (approved by a `merge_rules.yaml` approver, bots excluded, or changes
+  has already decided (approved by a `merge_rules.yaml` approver, or on a `write_permission` repo by a
+  holder of its minimum role, bots excluded, or changes
   requested by any non-bot reviewer).
   The listing alternates per process (`pr_listing`, `scan_memory`): a full tick lists every open
   PR, on every tick until one completes, and again 15 minutes (less 30 s of tolerance;
@@ -93,19 +96,28 @@ PyTorch Green Light has one unit of work — the `review` phase:
   Requires `PYTORCH_GREENLIGHT_GITHUB_TOKEN` (PR write, for the revocation and the `GL/*` labels),
   `BOT_LOGIN`, and `CLICKHOUSE_*` read access.
 
-`cohort.assess_rules` answers a different question, per PR: whose evaluation carries authority. A
-valid merge rule must name the author, whatever files the PR changes, and the PR must be on a base
-`merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a GitHub-native stack's whose trunk
-is `main`, matched by branch names. The scan judges the base from the listing (`pr_listing`), the
-`--pr` gate and the verdict (`verdict.has_eligible_author`, which also requires the reviewed head)
-from a PR read. Any other non-draft PR the scan lists is state-read and revert-guarded but not dispatched;
+`cohort.assess_coverage` answers a different question, per PR: whose evaluation carries authority.
+One valid merge rule must name the author and cover every file the PR changes (or, on a
+`write_permission` repo, the author must be a User with write access, or maintain with
+`minimum_role: maintain`, modelled as one catch-all rule so it covers every file with no files read),
+and the PR must be on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a
+GitHub-native stack's whose trunk is `main`, matched by branch names. The `--pr` gate and the verdict
+(`author_eligibility.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
+scan checks the same rule before it dispatches (`authority.Authority`): the base from the listing
+(`pr_listing`) and, for an author no catch-all rule names, one files read per PR per pass. A review it
+dispatches is still recorded shadow after a retarget, a push past that head or a `--pr` race. A failed
+read leaves the PR undetermined and an inconclusive listing (empty, or a count mismatch) decides
+nothing: neither is dispatched or dismissed. Over 200 files is ineligible. A dismissal also needs the PR
+still at the head its files were judged at. Any other non-draft PR the scan lists is state-read and
+revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a
-`LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** only by the verdict's
-record-time downgrade, `verdict --shadow`, a local `--allow-untrusted-author` run, or the revert
-guard: a `REVERTED` row, which can only deny, is non-shadow on a PR that already has a recorded row
-and follows the PR's eligibility otherwise. A shadow verdict is never approved and always dismisses
-any prior greenlight approval; every shadow row is filtered out of both HUD readers (Dr. CI's
-render and the land-time ledger route) and triggers no Dr. CI poke. The two authorization gates
+`LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** when the repo's config is not served and `active` (`mode: shadow`,
+`mode: off`, or safety-only), by the verdict's record-time downgrade, `verdict --shadow`, a local
+`--allow-untrusted-author` run, or the revert guard: a `REVERTED` row, which can only deny, is
+non-shadow on a PR that already has a recorded row and follows the PR's eligibility otherwise. A
+shadow verdict is never approved and always dismisses any prior greenlight approval; every shadow
+row is filtered out of both HUD readers (Dr. CI's render and the land-time ledger route), posts no
+GreenLight status comment (shadow markers included), and triggers no Dr. CI poke. The two authorization gates
 (`authz_gates`) require the `--requester` login to be in the evaluation cohort and the `--pr`
 target to be eligible. A requester confers no authority: a review carries it only when its PR
 passes the eligibility check.
@@ -154,9 +166,10 @@ cannot reach.
 In production the scheduled scan instead deploys as the `greenlight-scan` AWS Lambda: it runs
 the one-shot path with no single-instance lock and both hang-guard layers off
 (`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`; the watchdog's `os._exit` is wrong under Lambda),
-relying on `reserved_concurrent_executions=1` and the Lambda function timeout instead. A warm Lambda
-keeps the scan's tick memory, kept fingerprints included, between invocations; a CLI one-shot always
-lists in full.
+relying on `reserved_concurrent_executions=1` and the Lambda function timeout instead. The repo's
+config is read every scan; a warm Lambda keeps the scan's tick memory (kept fingerprints, a drain's
+progress) and its merge-rules (eligibility) caches between invocations; a CLI one-shot always lists
+in full.
 
 ## Comments
 

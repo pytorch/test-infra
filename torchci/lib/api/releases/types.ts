@@ -214,7 +214,7 @@ export const ReleaseBoardSchema = z
     links: z
       .record(z.string(), z.string().nullable())
       .describe(
-        "Where to find the release's things: tracker_issue, validation_issue and milestone, from the evidence the collector recorded; the resources named in the config (wheels, libtorch, docs, release_notes, build_matrix); artifacts, the URL of this release's artifact matrix page on HUD. A link that does not exist yet is null."
+        "Where to find the release's things: tracker_issue, validation_issue and milestone, from the evidence the collector recorded; the resources named in the config (wheels, libtorch, docs, release_notes, build_matrix); hud, the HUD page of the release branch's commits; artifacts, the URL of this release's artifact matrix page on HUD. A link that does not exist yet is null."
       ),
     stats: z
       .object({
@@ -310,6 +310,97 @@ export const ReleaseMilestoneItemsSchema = z
     "The latest milestone scan for a release. A null milestone and last_checked mean the collector has not scanned it yet, not that it found no outstanding items."
   );
 
+// One revert as the collector persists it in the details of a
+// reverts_missing_from_branch step. Rows written before the collector recorded
+// reverted_pr do not have it; the reader takes the number from the title then.
+const CollectedRevertSchema = z.object({
+  commit: z.string(),
+  title: z.string(),
+  url: z.string(),
+  status: z.string(),
+  reverted_commit: z.string().nullable(),
+  reverted_pr: z.number().int().positive().nullable().optional(),
+  rc_tags: z.array(z.string()),
+});
+
+export const CollectedRevertsSchema = z.object({
+  branch: z.string(),
+  reverts_on_main_not_on_branch: z.number().int().nonnegative(),
+  by_status: z.record(z.string(), z.number().int().nonnegative()),
+  reverts: z.array(CollectedRevertSchema),
+});
+
+const PendingRevertSchema = z
+  .object({
+    reverted_pr: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .describe(
+        "The pull request whose commit was reverted, or null when the revert does not name it."
+      ),
+    reverted_pr_url: z
+      .string()
+      .nullable()
+      .describe("That pull request's URL, or null."),
+    title: z
+      .string()
+      .describe(
+        'The title of the reverted change: the revert\'s title without Revert "..." and the PR number, or the whole revert title when it has another form.'
+      ),
+    revert_commit: z.string().describe("The revert's commit on main."),
+    revert_commit_url: z.string().describe("That commit on GitHub."),
+    reverted_commit: z
+      .string()
+      .nullable()
+      .describe("The commit the revert undoes, when the revert names it."),
+    rc_tags: z
+      .array(z.string())
+      .describe("The release candidate tags that contain the reverted commit."),
+    status: z
+      .string()
+      .describe(
+        "Why the revert is pending: in_release_candidate, the reverted commit shipped in a release candidate and the revert is not on the release branch."
+      ),
+  })
+  .describe(
+    "A revert on main of a commit in a release candidate, missing from the release branch."
+  );
+
+export const ReleaseRevertsSchema = z
+  .object({
+    version: VersionSchema,
+    branch: z
+      .string()
+      .describe(
+        "The release branch the collector compared against main, or the configured branch before the first scan."
+      ),
+    reverts_on_main_not_on_branch: z
+      .number()
+      .int()
+      .nonnegative()
+      .nullable()
+      .describe(
+        "Every revert on main that is not on the branch, pending or not; null before the first scan."
+      ),
+    by_status: z
+      .record(z.string(), z.number().int().nonnegative())
+      .describe(
+        "Those reverts counted by status: in_release_candidate (pending), cherry_picked, or not_needed (the branch never had the reverted commit)."
+      ),
+    pending: z
+      .array(PendingRevertSchema)
+      .describe("The reverts that may need to be cherry-picked to the branch."),
+    last_checked: z
+      .string()
+      .nullable()
+      .describe("When the collector last compared the branch, ISO 8601 UTC."),
+  })
+  .describe(
+    "The latest scan of the reverts on main missing from a release branch. A null last_checked means the collector has not scanned the release yet, not that nothing is pending."
+  );
+
 const ConfigStepSchema = z
   .object({
     id: z.string().describe("Step id."),
@@ -334,6 +425,12 @@ const ConfigStepSchema = z
       .optional()
       .describe(
         "Whether the step, once done, ends the release without a tag: it is shown as Cancelled. Only for steps of patch releases."
+      ),
+    ends_phase: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the step, once done, ends its phase: the release moves on to the next phase although other steps of the phase are still open."
       ),
     blocks_until_branch_cut: z
       .boolean()
@@ -435,6 +532,16 @@ export const ReleaseConfigSchema = z
 
 export const ArtifactRowSchema = z
   .object({
+    source: z
+      .string()
+      .describe(
+        "Publication destination: download.pytorch.org, pypi or dockerhub."
+      ),
+    variant: z
+      .string()
+      .describe(
+        "Artifact edition, such as shared-with-deps or cudnn9-runtime; empty for ordinary wheels."
+      ),
     package: z.string().describe("wheel, libtorch or docker."),
     project: z
       .string()
@@ -461,7 +568,7 @@ export const ArtifactRowSchema = z
     verdict: z
       .enum(ARTIFACT_VERDICTS)
       .describe(
-        "present: found as expected. missing: expected and not found. size_anomalous: found, but its size differs from the same artifact of the previous release by more than the threshold. unexpected: found and not expected."
+        "present: found as expected. missing: expected and not found. size_anomalous: found, but its size differs from the same artifact of the previous release by more than 35%, or a wheel selected for PyPI exceeds 850 MB. unexpected: found and not expected."
       ),
     size_bytes: z
       .number()
@@ -492,7 +599,9 @@ export const ArtifactRowSchema = z
       })
       .describe("What the collector saw."),
   })
-  .describe("One expected release artifact and what the collector found.");
+  .describe(
+    "One expected or unexpected release artifact and what the collector found."
+  );
 
 export const ArtifactPageSchema = z
   .object({
@@ -504,7 +613,12 @@ export const ArtifactPageSchema = z
       ),
     summary: z
       .object({
-        expected: z.number().int().describe("Artifacts in the selection."),
+        expected: z
+          .number()
+          .int()
+          .describe(
+            "Expected artifacts in the selection, excluding unexpected publications."
+          ),
         present: z.number().int().describe("Of them, present."),
         missing: z.number().int().describe("Of them, missing."),
         size_anomalous: z.number().int().describe("Of them, size_anomalous."),
@@ -522,6 +636,129 @@ export const ArtifactPageSchema = z
   })
   .describe("A release's artifacts: the counts and one page of rows.");
 
+export const CRCR_RESULTS = ["passed", "failed", "no_result"] as const;
+export const CRCR_LEVELS = ["L2", "L3", "L4"] as const;
+
+const CrcrFailingJobSchema = z
+  .object({
+    name: z.string().describe("The downstream job's name."),
+    url: z
+      .string()
+      .nullable()
+      .describe(
+        "A link to the job's log; null when the downstream repo reported none."
+      ),
+  })
+  .describe("A downstream job that failed.");
+
+// One downstream repo's result for a release candidate, as the collector records it
+// for the crcr_summary step. hud_url is not recorded: the API derives it from repo.
+const CollectedCrcrRepoSchema = z.object({
+  repo: z
+    .string()
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, {
+      error: "repo must look like org/name",
+    })
+    .describe("The downstream repo, org/name, for example vllm-project/vllm."),
+  level: z
+    .enum(CRCR_LEVELS)
+    .describe(
+      "The repo's CRCR level. Only L2 and above are on the allowlist, so only these appear."
+    ),
+  rc: z
+    .string()
+    .regex(/^rc\d+$/, { error: "rc must look like rc1" })
+    .describe(
+      "The release candidate the run was triggered for, for example rc9."
+    ),
+  result: z
+    .enum(CRCR_RESULTS)
+    .describe(
+      "passed or failed once the repo's run has finished; no_result when the repo is opted in and has reported nothing for the release candidate, so a silent repo shows. There is no running state."
+    ),
+  summary: z
+    .string()
+    .describe(
+      "One line: how many of the run's jobs failed, or passed; for no_result, that nothing was reported."
+    ),
+  failing_jobs: z
+    .array(CrcrFailingJobSchema)
+    .describe("The jobs that failed; empty for a passed result."),
+  owner: z
+    .string()
+    .nullable()
+    .describe(
+      "Who owns the repo's failures (RFC-0050), for example its CI on-call; null when unknown."
+    ),
+  run_url: z
+    .string()
+    .nullable()
+    .describe(
+      "A link to the downstream workflow run; null when there is none."
+    ),
+  finished_at: z
+    .string()
+    .nullable()
+    .describe(
+      "When the run finished, ISO 8601 UTC: the repo's last run; null for no_result."
+    ),
+});
+
+export const CrcrRepoSchema = CollectedCrcrRepoSchema.extend({
+  hud_url: z
+    .string()
+    .nullable()
+    .describe(
+      "The repo's release view on HUD for this release, with its CRCR results in more detail. Null until HUD has that view: the repo page does not read a release yet."
+    ),
+}).describe("One downstream repo's result for the release candidate.");
+
+// The collector persists this object in release_event.details of the crcr_summary
+// step, one row per release candidate. The counts are not stored: the API computes
+// them from the repos, so they cannot disagree. A repo is listed once, as the contract
+// says: a duplicate record would show it twice and count it twice. GitHub names are
+// case-insensitive, so Ascend/pytorch and ascend/pytorch are the same repo.
+export const CollectedCrcrResultsSchema = z
+  .object({
+    repos: z.array(CollectedCrcrRepoSchema),
+  })
+  .refine(
+    ({ repos }) =>
+      new Set(repos.map(({ repo }) => repo.toLowerCase())).size ===
+      repos.length,
+    { error: "repos must list each repo once" }
+  );
+
+export const ReleaseCrcrSchema = z
+  .object({
+    rc: z
+      .string()
+      .regex(/^rc\d+$/, { error: "rc must look like rc1" })
+      .nullable()
+      .describe(
+        "The current release candidate: the newest one the collector has recorded a CRCR observation for, even when no repo has a result for it yet. null when it has recorded none."
+      ),
+    summary: z
+      .object({
+        repos: z.number().int().describe("Downstream repos in the list."),
+        passing: z.number().int().describe("Of them, passed."),
+        failing: z.number().int().describe("Of them, failed."),
+        no_result: z
+          .number()
+          .int()
+          .describe("Of them, with no result for the release candidate."),
+      })
+      .describe("Counts over repos."),
+    repos: z
+      .array(CrcrRepoSchema)
+      .describe(
+        "One entry per downstream repo the collector recorded for the release candidate: the opted-in repos that have a result and those that have none. Failed first, then no_result, then passed, each by repo name. A repo with several runs for the same release candidate shows its newest workflow run, with each job's final attempt."
+      ),
+  })
+  .describe(
+    "The CI results of the downstream repos in the CRCR allowlist (L2 and above) against the current release candidate. Informational: a downstream failure does not block the release, and the release manager makes the go or no-go call."
+  );
+
 export type ReleaseIndex = z.infer<typeof ReleaseIndexSchema>;
 export type ReleaseBoard = z.infer<typeof ReleaseBoardSchema>;
 export type ReleaseStep = z.infer<typeof ReleaseStepSchema>;
@@ -529,3 +766,8 @@ export type ReleaseConfig = z.infer<typeof ReleaseConfigSchema>;
 export type ArtifactRow = z.infer<typeof ArtifactRowSchema>;
 export type ArtifactPage = z.infer<typeof ArtifactPageSchema>;
 export type ReleaseMilestoneItems = z.infer<typeof ReleaseMilestoneItemsSchema>;
+export type ReleaseReverts = z.infer<typeof ReleaseRevertsSchema>;
+export type PendingRevert = z.infer<typeof PendingRevertSchema>;
+export type CollectedRevert = z.infer<typeof CollectedRevertSchema>;
+export type CrcrRepo = z.infer<typeof CrcrRepoSchema>;
+export type ReleaseCrcr = z.infer<typeof ReleaseCrcrSchema>;

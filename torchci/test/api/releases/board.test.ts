@@ -249,7 +249,7 @@ describe("buildBoard", () => {
     expect(withoutRc["1.1"].runbook).toBeNull();
   });
 
-  test("the links are what the rows evidence, then the configured resources, then the artifacts page", () => {
+  test("the links are what the rows evidence, then the configured resources, then the branch's HUD and the artifacts page", () => {
     const board = buildBoard(
       MINOR,
       [
@@ -266,6 +266,7 @@ describe("buildBoard", () => {
       milestone: "https://github.com/pytorch/pytorch/milestone/71",
       wheels: "https://download.pytorch.org/whl/test/",
       docs: "https://docs.pytorch.org/docs/2.16/",
+      hud: "https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50",
       artifacts: "https://hud.pytorch.org/release/2.16.0/artifacts",
     });
   });
@@ -745,6 +746,50 @@ describe("buildIndex", () => {
     test("a minor release does not have the step", () => {
       const minor = resolveRelease(shared, { release: "2.16.0" }, "2.16.0");
       expect(minor.steps.map((s) => s.id)).not.toContain("1.9");
+    });
+  });
+
+  describe("a step that ends its phase", () => {
+    const shared = {
+      ...SHARED,
+      steps: [
+        ...SHARED.steps,
+        step({ id: "1.8", ends_phase: true, types: ["minor"] }),
+      ],
+    };
+    const config = resolveRelease(shared, { release: "2.16.0" }, "2.16.0");
+    const phaseWith = (status: "done" | "todo") =>
+      buildIndex(
+        [
+          {
+            config,
+            rows: [
+              row({ step_id: "1.1", status: "todo" }),
+              row({ step_id: "1.8", status }),
+            ],
+          },
+        ],
+        NOW
+      ).releases[0].phase;
+
+    test("moves the release to the next phase once it is done", () => {
+      expect(phaseWith("todo")).toBe("Preparation");
+      expect(phaseWith("done")).toBe(SHARED.phases[1].name);
+    });
+
+    test("leaves the open steps of the phase on the board", () => {
+      const board = buildBoard(
+        config,
+        [
+          row({ step_id: "1.1", status: "todo" }),
+          row({ step_id: "1.8", status: "done" }),
+        ],
+        NOW
+      );
+      expect(ReleaseBoardSchema.parse(board)).toEqual(board);
+      expect(board.phase).toBe(SHARED.phases[1].name);
+      expect(stepsOf(board)["1.1"].status).toBe("todo");
+      expect(board.phases[0].collapsed).toBe(false);
     });
   });
 

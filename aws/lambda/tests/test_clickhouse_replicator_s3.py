@@ -460,7 +460,7 @@ def run_test_reports_adapter(mode, fail_on=None, id_defaults=ID_DEFAULTS):
             return mock.Mock(result_rows=list(id_defaults))
         if fail_on and (
             f"insert into ci.{fail_on} " in sql
-            or (sql.startswith("select count()") and f"from ci.{fail_on} final)" in sql)
+            or (sql.startswith("select count()") and f"from ci.{fail_on})" in sql)
         ):
             raise RuntimeError("insert failed")
         return mock.Mock(result_rows=[[7]])
@@ -499,7 +499,7 @@ def test_the_tables_are_in_the_database_setting():
         "sandbox.env_vars",
         "sandbox.runs",
     ]
-    assert "from sandbox.environments final" in statements[1]
+    assert "from sandbox.environments)" in statements[1]
 
 
 @pytest.mark.parametrize("mode", ["dry", "on"])
@@ -517,15 +517,18 @@ def test_only_runs_carries_the_deduplication_token():
 def test_the_catalogs_only_take_unseen_ids():
     tests, environments, env_vars, _ = run_test_reports_adapter("on")
     # tests' lookup holds only the report's own ids, not the whole catalog's.
-    lookup = (
-        "select id from ci.tests final where id in (select tests_id from report_rows)"
-    )
+    lookup = "select id from ci.tests where id in (select tests_id from report_rows)"
     assert f"where tests_id not in ( {lookup} )" in " ".join(tests.split())
     assert (
-        "where environments_id not in (select id from ci.environments final)"
-        in environments
+        "where environments_id not in (select id from ci.environments)" in environments
     )
-    assert "where env_vars_id not in (select id from ci.env_vars final)" in env_vars
+    assert "where env_vars_id not in (select id from ci.env_vars)" in env_vars
+
+
+def test_the_catalog_lookups_read_without_final():
+    # A lookup only asks whether an id is present, which merges never change;
+    # with FINAL, each insert merged the catalog's parts.
+    assert not any(" final" in sql for sql in run_test_reports_adapter("on"))
 
 
 def test_a_failed_statement_is_logged_and_nothing_after_it_runs():

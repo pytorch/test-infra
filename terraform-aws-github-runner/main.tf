@@ -7,7 +7,7 @@ terraform {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.5"
+      version = "~> 5.47"
     }
   }
 }
@@ -122,8 +122,8 @@ module "runners" {
   must_have_issues_labels = var.must_have_issues_labels
   cant_have_issues_labels = var.cant_have_issues_labels
 
-  redis_endpoint = aws_elasticache_replication_group.es.primary_endpoint_address
-  redis_login    = "${aws_elasticache_user.scale_lambda.user_name}:${random_password.es_password.result}"
+  redis_endpoint   = aws_elasticache_replication_group.es.primary_endpoint_address
+  redis_secret_arn = aws_secretsmanager_secret_version.redis_scale_lambda.arn
 
   sqs_build_queue                 = aws_sqs_queue.queued_builds
   sqs_build_queue_retry           = aws_sqs_queue.queued_builds_retry

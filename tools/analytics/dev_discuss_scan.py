@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from github_analyze import (  # noqa: E402
+    finished_releases,
     insert_clickhouse_rows,
     workflow_run_info,
     write_step_summary,
@@ -96,7 +97,8 @@ def releases_in_flight(release_lines: int = 3) -> List[str]:
     exist. The latest lines are those of main's version.txt (2.16.0a0) and the two before
     it, like the releases github_analyze.py --in-flight scans. The milestone of a release
     that has shipped is often left open, which is why the tag decides, and an old
-    milestone of a release that never shipped (2.8.1) is not a release in flight.
+    milestone of a release that never shipped (2.8.1) is not a release in flight, and
+    neither is one the release portal shows as Cancelled or Done (finished_releases).
     """
     request = Request(
         "https://raw.githubusercontent.com/pytorch/pytorch/main/version.txt",
@@ -120,12 +122,14 @@ def releases_in_flight(release_lines: int = 3) -> List[str]:
         key=lambda v: tuple(int(p) for p in v.split(".")),
         reverse=True,
     )
-    return [
+    in_flight = [
         version
         for version in versions
         if github_get(f"repos/pytorch/pytorch/git/ref/tags/v{version}", allow_404=True)
         is None
     ]
+    finished = finished_releases(in_flight)
+    return [version for version in in_flight if version not in finished]
 
 
 def list_topics(pages: int = CATEGORY_PAGES) -> List[Dict[str, Any]]:
@@ -268,26 +272,62 @@ def dates_block(dates: Dict[str, Optional[str]]) -> str:
 # ---------------------------------------------------------------- the steps
 
 
-def title_pattern(
-    check: Dict[str, Any], version: str, release_type: str
-) -> "re.Pattern[str]":
-    """The step's title regex for the release, with {version} and {minor} escaped."""
-    patterns = check["title_regex"]
-    pattern: str = patterns[release_type] if isinstance(patterns, dict) else patterns
+def normalize_title(title: str) -> str:
+    """A title compared without regard to case or runs of whitespace."""
+    return " ".join(title.split()).casefold()
+
+
+def title_prefixes(check: Dict[str, Any], version: str, release_type: str) -> List[str]:
+    """The step's accepted title prefixes for the release, {version} and {minor} filled."""
+    configured = check["title_starts_with"]
+    if isinstance(configured, dict):
+        configured = configured[release_type]
+    prefixes: List[str] = [configured] if isinstance(configured, str) else configured
     minor = ".".join(version.split(".")[:2])
-    values = {"version": re.escape(version), "minor": re.escape(minor)}
+    values = {"version": version, "minor": minor}
 
     def fill(match: "re.Match[str]") -> str:
         return values[match.group(1)]
 
-    return re.compile(re.sub(r"\{(\w+)\}", fill, pattern))
+    return [re.sub(r"\{(\w+)\}", fill, prefix) for prefix in prefixes]
+
+
+def title_matches(title: str, prefixes: Iterable[str]) -> bool:
+    """
+    Whether the title starts with one of the prefixes, ignoring case and runs of
+    whitespace. A prefix that ends in a letter or digit must end a word or version there:
+    "PyTorch 2.1 RC1" is not a prefix of "PyTorch 2.1 RC10", and "PyTorch Release 2.15.1"
+    is not one of "PyTorch Release 2.15.10" or "PyTorch Release 2.15.1.1".
+    """
+    title = normalize_title(title)
+    for prefix in map(normalize_title, prefixes):
+        if not title.startswith(prefix):
+            continue
+        rest = title[len(prefix) :]
+        if prefix[-1:].isalnum() and (
+            rest[:1].isalnum() or (prefix[-1].isdigit() and re.match(r"\.\d", rest))
+        ):
+            continue
+        return True
+    return False
 
 
 def find_topic(
-    topics: Iterable[Dict[str, Any]], pattern: "re.Pattern[str]"
+    topics: Iterable[Dict[str, Any]],
+    prefixes: List[str],
+    exclude: Iterable[str] = (),
 ) -> Optional[Dict[str, Any]]:
-    """The newest topic whose title matches, or None."""
-    found = [t for t in topics if pattern.search(t.get("title", ""))]
+    """
+    The newest topic whose title starts with one of the prefixes and with none of the
+    `exclude` prefixes, or None.
+    """
+    exclude = list(exclude)
+    found = [
+        t
+        for t in topics
+        if title_matches(t.get("title", ""), prefixes)
+        and not title_matches(t.get("title", ""), exclude)
+    ]
     return max(found, key=lambda t: t["id"]) if found else None
 
 
@@ -318,12 +358,27 @@ def post_step_rows(
     rows = []
     for step in steps:
         check = step["check"]
-        pattern = title_pattern(check, release, release_type)
-        topic = find_topic(topics, pattern)
-        details: Dict[str, Any] = {"title_regex": pattern.pattern}
+        prefixes = title_prefixes(check, release, release_type)
+        # The key dates post is never another step's post. The patch key dates post is
+        # "PyTorch Release 2.15.1", the start of "PyTorch Release 2.15.1 General
+        # Availability" too.
+        exclude = (
+            [
+                p
+                for other in steps
+                if other is not step
+                for p in title_prefixes(other["check"], release, release_type)
+            ]
+            if check.get("carries_dates")
+            else []
+        )
+        topic = find_topic(topics, prefixes, exclude)
+        details: Dict[str, Any] = {"title_starts_with": prefixes}
         if topic is None:
             status = "todo"
-            evidence = f"No post in Release Announcements matches {pattern.pattern}"
+            evidence = "No post in Release Announcements starts with " + " or ".join(
+                f'"{p}"' for p in prefixes
+            )
             if step.get("cancels_release"):
                 evidence = "No post says this release is cancelled"
             url = CATEGORY_URL

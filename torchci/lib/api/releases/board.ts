@@ -281,13 +281,30 @@ function releaseStatus(config: ReleaseConfig, all: StepView[]): Status {
   return "todo";
 }
 
+// A phase is over once its steps are done, or once a step of it that ends the phase is done
+// (the branch cut announcement ends the preparation, whatever is still open in the
+// milestone); the steps still open stay on the board as they are.
+function phaseOver(
+  config: ReleaseConfig,
+  all: StepView[],
+  phase: number
+): boolean {
+  const ended = config.steps.some(
+    (step) =>
+      step.phase === phase &&
+      step.ends_phase === true &&
+      all.some((v) => v.id === step.id && v.status === "done")
+  );
+  return (
+    ended || counted(all).every((v) => v.phase !== phase || v.status === "done")
+  );
+}
+
 function currentPhase(config: ReleaseConfig, all: StepView[]): string {
   const views = counted(all);
   if (isCancelled(config, all)) return "Cancelled";
   if (isReleased(config, views)) return "Released";
-  const open = config.phases.find((phase) =>
-    views.some((v) => v.phase === phase.id && v.status !== "done")
-  );
+  const open = config.phases.find((phase) => !phaseOver(config, all, phase.id));
   return open?.name ?? "Released";
 }
 
@@ -380,6 +397,9 @@ export function buildBoard(
       milestone: found.milestone?.url ?? null,
       ...resourceLinks(config, out),
       // absolute, like the tests API's hud_url, so a program can hand it on as it is
+      hud: `${hudOrigin()}/hud/pytorch/pytorch/${encodeURIComponent(
+        config.branch
+      )}/1?per_page=50`,
       artifacts: `${hudOrigin()}/release/${config.release}/artifacts`,
     },
     stats: {

@@ -21,10 +21,10 @@ import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const METHOD =
+export const METHOD =
   "Test-job wall time, split among test files by occupancy, then evenly among each file's owners. Builds and other jobs are excluded. Machines come from test reports, or are estimated from runner labels for jobs without them.";
 
-interface RunnerHoursQueryRow {
+export interface RunnerHoursQueryRow {
   owner: string;
   workflow: string;
   machine: string;
@@ -35,7 +35,7 @@ interface RunnerHoursQueryRow {
   runner_hours: number;
 }
 
-interface MachineRow {
+export interface MachineRow {
   machine: string;
   family: string;
   device: string;
@@ -74,8 +74,7 @@ function sortedByHours(hours: Map<string, number>): string[] {
 
 // The answer's rows, files folded away: one row per owner, workflow, machine,
 // machine source and runner label, largest first. The label stays so the
-// page can price the hours by runner (lib/tests/cost/rates.ts); the API
-// holds no prices.
+// hours can be priced by runner; the API holds no prices.
 export function runnerHoursRows(
   rows: RunnerHoursQueryRow[]
 ): RunnerHours["rows"] {

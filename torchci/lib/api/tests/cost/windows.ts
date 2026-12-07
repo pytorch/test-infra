@@ -34,3 +34,21 @@ export const TREND_PERIODS: Record<TrendRollup, number> = {
   week: 26,
   month: 13,
 };
+
+// The most periods a trend may ask for with periods=: day matches
+// MAX_CHANGE_DAYS, so a year of daily bars (plus slack) fits in one answer.
+export const TREND_MAX_PERIODS: Record<TrendRollup, number> = {
+  day: 400,
+  week: 60,
+  month: 14,
+};
+
+// How many days before today a trend's daily totals reach at least, so the
+// page's presets (lib/tests/cost/select.ts presetRanges) know every day of
+// their A and B, whatever the periods asked: month over month reaches
+// furthest. With L = today − 2 (yesterday still filling) on a month's
+// second-to-last day, B is the month before L's and A the one before that:
+// on January 1, L = December 30 and A starts October 1, 92 days back
+// (test/api/tests/cost/trend.test.ts checks every day of eight years). 28 vs
+// 28 reaches 57 days back, week over week 21.
+export const PRESET_LOOKBACK_DAYS = 92;

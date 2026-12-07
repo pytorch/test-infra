@@ -230,6 +230,17 @@ jobs:
           sed -i "s/^CURRENT_CANDIDATE_VERSION = \".*\"/CURRENT_CANDIDATE_VERSION = \"${NIGHTLY_VERSION}\"/" "${MATRIX_FILE}"
           echo "Updated CURRENT_CANDIDATE_VERSION to ${NIGHTLY_VERSION}"
 
+          # main now builds the next minor version, so nightly moves to it.
+          # The Docker release validation builds its nightly image tag from
+          # CURRENT_NIGHTLY_VERSION.
+          if [[ ! "${RELEASE_VERSION}" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+            echo "ERROR: release_version must look like 2.12, got '${RELEASE_VERSION}'" >&2
+            exit 1
+          fi
+          NEXT_NIGHTLY_VERSION="${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0"
+          sed -i "s/^CURRENT_NIGHTLY_VERSION = \".*\"/CURRENT_NIGHTLY_VERSION = \"${NEXT_NIGHTLY_VERSION}\"/" "${MATRIX_FILE}"
+          echo "Updated CURRENT_NIGHTLY_VERSION to ${NEXT_NIGHTLY_VERSION}"
+
           # Sync test channel configs with nightly channel configs in all arch dicts
           python3 << 'PYEOF'
           import re
@@ -312,8 +323,9 @@ jobs:
           git commit -m "$(cat <<EOF
           Update binary build matrix for release ${RELEASE_VERSION}
 
-          Set CURRENT_CANDIDATE_VERSION to match CURRENT_NIGHTLY_VERSION and
-          sync test channel configurations with nightly channel.
+          Set CURRENT_CANDIDATE_VERSION to the old CURRENT_NIGHTLY_VERSION,
+          bump CURRENT_NIGHTLY_VERSION to the next minor version, and sync
+          test channel configurations with nightly channel.
           EOF
           )"
 
@@ -329,7 +341,8 @@ jobs:
           ## Summary
 
           Updates the binary build matrix after the release/${{ inputs.release_version }} branch cut:
-          - Set `CURRENT_CANDIDATE_VERSION` to match `CURRENT_NIGHTLY_VERSION`
+          - Set `CURRENT_CANDIDATE_VERSION` to the old `CURRENT_NIGHTLY_VERSION`
+          - Bumped `CURRENT_NIGHTLY_VERSION` to the next minor version
           - Synced test channel arch configurations with nightly channel
           - Regenerated reference build matrix JSON files
 

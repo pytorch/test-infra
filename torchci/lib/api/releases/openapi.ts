@@ -8,8 +8,10 @@ import {
   ArtifactRowSchema,
   ReleaseBoardSchema,
   ReleaseConfigSchema,
+  ReleaseCrcrSchema,
   ReleaseIndexSchema,
   ReleaseMilestoneItemsSchema,
+  ReleaseRevertsSchema,
   ReleaseStepSchema,
 } from "lib/api/releases/types";
 import type { SchemaRef } from "lib/api/schema";
@@ -46,6 +48,8 @@ export const releasesApiOpenApi: ApiResource = {
     ReleaseArtifact: ArtifactRowSchema,
     ReleaseArtifactPage: ArtifactPageSchema,
     ReleaseMilestoneItems: ReleaseMilestoneItemsSchema,
+    ReleaseReverts: ReleaseRevertsSchema,
+    ReleaseCrcr: ReleaseCrcrSchema,
   },
   paths: (ref) => ({
     "/api/releases": {
@@ -122,6 +126,28 @@ export const releasesApiOpenApi: ApiResource = {
         },
       },
     },
+    "/api/releases/{version}/crcr": {
+      get: {
+        operationId: "getReleaseCrcr",
+        tags: [RELEASES_TAG],
+        security: [],
+        summary:
+          "The downstream repos' CI results against the current release candidate",
+        description: `One entry per downstream repo in the CRCR allowlist (L2 and above) that is opted in to release validation, as the collector recorded it for the release candidate: its level, the release candidate, passed, failed or no_result (opted in, nothing reported), a one-line summary with the failing jobs and a link to each job's log, the run to look at and when it finished, and \`hud_url\`, the repo's release view on HUD, null until HUD has one. Failed repos come first, then repos with no result. \`rc\` is the current release candidate: the newest one the collector has recorded a CRCR observation for, even when no repo has a result for it yet, so a new release candidate replaces the previous one's results at once. \`summary\` counts the repos listed. A release the collector has recorded nothing for answers a null \`rc\`, zero counts and no repos. The results are informational: a downstream failure does not block the release, each downstream repo owns its failures (RFC-0050), and the release manager makes the go or no-go call. ${CACHE_NOTE}`,
+        parameters: releasePathParameters(),
+        responses: {
+          "200": jsonResponse(
+            "The downstream results.",
+            ref(ReleaseCrcrSchema)
+          ),
+          ...publicErrors(
+            ref,
+            "A malformed version (invalid_parameters).",
+            "No release has this version (not_found)."
+          ),
+        },
+      },
+    },
     "/api/releases/{version}/milestone": {
       get: {
         operationId: "getReleaseMilestoneItems",
@@ -134,6 +160,28 @@ export const releasesApiOpenApi: ApiResource = {
           "200": jsonResponse(
             "The latest milestone scan.",
             ref(ReleaseMilestoneItemsSchema)
+          ),
+          ...publicErrors(
+            ref,
+            "A malformed version (invalid_parameters).",
+            "No release has this version (not_found)."
+          ),
+        },
+      },
+    },
+    "/api/releases/{version}/reverts": {
+      get: {
+        operationId: "getReleaseReverts",
+        tags: [RELEASES_TAG],
+        security: [],
+        summary:
+          "A release's pending reverts: reverts on main missing from its branch",
+        description: `The latest collector comparison of main with the release branch. \`pending\` lists the reverts on main of a commit that shipped in a release candidate and is not reverted on the branch: each may need to be cherry-picked. The other reverts on main are only counted in \`by_status\`. A null \`last_checked\` means the collector has not scanned this release yet; it does not mean nothing is pending. ${CACHE_NOTE}`,
+        parameters: releasePathParameters(),
+        responses: {
+          "200": jsonResponse(
+            "The latest scan of pending reverts.",
+            ref(ReleaseRevertsSchema)
           ),
           ...publicErrors(
             ref,

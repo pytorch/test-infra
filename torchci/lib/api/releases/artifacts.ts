@@ -12,7 +12,7 @@ import { SeekKey, seekOrderBy, seekPredicate } from "lib/api/seek";
 import { queryClickhouse } from "lib/clickhouse";
 
 // A release's artifacts as the collector last saw them: the latest row of
-// release_artifact_observation for each artifact. Problems come first: missing, then
+// release_artifact_observation in each source's latest collection. Problems come first: missing, then
 // size_anomalous, then unexpected, then present, and the artifact's coordinates break
 // the ties, so a page boundary is a stable position.
 
@@ -60,14 +60,26 @@ export const ARTIFACT_SEEK_KEYS: SeekKey[] = [
     direction: "ASC",
     nullable: false,
   },
+  {
+    column: "source",
+    parameterType: "String",
+    direction: "ASC",
+    nullable: false,
+  },
+  {
+    column: "variant",
+    parameterType: "String",
+    direction: "ASC",
+    nullable: false,
+  },
 ];
 
-// The latest observation of each artifact of the release that matches channel, package
-// and os, among the observations of one release candidate when query.rc is set (the
-// release channel has no release candidate, so its rows always match). LIMIT 1 BY keeps
-// the whole row, NULLs included, which argMax would skip.
+// Choose the latest collection for each channel/RC/source before filtering artifacts.
+// Every row in a collection shares observed_at and run_id. Both identify the snapshot:
+// manual runs can reuse a run_id. LIMIT 1 BY preserves NULLs and removes duplicate rows.
 function latest(query: ArtifactQuery, params: Record<string, unknown>): string {
-  const filters = ["release = {release: String}"];
+  const scope = ["release = {release: String}"];
+  const filters: string[] = [];
   params.release = query.version;
   for (const [name, column] of [
     ["channel", "channel"],
@@ -76,23 +88,34 @@ function latest(query: ArtifactQuery, params: Record<string, unknown>): string {
   ] as const) {
     const value = query[name];
     if (value !== undefined) {
-      filters.push(`${column} = {${name}: String}`);
+      (name === "channel" ? scope : filters).push(
+        `${column} = {${name}: String}`
+      );
       params[name] = value;
     }
   }
   if (query.rc !== undefined) {
-    filters.push("(rc = '' OR rc = {rc: String})");
+    scope.push("(rc = '' OR rc = {rc: String})");
     params.rc = query.rc;
   }
   return `
 SELECT
-    channel, rc, package_type, project, accelerator, python, os, arch,
+    channel, rc, package_type, project, accelerator, python, os, arch, source, variant,
     toString(verdict) AS verdict,
     expected_url, observed_url, http_status, size_bytes, vs_previous_pct
-FROM ${RELEASE_DATABASE}.release_artifact_observation
-WHERE ${filters.join(" AND ")}
+FROM (
+    SELECT
+        channel, rc, package_type, project, accelerator, python, os, arch, source, variant,
+        verdict, expected_url, observed_url, http_status, size_bytes, vs_previous_pct,
+        observed_at, run_id,
+        max((observed_at, run_id)) OVER (PARTITION BY channel, rc, source) AS latest_snapshot
+    FROM ${RELEASE_DATABASE}.release_artifact_observation
+    WHERE ${scope.join(" AND ")}
+)
+WHERE (observed_at, run_id) = latest_snapshot
+    ${filters.length ? `AND ${filters.join(" AND ")}` : ""}
 ORDER BY observed_at DESC
-LIMIT 1 BY channel, package_type, project, accelerator, python, os, arch`;
+LIMIT 1 BY channel, package_type, project, accelerator, python, os, arch, source, variant`;
 }
 
 export function buildArtifactsQuery(
@@ -159,6 +182,8 @@ interface ArtifactDbRow {
   python: string;
   os: string;
   arch: string;
+  source: string;
+  variant: string;
   verdict: ArtifactRow["verdict"];
   expected_url: string;
   observed_url: string;
@@ -178,6 +203,8 @@ function toRow(row: ArtifactDbRow): ArtifactRow {
     python: row.python,
     os: row.os,
     arch: row.arch,
+    source: row.source,
+    variant: row.variant,
     verdict: row.verdict,
     size_bytes: row.size_bytes === null ? null : Number(row.size_bytes),
     // The column is Float32, which reaches JSON widened (7.78 as 7.7799997): two
@@ -207,6 +234,8 @@ function positionOf(row: ArtifactDbRow): ArtifactCursor["position"]["values"] {
     row.python,
     row.os,
     row.arch,
+    row.source,
+    row.variant,
   ];
 }
 
@@ -229,7 +258,7 @@ async function summarize(
   const count = (verdict: string) =>
     Number(rows.find((r) => r.verdict === verdict)?.artifacts ?? 0);
   return {
-    expected: rows.reduce((total, r) => total + Number(r.artifacts), 0),
+    expected: count("present") + count("missing") + count("size_anomalous"),
     present: count("present"),
     missing: count("missing"),
     size_anomalous: count("size_anomalous"),

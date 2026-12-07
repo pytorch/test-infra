@@ -74,6 +74,7 @@ import concurrent.futures
 import dataclasses
 import functools
 import hashlib
+import html
 import os
 import time
 from collections import defaultdict
@@ -453,6 +454,7 @@ PT_R2_PACKAGES = {
     "torchaudio",
     "fbgemm_gpu",
     "fbgemm_gpu_genai",
+    "executorch",
     "triton",
     "triton_rocm",
     "triton_xpu",
@@ -470,6 +472,7 @@ PT_R2_PACKAGES_PROD = {
     "torchvision",
     "fbgemm_gpu",
     "fbgemm_gpu_genai",
+    "executorch",
     "triton",
     "triton_rocm",
     "triton_xpu",
@@ -851,7 +854,9 @@ class S3Index:
             sanitized_obj = obj.key.replace(subdir, "", 1)
             if sanitized_obj.startswith("/"):
                 sanitized_obj = sanitized_obj.lstrip("/")
-            out.append(f'<a href="/{obj.key}">{sanitized_obj}</a><br/>')
+            out.append(
+                f'<a href="/{html.escape(obj.key)}">{html.escape(sanitized_obj)}</a><br/>'
+            )
         return "\n".join(sorted(out))
 
     def to_source_code_html(self, subdir: Optional[str] = None) -> str:
@@ -866,7 +871,9 @@ class S3Index:
             sanitized_obj = obj.key.replace(subdir, "", 1)
             if sanitized_obj.startswith("/"):
                 sanitized_obj = sanitized_obj.lstrip("/")
-            out.append(f'<a href="/{obj.key}">{sanitized_obj}</a><br/>')
+            out.append(
+                f'<a href="/{html.escape(obj.key)}">{html.escape(sanitized_obj)}</a><br/>'
+            )
         return "\n".join(sorted(out))
 
     def to_simple_package_html(
@@ -889,7 +896,9 @@ class S3Index:
         out.append("<html>")
         out.append("  <body>")
         out.append(
-            "    <h1>Links for {}</h1>".format(package_name.lower().replace("_", "-"))
+            "    <h1>Links for {}</h1>".format(
+                html.escape(package_name.lower().replace("_", "-"))
+            )
         )
 
         # Determine URL strategy once before the loop
@@ -928,18 +937,22 @@ class S3Index:
             # Do not include checksum for nightly packages, see
             # https://github.com/pytorch/test-infra/pull/6307
             maybe_fragment = (
-                f"#sha256={obj.checksum}" if obj.checksum and not is_nightly else ""
+                f"#sha256={html.escape(obj.checksum)}"
+                if obj.checksum and not is_nightly
+                else ""
             )
             attributes = ""
             if obj.pep658:
-                pep658_sha = f"sha256={obj.pep658}"
+                pep658_sha = f"sha256={html.escape(obj.pep658)}"
                 # pep714 renames the attribute to data-core-metadata
                 attributes = f' data-dist-info-metadata="{pep658_sha}" data-core-metadata="{pep658_sha}"'
             if obj.last_modified:
-                attributes += f' data-upload-time="{obj.last_modified}"'
+                attributes += (
+                    f' data-upload-time="{html.escape(str(obj.last_modified))}"'
+                )
 
             out.append(
-                f'    <a href="{base_url}/{obj.key}{maybe_fragment}"{attributes}>{path.basename(obj.key).replace("%2B", "+")}</a><br/>'
+                f'    <a href="{html.escape(base_url)}/{html.escape(obj.key)}{maybe_fragment}"{attributes}>{html.escape(path.basename(obj.key).replace("%2B", "+"))}</a><br/>'
             )
         # Adding html footer
         out.append("  </body>")
@@ -993,7 +1006,7 @@ class S3Index:
 
         for pkg_name in sorted(all_packages):
             out.append(
-                f'    <a href="{pkg_name.lower().replace("_", "-")}/">{pkg_name.replace("_", "-")}</a><br/>'
+                f'    <a href="{html.escape(pkg_name.lower().replace("_", "-"))}/">{html.escape(pkg_name.replace("_", "-"))}</a><br/>'
             )
         # Adding html footer
         out.append("  </body>")

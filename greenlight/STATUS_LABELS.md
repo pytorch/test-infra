@@ -1,6 +1,6 @@
 # Status labels (`GL/*`)
 
-greenlight shows where a `pytorch/pytorch` PR stands in its ledger (`misc.greenlight_pr_state`)
+greenlight shows where a PR of a repo it serves stands in its ledger (`misc.greenlight_pr_state`)
 with three labels: `GL/approved` shows a non-shadow `LAND`, `GL/human` a non-shadow `NO_LAND`, which
 leaves the PR to a human reviewer, and `GL/superseded` that the verdict, read as an approval, could
 no longer land the PR on its own and greenlight will not review the PR again. The labels are display
@@ -27,6 +27,13 @@ re-submit, or a newer in-flight, `FAILED` or `CANCELLED` row at the same head en
 | Reverted, with the verdict on the reverted head | the verdict's label and `GL/superseded`, kept even if the PR is reworked and re-landed |
 | Reverted, with the verdict on another head | `GL/superseded` only |
 | Only shadow verdicts, or none | none written; a hand-added one is left alone |
+
+*Eligible* here is the scan's answer, the rule the verdict and the `--pr` gate apply: on a base
+trymerge accepts, either one valid `merge_rules.yaml` rule naming the author covers every file the
+PR changes, or on a `write_permission` repo the author is a User account holding its `minimum_role`
+(default `write`, covering every path) (TRUSTED_AUTHORS.md). A PR whose files read failed or was
+skipped after a rate limit, or whose file listing was empty or disagreed with its count, is neither
+eligible nor ineligible that tick, so a current verdict keeps its label.
 
 *Will not review again* means the tick itself found a reason for which the gate refuses at once
 rather than waiting: a human has decided the PR (a merge-authorized approval, or changes requested
@@ -98,7 +105,7 @@ A label write is a PR update, with effects outside greenlight:
 
 ## Deployment
 
-The three labels must exist in `pytorch/pytorch`, named exactly `GL/approved`, `GL/human` and
+The three labels must exist in every repo greenlight serves, named exactly `GL/approved`, `GL/human` and
 `GL/superseded`, before code that writes them reaches test-infra `main`, since two paths run
 greenlight from `main` without waiting for a Lambda release: the reviewer workflow's `record` job,
 at the ref the scan dispatches it at (`main` by default), so verdict-time labels start at merge; and

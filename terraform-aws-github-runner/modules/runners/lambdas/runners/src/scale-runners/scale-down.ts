@@ -170,6 +170,19 @@ export async function scaleDown(): Promise<void> {
   }
 }
 
+// The GithubRunnerID EC2 tag is writable from the runner host, but runners always register with the
+// instance id as their name, so a runner fetched by that tag only belongs to this instance if the names match.
+function discardIfNameMismatch(ghRunner: GhRunner | undefined, ec2runner: RunnerInfo): GhRunner | undefined {
+  if (ghRunner !== undefined && ghRunner.name !== ec2runner.instanceId) {
+    console.warn(
+      `Runner '${ec2runner.instanceId}' [${ec2runner.runnerType}] GithubRunnerID tag '${ec2runner.ghRunnerId}' ` +
+        `points to GitHub runner named '${ghRunner.name}', not this instance; ignoring it`,
+    );
+    return undefined;
+  }
+  return ghRunner;
+}
+
 export async function getGHRunnerOrg(ec2runner: RunnerInfo, metrics: ScaleDownMetrics): Promise<GhRunner | undefined> {
   const org = ec2runner.org as string;
   let ghRunner: GhRunner | undefined = undefined;
@@ -190,7 +203,10 @@ export async function getGHRunnerOrg(ec2runner: RunnerInfo, metrics: ScaleDownMe
         `listGithubRunnersOrg call, attempting to grab directly`,
     );
     try {
-      ghRunner = await getRunnerOrg(ec2runner.org as string, ec2runner.ghRunnerId, metrics);
+      ghRunner = discardIfNameMismatch(
+        await getRunnerOrg(ec2runner.org as string, ec2runner.ghRunnerId, metrics),
+        ec2runner,
+      );
     } catch (e) {
       console.warn(
         `Runner '${ec2runner.instanceId}' [${ec2runner.runnerType}](${org}) error when ` +
@@ -242,7 +258,7 @@ export async function getGHRunnerRepo(ec2runner: RunnerInfo, metrics: ScaleDownM
           `listGithubRunnersRepo call, attempting to grab directly`,
       );
       try {
-        ghRunner = await getRunnerRepo(repo, ec2runner.ghRunnerId, metrics);
+        ghRunner = discardIfNameMismatch(await getRunnerRepo(repo, ec2runner.ghRunnerId, metrics), ec2runner);
       } catch (e) {
         console.warn(
           `Runner '${ec2runner.instanceId}' [${ec2runner.runnerType}](${repo}) error when getRunnerRepo call: ${e}`,

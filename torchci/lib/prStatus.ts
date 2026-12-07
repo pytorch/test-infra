@@ -48,6 +48,14 @@ export const BOT_TRIAGED_LABEL = "bot-triaged";
 export const BOT_TRIAGE_ERROR_LABEL = "bot-triage-error";
 // Auto PR Triage leaves a PR with this label as is.
 export const AUTO_PR_TRIAGE_OPT_OUT_LABEL = "no automated triage";
+// Outcome labels of Auto PR Triage. While any is present a run is a no-op, so
+// clearing them lets the next ready_for_review triage the PR again.
+export const AUTO_PR_TRIAGE_OUTCOME_LABELS = [
+  PR_STATUS_LABEL_TRIAGED,
+  BOT_TRIAGED_LABEL,
+  PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE,
+  BOT_TRIAGE_ERROR_LABEL,
+];
 
 export const PR_STATUS_LABELS = [
   PR_STATUS_LABEL_TRIAGED,
@@ -254,12 +262,8 @@ function getPrStatusStageMessage(state: PrStatusState): string {
     case "inProgress":
       return (
         "## PR Status: in progress\n\n" +
-        (state.hasChangesRequested
-          ? "A maintainer requested changes. Please address their feedback " +
-            "before the PR returns to maintainer review.\n\n"
-          : "") +
-        "To become ready for review, please address automated review on " +
-        "your PR either with a code/PR description change. If a review " +
+        "Please address review feedback on your PR either with a " +
+        "code/PR description change. If a review " +
         "comment is irrelevant, react with 👎 on that specific comment to " +
         "reject it, and leave a short reply explaining why. The change " +
         "must pass any running CI and existing failures must be classified " +

@@ -31,11 +31,6 @@ PYTHON_ARCHES_DICT = {
     "release": ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"],
 }
 
-# Python versions for which only torch is validated (no torchvision). torchvision
-# wheels are not published for these versions yet, so the install command must
-# request torch alone.
-TORCH_ONLY_PYTHON_ARCHES = ["3.15", "3.15t"]
-
 # Python versions with no torch wheels on PyPI. The release channel normally
 # validates via a bare `pip3 install torch`, which resolves against PyPI; for
 # these it must use --index-url download.pytorch.org instead. Empty while every
@@ -48,23 +43,20 @@ MACOS_PYTHON_POINT_VERSIONS = {
     "3.12": "3.12.12",
     "3.13": "3.13",
     "3.14": "3.14.3",
+    "3.15": "3.15.2",
 }
 CUDA_ARCHES_DICT = {
-    # 13.0 is gone from nightly: CUDA 13.2.2 fixes a compiler bug present since
-    # 12.8 that can silently miscompile kernels with nested thread divergence
+    # 13.0 is gone: CUDA 13.2.2 fixes a compiler bug present since 12.8 that can
+    # silently miscompile kernels with nested thread divergence
     # (pytorch/pytorch#190385), and 13.2 covers the same GPU architectures.
-    # release/2.15 was cut with 13.0, so the 2.15 candidates on the test
-    # channel still build it.
-    # 13.5 is nightly only so far (pytorch/pytorch#204391); the 2.15 branch was
-    # cut without it.
     "nightly": ["13.2", "13.4", "13.5"],
-    "test": ["13.0", "13.2", "13.4"],
+    "test": ["13.2", "13.4", "13.5"],
     "release": ["13.2", "13.4"],
 }
 
 ROCM_ARCHES_DICT = {
-    "nightly": ["10.0", "10.1"],
-    "test": ["7.14", "10.0"],
+    "nightly": ["10.1", "10.2"],
+    "test": ["10.1", "10.2"],
     "release": ["7.14", "10.0"],
 }
 
@@ -91,32 +83,9 @@ STABLE_CUDA_VERSIONS = {
     "release": "13.2",
 }
 
-# CUDA versions with no Windows torch build to depend on; see
-# CUDA_ARCHES_NO_WINDOWS in pytorch/pytorch. Per channel, because 13.0 on the
-# release channel does have Windows wheels and must keep being validated.
-CUDA_ARCHES_NO_WINDOWS_DICT = {
-    # 13.0 is no longer built on nightly, so nothing is excluded there. On the
-    # test channel it is Linux-only. 13.4 has Windows wheels on nightly and in
-    # the 2.15 candidates; 2.14 releases have none. 13.5 has Windows wheels on
-    # nightly (CUDA_WINDOWS_ARCHES in pytorch/pytorch); test and release do not
-    # build it at all.
-    "nightly": [],
-    "test": ["13.0"],
-    "release": ["13.0"],
-}
-
-# CUDA versions that are built and validated, but must not be advertised on the
-# pytorch.org getting-started page yet. Without this, tools/quick_start
-# publishes an install selector for a CUDA version
-# users cannot rely on. Only affects the getting-started matrix; nightly, test
-# and release builds and their validation are unchanged.
-# 13.0 is only still built for the 2.15 candidates on the test channel; it must
-# not appear in the pytorch.org install selector. 13.5 is new on nightly and is
-# not advertised until it has been validated.
-CUDA_ARCHES_NO_GETTING_STARTED: List[str] = ["13.0", "13.5"]
-
-# Same idea for Python: 2.14 ships 3.15 / 3.15t wheels, but CPython 3.15 is still
-# a pre-release, so it must not be offered on the getting-started page yet.
+# Python versions that are built and validated, but must not be advertised on
+# the pytorch.org getting-started page yet. Only affects the getting-started
+# matrix; nightly, test and release builds and their validation are unchanged.
 PYTHON_ARCHES_NO_GETTING_STARTED = []
 
 PACKAGE_TYPES = ["wheel", "libtorch"]
@@ -142,8 +111,8 @@ ROCM = "rocm"
 XPU = "xpu"
 
 
-CURRENT_NIGHTLY_VERSION = "2.16.0"
-CURRENT_CANDIDATE_VERSION = "2.15.0"
+CURRENT_NIGHTLY_VERSION = "2.17.0"
+CURRENT_CANDIDATE_VERSION = "2.16.0"
 CURRENT_STABLE_VERSION = "2.15.0"
 CURRENT_VERSION = CURRENT_STABLE_VERSION
 
@@ -317,10 +286,6 @@ def initialize_globals(
         CURRENT_VERSION = CURRENT_STABLE_VERSION
 
     CUDA_ARCHES = CUDA_ARCHES_DICT[channel]
-    if getting_started:
-        CUDA_ARCHES = [
-            arch for arch in CUDA_ARCHES if arch not in CUDA_ARCHES_NO_GETTING_STARTED
-        ]
     CUDA_AARCH64_ARCHES = [f"{arch}-aarch64" for arch in CUDA_ARCHES]
     ROCM_ARCHES = ROCM_ARCHES_DICT[channel]
     if getting_started:
@@ -457,11 +422,6 @@ def get_wheel_install_command(
     else:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_WHL
 
-    # Validate torch only (no torchvision) for versions without published
-    # torchvision wheels, e.g. 3.15 / 3.15t.
-    if python_version in TORCH_ONLY_PYTHON_ARCHES:
-        PACKAGES_TO_INSTALL = "torch"
-
     if (
         channel == RELEASE
         and (not use_only_dl_pytorch_org)
@@ -511,11 +471,7 @@ def generate_libtorch_matrix(
             arches += [CPU]
 
         if with_cuda == ENABLE and os in (LINUX, WINDOWS):
-            arches += [
-                c
-                for c in CUDA_ARCHES
-                if os != WINDOWS or c not in CUDA_ARCHES_NO_WINDOWS_DICT[channel]
-            ]
+            arches += CUDA_ARCHES
 
         if with_rocm == ENABLE and os == LINUX:
             arches += ROCM_ARCHES
@@ -624,13 +580,7 @@ def generate_wheels_matrix(
 
         if with_cuda == ENABLE:
             upload_to_base_bucket = "no"
-            if os == WINDOWS:
-                arches += [
-                    c
-                    for c in CUDA_ARCHES
-                    if c not in CUDA_ARCHES_NO_WINDOWS_DICT[channel]
-                ]
-            elif os == LINUX:
+            if os in (LINUX, WINDOWS):
                 arches += CUDA_ARCHES
             elif os == LINUX_AARCH64:
                 arches += CUDA_AARCH64_ARCHES

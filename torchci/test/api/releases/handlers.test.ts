@@ -1,6 +1,8 @@
 import { GET as getArtifacts } from "app/api/releases/[version]/artifacts/route";
 import { GET as getConfig } from "app/api/releases/[version]/config/route";
+import { GET as getCrcr } from "app/api/releases/[version]/crcr/route";
 import { GET as getMilestone } from "app/api/releases/[version]/milestone/route";
+import { GET as getReverts } from "app/api/releases/[version]/reverts/route";
 import { GET as getBoard } from "app/api/releases/[version]/route";
 import { GET as getIndex } from "app/api/releases/route";
 import { clearConfigCache } from "lib/api/releases/config";
@@ -9,8 +11,10 @@ import {
   ArtifactPageSchema,
   ReleaseBoardSchema,
   ReleaseConfigSchema,
+  ReleaseCrcrSchema,
   ReleaseIndexSchema,
   ReleaseMilestoneItemsSchema,
+  ReleaseRevertsSchema,
 } from "lib/api/releases/types";
 import { ErrorResponseSchema } from "lib/api/schema";
 import * as githubAuth from "lib/auth/githubAuth";
@@ -79,8 +83,8 @@ describe("GET /api/releases", () => {
       ga_date: null,
       status: "in_progress",
     });
-    // 35 steps, of which 1.15, 2.10, 2.11 and 5.3 are for information only
-    expect(body.releases[1].progress.total).toBe(31);
+    // 33 steps, of which 1.15, 2.10, 2.11 and 5.3 are for information only
+    expect(body.releases[1].progress.total).toBe(29);
     expect(headers.get("Cache-Control")).toMatch(/^public, /);
   });
 
@@ -227,7 +231,7 @@ describe("GET /api/releases/{version}/config", () => {
       type: "patch",
       branch: "release/2.15",
     });
-    expect(body.steps).toHaveLength(35);
+    expect(body.steps).toHaveLength(33);
   });
 
   test("a release with a file of its own has a config before any state exists", async () => {
@@ -268,6 +272,8 @@ describe("GET /api/releases/{version}/artifacts", () => {
     python: "3.14",
     os: "linux",
     arch: "x86_64",
+    source: "download.pytorch.org",
+    variant: "",
     verdict: "missing",
     expected_url: "https://download.pytorch.org/whl/test/x.whl",
     observed_url: "",
@@ -385,7 +391,7 @@ describe("GET /api/releases/{version}/artifacts", () => {
       resource: "release-artifacts",
       direction: "next",
       query: { version: "2.16.0" },
-      position: { values: [0, "a", "b", "c", "d", "e", "f", "g"] },
+      position: { values: [0, "a", "b", "c", "d", "e", "f", "g", "pypi", ""] },
     });
     const mismatch = await callRoute(
       getArtifacts,
@@ -529,11 +535,495 @@ describe("GET /api/releases/{version}/milestone", () => {
   });
 });
 
+describe("GET /api/releases/{version}/reverts", () => {
+  // The row the collector wrote for 2.16.0 before it recorded reverted_pr.
+  const revert = {
+    commit: "3e0c2d758bb5d33db7c439d2919a8ebc22cc8c45",
+    title:
+      'Revert "Generalize ensureDeviceGuardSet to any device type (#206196)"',
+    url: "",
+    status: "in_release_candidate",
+    reverted_commit: "5bfe0ca40fa9a347463e1948e100ebc072579a95",
+    rc_tags: ["v2.16.0-rc1"],
+  };
+  function detailsWith(reverts: Record<string, unknown>[]) {
+    return JSON.stringify({
+      branch: "release/2.16",
+      reverts_on_main_not_on_branch: 4,
+      by_status: { in_release_candidate: reverts.length, not_needed: 3 },
+      reverts,
+    });
+  }
+
+  function answerReverts(detailsValue: string | null) {
+    query.mockImplementation(async (sql: string) =>
+      sql.includes("check_type = 'reverts_missing_from_branch'")
+        ? detailsValue === null
+          ? []
+          : [
+              {
+                details: detailsValue,
+                last_checked: "2026-12-02 13:50:35.000",
+              },
+            ]
+        : [stateRow("2.16.0", "2.14")]
+    );
+  }
+
+  test("lists each pending revert with the pull request it reverts", async () => {
+    answerReverts(detailsWith([revert]));
+    const { status, body, headers } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseRevertsSchema.parse(body)).toEqual(body);
+    expect(body).toEqual({
+      version: "2.16.0",
+      branch: "release/2.16",
+      reverts_on_main_not_on_branch: 4,
+      by_status: { in_release_candidate: 1, not_needed: 3 },
+      pending: [
+        {
+          reverted_pr: 206196,
+          reverted_pr_url: "https://github.com/pytorch/pytorch/pull/206196",
+          title: "Generalize ensureDeviceGuardSet to any device type",
+          revert_commit: revert.commit,
+          revert_commit_url: `https://github.com/pytorch/pytorch/commit/${revert.commit}`,
+          reverted_commit: revert.reverted_commit,
+          rc_tags: ["v2.16.0-rc1"],
+          status: "in_release_candidate",
+        },
+      ],
+      last_checked: "2026-12-02T13:50:35.000Z",
+    });
+    expect(headers.get("Cache-Control")).toMatch(/^public, /);
+  });
+
+  test("prefers the collector's pull request and keeps a title of another form", async () => {
+    answerReverts(
+      detailsWith([
+        {
+          ...revert,
+          title: "Back out the device guard change",
+          reverted_pr: 1,
+        },
+        { ...revert, title: "Back out something else", reverted_pr: null },
+      ])
+    );
+    const { body } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(
+      body.pending.map((p: any) => [p.reverted_pr, p.reverted_pr_url, p.title])
+    ).toEqual([
+      [
+        1,
+        "https://github.com/pytorch/pytorch/pull/1",
+        "Back out the device guard change",
+      ],
+      [null, null, "Back out something else"],
+    ]);
+  });
+
+  test("distinguishes an unscanned release from one with nothing pending", async () => {
+    answerReverts(null);
+    const { status, body } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      version: "2.16.0",
+      branch: "release/2.16",
+      reverts_on_main_not_on_branch: null,
+      by_status: {},
+      pending: [],
+      last_checked: null,
+    });
+  });
+
+  test("does not expose malformed collector details", async () => {
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    answerReverts("not JSON");
+    const { status, body } = await callRoute(
+      getReverts,
+      "/api/releases/{version}/reverts",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(500);
+    expect(body.code).toBe("internal_error");
+    expect(JSON.stringify(body)).not.toContain("not JSON");
+    error.mockRestore();
+  });
+});
+
+describe("GET /api/releases/{version}/crcr", () => {
+  function repoResult(extra: Record<string, unknown> = {}) {
+    return {
+      repo: "vllm-project/vllm",
+      level: "L2",
+      rc: "rc9",
+      result: "failed",
+      summary: "3 of 212 jobs failed",
+      failing_jobs: [
+        {
+          name: "Compile Unit Tests",
+          url: "https://github.com/vllm-project/vllm/actions/runs/1/job/2",
+        },
+      ],
+      owner: "vLLM CI oncall",
+      run_url: "https://github.com/vllm-project/vllm/actions/runs/1",
+      finished_at: "2026-10-29T10:12:00Z",
+      ...extra,
+    };
+  }
+
+  function answerCrcr(row: { rc: string; details: string } | null) {
+    query.mockImplementation(async (sql: string) =>
+      sql.includes("check_type = 'crcr_summary'")
+        ? row === null
+          ? []
+          : [row]
+        : [stateRow("2.16.0", "1.2")]
+    );
+  }
+
+  const passed = (repo: string, extra: Record<string, unknown> = {}) =>
+    repoResult({
+      repo,
+      result: "passed",
+      summary: "212 of 212 jobs passed",
+      failing_jobs: [],
+      ...extra,
+    });
+
+  test("answers the newest release candidate's results, failed repos first, with counts", async () => {
+    answerCrcr({
+      rc: "rc9",
+      details: JSON.stringify({
+        repos: [
+          passed("sgl-project/sglang"),
+          repoResult(),
+          passed("Ascend/pytorch"),
+        ],
+      }),
+    });
+    const { status, body, headers } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseCrcrSchema.parse(body)).toEqual(body);
+    expect(body.rc).toBe("rc9");
+    expect(body.summary).toEqual({
+      repos: 3,
+      passing: 2,
+      failing: 1,
+      no_result: 0,
+    });
+    expect(body.repos.map((r: any) => r.repo)).toEqual([
+      "vllm-project/vllm",
+      "Ascend/pytorch",
+      "sgl-project/sglang",
+    ]);
+    expect(body.repos[0]).toMatchObject({
+      level: "L2",
+      rc: "rc9",
+      result: "failed",
+      summary: "3 of 212 jobs failed",
+      failing_jobs: [
+        {
+          name: "Compile Unit Tests",
+          url: "https://github.com/vllm-project/vllm/actions/runs/1/job/2",
+        },
+      ],
+      owner: "vLLM CI oncall",
+      finished_at: "2026-10-29T10:12:00Z",
+      hud_url: null,
+    });
+    expect(headers.get("Cache-Control")).toMatch(/^public, /);
+    const crcrCall = query.mock.calls.find(([sql]) =>
+      sql.includes("check_type = 'crcr_summary'")
+    );
+    expect(crcrCall?.[1]).toEqual({ release: "2.16.0" });
+  });
+
+  test("keeps what the repo did not report as null", async () => {
+    answerCrcr({
+      rc: "rc9",
+      details: JSON.stringify({
+        repos: [
+          repoResult({
+            owner: null,
+            run_url: null,
+            failing_jobs: [{ name: "Compile Unit Tests", url: null }],
+          }),
+        ],
+      }),
+    });
+    const { status, body } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseCrcrSchema.parse(body)).toEqual(body);
+    expect(body.repos[0]).toMatchObject({
+      owner: null,
+      run_url: null,
+      failing_jobs: [{ name: "Compile Unit Tests", url: null }],
+    });
+  });
+
+  test("lists an opted-in repo with no result, after the failed repos and before the passed", async () => {
+    const silent = (repo: string) =>
+      repoResult({
+        repo,
+        result: "no_result",
+        summary: "No result reported for rc9",
+        failing_jobs: [],
+        run_url: null,
+        finished_at: null,
+      });
+    answerCrcr({
+      rc: "rc9",
+      details: JSON.stringify({
+        repos: [
+          passed("sgl-project/sglang"),
+          silent("Ascend/pytorch"),
+          repoResult(),
+          silent("AMD/rocm"),
+        ],
+      }),
+    });
+    const { status, body } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseCrcrSchema.parse(body)).toEqual(body);
+    expect(body.summary).toEqual({
+      repos: 4,
+      passing: 1,
+      failing: 1,
+      no_result: 2,
+    });
+    expect(body.repos.map((r: any) => [r.repo, r.result])).toEqual([
+      ["vllm-project/vllm", "failed"],
+      ["AMD/rocm", "no_result"],
+      ["Ascend/pytorch", "no_result"],
+      ["sgl-project/sglang", "passed"],
+    ]);
+    expect(body.repos[2]).toMatchObject({
+      level: "L2",
+      rc: "rc9",
+      result: "no_result",
+      summary: "No result reported for rc9",
+      failing_jobs: [],
+      run_url: null,
+      finished_at: null,
+      hud_url: null,
+    });
+  });
+
+  test("a release candidate no repo has reported for yet has an rc and no repos", async () => {
+    answerCrcr({ rc: "rc10", details: "" });
+    const { status, body } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseCrcrSchema.parse(body)).toEqual(body);
+    expect(body).toEqual({
+      rc: "rc10",
+      summary: { repos: 0, passing: 0, failing: 0, no_result: 0 },
+      repos: [],
+    });
+  });
+
+  test("a release with no recorded results answers a null rc and zero counts, not a 404", async () => {
+    answerCrcr(null);
+    const { status, body } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseCrcrSchema.parse(body)).toEqual(body);
+    expect(body).toEqual({
+      rc: null,
+      summary: { repos: 0, passing: 0, failing: 0, no_result: 0 },
+      repos: [],
+    });
+  });
+
+  test("an unknown release is a 404 and a bad version, or a parameter, a 400", async () => {
+    const unknown = await callRoute(getCrcr, "/api/releases/{version}/crcr", {
+      version: "2.99.0",
+    });
+    expect(unknown.status).toBe(404);
+    expect(unknown.body).toEqual({
+      error: "The portal has no release 2.99.0",
+      code: "not_found",
+    });
+    for (const q of [{ version: "latest" }, { version: "2.16.0", rc: "rc9" }]) {
+      const { status, body } = await callRoute(
+        getCrcr,
+        "/api/releases/{version}/crcr",
+        q
+      );
+      expect({ q, status, code: body.code }).toEqual({
+        q,
+        status: 400,
+        code: "invalid_parameters",
+      });
+    }
+  });
+
+  test("does not expose malformed collector details", async () => {
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    for (const details of [
+      "not JSON",
+      JSON.stringify({ repos: [repoResult({ result: "running" })] }),
+      JSON.stringify({ repos: [repoResult({ repo: "../../admin" })] }),
+      JSON.stringify({ repos: [repoResult({ level: "L1" })] }),
+    ]) {
+      answerCrcr({ rc: "rc9", details });
+      const { status, body } = await callRoute(
+        getCrcr,
+        "/api/releases/{version}/crcr",
+        { version: "2.16.0" }
+      );
+      expect({ details, status, code: body.code }).toEqual({
+        details,
+        status: 500,
+        code: "internal_error",
+      });
+      expect(JSON.stringify(body)).not.toContain("admin");
+      expect(JSON.stringify(body)).not.toContain("not JSON");
+    }
+    error.mockRestore();
+  });
+
+  test("repos of the row's own release candidate, each listed once, are served", async () => {
+    answerCrcr({
+      rc: "rc10",
+      details: JSON.stringify({
+        repos: [
+          repoResult({ rc: "rc10" }),
+          passed("Ascend/pytorch", { rc: "rc10" }),
+        ],
+      }),
+    });
+    const { status, body } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(body.rc).toBe("rc10");
+    expect(body.summary.repos).toBe(2);
+  });
+
+  test("rejects details that contradict the contract instead of showing them as current", async () => {
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const cases: { name: string; rc: string; repos: unknown[]; log: string }[] =
+      [
+        {
+          name: "every repo is of an older release candidate",
+          rc: "rc10",
+          repos: [repoResult({ rc: "rc9" })],
+          log: "another release candidate",
+        },
+        {
+          name: "one repo is of an older release candidate",
+          rc: "rc10",
+          repos: [
+            repoResult({ rc: "rc10" }),
+            passed("sgl-project/sglang", { rc: "rc9" }),
+          ],
+          log: "another release candidate",
+        },
+        {
+          name: "a repo of a newer release candidate than the row's",
+          rc: "rc9",
+          repos: [repoResult({ rc: "rc10" })],
+          log: "another release candidate",
+        },
+        {
+          name: "a repo listed twice",
+          rc: "rc9",
+          repos: [repoResult(), repoResult({ result: "passed" })],
+          log: "invalid details",
+        },
+        {
+          name: "a repo listed twice, in another case",
+          rc: "rc9",
+          repos: [passed("Ascend/pytorch"), passed("ascend/pytorch")],
+          log: "invalid details",
+        },
+      ];
+    for (const { name, rc, repos, log } of cases) {
+      error.mockClear();
+      answerCrcr({ rc, details: JSON.stringify({ repos }) });
+      const { status, body } = await callRoute(
+        getCrcr,
+        "/api/releases/{version}/crcr",
+        { version: "2.16.0" }
+      );
+      expect({ name, status, code: body.code }).toEqual({
+        name,
+        status: 500,
+        code: "internal_error",
+      });
+      // The 500 is for the reason under test, not for some other failure.
+      expect({ name, logged: String(error.mock.calls[0]?.[1]) }).toEqual({
+        name,
+        logged: expect.stringContaining(log),
+      });
+    }
+    error.mockRestore();
+  });
+
+  test("a failed query is a 500 that gives nothing away", async () => {
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    query.mockRejectedValue(
+      new Error("connection refused: clickhouse.internal:8443")
+    );
+    const { status, body } = await callRoute(
+      getCrcr,
+      "/api/releases/{version}/crcr",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(500);
+    expect(JSON.stringify(body)).not.toContain("clickhouse.internal");
+    error.mockRestore();
+  });
+});
+
 describe("public access", () => {
   test("none of the endpoints asks for a credential or the GitHub gate", async () => {
     const authorize = jest.spyOn(githubAuth, "authorizeGithubToken");
     query.mockImplementation(async (sql: string) =>
-      sql.includes("check_type = 'milestone_outstanding_items'")
+      sql.includes("check_type = 'milestone_outstanding_items'") ||
+      sql.includes("check_type = 'reverts_missing_from_branch'") ||
+      sql.includes("check_type = 'crcr_summary'")
         ? []
         : [stateRow("2.16.0", "1.1")]
     );
@@ -547,6 +1037,12 @@ describe("public access", () => {
         version: "2.16.0",
       }),
       callRoute(getMilestone, "/api/releases/{version}/milestone", {
+        version: "2.16.0",
+      }),
+      callRoute(getReverts, "/api/releases/{version}/reverts", {
+        version: "2.16.0",
+      }),
+      callRoute(getCrcr, "/api/releases/{version}/crcr", {
         version: "2.16.0",
       }),
     ];

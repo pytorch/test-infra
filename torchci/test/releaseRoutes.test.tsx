@@ -3,6 +3,7 @@ import type {
   ReleaseBoard,
   ReleaseIndex,
   ReleaseMilestoneItems,
+  ReleaseReverts,
 } from "lib/api/releases/types";
 import {
   releaseIndexUrlForNotFound,
@@ -80,6 +81,7 @@ const board: ReleaseBoard = {
   links: {
     artifacts: "https://hud.pytorch.org/release/2.16.0/artifacts",
     docs: null,
+    hud: "https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50",
     milestone: "https://github.com/pytorch/pytorch/milestone/1",
     tracker_issue: "https://github.com/pytorch/pytorch/issues/1",
     validation_issue: null,
@@ -160,6 +162,15 @@ const milestone: ReleaseMilestoneItems = {
   last_checked: "2026-11-13T00:00:00Z",
 };
 
+const reverts: ReleaseReverts = {
+  version: "2.16.0",
+  branch: "release/2.16",
+  reverts_on_main_not_on_branch: 0,
+  by_status: {},
+  pending: [],
+  last_checked: "2026-11-13T00:00:00Z",
+};
+
 const artifacts: ArtifactPage = {
   rc: "rc3",
   summary: {
@@ -182,6 +193,8 @@ const artifacts: ArtifactPage = {
       verdict: "missing",
       size_bytes: null,
       vs_previous_pct: null,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/wheel", http_status: 404 },
     },
     {
@@ -196,6 +209,8 @@ const artifacts: ArtifactPage = {
       verdict: "size_anomalous",
       size_bytes: 910_000_000,
       vs_previous_pct: 41,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/anomaly", http_status: 200 },
     },
     {
@@ -210,6 +225,8 @@ const artifacts: ArtifactPage = {
       verdict: "unexpected",
       size_bytes: 182_000_000,
       vs_previous_pct: 4,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/unexpected", http_status: 200 },
     },
     {
@@ -224,6 +241,8 @@ const artifacts: ArtifactPage = {
       verdict: "present",
       size_bytes: 190_000_000,
       vs_previous_pct: 1.2,
+      source: "download.pytorch.org",
+      variant: "",
       evidence: { url: "https://example.com/present", http_status: 200 },
     },
   ],
@@ -299,6 +318,7 @@ describe("release routes", () => {
         board={resource(board)}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
     expect(html).toContain("PyTorch 2.16.0 : RC build");
@@ -313,6 +333,9 @@ describe("release routes", () => {
     expect(html).toContain("release-stat-blocked");
     expect(html).toContain("Build RC binaries");
     expect(html).toContain("Artifacts");
+    expect(html).toContain(
+      'href="https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50"'
+    );
     // a step for information says "info", not a state, and what to look at
     expect(html).toContain("No performance regressions");
     expect(html).toContain(">info<");
@@ -328,6 +351,7 @@ describe("release routes", () => {
         })}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
     expect(missing).toContain("Release 9.9.9 not found");
@@ -362,6 +386,7 @@ describe("release routes", () => {
         board={resource(releasedBoard)}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
 
@@ -385,7 +410,13 @@ describe("release routes", () => {
       "Showing final-release artifacts and test-channel observations for rc3."
     );
     expect(html).toContain("Expected");
-    expect(html).toContain("Size-anomalous");
+    // Present includes the size-anomalous artifact; only missing counts against.
+    expect(html).toMatch(
+      /data-testid="release-stat-default"[^]*?<span[^>]*>Present<\/span><div[^>]*>2<\/div>/
+    );
+    expect(html).toMatch(
+      /data-testid="release-stat-warning"[^]*?<span[^>]*>Size-anomalous<\/span><div[^>]*>1<\/div>/
+    );
     expect(html).toContain("1 unexpected artifact in this selection.");
     expect(html).toContain("910 MB");
     expect(html).toContain("+41%");
@@ -429,6 +460,31 @@ describe("release routes", () => {
     );
     expect(missing).toContain("Release 9.9.9 not found");
     expect(missing).toContain("Known: 2.16.0");
+  });
+
+  test("shows the source, variant and an unavailable size comparison explicitly", () => {
+    const html = renderToStaticMarkup(
+      <ReleaseArtifactsPageContent
+        version="2.16.0"
+        artifacts={resource({
+          ...artifacts,
+          rows: [
+            {
+              ...artifacts.rows[3],
+              source: "dockerhub",
+              variant: "cudnn9-runtime",
+              vs_previous_pct: null,
+            },
+          ],
+        })}
+        index={resource(index)}
+        onPrevious={undefined}
+        onNext={undefined}
+      />
+    );
+    expect(html).toContain("dockerhub");
+    expect(html).toContain("cudnn9-runtime");
+    expect(html).toContain("Unavailable");
   });
 
   test("artifact filters and page size are shareable and reset the cursor", () => {
@@ -569,6 +625,7 @@ describe("release routes", () => {
         board={resource(unsafeBoard)}
         index={resource(index)}
         milestone={resource(milestone)}
+        reverts={resource(reverts)}
       />
     );
     expect(boardHtml).toContain("Unsafe evidence");

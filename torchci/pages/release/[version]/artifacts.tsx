@@ -233,7 +233,12 @@ export function ReleaseArtifactsPageContent({
             <ReleaseStatCard label="Expected" value={page.summary.expected} />
           </Grid>
           <Grid size={{ xs: 6, md: 3 }}>
-            <ReleaseStatCard label="Present" value={page.summary.present} />
+            {/* Size-anomalous artifacts were found: they count as present, and
+                only missing artifacts count against the expected total. */}
+            <ReleaseStatCard
+              label="Present"
+              value={page.summary.present + page.summary.size_anomalous}
+            />
           </Grid>
           <Grid size={{ xs: 6, md: 3 }}>
             <ReleaseStatCard
@@ -244,7 +249,7 @@ export function ReleaseArtifactsPageContent({
           </Grid>
           <Grid size={{ xs: 6, md: 3 }}>
             <ReleaseStatCard
-              accent="blocked"
+              accent="warning"
               label="Size-anomalous"
               value={page.summary.size_anomalous}
             />
@@ -325,6 +330,8 @@ export function ReleaseArtifactsPageContent({
               <TableCell>OS</TableCell>
               <TableCell>Architecture</TableCell>
               <TableCell>Package</TableCell>
+              <TableCell>Source</TableCell>
+              <TableCell>Variant</TableCell>
               <TableCell align="right">Size</TableCell>
               <TableCell align="right">Δ%</TableCell>
               <TableCell>Evidence</TableCell>
@@ -333,7 +340,7 @@ export function ReleaseArtifactsPageContent({
           <TableBody>
             {page.rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={9}>
+                <TableCell colSpan={11}>
                   No artifacts match this selection.
                 </TableCell>
               </TableRow>
@@ -349,6 +356,8 @@ export function ReleaseArtifactsPageContent({
                     artifact.python,
                     artifact.os,
                     artifact.arch,
+                    artifact.source,
+                    artifact.variant,
                   ].join("/")}
                 >
                   <TableCell>
@@ -370,11 +379,16 @@ export function ReleaseArtifactsPageContent({
                   <TableCell>
                     {artifact.project} · {artifact.package}
                   </TableCell>
+                  <TableCell>{artifact.source}</TableCell>
+                  <TableCell>{artifact.variant || "—"}</TableCell>
                   <TableCell align="right">
                     {sizeLabel(artifact.size_bytes)}
                   </TableCell>
                   <TableCell align="right">
-                    {deltaLabel(artifact.vs_previous_pct)}
+                    {artifact.verdict !== "missing" &&
+                    artifact.vs_previous_pct === null
+                      ? "Unavailable"
+                      : deltaLabel(artifact.vs_previous_pct)}
                   </TableCell>
                   <TableCell>
                     {isSafeReleaseUrl(artifact.evidence.url) ? (

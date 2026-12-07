@@ -32,6 +32,12 @@
 #                    flight, and its other steps no longer count. For the dev-discuss post
 #                    that says there will be no patch release.
 #
+# One optional step field says the step closes its phase:
+#   ends_phase  once the step is done the release is in the next phase, though other steps
+#               of the phase are still open (they stay on the board as they are). For the
+#               branch cut announcement: the release moves on to the RC phase with issues
+#               and PRs still open in the milestone.
+#
 # One optional step field says a red flag is only for the time before the branch cut:
 #   blocks_until_branch_cut  (minor releases only: it needs `types: [minor]`) the step is
 #                            flagged in red while its collector says it is blocking (nightly
@@ -111,7 +117,7 @@ steps:
     check: {type: triton_release_branch}
   - id: "1.2"
     phase: 1
-    name: No open feature or release-blocking issues in the milestone
+    name: Open issues and PRs in the milestone
     tier: A
     owner: release-manager
     due: {anchor: branch_cut, offset_days: -1}
@@ -136,7 +142,7 @@ steps:
     check: {type: viable_strict_lag, repo: pytorch/pytorch, branch: viable/strict, base: main, max_hours: 12}
   - id: "1.5"
     phase: 1
-    name: Nightly jobs of pytorch and the domain libraries are green
+    name: Nightly jobs of pytorch are green
     types: [minor]
     tier: M
     owner: release-manager
@@ -149,7 +155,7 @@ steps:
     tier: M
     owner: release-manager
     due: {anchor: branch_cut, offset_days: -7}
-    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{tracker_issue}", expect: open}
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{tracker_issue}", expect: exists}
   - id: "1.7"
     phase: 1
     name: Core XFN sync held
@@ -168,15 +174,6 @@ steps:
     due: {anchor: branch_cut, offset_days: 0}
     runbook: {script: release/cut-release-branch.sh}
     check: {type: github_ref_exists, repos: [pytorch/pytorch], ref: "{branch}", kind: branch}
-  - id: "1.9"
-    phase: 1
-    name: Domain library release branches cut
-    types: [minor]
-    tier: S
-    owner: domain-owners
-    due: {anchor: branch_cut, offset_days: 0}
-    runbook: {url: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#pytorch-ecosystem-libraries"}
-    check: {type: github_ref_exists, repos: [pytorch/vision, pytorch/audio, pytorch/executorch, pytorch/torchtitan, meta-pytorch/torchrec, meta-pytorch/data, meta-pytorch/torchtune], ref: "{branch}", kind: branch}
   - id: "1.10"
     phase: 1
     name: test-infra release branch cut and pinned in pytorch
@@ -204,13 +201,13 @@ steps:
     owner: release-manager
     due: {anchor: branch_cut, offset_days: 2}
     depends_on: ["1.8"]
-    check: {type: manual_link, what_to_check: "version.txt in pytorch and the domain libraries on the default branch is the next minor", link: "https://github.com/pytorch/pytorch/blob/main/version.txt"}
+    check: {type: version_bumped, repo: pytorch/pytorch, branch: main, path: version.txt}
   - id: "1.13"
     phase: 1
     name: Key dates posted on dev-discuss
     tier: M
     owner: release-manager
-    check: {type: dev_discuss_post, carries_dates: true, title_regex: {minor: '^(PyTorch )?Release {minor}(\.0)? \| Key Dates', patch: '^PyTorch Release {version}$'}}
+    check: {type: dev_discuss_post, carries_dates: true, title_starts_with: {minor: ["PyTorch Release {minor} | Key Dates", "PyTorch Release {minor}.0 | Key Dates", "Release {minor} | Key Dates", "Release {minor}.0 | Key Dates"], patch: "PyTorch Release {version}"}}
   - id: "1.14"
     phase: 1
     name: Branch cut announced on dev-discuss
@@ -219,7 +216,8 @@ steps:
     owner: release-manager
     due: {anchor: branch_cut, offset_days: 0}
     depends_on: ["1.8"]
-    check: {type: dev_discuss_post, title_regex: '^PyTorch Release {minor} Branch Cut is Complete'}
+    ends_phase: true
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch Release {minor} Branch Cut", "PyTorch {minor} Release Branch Cut", "PyTorch {minor} Branch Cut"]}
   - id: "1.15"
     phase: 1
     name: Patch release cancelled on dev-discuss
@@ -228,7 +226,7 @@ steps:
     owner: release-manager
     informational: true
     cancels_release: true
-    check: {type: dev_discuss_post, title_regex: '^No PyTorch {version} release'}
+    check: {type: dev_discuss_post, title_starts_with: "No PyTorch {version} release"}
 
   # ---------------------------------------------------------------- 2. RC build and validation
   - id: "2.1"
@@ -239,15 +237,6 @@ steps:
     rc_scoped: true
     depends_on: ["1.11"]
     check: {type: github_ref_exists, repos: [pytorch/pytorch], ref: "v{version}-{rc}", kind: tag}
-  - id: "2.2"
-    phase: 2
-    name: Domain library RC tags pushed
-    tier: S
-    owner: domain-owners
-    rc_scoped: true
-    depends_on: ["1.9"]
-    runbook: {url: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#drafting-rcs-release-candidates-for-pytorch-and-domain-libraries"}
-    check: {type: github_ref_exists, repos: [pytorch/vision, pytorch/audio], ref: "v{version}-{rc}", kind: tag}
   - id: "2.3"
     phase: 2
     name: Build RC binaries
@@ -271,7 +260,7 @@ steps:
     owner: release-manager
     rc_scoped: true
     depends_on: ["2.4"]
-    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: main}
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}"}
   - id: "2.6"
     phase: 2
     name: CI is green on the release branch
@@ -286,7 +275,7 @@ steps:
     tier: M
     owner: release-manager
     depends_on: ["2.1"]
-    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: open}
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: exists}
   - id: "2.8"
     phase: 2
     name: Run manual tests
@@ -326,16 +315,25 @@ steps:
     owner: docs-team
     rc_scoped: true
     depends_on: ["2.1"]
-    check: {type: url_exists, url: "https://docs-preview.pytorch.org/pytorch/pytorch/{minor}"}
-
+    check: {type: docs_build, repo: pytorch/pytorch, workflow: docs-build.yml, docs_repo: pytorch/docs, docs_branch: site, docs_path: "{minor}"}
   - id: "2.13"
+    phase: 2
+    name: Tutorials tested against the RC
+    types: [minor]
+    tier: M
+    owner: release-manager
+    depends_on: ["2.1"]
+    # The tutorials PR that pins the RC in the nightly tutorials build, like
+    # pytorch/tutorials#4008, labelled release-test; done once it is merged.
+    check: {type: release_test_pr, repo: pytorch/tutorials, label: release-test, title_regex: '(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
+  - id: "2.14"
     phase: 2
     name: No reverts on main are missing from the release branch
     tier: A
     owner: release-manager
     window: {opens: branch_cut, closes: ga}
     check: {type: reverts_missing_from_branch, repo: pytorch/pytorch, branch: "{branch}"}
-  - id: "2.14"
+  - id: "2.15"
     phase: 2
     name: RC1 announced on dev-discuss
     types: [minor]
@@ -343,16 +341,7 @@ steps:
     owner: release-manager
     due: {anchor: branch_cut, offset_days: 7}
     depends_on: ["2.1"]
-    check: {type: dev_discuss_post, title_regex: '^PyTorch {minor} RC1 produced'}
-
-  - id: "2.15"
-    phase: 2
-    name: Triton is released to PyPI
-    tier: M
-    owner: release-manager
-    due: {anchor: final_rc, offset_days: -3}
-    depends_on: ["1.1"]
-    check: {type: pypi_release, package: triton, version: "{triton_version}"}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch {minor} RC1", "PyTorch Release {minor} RC1", "PyTorch {minor} Branch Cut is Complete and RC1", "PyTorch Release {minor} Branch Cut is Complete and RC1"]}
 
   # ---------------------------------------------------------------- 3. Final release candidate
   - id: "3.1"
@@ -383,7 +372,7 @@ steps:
     owner: release-manager
     rc_scoped: true
     depends_on: ["3.1"]
-    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: main}
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}"}
   - id: "3.5"
     phase: 3
     name: Milestone issues validated against the final RC
@@ -414,6 +403,14 @@ steps:
     owner: release-notes-team
     due: {anchor: ga, offset_days: -3}
     check: {type: manual_link, what_to_check: "Release notes are drafted and reviewed", link: "https://github.com/pytorch/pytorch/releases"}
+  - id: "3.9"
+    phase: 3
+    name: Triton is released to PyPI
+    tier: M
+    owner: release-manager
+    due: {anchor: final_rc, offset_days: -3}
+    depends_on: ["1.1"]
+    check: {type: pypi_release, package: triton, version: "{triton_version}"}
   - id: "3.10"
     phase: 3
     name: Final RC announced on dev-discuss
@@ -422,7 +419,7 @@ steps:
     owner: release-manager
     due: {anchor: final_rc, offset_days: 7}
     depends_on: ["3.4"]
-    check: {type: dev_discuss_post, title_regex: '^PyTorch {minor} Final RC (Available|produced)'}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch {minor} Final RC", "PyTorch Release {minor} Final RC"]}
 
   # ---------------------------------------------------------------- 4. Promotion and release day
   - id: "4.1"
@@ -470,17 +467,19 @@ steps:
   - id: "4.6"
     phase: 4
     name: Docs published to the stable site
-    tier: A
+    types: [minor]
+    tier: M
     owner: docs-team
     due: {anchor: ga, offset_days: 0}
-    check: {type: url_exists, url: "https://docs.pytorch.org/docs/{minor}/"}
+    # Versioned docs exist before GA; their availability does not prove publication.
+    check: {type: manual_link, what_to_check: "The docs team confirms GA docs are published and the stable documentation points to this release", link: "https://docs.pytorch.org/docs/stable/"}
   - id: "4.7"
     phase: 4
     name: Announcement posted on dev-discuss
     tier: M
     owner: marketing
     due: {anchor: ga, offset_days: 0}
-    check: {type: dev_discuss_post, title_regex: '^PyTorch {version} General Availability'}
+    check: {type: dev_discuss_post, title_starts_with: ["PyTorch {version} General Availability", "PyTorch Release {version} General Availability"]}
   - id: "4.8"
     phase: 4
     name: Google Colab issue opened
@@ -496,12 +495,12 @@ steps:
     tier: M
     owner: release-manager
     due: {anchor: ga, offset_days: 1}
-    check: {type: url_exists, url: "https://pytorch.org/get-started/locally/"}
+    check: {type: url_exists, url: "https://pytorch.org/get-started/locally/", contains: "{version}"}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"
     phase: 5
-    name: Milestone and tracker issue closed
+    name: Release tracker issue closed
     tier: M
     owner: release-manager
     due: {anchor: ga, offset_days: 3}

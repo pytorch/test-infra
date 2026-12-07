@@ -18,6 +18,7 @@ const RELEASE_LINK_ORDER = [
   "docs",
   "release_notes",
   "build_matrix",
+  "hud",
   "artifacts",
 ] as const;
 
@@ -42,6 +43,7 @@ const LINK_LABELS: Record<string, string> = {
   artifacts: "Artifacts",
   build_matrix: "Build matrix",
   docs: "Docs",
+  hud: "HUD",
   libtorch: "LibTorch",
   milestone: "Milestone",
   release_notes: "Release notes",
@@ -60,6 +62,12 @@ function humanizeLinkLabel(key: string): string {
   );
 }
 
+const STAT_ACCENT_COLOR = {
+  default: "divider",
+  blocked: "error.main",
+  warning: "warning.main",
+} as const;
+
 export function ReleaseStatCard({
   label,
   value,
@@ -67,7 +75,7 @@ export function ReleaseStatCard({
 }: {
   label: string;
   value: ReactNode;
-  accent?: "default" | "blocked";
+  accent?: "default" | "blocked" | "warning";
 }) {
   return (
     <Card
@@ -75,7 +83,7 @@ export function ReleaseStatCard({
       variant="outlined"
       sx={{
         borderLeft: 4,
-        borderLeftColor: accent === "blocked" ? "error.main" : "divider",
+        borderLeftColor: STAT_ACCENT_COLOR[accent],
         minWidth: 148,
         p: 1.5,
       }}
@@ -131,9 +139,26 @@ export function ReleaseRcChip({ rc }: { rc: string | null }) {
   return <Chip label={rc.toUpperCase()} size="small" variant="outlined" />;
 }
 
-export function ReleaseEvidenceCell({ evidence }: { evidence: Evidence }) {
+export function ReleaseEvidenceCell({
+  evidence,
+  informational = false,
+}: {
+  evidence: Evidence;
+  informational?: boolean;
+}) {
   if (evidence === null) {
-    return <Typography color="text.secondary">Not checked</Typography>;
+    // An informational step is never completed or counted, so "Not completed"
+    // would read as outstanding work.
+    return informational ? (
+      <Typography
+        color="text.secondary"
+        title="For information only: the portal does not track whether it is done"
+      >
+        N/A
+      </Typography>
+    ) : (
+      <Typography color="text.secondary">Not completed</Typography>
+    );
   }
 
   if (!isSafeReleaseUrl(evidence.url)) {

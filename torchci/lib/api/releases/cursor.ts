@@ -20,6 +20,8 @@ const ArtifactPositionSchema = z.strictObject({
     z.string(),
     z.string(),
     z.string(),
+    z.string(),
+    z.string(),
   ]),
 });
 
