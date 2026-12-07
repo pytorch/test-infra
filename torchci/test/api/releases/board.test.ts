@@ -538,6 +538,128 @@ describe("steps that only block until the branch cut", () => {
   });
 });
 
+describe("a phase that starts on a milestone date", () => {
+  const shared = {
+    ...SHARED,
+    phases: [
+      SHARED.phases[0],
+      { ...SHARED.phases[1], starts: "final_rc" as const },
+    ],
+  };
+  const dates = {
+    branch_cut: "2026-11-30",
+    final_rc: "2026-12-07",
+    ga: "2026-12-17",
+  };
+  const config = resolveRelease(shared, { release: "2.16.0", dates }, "2.16.0");
+  const open = [row({ step_id: "1.1", status: "todo" })];
+
+  test("is the release's phase from that date (UTC) on, with the earlier steps left open", () => {
+    expect(
+      buildBoard(config, open, new Date("2026-12-06T23:59:00Z")).phase
+    ).toBe("Preparation");
+    const board = buildBoard(config, open, new Date("2026-12-07T00:00:00Z"));
+    expect(ReleaseBoardSchema.parse(board)).toEqual(board);
+    expect(board.phase).toBe(SHARED.phases[1].name);
+    expect(stepsOf(board)["1.1"].status).toBe("todo");
+    expect(board.phases[0].collapsed).toBe(false);
+    expect(
+      buildIndex([{ config, rows: open }], new Date("2026-12-07T00:00:00Z"))
+        .releases[0].phase
+    ).toBe(SHARED.phases[1].name);
+  });
+
+  test("does not move a release whose file has no such date", () => {
+    const undated = resolveRelease(shared, { release: "2.16.0" }, "2.16.0");
+    expect(
+      buildBoard(undated, open, new Date("2027-01-01T00:00:00Z")).phase
+    ).toBe("Preparation");
+  });
+});
+
+describe("steps that block in their phase", () => {
+  const shared = {
+    ...SHARED,
+    phases: [
+      SHARED.phases[0],
+      { ...SHARED.phases[1], starts: "final_rc" as const },
+    ],
+    steps: [
+      ...SHARED.steps,
+      step({
+        id: "2.3",
+        tier: "A",
+        blocks_in_phase: true,
+        check: {
+          type: "milestone_outstanding_items",
+          repo: "pytorch/pytorch",
+          milestone: "{milestone}",
+          max_outstanding: 0,
+        },
+      }),
+      // a manual_link step: no collector ever records it
+      step({ id: "2.4", blocks_in_phase: true }),
+    ],
+  };
+  const config = resolveRelease(
+    shared,
+    {
+      release: "2.16.0",
+      dates: {
+        branch_cut: "2026-11-30",
+        final_rc: "2026-12-07",
+        ga: "2026-12-17",
+      },
+    },
+    "2.16.0"
+  );
+  const before = new Date("2026-12-06T12:00:00Z");
+  const during = new Date("2026-12-07T14:00:00Z");
+  const outstanding = row({
+    step_id: "2.3",
+    status: "in_progress",
+    blocking: 0,
+    evidence_text: "2 outstanding in milestone 2.16.0: #208215, #204437",
+  });
+
+  test("are not blocking before the release is in their phase", () => {
+    const board = buildBoard(config, [outstanding], before);
+    expect(board.phase).toBe("Preparation");
+    expect(stepsOf(board)["2.3"]).toMatchObject({
+      status: "in_progress",
+      blocking: false,
+    });
+    expect(board.stats.blocking).toBe(0);
+  });
+
+  test("are blocking in their phase while not done, whatever the collector's flag", () => {
+    const board = buildBoard(config, [outstanding], during);
+    expect(board.phase).toBe(SHARED.phases[1].name);
+    expect(stepsOf(board)["2.3"]).toMatchObject({
+      status: "in_progress",
+      blocking: true,
+    });
+    expect(board.stats.blocking).toBe(1);
+    const index = buildIndex([{ config, rows: [outstanding] }], during);
+    expect(index.active[0].blocking).toBe(1);
+    expect(index.releases[0].status).toBe("blocked");
+  });
+
+  test("stop blocking once done, and a step no collector records is never flagged", () => {
+    const board = buildBoard(
+      config,
+      [row({ step_id: "2.3", status: "done" })],
+      during
+    );
+    expect(stepsOf(board)["2.3"].blocking).toBe(false);
+    expect(stepsOf(board)["2.4"]).toMatchObject({
+      status: "todo",
+      blocking: false,
+    });
+    expect(board.stats.blocking).toBe(0);
+  });
+});
+
 describe("buildIndex", () => {
   const patch = resolveRelease(SHARED, { release: "2.15.1" }, "2.15.1");
   const older = resolveRelease(SHARED, null, "2.15.0");

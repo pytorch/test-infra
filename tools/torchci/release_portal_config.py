@@ -140,6 +140,7 @@ STEP_FIELDS = {
     "cancels_release",
     "ends_phase",
     "blocks_until_branch_cut",
+    "blocks_in_phase",
     "depends_on",
     "due",
     "runbook",
@@ -418,6 +419,8 @@ def _step_errors(where: str, step: Any) -> List[str]:
                 f"{where}: blocks_until_branch_cut is only for minor releases (a patch "
                 "release has no branch cut), so it needs types: [minor]"
             )
+    if "blocks_in_phase" in step and not isinstance(step["blocks_in_phase"], bool):
+        errors.append(f"{where}: blocks_in_phase must be true or false")
     if "depends_on" in step and not (
         isinstance(step["depends_on"], list)
         and all(isinstance(d, str) for d in step["depends_on"])
@@ -486,16 +489,19 @@ def validate_shared(shared: Any, name: str = "steps.yml") -> List[str]:
         errors.append(f"{name}: phases must be a non-empty list")
     else:
         for phase in phases:
+            # `starts` (optional): the milestone date the phase starts on at the latest
             ok = (
                 isinstance(phase, dict)
-                and set(phase) == {"id", "name"}
+                and {"id", "name"} <= set(phase) <= {"id", "name", "starts"}
                 and isinstance(phase["id"], int)
                 and isinstance(phase["name"], str)
                 and phase["name"].strip()
+                and phase.get("starts", ANCHORS[0]) in ANCHORS
             )
             if not ok:
                 errors.append(
-                    f"{name}: a phase must be {{id: integer, name: string}}, got {phase!r}"
+                    f"{name}: a phase must be {{id: integer, name: string, starts: "
+                    f"optional, one of {', '.join(ANCHORS)}}}, got {phase!r}"
                 )
             elif phase["id"] in phase_ids:
                 errors.append(f"{name}: duplicate phase id {phase['id']}")

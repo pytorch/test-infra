@@ -155,7 +155,8 @@ export function linksFromRows(
 function stepViews(
   config: ReleaseConfig,
   rows: StepStateRow[],
-  links: DiscoveredLinks
+  links: DiscoveredLinks,
+  now: Date
 ): { views: StepView[]; rc: string | null } {
   const rc = currentRc(rows);
   const byKey = rowsByKey(rows);
@@ -221,7 +222,33 @@ function stepViews(
       last_checked: row ? isoFromClickhouse(row.last_checked) : null,
     };
   });
+  flagStepsOfCurrentPhase(config, views, byKey, rc, now);
   return { views, rc };
+}
+
+// A step with blocks_in_phase is blocking once the release is in the step's phase (or a
+// later one) and its collector has recorded it as not done, whatever blocking flag the
+// collector wrote: in the final RC phase, an item still open in the milestone holds the
+// release. A step its collector has not recorded (a manual_link step has no collector)
+// is not flagged, so it does not stay red for good.
+function flagStepsOfCurrentPhase(
+  config: ReleaseConfig,
+  views: StepView[],
+  byKey: Map<string, StepStateRow>,
+  rc: string | null,
+  now: Date
+): void {
+  const current = currentPhaseIndex(config, views, now);
+  if (current === null) return;
+  for (const step of config.steps) {
+    if (step.blocks_in_phase !== true || step.informational === true) continue;
+    const phase = config.phases.findIndex((p) => p.id === step.phase);
+    if (phase < 0 || phase > current) continue;
+    const scopedRc = step.rc_scoped ? rc : null;
+    if (!byKey.has(`${step.id}\u0000${scopedRc ?? ""}`)) continue;
+    const view = views.find((v) => v.id === step.id);
+    if (view && view.status !== "done") view.blocking = true;
+  }
 }
 
 // The release branch is cut once the step that checks the pytorch branch {branch} is done.
@@ -281,31 +308,59 @@ function releaseStatus(config: ReleaseConfig, all: StepView[]): Status {
   return "todo";
 }
 
-// A phase is over once its steps are done, or once a step of it that ends the phase is done
+// A phase is over once its steps are done, once a step of it that ends the phase is done
 // (the branch cut announcement ends the preparation, whatever is still open in the
-// milestone); the steps still open stay on the board as they are.
+// milestone), or once the date a later phase starts on has come (on the final RC date the
+// release is in the final RC phase, whatever is still open in RC build and validation);
+// the steps still open stay on the board as they are.
 function phaseOver(
   config: ReleaseConfig,
   all: StepView[],
-  phase: number
+  index: number,
+  today: string
 ): boolean {
+  const phase = config.phases[index].id;
   const ended = config.steps.some(
     (step) =>
       step.phase === phase &&
       step.ends_phase === true &&
       all.some((v) => v.id === step.id && v.status === "done")
   );
+  const laterStarted = config.phases.slice(index + 1).some((later) => {
+    const date = later.starts ? config.dates[later.starts] : null;
+    return !!date && date <= today;
+  });
   return (
-    ended || counted(all).every((v) => v.phase !== phase || v.status === "done")
+    ended ||
+    laterStarted ||
+    counted(all).every((v) => v.phase !== phase || v.status === "done")
   );
 }
 
-function currentPhase(config: ReleaseConfig, all: StepView[]): string {
-  const views = counted(all);
+// The index in config.phases of the phase the release is in, or null once it is over
+// (cancelled, released, or every phase is over).
+function currentPhaseIndex(
+  config: ReleaseConfig,
+  all: StepView[],
+  now: Date
+): number | null {
+  if (isCancelled(config, all)) return null;
+  if (isReleased(config, counted(all))) return null;
+  const today = now.toISOString().slice(0, 10);
+  const open = config.phases.findIndex(
+    (_phase, index) => !phaseOver(config, all, index, today)
+  );
+  return open < 0 ? null : open;
+}
+
+function currentPhase(
+  config: ReleaseConfig,
+  all: StepView[],
+  now: Date
+): string {
   if (isCancelled(config, all)) return "Cancelled";
-  if (isReleased(config, views)) return "Released";
-  const open = config.phases.find((phase) => !phaseOver(config, all, phase.id));
-  return open?.name ?? "Released";
+  const index = currentPhaseIndex(config, all, now);
+  return index === null ? "Released" : config.phases[index].name;
 }
 
 // What the release file sets by hand wins over what the rows say: a number names the
@@ -378,7 +433,7 @@ export function buildBoard(
   now: Date
 ): ReleaseBoard {
   const found = effectiveLinks(config, linksFromRows(config, rows));
-  const { views, rc } = stepViews(config, rows, found);
+  const { views, rc } = stepViews(config, rows, found, now);
   const checked = views.flatMap((v) =>
     v.last_checked ? [v.last_checked] : []
   );
@@ -389,7 +444,7 @@ export function buildBoard(
     version: config.release,
     type: config.type,
     branch: config.branch,
-    phase: currentPhase(config, views),
+    phase: currentPhase(config, views, now),
     current_rc: rc,
     links: {
       tracker_issue: found.tracker_issue?.url ?? null,
@@ -442,12 +497,12 @@ export function buildIndex(
 ): ReleaseIndex {
   const entries = releases
     .map(({ config, rows }) => {
-      const { views } = stepViews(config, rows, NO_LINKS);
+      const { views } = stepViews(config, rows, NO_LINKS, now);
       return {
         config,
         views,
         status: releaseStatus(config, views),
-        phase: currentPhase(config, views),
+        phase: currentPhase(config, views, now),
       };
     })
     .sort((a, b) => compareVersions(b.config.release, a.config.release));

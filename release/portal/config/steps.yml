@@ -45,6 +45,20 @@
 #                            goes away once the pytorch release branch exists. For the CI
 #                            signals that only matter before the cut.
 #
+# One optional step field says the step blocks the release once its phase has come:
+#   blocks_in_phase  once the release is in the step's phase (or a later one), the step is
+#                    flagged in red while its collector records it as not done, whatever
+#                    blocking flag the collector wrote. A step the collector has not
+#                    recorded (a manual_link step) is not flagged. For the final RC: an
+#                    item still open in the milestone, or a cherry-pick still open in the
+#                    tracker, holds the release.
+#
+# One optional phase field says when the phase starts at the latest:
+#   starts  a milestone date (branch_cut, final_rc or ga). From that date of the release
+#           file the release is in this phase (or a later one), though steps of the
+#           phases before it are still open (they stay on the board as they are). For
+#           the final RC week: the release moves on to the final RC phase on its date.
+#
 # Template variables usable in check parameters, links and runbooks:
 #   {version} 2.16.0   {minor} 2.16   {branch} release/2.16   {rc} rc1
 #   {tracker_issue} {validation_issue} {milestone}   (from the release file)
@@ -100,6 +114,7 @@ phases:
     name: RC build and validation
   - id: 3
     name: Final release candidate
+    starts: final_rc
   - id: 4
     name: Promotion and release day
   - id: 5
@@ -350,6 +365,7 @@ steps:
     tier: A
     owner: release-manager
     due: {anchor: final_rc, offset_days: -2}
+    blocks_in_phase: true
     check: {type: milestone_outstanding_items, repo: pytorch/pytorch, milestone: "{milestone}", max_outstanding: 0}
   - id: "3.2"
     phase: 3
@@ -364,6 +380,7 @@ steps:
     tier: K
     owner: release-manager
     due: {anchor: final_rc, offset_days: -1}
+    blocks_in_phase: true
     check: {type: manual_link, what_to_check: "The tracker issue lists no cherry-pick that is still waiting for review", link: "{tracker_issue_url}"}
   - id: "3.4"
     phase: 3
