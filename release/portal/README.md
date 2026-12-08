@@ -118,7 +118,7 @@ cannot read the state, scans the release as before.
 | `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
-| `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` open cherry-pick PRs targeting `branch` (below) |
+| `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
@@ -158,9 +158,10 @@ have their own milestone, so both are checked at the same time.
 `release_tracker_cherry_picks` reads the release tracker's comments that use the
 standard `Link to release branch PR:` field. It follows each linked pull request and
 counts requests whose PR is still open. An open PR targeting another branch is kept in
-the evidence as `wrong_branch` rather than being silently treated as complete. The
-collector records the tracker comment, its category and trunk-PR link when present, so
-the board can show the outstanding requests separately from milestone items.
+the evidence as `wrong_branch`; a link that does not identify a pull request is kept as
+`unresolved`. Neither is silently treated as complete. The collector records the tracker
+comment, its category and trunk-PR link when present, so the board can show the
+outstanding requests separately from milestone items.
 
 A pick often names its issue only in the PR body, which the squashed commit on the release
 branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the

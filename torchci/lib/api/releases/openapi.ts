@@ -176,8 +176,8 @@ export const releasesApiOpenApi: ApiResource = {
         operationId: "getReleaseTrackerCherryPicks",
         tags: [RELEASES_TAG],
         security: [],
-        summary: "A release tracker's open cherry-pick requests",
-        description: `The latest collector scan for each release step that reads tracker comments using the standard \`Link to release branch PR:\` field. An entry remains open while its release-branch pull request is open. A request targeting a different branch remains visible with \`wrong_branch\`, so the check cannot silently pass. A missing step means the collector has not scanned it yet. ${CACHE_NOTE}`,
+        summary: "A release tracker's outstanding cherry-pick requests",
+        description: `The latest collector scan for each release step that reads tracker comments using the standard \`Link to release branch PR:\` field. An entry remains outstanding while its release-branch pull request is open. A request targeting a different branch remains visible with \`wrong_branch\`; a link that does not identify a pull request remains visible with \`unresolved\`. Neither case can silently pass the check. A missing step means the collector has not scanned it yet. ${CACHE_NOTE}`,
         parameters: releasePathParameters(),
         responses: {
           "200": jsonResponse(

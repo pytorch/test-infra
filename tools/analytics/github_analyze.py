@@ -2010,7 +2010,7 @@ def record_release_test_pr_steps(
 # The release portal steps whose check is one of these are recorded by
 # record_github_steps: a branch or tag exists (github_ref_exists), the tracker or the
 # validation issue is open or closed (github_issue_state), the version on the default
-# branch is past the release (version_bumped), or the tracker has no open cherry-pick
+# branch is past the release (version_bumped), or the tracker has no outstanding cherry-pick
 # pull requests (release_tracker_cherry_picks).
 GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
@@ -2051,9 +2051,9 @@ def tracker_cherry_pick_requests(
     comments: Iterable[Dict[str, Any]],
     repo_name: str,
     branch: str,
-    pr_for: Callable[[int], Dict[str, Any]],
+    pr_for: Callable[[int], Optional[Dict[str, Any]]],
 ) -> List[Dict[str, Any]]:
-    """Open release-branch PRs declared with the tracker's standard field."""
+    """Outstanding release-branch PRs declared with the tracker's standard field."""
     requests: Dict[int, Dict[str, Any]] = {}
     for comment in comments:
         body = str(comment.get("body") or "")
@@ -2062,22 +2062,13 @@ def tracker_cherry_pick_requests(
         )
         if release_pr is None:
             continue
-        pr = pr_for(release_pr)
-        if pr.get("state") != "open":
-            continue
-        base = pr.get("base") or {}
-        target_branch = base.get("ref") if isinstance(base, dict) else None
         trunk_pr = _tracker_linked_pr_number(
             body, "Link to landed trunk PR (if applicable)", repo_name
         )
-        requests[release_pr] = {
+        pr = pr_for(release_pr)
+        request = {
             "release_pr": release_pr,
-            "release_pr_url": pr.get(
-                "html_url", f"https://github.com/{repo_name}/pull/{release_pr}"
-            ),
-            "title": pr.get("title", ""),
-            "target_branch": target_branch,
-            "status": "open" if target_branch == branch else "wrong_branch",
+            "release_pr_url": f"https://github.com/{repo_name}/pull/{release_pr}",
             "comment_url": comment.get("html_url"),
             "author": (comment.get("user") or {}).get("login"),
             "category": _tracker_field_value(body, "Criteria Category"),
@@ -2088,6 +2079,25 @@ def tracker_cherry_pick_requests(
                 else None
             ),
         }
+        if pr is None:
+            requests[release_pr] = {
+                **request,
+                "title": "Release PR was not found",
+                "target_branch": None,
+                "status": "unresolved",
+            }
+            continue
+        if pr.get("state") != "open":
+            continue
+        base = pr.get("base") or {}
+        target_branch = base.get("ref") if isinstance(base, dict) else None
+        requests[release_pr] = {
+            **request,
+            "release_pr_url": pr.get("html_url", request["release_pr_url"]),
+            "title": pr.get("title", ""),
+            "target_branch": target_branch,
+            "status": "open" if target_branch == branch else "wrong_branch",
+        }
     return [requests[number] for number in sorted(requests)]
 
 
@@ -2097,7 +2107,7 @@ def tracker_cherry_pick_step_rows(
     steps: List[Dict[str, Any]],
     tracker: Optional[Dict[str, Any]],
     comments: Iterable[Dict[str, Any]],
-    pr_for: Callable[[int], Dict[str, Any]],
+    pr_for: Callable[[int], Optional[Dict[str, Any]]],
     config_sha: str,
     run_id: str,
     run_url: str,
@@ -2119,14 +2129,16 @@ def tracker_cherry_pick_step_rows(
         }
         if open_requests:
             numbers = ", ".join(
-                f"#{request['release_pr']}" for request in open_requests
+                f"#{request['release_pr']}"
+                + (" (unresolved)" if request["status"] == "unresolved" else "")
+                for request in open_requests
             )
             evidence = (
-                f"{len(open_requests)} open cherry-pick request"
+                f"{len(open_requests)} outstanding cherry-pick request"
                 f"{'s' if len(open_requests) != 1 else ''} in #{tracker['number']}: {numbers}"
             )
         else:
-            evidence = f"No open cherry-pick requests in #{tracker['number']}"
+            evidence = f"No outstanding cherry-pick requests in #{tracker['number']}"
         url = tracker["url"]
     return [
         {
@@ -2439,13 +2451,13 @@ def record_github_steps(
         if tracker is not None:
             owner, project = repo_name.split("/", 1)
             comments = get_issue_comments(owner, project, tracker["number"])
-        prs: Dict[int, Dict[str, Any]] = {}
+        prs: Dict[int, Optional[Dict[str, Any]]] = {}
 
-        def pr_for(number: int) -> Dict[str, Any]:
+        def pr_for(number: int) -> Optional[Dict[str, Any]]:
             if number not in prs:
                 prs[number] = cast(
-                    Dict[str, Any],
-                    fetch_json(
+                    Optional[Dict[str, Any]],
+                    _fetch_or_none(
                         f"https://api.github.com/repos/{repo_name}/pulls/{number}"
                     ),
                 )

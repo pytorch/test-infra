@@ -333,9 +333,9 @@ const CherryPickRequestSchema = z
       .nullable()
       .describe("The pull request base branch, if GitHub reported one."),
     status: z
-      .enum(["open", "wrong_branch"])
+      .enum(["open", "wrong_branch", "unresolved"])
       .describe(
-        "open when the PR targets the configured release branch; wrong_branch when it is still open but targets a different branch."
+        "open when the PR targets the configured release branch; wrong_branch when it is still open but targets a different branch; unresolved when the tracker link does not identify a GitHub pull request."
       ),
     comment_url: z
       .string()
@@ -361,7 +361,7 @@ const CherryPickRequestSchema = z
       .describe("That trunk pull request's GitHub URL, if present."),
   })
   .describe(
-    "One still-open cherry-pick request declared on the release tracker."
+    "One outstanding cherry-pick request declared on the release tracker."
   );
 
 export const CollectedTrackerCherryPicksSchema = z.object({
@@ -389,7 +389,7 @@ export const ReleaseTrackerCherryPicksSchema = z
       ),
   })
   .describe(
-    "The latest open cherry-pick request scans declared by a release tracker, keyed by release-step ID."
+    "The latest outstanding cherry-pick request scans declared by a release tracker, keyed by release-step ID."
   );
 
 // One revert as the collector persists it in the details of a

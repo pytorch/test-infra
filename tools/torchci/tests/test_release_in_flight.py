@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import main, TestCase
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -516,7 +517,7 @@ Criteria Category:
         self.assertEqual(rows["3.3"]["status"], "in_progress")
         self.assertEqual(
             rows["2.16"]["evidence_text"],
-            "2 open cherry-pick requests in #207155: #207999, #208000",
+            "2 outstanding cherry-pick requests in #207155: #207999, #208000",
         )
         requests = json.loads(rows["2.16"]["details"])["open"]
         self.assertEqual(requests[0]["trunk_pr"], 207900)
@@ -983,6 +984,93 @@ class GithubIssueStateCli(TestCase):
         )
         self.assertEqual(
             json.loads(rows[1]["details"])["open"][0]["status"], "wrong_branch"
+        )
+
+    def test_missing_tracker_pr_does_not_stop_other_github_steps(self):
+        config = {
+            "branch": "release/2.16",
+            "discovery": {"tracker_issue": {"repo": "pytorch/pytorch"}},
+            "steps": [
+                {
+                    "id": "1.1",
+                    "check": {
+                        "type": "github_ref_exists",
+                        "repo": "pytorch/pytorch",
+                        "ref": "release/2.16",
+                        "kind": "branch",
+                    },
+                },
+                {
+                    "id": "2.16",
+                    "check": {
+                        "type": "release_tracker_cherry_picks",
+                        "repo": "pytorch/pytorch",
+                        "issue": "{tracker_issue}",
+                        "branch": "{branch}",
+                        "max_outstanding": 0,
+                    },
+                },
+            ],
+        }
+        tracker = {
+            "number": 207155,
+            "title": "Release Tracker",
+            "html_url": "https://github.com/pytorch/pytorch/issues/207155",
+            "state": "open",
+        }
+        simple_row = {
+            "step_id": "1.1",
+            "rc": "",
+            "status": "done",
+            "evidence_text": "release/2.16 exists",
+        }
+        missing_pr = HTTPError(
+            "https://api.github.com/repos/pytorch/pytorch/pulls/207999",
+            404,
+            "Not Found",
+            {},
+            None,
+        )
+        with (
+            patch(
+                "torchci.release_portal_config.discover_issue_links",
+                return_value={
+                    "tracker_issue": "https://github.com/pytorch/pytorch/issues/207155"
+                },
+            ),
+            patch.object(
+                github_analyze,
+                "github_step_rows",
+                return_value=[simple_row],
+            ),
+            patch.object(
+                github_analyze,
+                "get_issue_comments",
+                return_value=[
+                    {
+                        "html_url": "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
+                        "user": {"login": "release-manager"},
+                        "body": "Link to release branch PR:\n* https://github.com/pytorch/pytorch/pull/207999",
+                    }
+                ],
+            ),
+            patch(
+                "analytics.github_analyze.fetch_json",
+                side_effect=[tracker, missing_pr],
+            ),
+            patch.object(github_analyze, "write_step_summary") as summary,
+        ):
+            github_analyze.record_github_steps("2.16.0", config, False)
+
+        rows = summary.call_args.args[1]
+        self.assertEqual([row["step_id"] for row in rows], ["1.1", "2.16"])
+        self.assertEqual([row["status"] for row in rows], ["done", "in_progress"])
+        self.assertEqual(
+            rows[1]["evidence_text"],
+            "1 outstanding cherry-pick request in #207155: #207999 (unresolved)",
+        )
+        self.assertEqual(
+            json.loads(rows[1]["details"])["open"][0]["status"], "unresolved"
         )
 
 
