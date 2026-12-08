@@ -14,6 +14,24 @@ export const PR_DISMISSED = "dismissed";
 export const PR_CHANGES_REQUESTED = "changes_requested";
 export const PR_APPROVED = "approved";
 
+// The automated PR review posts as GitHub Actions and, with
+// pytorch/pytorch#208212, as the PR Review GitHub App.
+const ACTIONS_REVIEWER_LOGIN = "github-actions[bot]";
+const PR_REVIEW_APP_LOGIN = "pytorch-pr-review[bot]";
+
+/** Whether the automated PR review posted `review`. The App reviews only
+ * pytorch/pytorch, so elsewhere its login is not taken as the review's. */
+export function isAutomatedReview(
+  review: { user: { login: string } | null },
+  isPyTorchPyTorchRepo: boolean
+): boolean {
+  const login = review.user?.login;
+  return (
+    login === ACTIONS_REVIEWER_LOGIN ||
+    (isPyTorchPyTorchRepo && login === PR_REVIEW_APP_LOGIN)
+  );
+}
+
 // The latest decision of each authorized reviewer, keyed by login.
 function getLatestReviewStates(
   reviews: PullRequestReview[],
@@ -35,6 +53,12 @@ function getLatestReviewStates(
   // review -- other supported orgs/repos must not honor the exemption.
   const ALLOWED_APPROVER_BOT_LOGINS = ["pytorchgreenlight[bot]"];
 
+  // The automated PR review's App is exempt on pytorch/pytorch too, so its
+  // change requests count as GitHub Actions' (CONTRIBUTOR) do. It never
+  // approves, so an approval from it is never honored, whatever its association.
+  const isPrReviewApp = (review: PullRequestReview) =>
+    review.user?.login === PR_REVIEW_APP_LOGIN;
+
   // Find the latest review offered by each authorized reviewer
   // But first sort them in case Github ever returns the list unsorted
   return [...reviews]
@@ -49,12 +73,22 @@ function getLatestReviewStates(
         curr_review: PullRequestReview
       ) => {
         if (
+          isPrReviewApp(curr_review) &&
+          curr_review.state.toLocaleLowerCase() === PR_APPROVED
+        ) {
+          return latest_reviews;
+        }
+
+        if (
           !ALLOWED_APPROVER_ASSOCIATIONS.includes(
             curr_review.author_association
           ) &&
           !(
             isPyTorchPyTorchRepo &&
-            ALLOWED_APPROVER_BOT_LOGINS.includes(curr_review.user?.login ?? "")
+            (ALLOWED_APPROVER_BOT_LOGINS.includes(
+              curr_review.user?.login ?? ""
+            ) ||
+              isPrReviewApp(curr_review))
           )
         ) {
           // Not an authorized approver

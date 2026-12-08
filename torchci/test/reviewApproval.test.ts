@@ -1,6 +1,7 @@
 import {
   getApprovalStatusFromReviews,
   getApprovingReviewers,
+  isAutomatedReview,
   PR_APPROVED,
   PR_CHANGES_REQUESTED,
 } from "lib/reviewApproval";
@@ -58,6 +59,94 @@ describe("authorization", () => {
     ];
     expect(getApprovalStatusFromReviews(reviews, false)).toBe("");
     expect(getApprovalStatusFromReviews(reviews, true)).toBe(PR_APPROVED);
+  });
+
+  test("the PR review App's change request is honored only when bots are allowed", () => {
+    const reviews = [
+      review("pytorch-pr-review[bot]", "CHANGES_REQUESTED", {
+        association: "NONE",
+      }),
+    ];
+    expect(getApprovalStatusFromReviews(reviews, false)).toBe("");
+    expect(getApprovalStatusFromReviews(reviews, true)).toBe(
+      PR_CHANGES_REQUESTED
+    );
+  });
+
+  test("the PR review App's change request beats a maintainer approval", () => {
+    expect(
+      getApprovalStatusFromReviews(
+        [
+          review("alice", "APPROVED"),
+          review("pytorch-pr-review[bot]", "CHANGES_REQUESTED", {
+            association: "NONE",
+          }),
+        ],
+        true
+      )
+    ).toBe(PR_CHANGES_REQUESTED);
+  });
+
+  test("a dismissal clears the PR review App's change request; a comment does not", () => {
+    const app = (state: string) =>
+      review("pytorch-pr-review[bot]", state, { association: "NONE" });
+    expect(
+      getApprovalStatusFromReviews(
+        [
+          review("alice", "APPROVED"),
+          app("CHANGES_REQUESTED"),
+          app("DISMISSED"),
+        ],
+        true
+      )
+    ).toBe(PR_APPROVED);
+    expect(
+      getApprovalStatusFromReviews(
+        [
+          review("alice", "APPROVED"),
+          app("CHANGES_REQUESTED"),
+          app("COMMENTED"),
+        ],
+        true
+      )
+    ).toBe(PR_CHANGES_REQUESTED);
+  });
+
+  test("an approval from the PR review App is not honored", () => {
+    const reviews = [
+      review("pytorch-pr-review[bot]", "APPROVED", { association: "NONE" }),
+    ];
+    expect(getApprovalStatusFromReviews(reviews, true)).toBe("");
+    expect(getApprovingReviewers(reviews, true)).toEqual([]);
+  });
+
+  test.each(["CONTRIBUTOR", "MEMBER"])(
+    "an approval from the PR review App is not honored with association %s",
+    (association) => {
+      const reviews = [
+        review("pytorch-pr-review[bot]", "APPROVED", { association }),
+      ];
+      expect(getApprovalStatusFromReviews(reviews, true)).toBe("");
+      expect(getApprovalStatusFromReviews(reviews, false)).toBe("");
+      expect(getApprovingReviewers(reviews, true)).toEqual([]);
+    }
+  );
+
+  test("a later approval from the PR review App does not clear its change request", () => {
+    expect(
+      getApprovalStatusFromReviews(
+        [
+          review("alice", "APPROVED"),
+          review("pytorch-pr-review[bot]", "CHANGES_REQUESTED", {
+            association: "NONE",
+          }),
+          review("pytorch-pr-review[bot]", "APPROVED", {
+            association: "NONE",
+          }),
+        ],
+        true
+      )
+    ).toBe(PR_CHANGES_REQUESTED);
   });
 
   test("an arbitrary bot is not honored even when bots are allowed", () => {
@@ -215,5 +304,27 @@ describe("getApprovingReviewers", () => {
         false
       )
     ).toEqual(["a", "c"]);
+  });
+});
+
+describe("isAutomatedReview", () => {
+  test("GitHub Actions' review is the automated review's on any repo", () => {
+    const r = review("github-actions[bot]", "CHANGES_REQUESTED");
+    expect(isAutomatedReview(r, true)).toBe(true);
+    expect(isAutomatedReview(r, false)).toBe(true);
+  });
+
+  test("the PR review App's review is the automated review's only on pytorch/pytorch", () => {
+    const r = review("pytorch-pr-review[bot]", "CHANGES_REQUESTED");
+    expect(isAutomatedReview(r, true)).toBe(true);
+    expect(isAutomatedReview(r, false)).toBe(false);
+  });
+
+  test("other reviewers are not", () => {
+    expect(isAutomatedReview(review("alice", "APPROVED"), true)).toBe(false);
+    expect(isAutomatedReview(review("random[bot]", "APPROVED"), true)).toBe(
+      false
+    );
+    expect(isAutomatedReview({ user: null }, true)).toBe(false);
   });
 });
