@@ -160,7 +160,7 @@ def publish(db: Db, ctx: Day, target: str, at: str, rows: int) -> None:
         current = ctx.computation(target, ctx.target_at)
         db.write(
             f"INSERT INTO {BACKUP} ({C}, backed_up_at, source_table) "
-            f"SELECT {C}, {ts(at)}, {lit(target)} FROM {current}"
+            f"SELECT {C}, {ts(at)}, {lit(target)} FROM {current} SETTINGS {ONE_BLOCK}"
         )
         backup = (
             f"{BACKUP} WHERE source_table = {lit(target)} AND {ctx.where} "
@@ -370,7 +370,7 @@ def main(argv=None) -> int:
                 "day's may be gone and its split would be wrong",
                 file=sys.stderr,
             )
-            failures += len(repos)
+            failures += max(1, len(repos))
             continue
         for repo in repos:
             try:

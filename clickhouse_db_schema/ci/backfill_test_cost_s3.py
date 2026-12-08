@@ -137,14 +137,18 @@ def retried(
 
 def parse_listing(body: bytes) -> Tuple[List[Tuple[str, datetime]], Optional[str]]:
     """(key, LastModified) of a ListObjectsV2 page, and the continuation
-    token when the listing is truncated. A page that is not one raises
-    ValueError."""
+    token when the listing is truncated. Anything else answered with 200 (an
+    S3 or proxy error document, another listing, a page without IsTruncated)
+    raises ValueError: read as an empty page, it would drop reports."""
     try:
         root = ElementTree.fromstring(body)
     except ElementTree.ParseError as error:
         raise ValueError(f"not a ListObjectsV2 page: {error}") from error
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != "ListBucketResult":
+        raise ValueError(f"not a ListObjectsV2 page: <{tag}>")
     objects, fields = [], {}
-    for element in root.iter():
+    for element in root:
         name = element.tag.rsplit("}", 1)[-1]
         fields[name] = (element.text or "").strip()
         if name == "Contents":
@@ -154,8 +158,13 @@ def parse_listing(body: bytes) -> Tuple[List[Tuple[str, datetime]], Optional[str
                     f"a listed object without Key or LastModified: {parts}"
                 )
             stamp = datetime.fromisoformat(parts["LastModified"].replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                raise ValueError(f"a LastModified without a time zone: {parts}")
             objects.append((parts["Key"], stamp))
-    if fields.get("IsTruncated") != "true":
+    truncated = fields.get("IsTruncated")
+    if truncated not in ("true", "false"):
+        raise ValueError(f"a listing page with IsTruncated {truncated!r}")
+    if truncated == "false":
         return objects, None
     if not fields.get("NextContinuationToken"):
         raise ValueError("a truncated listing without NextContinuationToken")

@@ -795,6 +795,10 @@ describe("per active PR without a divisor", () => {
     expect(daysLine(stacksOf(some, "pr"), some, b)).toBe(
       "3 of 7 days so far with data · 57 h total"
     );
+    // In $ with every PR hour unpriced the bar heads no rates: no $0 total.
+    const unpriced = stacksOf(some, "pr", stub(null));
+    expect(barHead(unpriced, some, b)).toBe("no rates");
+    expect(daysLine(unpriced, some, b)).toBe("3 of 7 days so far with data");
     // Per commit and per day as before.
     expect(daysLine(stacksOf(none, "commit"), none, b)).toMatch(/ h total$/);
     expect(daysLine(stacksOf(none, "day"), none, b)).toBe(

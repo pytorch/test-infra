@@ -242,7 +242,21 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(reports.parse_listing(listing_xml([])), ([], None))
         with self.assertRaises(ValueError):
             reports.parse_listing(listing_xml([a]).replace(b"false", b"true"))
-        for page in [b"<ListBucketResult", listing_xml([a]).replace(b"Key>", b"Kay>")]:
+        refused = [
+            b"<ListBucketResult",
+            listing_xml([a]).replace(b"Key>", b"Kay>"),
+            # 200 answers that are not a listing page: an S3 or proxy error
+            # document, an HTML error page, another kind of listing.
+            b"<Error><Code>SlowDown</Code><Message>slow down</Message></Error>",
+            b"<html><body>502 Bad Gateway</body></html>",
+            b"<ListAllMyBucketsResult><Buckets/></ListAllMyBucketsResult>",
+            # A page that does not say whether more follow.
+            listing_xml([a]).replace(b"<IsTruncated>false</IsTruncated>", b""),
+            listing_xml([a]).replace(b"false", b"maybe"),
+            # A LastModified without its time zone.
+            listing_xml([a]).replace(b".000Z", b".000"),
+        ]
+        for page in refused:
             with self.subTest(page=page), self.assertRaises(ValueError):
                 reports.parse_listing(page)
         with self.assertRaises(ValueError):
@@ -411,6 +425,16 @@ class UnitTests(unittest.TestCase):
             f"REFUSED {oldest - timedelta(1)}: older than today - 85", out.getvalue()
         )
         self.assertEqual([c.args[3].day for c in called.call_args_list], [oldest])
+        # A refused day fails the run even when no repository is named and
+        # ci.test_cost has none on those days.
+        answers.append(("SELECT DISTINCT repo", []))
+        with mock.patch.object(
+            backfill, "connect", answering(answers, sent)
+        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = backfill.main(
+                ["--days", f"{oldest - timedelta(1)}:{oldest - timedelta(1)}"]
+            )
+        self.assertEqual(code, 1, out.getvalue())
 
     def test_fetch_retries_transient_failures_only(self):
         def http_error(code):

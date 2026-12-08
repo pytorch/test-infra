@@ -1695,9 +1695,10 @@ query.
   PR-days, each UTC day's active PRs summed over the days counted, so a week
   or A and B read Σ PR hours ÷ Σ daily active PRs and a rollup switch never
   changes a side. A day's active PRs are the repository's distinct pull
-  requests with such a run started that day, whatever the workflow scope,
-  owner, machine or file: `default.workflow_run` deduplicated per run (its
-  latest row; skipped and action_required runs left out), each run's PR from
+  requests with such a run, or a re-run's attempt, started that day, whatever
+  the workflow scope, owner, machine or file: `default.workflow_run`
+  deduplicated per attempt (each `(id, run_attempt)`'s latest row; skipped
+  and action_required attempts left out), each run's PR from
   its `ciflow/` tag's number, else its one pull request of the same
   repository, else a head SHA only one of the repository's pull requests
   has, else its head repository and branch. A day whose latest computation
