@@ -16,6 +16,7 @@ import {
 } from "../prStatus";
 import {
   getApprovalStatusFromReviews,
+  isAutomatedReview,
   PR_APPROVED,
   PR_CHANGES_REQUESTED,
 } from "../reviewApproval";
@@ -42,8 +43,6 @@ import {
 
 export const CIFLOW_TRUNK_LABEL = "ciflow/trunk";
 export const CIFLOW_PULL_LABEL = "ciflow/pull";
-// The automated PR review posts its reviews as this GitHub App.
-export const AUTOMATED_REVIEWER_LOGIN = "github-actions[bot]";
 // ShipIt (codesync) posts the merge command for a co-dev PR as this App once
 // its Phabricator diff has landed.
 export const SHIPIT_MERGE_LOGIN = "meta-codesync[bot]";
@@ -194,6 +193,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
   // With ignoreAutomatedReview, the automated PR review's reviews are dropped
   // when its own verdict is changes requested, so that request cannot block the
   // merge. Any other verdict of its (e.g. an approval) is kept and still counts.
+  // Its logins count as one reviewer: a change request by either drops both.
   async getApprovalStatus(ignoreAutomatedReview = false): Promise<string> {
     let reviews: PullRequestReview[] = await this.ctx.octokit.paginate(
       this.ctx.octokit.pulls.listReviews,
@@ -207,7 +207,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
     const isPyTorchPyTorchRepo = isPyTorchPyTorch(this.owner, this.repo);
     if (ignoreAutomatedReview) {
       const isAutomated = (review: PullRequestReview) =>
-        review.user?.login === AUTOMATED_REVIEWER_LOGIN;
+        isAutomatedReview(review, isPyTorchPyTorchRepo);
       const automatedVerdict = getApprovalStatusFromReviews(
         reviews.filter(isAutomated),
         isPyTorchPyTorchRepo
