@@ -15,6 +15,20 @@
       "macos"
     ]
   ],
+  "test_activation_backward_reduced_precision_op_sigmoid_xpu_bfloat16 (__main__.TestUnaryUfuncsXPU)": [
+    "208584",
+    "https://github.com/pytorch/pytorch/issues/208584",
+    [
+      "xpu"
+    ]
+  ],
+  "test_activation_backward_reduced_precision_op_sigmoid_xpu_float16 (__main__.TestUnaryUfuncsXPU)": [
+    "208585",
+    "https://github.com/pytorch/pytorch/issues/208585",
+    [
+      "xpu"
+    ]
+  ],
   "test_aliasing (__main__.ForeachTests)": [
     "205642",
     "https://github.com/pytorch/pytorch/issues/205642",
@@ -1124,6 +1138,13 @@
   "test_pointwise_query_producer_head_dims2_xpu (__main__.TestFlexDecodingXPU)": [
     "198714",
     "https://github.com/pytorch/pytorch/issues/198714",
+    [
+      "xpu"
+    ]
+  ],
+  "test_profiler_experimental_tree (__main__.TestProfilerTreeXPU)": [
+    "207274",
+    "https://github.com/pytorch/pytorch/issues/207274",
     [
       "xpu"
     ]
