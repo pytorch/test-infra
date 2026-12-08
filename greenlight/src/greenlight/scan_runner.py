@@ -2,8 +2,10 @@
 
 The concurrent fingerprint machinery, the per-PR decision seam, the reuse of cached fingerprint
 results, and the ``@greenlight recheck`` refusal comment live here; ``scan_dispatch`` dispatches the
-candidates, and ``review.run`` owns the authz gates, candidate listing, recency filter, and client
-lifecycle, and drives these helpers.
+candidates, ``review.prepare`` owns the authz gates, candidate listing, recency filter, and client
+lifecycle, and ``review_finish`` drives these helpers. ``eligible``, when given, is asked on the main
+thread just before a PR would be submitted, after the cache settled what it could: a PR it refuses is
+never fingerprinted.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from greenlight import comment_format
 from greenlight.decision import Decision, decide
 from greenlight.github_client import is_rate_limit_error
 from greenlight.guards import IterationTimeout
+from greenlight.latch import latch_rate_limit
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
 
 if TYPE_CHECKING:
@@ -89,7 +92,7 @@ def _fingerprint_task(
         return fingerprint(client, repo, number, authorized_logins, skip_on_approval)
     except Exception as exc:
         if is_rate_limit_error(exc):
-            cancel_event.set()
+            latch_rate_limit(cancel_event, exc)
         raise
     finally:
         client_pool.put(client)
@@ -228,8 +231,11 @@ def _fingerprint_all(
     force: bool,
     cancel_event: threading.Event,
     cache: FingerprintCache | None,
+    eligible: Callable[[int], bool] | None = None,
 ) -> list[_Candidate]:
     unsettled = _settle_from_cache(pr_numbers, states, cache=cache, now=now, timeout=timeout, skips=skips)
+    if eligible is not None:
+        unsettled = [number for number in unsettled if eligible(number)]
     futures: dict[int, Future[FingerprintResult | _Cancelled]] = {}
     if worker_count:
         with ThreadPoolExecutor(max_workers=worker_count) as pool:
@@ -284,6 +290,7 @@ def _fingerprint_until_dispatchable(
     force: bool,
     cancel_event: threading.Event,
     cache: FingerprintCache | None,
+    eligible: Callable[[int], bool] | None = None,
 ) -> list[_Candidate]:
     """Fingerprint the stalest PRs first, submitting only until ``limit`` candidates are in hand.
 
@@ -291,7 +298,8 @@ def _fingerprint_until_dispatchable(
     on a slower sibling. Submission stops the moment the cap is reached or the fan-out is
     cancelled, but whatever is already in flight is still evaluated -- its GitHub call is already
     paid for, and dropping the result would lose a failure or a human-decision skip. A PR its cached
-    result settles is never submitted, so it takes no slot and never counts toward ``limit``.
+    result settles, or ``eligible`` refuses, is never submitted, so it takes no slot and never counts
+    toward ``limit``; no PR past the last one submitted is asked about.
     """
     ranked = sorted(pr_numbers, key=lambda number: _staleness_key_for_state(states.get(number)))
     unsettled = _settle_from_cache(ranked, states, cache=cache, now=now, timeout=timeout, skips=skips)
@@ -305,6 +313,8 @@ def _fingerprint_until_dispatchable(
                     queued_number = next(queued, None)
                     if queued_number is None:
                         break
+                    if eligible is not None and not eligible(queued_number):
+                        continue
                     task = pool.submit(
                         _fingerprint_task,
                         fingerprint,

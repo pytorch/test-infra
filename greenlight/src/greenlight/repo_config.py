@@ -1,9 +1,26 @@
 """A repo's GreenLight config: ``.github/greenlight/config.yml`` on its own default branch.
 
-``parse_settings`` and ``read_settings`` return a ``Settings`` (absent, valid, invalid, unreadable);
-rate limits and ``IterationTimeout`` re-raise. The primary (``TARGET_REPO``) reads only ``mode``
-(other fields stay pinned to ``BUILTIN_PYTORCH``; mismatches and unknown keys are logged and
-ignored). A non-primary file with unknown keys is safety-only. See REPOS.md.
+``parse_settings`` judges a file's text and ``read_settings`` reads it through the contents API (never
+from a PR head); both end in a ``Settings``, the one place the outcome of every case is decided:
+
+- **absent** (a 404): the primary (``TARGET_REPO``) is served under ``BUILTIN_PYTORCH``; any other
+  repo is not configured;
+- **valid**: served; a non-primary file with an unknown key is safety-only, so a newer config never
+  takes safety work away from an older pinned release, and an older release never serves a file it
+  does not fully understand;
+- **invalid** (not YAML, an anchor, alias, tag, unhashable or duplicate key, not a mapping, over
+  ``CONFIG_MAX_BYTES``, a directory or other non-file entry, not base64-encoded UTF-8 text, a field
+  missing or out of its values, a cross-field rule broken): the primary is safety-only under
+  ``BUILTIN_PYTORCH``, any other repo is refused;
+- **unreadable** (any other read failure but a rate limit or a malformed repo slug, which are
+  re-raised): the primary is served under ``BUILTIN_PYTORCH`` and any other repo gets no work. The
+  scan's config cache (``config_cache``) serves the last file read instead.
+
+``read_settings`` judges the contents API's answer through ``config_contents``, as ``config_cache`` does.
+The primary reads only ``mode`` from its file: its ``status_comment``, ``safety``, ``eligibility`` and
+``minimum_role`` are pinned to ``BUILTIN_PYTORCH``'s (a different value or an unknown key is logged and
+ignored, so a one-line config edit cannot widen whom GreenLight approves there). Every problem is logged
+with its reason and carried in ``Settings.problem``. See REPOS.md.
 """
 
 from __future__ import annotations
@@ -14,13 +31,13 @@ import logging
 import os
 import reprlib
 import stat
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol, cast, get_args
+from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import yaml
 
 from greenlight import github_client
+from greenlight.config_contents import config_url, contents_answer, too_big
 from greenlight.constants import (
     CONFIG_MAX_BYTES,
     DRCI_STATUS_COMMENT_REPOS,
@@ -33,17 +50,10 @@ from greenlight.constants import (
 from greenlight.guards import IterationTimeout
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
-    class _Content(Protocol):
-        @property
-        def size(self) -> int: ...
-
-        @property
-        def decoded_content(self) -> bytes: ...
-
-    class _ContentsRepo(Protocol):
-        def get_contents(self, path: str) -> _Content | Sequence[_Content]: ...
+    from github import Github
 
 
 logger = logging.getLogger(__name__)
@@ -122,10 +132,6 @@ _Loader.yaml_implicit_resolvers = {
 }
 
 
-class _ContentsClient(Protocol):
-    def get_repo(self, full_name_or_id: str) -> _ContentsRepo: ...
-
-
 @dataclass(frozen=True)
 class RepoEntry:
     repo: str
@@ -156,8 +162,11 @@ class Settings:
     problem: str | None = None
 
 
-def _outcome(repo: str, kind: SettingsKind, reason: str = "", *, last: Settings | None = None) -> Settings:
-    """Settings for an absent, invalid or unreadable file; unreadable serves ``last`` when given."""
+def outcome(repo: str, kind: SettingsKind, reason: str = "") -> Settings:
+    """The settings of a file that is absent, invalid for ``reason`` or unreadable for ``reason``.
+
+    An unreadable file serves the primary's built-in entry, and no work anywhere else.
+    """
     primary = is_primary(repo)
     builtin = BUILTIN_PYTORCH if primary else None
     if kind == "absent":
@@ -165,9 +174,6 @@ def _outcome(repo: str, kind: SettingsKind, reason: str = "", *, last: Settings 
     if kind == "invalid":
         action = "safety-only under the built-in entry" if primary else "refused"
         settings = Settings(repo, kind, builtin, served=False, problem=f"invalid config, {action}: {reason}")
-    elif last is not None:
-        problem = f"config unreadable, serving the last settings read: {reason}"
-        settings = Settings(repo, kind, last.entry, served=last.served, problem=problem)
     else:
         action = "serving the built-in entry" if primary else "no work"
         settings = Settings(repo, kind, builtin, served=primary, problem=f"config unreadable, {action}: {reason}")
@@ -220,15 +226,11 @@ def _unknown_keys(raw: Mapping[object, object]) -> list[str]:
     return sorted(_cut(str(key)) for key in raw if key not in _ENUMS)
 
 
-def _too_big(size: int) -> str:
-    return f"the file is {size} bytes, over the {CONFIG_MAX_BYTES}-byte limit"
-
-
 def _load(text: str | bytes) -> Mapping[object, object]:
     """The file's top-level mapping; ``_Invalid`` when it cannot be one."""
     size = len(text.encode() if isinstance(text, str) else text)
     if size > CONFIG_MAX_BYTES:
-        raise _Invalid(_too_big(size))
+        raise _Invalid(too_big(size))
     try:
         document = yaml.load(text, Loader=_Loader)  # noqa: S506 -- _Loader is a yaml.SafeLoader
     except (_Invalid, IterationTimeout):
@@ -267,39 +269,23 @@ def parse_settings(repo: str, text: str | bytes) -> Settings:
     try:
         raw = _load(text)
     except _Invalid as exc:
-        return _outcome(repo, "invalid", str(exc))
+        return outcome(repo, "invalid", str(exc))
     if is_primary(repo):
         invalid, ignored = _primary_findings(raw)
         for finding in ignored:
             logger.error("%s %s: %s", repo, REPO_CONFIG_PATH, finding)
         if invalid:
-            return _outcome(repo, "invalid", "; ".join(invalid))
+            return outcome(repo, "invalid", "; ".join(invalid))
         mode = cast("Mode", raw["mode"])
         return Settings(repo, "valid", dataclasses.replace(BUILTIN_PYTORCH, mode=mode), served=True)
     invalid, unknown = _other_findings(repo, raw)
     if invalid:
-        return _outcome(repo, "invalid", "; ".join(invalid))
+        return outcome(repo, "invalid", "; ".join(invalid))
     if unknown:
         problem = f"safety-only: unknown key(s) {unknown}"
         logger.error("%s %s: %s", repo, REPO_CONFIG_PATH, problem)
         return Settings(repo, "valid", _entry(repo, raw), served=False, problem=problem)
     return Settings(repo, "valid", _entry(repo, raw), served=True)
-
-
-def _read_file(client: _ContentsClient, repo: str) -> bytes:
-    contents = client.get_repo(repo).get_contents(REPO_CONFIG_PATH)
-    if isinstance(contents, Sequence):
-        raise _Invalid("it is a directory, not a file")
-    content_type = getattr(contents, "type", "file")
-    if content_type != "file":
-        raise _Invalid(f"it is a {content_type}, not a file")
-    size = getattr(contents, "size", None)
-    if isinstance(size, int) and size > CONFIG_MAX_BYTES:
-        raise _Invalid(_too_big(size))
-    encoding = getattr(contents, "encoding", "base64")
-    if encoding != "base64":
-        raise _Invalid(f"unsupported encoding {encoding!r}, not base64")
-    return contents.decoded_content
 
 
 def _is_not_found(exc: Exception) -> bool:
@@ -308,23 +294,24 @@ def _is_not_found(exc: Exception) -> bool:
     return isinstance(exc, GithubException) and exc.status == 404
 
 
-def read_settings(client: _ContentsClient, repo: str, *, last: Settings | None = None) -> Settings:
+def read_settings(client: Github, repo: str) -> Settings:
     """``repo``'s settings from its default branch. Re-raises rate limits, ``IterationTimeout`` and bad slugs."""
     validate_repo(repo)
     try:
-        data = _read_file(client, repo)
-    except _Invalid as exc:
-        return _outcome(repo, "invalid", str(exc))
+        _headers, data = client.requester.requestJsonAndCheck("GET", config_url(repo))
+        answer = contents_answer(data)
     except IterationTimeout:
         raise
     except Exception as exc:
         if github_client.is_rate_limit_error(exc):
             raise
         if _is_not_found(exc):
-            return _outcome(repo, "absent")
+            return outcome(repo, "absent")
         logger.error("cannot read %s of %s", REPO_CONFIG_PATH, repo, exc_info=True)
-        return _outcome(repo, "unreadable", f"{type(exc).__name__}: {exc}", last=last)
-    return parse_settings(repo, data)
+        return outcome(repo, "unreadable", f"{type(exc).__name__}: {exc}")
+    if answer.text is None:
+        return outcome(repo, "invalid", answer.reason or "")
+    return parse_settings(repo, answer.text)
 
 
 def fetch_settings(token: str, repo: str) -> Settings:
@@ -370,7 +357,7 @@ def _check_stat(st: os.stat_result, path: Path) -> None:
     if not stat.S_ISREG(st.st_mode):
         raise _Invalid("it is not a regular file")
     if st.st_size > CONFIG_MAX_BYTES:
-        raise _Invalid(_too_big(st.st_size))
+        raise _Invalid(too_big(st.st_size))
 
 
 def check_file(path: Path, repo: str) -> list[str]:
@@ -382,7 +369,7 @@ def check_file(path: Path, repo: str) -> list[str]:
             _check_stat(os.fstat(handle.fileno()), path)
             data = handle.read(CONFIG_MAX_BYTES + 1)
         if len(data) > CONFIG_MAX_BYTES:
-            raise _Invalid(_too_big(len(data)))
+            raise _Invalid(too_big(len(data)))
         raw = _load(data)
     except OSError as exc:
         return [f"cannot read {path}: {exc}"]

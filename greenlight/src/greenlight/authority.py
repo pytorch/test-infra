@@ -11,11 +11,14 @@ a review the verdict would record as shadow, though the verdict (``author_eligib
 still decides authority at the reviewed head. ``Authority`` also answers the stamp for a REVERTED
 row, the one row that denies, keeping it visible on every recorded PR, and it defers a candidate
 whose head moved after its files were read. The memo is unlocked and the files read borrows the
-scan's main client, so it is asked from the main thread only.
+scan's main client, so it is asked from the main thread only. ``record_in`` redirects where the files
+reads' failures and abandonments are written for one phase, so a caller keeps the optional work's apart
+from the safety work's.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
@@ -23,11 +26,12 @@ from greenlight import cohort
 from greenlight.constants import MAX_DIFF_FILES
 from greenlight.github_client import is_rate_limit_error
 from greenlight.guards import IterationTimeout
+from greenlight.latch import latch_rate_limit
 from greenlight.merge_authz import accepts_base, changed_files
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from greenlight.cohort import CoveringRule, EligibilityRule
     from greenlight.github_types import _FilesPR
@@ -77,8 +81,8 @@ class Authority:
     (``pr_listing.candidate_numbers``); a number outside it is not eligible. ``target`` seeds the
     ``--pr`` gate's answer, which is never re-judged. A PR whose files read fails is ineligible and
     undetermined, and recorded in ``failed`` so the pass still fails; a rate limit also trips
-    ``cancel_event``, after which reads are skipped and the PR is undetermined and ``abandoned``
-    instead. An empty listing, or one whose count disagrees with the PR's, is ineligible but
+    ``cancel_event`` (``latch_rate_limit``), after which reads are skipped and the PR is undetermined
+    and ``abandoned`` instead. An empty listing, or one whose count disagrees with the PR's, is ineligible but
     inconclusive. Ineligibility keeps a PR out of fingerprint and dispatch; only ``revocable`` lets
     the caller dismiss its approval, and ``forced_shadow`` never makes an eligible PR revocable.
     """
@@ -99,20 +103,39 @@ class Authority:
         self._forced_shadow = forced_shadow
         self._authors = dict(authors)
         self._fetch_pr = fetch_pr
-        self._failed = failed
         self._cancel_event = cancel_event
         self._recorded = recorded
         self._memo: dict[int, bool] = {}
         self._heads: dict[int, str] = {}
         self._unrevocable: set[int] = set()
         self._abandoned: set[int] = set()
+        self._write_failed = failed
+        self._write_abandoned = self._abandoned
         if target is not None:
             self._authors[target.number] = target.author
             self._memo[target.number] = target.shadow
 
     @property
     def abandoned(self) -> frozenset[int]:
+        """The PRs whose files read was skipped outside every ``record_in`` block."""
         return frozenset(self._abandoned)
+
+    @contextlib.contextmanager
+    def record_in(self, *, failed: list[int], abandoned: set[int]) -> Iterator[None]:
+        """Write the files reads' failures to ``failed`` and their abandonments to ``abandoned`` inside the block.
+
+        The previous targets come back when the block exits, however it exits.
+        """
+        previous = (self._write_failed, self._write_abandoned)
+        self._write_failed, self._write_abandoned = failed, abandoned
+        try:
+            yield
+        finally:
+            self._write_failed, self._write_abandoned = previous
+
+    def was_judged(self, number: int) -> bool:
+        """Whether PR ``number``'s eligibility is already decided, so asking it costs no GitHub call."""
+        return number in self._memo
 
     def eligible(self, number: int) -> bool:
         memoized = self._memo.get(number)
@@ -190,17 +213,17 @@ class Authority:
             raise
         except _ReadSkipped:
             logger.info("PR #%d: files read skipped after a rate limit; not dispatched this pass", number)
-            self._abandoned.add(number)
+            self._write_abandoned.add(number)
         except Exception as exc:
             if is_rate_limit_error(exc):
-                self._cancel_event.set()
+                latch_rate_limit(self._cancel_event, exc)
             logger.error(
                 "failed to read the changed files of PR #%d; shadow and not dispatched this pass: %s",
                 number,
                 exc,
                 exc_info=True,
             )
-            self._failed.append(number)
+            self._write_failed.append(number)
         else:
             return rule is None
         self._unrevocable.add(number)

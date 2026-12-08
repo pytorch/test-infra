@@ -20,10 +20,14 @@ updated PRs plus the open Reverted-labelled ones (``pr_listing``). ``memory=None
 full. All GitHub, ClickHouse, and dispatch I/O sits behind injectable keyword seams so the loop is
 testable without any of them.
 
-``run`` runs the safety work (both authz gates once the merge rules resolve, the listing, the state
-read, the revert guard, the recency filter and the ineligible revoke) and hands off to
-``review_finish.finish`` for the optional work (fan-out, dispatch, label pass, refusals) and error
-aggregation. Dr. CI is poked only for a repo whose ``status_comment`` is ``drci``.
+``prepare`` runs the safety work: both authz gates (``authz_gates``) once the merge rules resolve,
+the listing, the state read, the revert guard, the recency filter and the ineligible revoke, which
+judges only the recent PRs whose latest recorded row is a LAND, so the safety work reads no other
+PR's files. ``review_finish.finish`` runs the optional work (fan-out, dispatch, label pass, refusals)
+and raises the errors; its fan-out judges the other recent PRs' eligibility one by one, only as far
+as it fingerprints. ``run`` is both. A caller may pass the run's ``cancel_event`` (a tick-wide
+rate-limit latch), and always passes the token for the dispatch (``PrepareKwargs``). Dr. CI is poked
+only for a repo whose ``status_comment`` is ``drci``.
 
 Reverted PRs are excluded before any of that on the listing path, and on the ``--pr`` path once its
 gate admits the target or refuses one whose author GitHub can name (a refused target with no author
@@ -70,6 +74,7 @@ from greenlight.review_finish import PreparedScan
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from typing import Protocol, Required, TypedDict, Unpack
 
     from github import Github
 
@@ -83,6 +88,47 @@ if TYPE_CHECKING:
     from greenlight.scan_memory import ScanMemory
     from greenlight.scan_runner import FingerprintFn, FingerprintResult
     from greenlight.state import PRState
+
+    class ScanOptions(TypedDict, total=False):
+        """``prepare``'s keywords that ``repo_scan.scan_repo`` passes through untouched."""
+
+        max_dispatches: int | None
+        ref: str
+        timeout_minutes: int
+        force: bool
+        requester: str | None
+        allow_untrusted_author: bool
+        fetch: FetchFn
+        fetch_updated: FetchUpdatedFn
+        fetch_labels: Callable[[Github, str, int], tuple[str, ...]]
+        fingerprint: FingerprintFn
+        read_state: Callable[[str, Sequence[int]], dict[int, PRState]]
+        read_reverted: Callable[[str, Sequence[int]], set[int]]
+        dispatch: DispatchFn
+        emit_dispatched: Callable[..., None]
+        emit_reverted: Callable[..., None]
+        poke_drci: Callable[[str, int, Config], None]
+        get_pr: Callable[[Github, str, int], VerdictPR]
+        dismiss_approvals: Callable[..., list[int]]
+        upsert_comment: Callable[..., None]
+        label_prs: Callable[[verdict_labels.LabelPass], None]
+        now: Callable[[], datetime]
+        cancel_event: threading.Event | None
+
+    class PrepareKwargs(ScanOptions, total=False):
+        """Every keyword of ``prepare`` but ``entry`` and ``stack``: what ``run`` passes it."""
+
+        pr: int | None
+        bot_login: str
+        build_github: BuildClient
+        resolve_merge_rules: Required[Callable[[], MergeRulesSnapshot]]
+        memory: ScanMemory | None
+        dispatch_token: Required[str | None]
+
+    class RunFn(Protocol):
+        def __call__(
+            self, config: Config, *, entry: RepoEntry, optional: bool, **kwargs: Unpack[PrepareKwargs]
+        ) -> None: ...
 
 
 logger = logging.getLogger(__name__)
@@ -115,10 +161,23 @@ def _no_poke(_pr_number: int) -> None:
 
 
 def run(
+    config: Config, *, entry: RepoEntry = BUILTIN_PYTORCH, optional: bool = True, **kwargs: Unpack[PrepareKwargs]
+) -> None:
+    """``prepare`` then ``review_finish.finish``, inside one ExitStack; ``kwargs`` are ``prepare``'s keywords.
+
+    ``optional=False`` runs only the safety work and raises its errors.
+    """
+    with contextlib.ExitStack() as stack:
+        prepared = prepare(config, entry=entry, stack=stack, **kwargs)
+        if prepared is not None:
+            review_finish.finish(prepared, optional=optional)
+
+
+def prepare(
     config: Config,
     *,
-    entry: RepoEntry = BUILTIN_PYTORCH,
-    optional: bool = True,
+    entry: RepoEntry,
+    stack: contextlib.ExitStack,
     pr: int | None = None,
     max_dispatches: int | None = None,
     ref: str = DEFAULT_DISPATCH_REF,
@@ -145,8 +204,15 @@ def run(
     resolve_merge_rules: Callable[[], MergeRulesSnapshot],
     now: Callable[[], datetime] = _utcnow,
     memory: ScanMemory | None = None,
-) -> None:
-    """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure."""
+    cancel_event: threading.Event | None = None,
+    dispatch_token: str | None,
+) -> PreparedScan | None:
+    """Run ``entry``'s safety work; None when the scan stops early (a refused requester or ``--pr`` target).
+
+    The clients, the Dr. CI poke pool and the fingerprint workers are closed and drained when ``stack``
+    exits. ``cancel_event`` defaults to a fresh event. ``dispatch_token`` is the token for the dispatch,
+    None when there is none (a tick that could not mint it runs only the safety work).
+    """
     repo = entry.repo
     if entry.mode == "off":
         raise ValueError(f"{repo} is off: the review scan does not run for it")
@@ -161,151 +227,148 @@ def run(
     authorized_logins = snapshot.authorized
     evaluable = cohort.evaluation_cohort(authorized_logins)
     if requester is not None and not requester_allowed(requester, evaluable):
-        return
-    with contextlib.ExitStack() as stack:
-        client = build_github(token)
-        stack.callback(github_client.close_client, client)
-        target: Target | None = None
-        if pr is not None:
-            target = admit_target(
-                client,
-                pr,
-                repo=repo,
-                rules=snapshot.rules,
-                get_pr=get_pr,
-                allow_untrusted_author=allow_untrusted_author,
-            )
-            if target is None:
-                return
-        logger.info("filtering fingerprint comments to %d merge-authorized login(s)", len(authorized_logins))
-        window = timedelta(hours=config.review_window_hours)
-        listed_at = now()
-        full_tick = memory is None or memory.full_tick_due(listed_at)
-        pr_numbers, updated_at_by_number, labels_by_number, authors_by_number, head_sha_by_number = candidate_numbers(
+        return None
+    client = build_github(token)
+    stack.callback(github_client.close_client, client)
+    target: Target | None = None
+    if pr is not None:
+        target = admit_target(
             client,
+            pr,
             repo=repo,
-            pr=pr,
-            authors=evaluable,
-            fetch=fetch,
-            cutoff=None if full_tick else listed_at - window,
-            fetch_updated=fetch_updated,
-        )
-        states = read_state(repo, pr_numbers)
-        evaluated_at = now()
-        failed: list[int] = []
-        # Owned here (not inside the helpers) so finish can read it back after the fan-out: a rate limit
-        # trips it, which gates the dispatch phase. It reflects "the cancel event fired," which
-        # is broader than a non-empty `abandoned` -- a rate limit on the last task leaves nothing to
-        # cancel (abandoned stays empty) yet must still skip dispatch.
-        cancel_event = threading.Event()
-        authority = Authority(
             rules=snapshot.rules,
-            authors=authors_by_number,
-            fetch_pr=lambda number: get_pr(client, repo, number),
-            failed=failed,
-            cancel_event=cancel_event,
-            recorded=states.keys(),
-            target=target,
-            forced_shadow=entry.mode == "shadow",
+            get_pr=get_pr,
+            allow_untrusted_author=allow_untrusted_author,
         )
-        poke = _poke_submitter(entry, config, stack, poke_drci)
-        excluded = revert_guard.exclude_reverted(
-            client,
+        if target is None:
+            return None
+    logger.info("filtering fingerprint comments to %d merge-authorized login(s)", len(authorized_logins))
+    window = timedelta(hours=config.review_window_hours)
+    listed_at = now()
+    full_tick = memory is None or memory.full_tick_due(listed_at)
+    pr_numbers, updated_at_by_number, labels_by_number, authors_by_number, head_sha_by_number = candidate_numbers(
+        client,
+        repo=repo,
+        pr=pr,
+        authors=evaluable,
+        fetch=fetch,
+        cutoff=None if full_tick else listed_at - window,
+        fetch_updated=fetch_updated,
+    )
+    states = read_state(repo, pr_numbers)
+    evaluated_at = now()
+    failed: list[int] = []
+    # Owned here (not inside the helpers) so finish can read it back after the fan-out: a rate limit
+    # trips it, which gates the dispatch phase. It reflects "the cancel event fired," which
+    # is broader than a non-empty `abandoned` -- a rate limit on the last task leaves nothing to
+    # cancel (abandoned stays empty) yet must still skip dispatch.
+    if cancel_event is None:
+        cancel_event = threading.Event()
+    authority = Authority(
+        rules=snapshot.rules,
+        authors=authors_by_number,
+        fetch_pr=lambda number: get_pr(client, repo, number),
+        failed=failed,
+        cancel_event=cancel_event,
+        recorded=states.keys(),
+        target=target,
+        forced_shadow=entry.mode == "shadow",
+    )
+    poke = _poke_submitter(entry, config, stack, poke_drci)
+    excluded = revert_guard.exclude_reverted(
+        client,
+        pr_numbers,
+        repo=repo,
+        known_labels=labels_by_number,
+        states=states,
+        bot_login=bot_login,
+        read_reverted=read_reverted,
+        fetch_labels=fetch_labels,
+        get_pr=get_pr,
+        dismiss=dismiss_approvals,
+        emit=emit_reverted,
+        poke=poke,
+        shadow_for_pr=authority.reverted_shadow,
+        failed=failed,
+        cancel_event=cancel_event,
+    )
+    refused = target is not None and target.refused
+    pr_numbers = [] if refused else [number for number in pr_numbers if number not in excluded]
+    # A human approval skips only the listing scan; on --pr the recheck reviews anyway (an
+    # approval must never suppress a manual recheck). Changes-requested still skips on both.
+    skip_on_approval = pr is None
+    if pr is None:
+        # A single --pr target is always evaluated: the recency window only prunes the listed
+        # scan, where a stale untouched PR would waste a fingerprint.
+        recent = candidate_filter.recency_filter(
             pr_numbers,
+            updated_at_by_number,
+            states,
+            candidate_filter.labeled_with(labels_by_number, EXCLUDED_LABELS),
+            now=evaluated_at,
+            window=window,
+        )
+        fingerprint_numbers = list(recent)
+        ineligible = [
+            number
+            for number in recent
+            if (pr_state := states.get(number)) is not None
+            and pr_state.status == STATUS_LAND
+            and authority.revocable(number)
+        ]
+        revoke_ineligible_approvals(
+            client,
+            ineligible,
             repo=repo,
-            known_labels=labels_by_number,
             states=states,
             bot_login=bot_login,
-            read_reverted=read_reverted,
-            fetch_labels=fetch_labels,
             get_pr=get_pr,
             dismiss=dismiss_approvals,
-            emit=emit_reverted,
-            poke=poke,
-            shadow_for_pr=authority.reverted_shadow,
             failed=failed,
             cancel_event=cancel_event,
+            assessed_head=authority.assessed_head,
         )
-        refused = target is not None and target.refused
-        pr_numbers = [] if refused else [number for number in pr_numbers if number not in excluded]
-        # A human approval skips only the listing scan; on --pr the recheck reviews anyway (an
-        # approval must never suppress a manual recheck). Changes-requested still skips on both.
-        skip_on_approval = pr is None
-        if pr is None:
-            # A single --pr target is always evaluated: the recency window only prunes the listed
-            # scan, where a stale untouched PR would waste a fingerprint.
-            recent = candidate_filter.recency_filter(
-                pr_numbers,
-                updated_at_by_number,
-                states,
-                candidate_filter.labeled_with(labels_by_number, EXCLUDED_LABELS),
-                now=evaluated_at,
-                window=window,
-            )
-            if optional:
-                fingerprint_numbers = [number for number in recent if authority.eligible(number)]
-                ineligible = [number for number in recent if authority.revocable(number)]
-            else:
-                fingerprint_numbers = []
-                ineligible = [
-                    number
-                    for number in recent
-                    if (pr_state := states.get(number)) is not None
-                    and pr_state.status == STATUS_LAND
-                    and authority.revocable(number)
-                ]
-            revoke_ineligible_approvals(
-                client,
-                ineligible,
-                repo=repo,
-                states=states,
-                bot_login=bot_login,
-                get_pr=get_pr,
-                dismiss=dismiss_approvals,
-                failed=failed,
-                cancel_event=cancel_event,
-                assessed_head=authority.assessed_head,
-            )
-        else:
-            fingerprint_numbers, recent, ineligible = pr_numbers, [], []
-        prepared = PreparedScan(
-            entry=entry,
-            client=client,
-            token=token,
-            build_github=build_github,
-            pr=pr,
-            max_dispatches=max_dispatches,
-            ref=ref,
-            force=force,
-            bot_login=bot_login,
-            timeout=timedelta(minutes=timeout_minutes),
-            memory=memory,
-            full_tick=full_tick,
-            listed_at=listed_at,
-            evaluated_at=evaluated_at,
-            states=states,
-            authority=authority,
-            authorized_logins=authorized_logins,
-            fingerprint_numbers=fingerprint_numbers,
-            recent=recent,
-            ineligible=ineligible,
-            excluded=excluded,
-            skip_on_approval=skip_on_approval,
-            labels_by_number=labels_by_number,
-            head_sha_by_number=head_sha_by_number,
-            updated_at_by_number=updated_at_by_number,
-            cancel_event=cancel_event,
-            poke=poke,
-            fingerprint=fingerprint,
-            dispatch=dispatch,
-            emit_dispatched=emit_dispatched,
-            label_prs=label_prs,
-            get_pr=get_pr,
-            upsert_comment=upsert_comment,
-            now=now,
-            failed=failed,
-        )
-        review_finish.finish(prepared, optional=optional)
+    else:
+        fingerprint_numbers, recent, ineligible = pr_numbers, [], []
+    return PreparedScan(
+        entry=entry,
+        stack=stack,
+        client=client,
+        token=token,
+        dispatch_token=dispatch_token,
+        build_github=build_github,
+        pr=pr,
+        max_dispatches=max_dispatches,
+        ref=ref,
+        force=force,
+        bot_login=bot_login,
+        timeout=timedelta(minutes=timeout_minutes),
+        memory=memory,
+        full_tick=full_tick,
+        listed_at=listed_at,
+        evaluated_at=evaluated_at,
+        states=states,
+        authority=authority,
+        authorized_logins=authorized_logins,
+        fingerprint_numbers=fingerprint_numbers,
+        recent=recent,
+        ineligible=ineligible,
+        excluded=excluded,
+        skip_on_approval=skip_on_approval,
+        labels_by_number=labels_by_number,
+        head_sha_by_number=head_sha_by_number,
+        updated_at_by_number=updated_at_by_number,
+        cancel_event=cancel_event,
+        poke=poke,
+        fingerprint=fingerprint,
+        dispatch=dispatch,
+        emit_dispatched=emit_dispatched,
+        label_prs=label_prs,
+        get_pr=get_pr,
+        upsert_comment=upsert_comment,
+        now=now,
+        failed=failed,
+    )
 
 
 def _poke_submitter(

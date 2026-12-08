@@ -13,10 +13,12 @@ from greenlight import scan_runner
 from greenlight.comment_format import RECHECK_REFUSAL_MARKER
 from greenlight.constants import TARGET_REPO
 from greenlight.guards import IterationTimeout
+from greenlight.latch import RateLimitLatch
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
 from greenlight.state import PRState
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from concurrent.futures import Future
 
     from github import Github
@@ -256,6 +258,22 @@ def test_fingerprint_task_rate_limit_error_sets_cancel_and_reraises_returning_cl
     assert pool.get_nowait() is client
 
 
+def test_fingerprint_task_rate_limit_keeps_the_wait_github_asked_for_on_the_latch():
+    from github import RateLimitExceededException
+
+    pool: queue.Queue[Github] = queue.Queue()
+    pool.put(cast("Github", object()))
+    latch = RateLimitLatch(lambda: 1000.0)
+
+    def fingerprint(*_args):
+        raise RateLimitExceededException(403, {"message": "secondary rate limit"}, {"retry-after": "300"})
+
+    with pytest.raises(RateLimitExceededException):
+        scan_runner._fingerprint_task(fingerprint, pool, TARGET_REPO, 5, frozenset(), True, latch)
+
+    assert latch.until == 1300.0
+
+
 def test_fingerprint_task_non_rate_limit_error_propagates_without_cancel():
     pool: queue.Queue[Github] = queue.Queue()
     client = cast("Github", object())
@@ -362,6 +380,7 @@ def _until_dispatchable(
     skips: list[tuple[int, ReviewSkip]] | None = None,
     cancel_event: threading.Event | None = None,
     cache: _FakeCache | None = None,
+    eligible: Callable[[int], bool] | None = None,
 ) -> list[scan_runner._Candidate]:
     return scan_runner._fingerprint_until_dispatchable(
         pr_numbers,
@@ -381,6 +400,7 @@ def _until_dispatchable(
         force=False,
         cancel_event=cancel_event if cancel_event is not None else threading.Event(),
         cache=cast("FingerprintCache | None", cache),
+        eligible=eligible,
     )
 
 
@@ -392,6 +412,7 @@ def _all(
     abandoned: list[int],
     cancel_event: threading.Event,
     cache: _FakeCache,
+    eligible: Callable[[int], bool] | None = None,
 ) -> list[scan_runner._Candidate]:
     return scan_runner._fingerprint_all(
         pr_numbers,
@@ -410,7 +431,73 @@ def _all(
         force=False,
         cancel_event=cancel_event,
         cache=cast("FingerprintCache", cache),
+        eligible=eligible,
     )
+
+
+def test_fingerprint_until_dispatchable_asks_eligible_on_the_main_thread_only_until_the_limit():
+    asked: list[tuple[int, int]] = []
+    fingerprinted: list[int] = []
+    lock = threading.Lock()
+    cache = _FakeCache({1: ("headsha1", _EVAL_HASH)})
+    states = {1: _pr_state(1, run_id=1)}
+
+    def eligible(number: int) -> bool:
+        asked.append((number, threading.get_ident()))
+        return number % 2 == 0
+
+    def fingerprint(_client, _repo, number, _authorized, _skip):
+        with lock:
+            fingerprinted.append(number)
+        return (f"headsha{number}", _CHANGED_HASH)
+
+    pending = _until_dispatchable(
+        list(range(1, 21)),
+        fingerprint=fingerprint,
+        limit=2,
+        worker_count=1,
+        states=states,
+        cache=cache,
+        eligible=eligible,
+    )
+
+    # PR1 is settled from the cache before anything is asked; the odd PRs are refused and take no slot;
+    # once two candidates are in hand no later PR is asked about at all.
+    assert cache.kept == [1]
+    assert fingerprinted == [2, 4]
+    assert [candidate.pr_number for candidate in pending] == [2, 4]
+    assert [number for number, _thread in asked] == [2, 3, 4]
+    assert {thread for _number, thread in asked} == {threading.get_ident()}
+
+
+def test_fingerprint_all_fingerprints_only_the_unsettled_prs_eligible_admits():
+    asked: list[int] = []
+    fingerprinted: list[int] = []
+    lock = threading.Lock()
+    cache = _FakeCache({1: ("headsha1", _EVAL_HASH)})
+
+    def eligible(number: int) -> bool:
+        asked.append(number)
+        return number != 3
+
+    def fingerprint(_client, _repo, number, _authorized, _skip):
+        with lock:
+            fingerprinted.append(number)
+        return (f"headsha{number}", _CHANGED_HASH)
+
+    pending = _all(
+        [1, 2, 3, 4],
+        fingerprint=fingerprint,
+        states={1: _pr_state(1, run_id=1)},
+        abandoned=[],
+        cancel_event=threading.Event(),
+        cache=cache,
+        eligible=eligible,
+    )
+
+    assert asked == [2, 3, 4]
+    assert sorted(fingerprinted) == [2, 4]
+    assert [candidate.pr_number for candidate in pending] == [2, 4]
 
 
 def test_fingerprint_until_dispatchable_stops_submitting_once_the_limit_is_reached():

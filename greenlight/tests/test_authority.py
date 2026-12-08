@@ -6,10 +6,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from github import RateLimitExceededException
+from github import GithubException, RateLimitExceededException
 
-from greenlight import authority, cohort, merge_authz
+from greenlight import authority, cohort, merge_authz, quota
 from greenlight.guards import IterationTimeout
+from greenlight.latch import RateLimitLatch
 
 _CATCH_ALL_AUTHOR = "albanD"
 _SCOPED_AUTHOR = "carol"
@@ -200,6 +201,90 @@ def test_an_iteration_timeout_during_a_files_read_propagates():
 
     with pytest.raises(IterationTimeout):
         judge.shadow(1)
+
+
+def test_a_rate_limited_files_read_latches_until_the_wait_github_asked_for():
+    latch = RateLimitLatch(lambda: 1000.0)
+    error = GithubException(403, {"message": "You have exceeded a secondary rate limit"}, {"retry-after": "300"})
+    judge = _authority({1: _SCOPED_AUTHOR}, errors={1: error}, cancel_event=latch)
+
+    assert judge.eligible(1) is False
+
+    assert latch.is_set()
+    assert latch.until == 1300.0
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [quota.RepoBudgetExceeded("pytorch/vision: over budget"), quota.RateLimitStop("latched")],
+    ids=["budget", "latch"],
+)
+def test_a_phase_stop_during_a_files_read_propagates_and_records_nothing(stop):
+    failed: list[int] = []
+    cancel_event = threading.Event()
+    judge = _authority({1: _SCOPED_AUTHOR}, errors={1: stop}, failed=failed, cancel_event=cancel_event)
+
+    with pytest.raises(type(stop)):
+        judge.eligible(1)
+
+    assert (failed, judge.abandoned, judge.was_judged(1)) == ([], frozenset(), False)
+    assert not cancel_event.is_set()
+
+
+def test_record_in_redirects_failures_and_abandonments_and_restores_the_targets():
+    failed: list[int] = []
+    cancel_event = threading.Event()
+    judge = _authority(
+        dict.fromkeys((1, 2, 3, 4), _SCOPED_AUTHOR),
+        errors={1: RuntimeError("boom"), 2: RateLimitExceededException(403)},
+        failed=failed,
+        cancel_event=cancel_event,
+    )
+    phase_failed: list[int] = []
+    phase_abandoned: set[int] = set()
+
+    with judge.record_in(failed=phase_failed, abandoned=phase_abandoned):
+        judge.eligible(1)
+        judge.eligible(2)
+        judge.eligible(3)
+    judge.eligible(4)
+
+    assert (phase_failed, phase_abandoned) == ([1, 2], {3})
+    assert (failed, judge.abandoned) == ([], frozenset({4}))
+
+
+def test_record_in_restores_the_targets_when_a_stop_ends_the_block():
+    failed: list[int] = []
+    cancel_event = threading.Event()
+    judge = _authority(
+        dict.fromkeys((1, 2), _SCOPED_AUTHOR),
+        errors={1: quota.RepoBudgetExceeded("pytorch/vision: over budget"), 2: RuntimeError("boom")},
+        failed=failed,
+        cancel_event=cancel_event,
+    )
+    phase_failed: list[int] = []
+    phase_abandoned: set[int] = set()
+
+    with pytest.raises(quota.RepoBudgetExceeded), judge.record_in(failed=phase_failed, abandoned=phase_abandoned):
+        judge.eligible(1)
+    judge.eligible(2)
+
+    assert (phase_failed, phase_abandoned) == ([], set())
+    assert failed == [2]
+
+
+def test_was_judged_says_whether_asking_costs_no_read():
+    reads: list[int] = []
+    target = authority.Target(9, _SCOPED_AUTHOR, shadow=False)
+    judge = _authority({1: _SCOPED_AUTHOR, 2: _CATCH_ALL_AUTHOR}, files={1: (_DOCS_FILE,)}, target=target, reads=reads)
+
+    assert [judge.was_judged(number) for number in (1, 2, 3, 9)] == [False, False, False, True]
+    judge.eligible(1)
+    judge.eligible(2)
+    judge.eligible(3)
+
+    assert [judge.was_judged(number) for number in (1, 2, 3)] == [True, True, False]
+    assert reads == [1]
 
 
 @dataclass(frozen=True)
