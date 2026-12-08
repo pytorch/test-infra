@@ -227,7 +227,7 @@ def test_a_phase_stop_during_a_files_read_propagates_and_records_nothing(stop):
     with pytest.raises(type(stop)):
         judge.eligible(1)
 
-    assert (failed, judge.abandoned, judge.was_judged(1)) == ([], frozenset(), False)
+    assert (failed, judge.abandoned, judge.decided_without_read(1)) == ([], frozenset(), False)
     assert not cancel_event.is_set()
 
 
@@ -273,17 +273,17 @@ def test_record_in_restores_the_targets_when_a_stop_ends_the_block():
     assert failed == [2]
 
 
-def test_was_judged_says_whether_asking_costs_no_read():
+def test_decided_without_read_decides_only_what_needs_no_files():
     reads: list[int] = []
     target = authority.Target(9, _SCOPED_AUTHOR, shadow=False)
     judge = _authority({1: _SCOPED_AUTHOR, 2: _CATCH_ALL_AUTHOR}, files={1: (_DOCS_FILE,)}, target=target, reads=reads)
 
-    assert [judge.was_judged(number) for number in (1, 2, 3, 9)] == [False, False, False, True]
+    assert [judge.decided_without_read(number) for number in (1, 2, 3, 9)] == [False, True, True, True]
+    assert reads == []
+    assert (judge.eligible(2), judge.eligible(3), judge.revocable(3)) == (True, False, True)
     judge.eligible(1)
-    judge.eligible(2)
-    judge.eligible(3)
 
-    assert [judge.was_judged(number) for number in (1, 2, 3)] == [True, True, False]
+    assert judge.decided_without_read(1)
     assert reads == [1]
 
 

@@ -145,6 +145,7 @@ def _run(
     store: InProcessStore | None = None,
     owner: str | None = None,
     seams: tick.Seams | None = None,
+    stored_drain_complete: bool = False,
 ) -> tick.RepoRun:
     invocation = tick.Invocation(stack, fakes.seams() if seams is None else seams)
     invocation.watch_quota("repo-token")
@@ -160,6 +161,7 @@ def _run(
         "main",
         45,
         owner,
+        stored_drain_complete,
     )
 
 
@@ -881,6 +883,35 @@ def test_a_served_repo_clears_its_completed_drain_in_the_store_before_phase_b(ma
     assert fakes.events == ["prepare pytorch/vision max=5", "finish pytorch/vision optional=True max=5"]
 
 
+def test_a_served_repo_clears_an_unfinished_drain_pass_in_the_store_before_phase_b(make_config):
+    store = InProcessStore()
+    fakes = _Fakes()
+    memory = ScanMemory()
+    memory.off_since(_NOW)
+    memory.start_drain_pass(None).checked.add(1)
+    assert store.acquire_lease(_VISION.repo, "me", expires=2000.0, now=1000.0)
+    save_memory(store, _VISION.repo, memory, owner="me", now=1000.0, tick="t0")
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, memory=memory, store=store, owner="me")
+        run.phase_a()
+        stored = decode_memory(store.read_repo(_VISION.repo).memory, _VISION.repo)
+        assert (stored.drain_pass(), stored.has_drain()) == (None, False)
+        assert fakes.events == []
+
+
+def test_a_served_repo_clears_the_stores_drain_flag_over_a_cold_memory_before_phase_b(make_config):
+    store = InProcessStore()
+    fakes = _Fakes()
+    _drained(store, _VISION.repo)
+    with contextlib.ExitStack() as stack:
+        run = _run(
+            fakes, stack, make_config, _VISION, memory=ScanMemory(), store=store, owner="me", stored_drain_complete=True
+        )
+        run.phase_a()
+        assert not store.read_repo(_VISION.repo).drain_complete
+        assert fakes.events == []
+
+
 def test_a_failed_save_of_the_cleared_drain_holds_back_phase_b(make_config):
     store = InProcessStore()
     fakes = _Fakes()
@@ -893,7 +924,7 @@ def test_a_failed_save_of_the_cleared_drain_holds_back_phase_b(make_config):
     assert run.held == tick.DRAIN_KEPT
     assert fakes.events == []
     [error] = errors
-    assert error.startswith("pytorch/vision: clearing its completed drain failed: pytorch/vision: the lease of another")
+    assert error.startswith("pytorch/vision: clearing its kept drain failed: pytorch/vision: the lease of another")
 
 
 def test_a_run_without_a_lease_saves_nothing_mid_run(make_config):
@@ -943,3 +974,29 @@ def test_a_stop_recorded_before_phase_b_does_not_make_a_finished_phase_b_a_cut(m
         errors = _all(run)
 
     assert (run.phase_b_outcome, errors) == ("done", [])
+
+
+def test_a_phase_b_that_fails_after_its_meter_stopped_a_request_is_a_cut_that_reports_once(make_config):
+    fakes = _Fakes()
+
+    def finish(prepared: _Prepared, *, optional: bool, marks_full_tick: bool = True) -> None:
+        fakes.events.append(f"finish optional={optional}")
+        if optional:
+            meter = fakes.prepare_kwargs["build_github"].keywords["meter"]
+            meter.stop = lambda: "past its deadline"
+            assert meter.stop_reason() == "past its deadline"
+            assert prepared.stopped() == "past its deadline"  # type: ignore[attr-defined]
+            prepared.optional_failed.append(4)
+            raise RuntimeError("1 PR(s) failed during scan: [4]")
+
+    seams = dataclasses.replace(fakes.seams(), run_finish=finish)
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, seams=seams)
+        errors = _all(run)
+
+    assert (run.phase_b_outcome, run.finished) == ("cut", True)
+    assert fakes.events[-1] == "finish optional=True"
+    assert errors == [
+        "pytorch/vision: Phase B failed: 1 PR(s) failed during scan: [4]",
+        "pytorch/vision: Phase B cut short: past its deadline; its full tick did not fit",
+    ]

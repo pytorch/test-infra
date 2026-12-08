@@ -236,6 +236,7 @@ class Planner:
             memory=memory,
             max_dispatches=self.max_dispatches,
             owner=self.owner if self.leased and not self.store_down else None,
+            drain_complete=item.drain_complete,
         )
         run.phase_a()
         return run

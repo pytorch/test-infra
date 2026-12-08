@@ -211,3 +211,47 @@ def test_a_latch_without_a_shared_one_reads_nothing_and_the_module_recheck_ignor
 def test_seconds_reads_a_number_or_nothing(raw):
     expected = {"12": 12.0, "1.5": 1.5}.get(raw) if raw is not None else None
     assert latch.seconds(raw) == expected
+
+
+def _stopped_retry() -> BaseException:
+    from requests.exceptions import RetryError
+    from urllib3.exceptions import MaxRetryError
+
+    from greenlight.quota import RATE_LIMIT, RetryStopped
+
+    return RetryError(MaxRetryError(None, "https://api.github.com/x", RetryStopped(RATE_LIMIT)))  # type: ignore[arg-type]
+
+
+def test_a_retry_an_unreadable_shared_latch_stopped_publishes_no_wait():
+    store = _Store()
+    store.failing.add("read_latch")
+    held = _latch(store)
+    held.recheck()
+    assert held.is_set()
+
+    latch.latch_rate_limit(held, _stopped_retry())
+
+    store.failing.clear()
+    assert held.until is None
+    assert store.read_latch(1000.0) is None
+
+
+def test_a_retry_a_short_shared_latch_stopped_does_not_stretch_it():
+    store = _Store()
+    store.extend_latch(1010.0, 1000.0)
+    held = _latch(store)
+    held.recheck()
+    assert held.until == 1010.0
+
+    latch.latch_rate_limit(held, _stopped_retry())
+
+    assert held.until == 1010.0
+    assert store.read_latch(1000.0) == 1010.0
+
+
+def test_a_stopped_retry_still_sets_a_latch_that_is_not_set():
+    held = threading.Event()
+
+    latch.latch_rate_limit(held, _stopped_retry())
+
+    assert held.is_set()

@@ -145,6 +145,7 @@ class RepoRun:
     ref: str
     timeout_minutes: int
     owner: str | None = None
+    stored_drain_complete: bool = False
     prepare_failed: list[int] = field(default_factory=list)
     prepared: PreparedScan | None = None
     finished: bool = False
@@ -179,6 +180,8 @@ class RepoRun:
             dispatch_token=self.config.dispatch_token,
             failed=self.prepare_failed,
         )
+        if self.prepared is not None:
+            self.prepared.stopped = lambda: meter.stopped
         return self.prepared
 
     def _drain(self) -> None:
@@ -195,21 +198,23 @@ class RepoRun:
             self.invocation.outcomes.error(self.repo, problem)
 
     def _forget_drain(self) -> None:
-        """Forget the drain; a completed one also in the store, before any review can be dispatched.
+        """Forget the drain, in the store too when any was kept, before any review can be dispatched.
 
-        A stored completed drain lets a later switch back to ``off`` return at once without dismissing the
-        approvals this run may dispatch, so a failed save holds back Phase B.
+        A kept drain (a completed one, or a pass under way that already checked some PRs) lets a later
+        switch back to ``off`` skip the approvals this run may dispatch, and so does the store's
+        ``drain_complete`` flag (``stored_drain_complete``) over a memory that starts cold; so a failed save
+        holds back Phase B.
         """
-        completed = self.memory.drain_completed_by() is not None
+        kept = self.memory.has_drain() or self.stored_drain_complete
         self.memory.clear_drain()
-        if not completed or self.owner is None:
+        if not kept or self.owner is None:
             return
         invocation, owner = self.invocation, self.owner
 
         def save() -> None:
             save_memory(self.store, self.repo, self.memory, owner=owner, now=invocation.seams.clock(), tick=None)
 
-        if invocation.outcomes.attempt(self.repo, "clearing its completed drain", save) != "done":
+        if invocation.outcomes.attempt(self.repo, "clearing its kept drain", save) != "done":
             self.hold(DRAIN_KEPT)
 
     def phase_a(self) -> None:
@@ -270,13 +275,15 @@ class RepoRun:
         if outcome == "done" and invocation.meter.latch.is_set():
             outcomes.error(self.repo, f"Phase B stopped: {RATE_LIMITED}")
             outcome = "rate limit"
-        elif outcome == "done" and meter.stopped is not None:
+        elif outcome in ("done", "failed") and meter.stopped is not None:
+            # A failed outcome already raised every failure, the safety work's included: it stays finished.
             outcomes.shortfall(self.repo, f"Phase B cut short: {meter.stopped}", full_tick_due=full_tick_due)
+            self.finished = outcome == "failed"
             outcome = "cut"
         self.phase_b_outcome = outcome
         if outcome in ("done", "failed"):
             self.finished = True
-        elif self.prepared is not None:
+        elif self.prepared is not None and not self.finished:
             outcomes.failed_before(self.repo, outcome, self.prepared.optional_failed)
             if dispatch_failed := sorted(set(self.prepared.dispatch_failed)):
                 outcomes.error(

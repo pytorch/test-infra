@@ -43,6 +43,14 @@ class _ReadSkipped(Exception):
     """A files read not attempted because a rate limit already tripped the pass's cancel event."""
 
 
+class _NeedsRead(Exception):
+    """A decision ``Authority.decided_without_read`` cannot make without the PR's files."""
+
+
+def _needs_read() -> tuple[str, ...] | None:
+    raise _NeedsRead
+
+
 class _Fingerprinted(Protocol):
     @property
     def pr_number(self) -> int: ...
@@ -133,9 +141,21 @@ class Authority:
         finally:
             self._write_failed, self._write_abandoned = previous
 
-    def was_judged(self, number: int) -> bool:
-        """Whether PR ``number``'s eligibility is already decided, so asking it costs no GitHub call."""
-        return number in self._memo
+    def decided_without_read(self, number: int) -> bool:
+        """Whether PR ``number``'s eligibility is known without a files read, deciding it now when none is needed.
+
+        A PR already judged, one outside ``authors``, and one whose author's rules decide it without its
+        files (a catch-all rule, or no rule naming the author) are known; asking about them costs no
+        GitHub call. Any other PR stays undecided.
+        """
+        if number in self._memo or number not in self._authors:
+            return True
+        try:
+            rule = eligible_rule(number, self._authors[number], self._rules, _needs_read)
+        except _NeedsRead:
+            return False
+        self._memo[number] = rule is None
+        return True
 
     def eligible(self, number: int) -> bool:
         memoized = self._memo.get(number)

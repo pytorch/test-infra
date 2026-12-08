@@ -173,8 +173,26 @@ class RateLimitLatch(threading.Event):
             self.hold(until, publish=False)
 
 
+def _stopped_by_latch(exc: BaseException) -> bool:
+    """Whether ``exc`` is a metered retry the latch ended (``quota.RetryStopped``), which no response carries."""
+    from requests.exceptions import RetryError
+    from urllib3.exceptions import MaxRetryError
+
+    from greenlight.quota import RetryStopped
+
+    if isinstance(exc, RetryError) and exc.args:
+        exc = exc.args[0]
+    return isinstance(exc, MaxRetryError) and isinstance(exc.reason, RetryStopped) and exc.reason.rate_limit
+
+
 def latch_rate_limit(cancel_event: threading.Event, exc: BaseException) -> None:
-    """Set ``cancel_event`` for the rate limit ``exc``: a ``RateLimitLatch`` keeps the wait its response asked for."""
+    """Set ``cancel_event`` for the rate limit ``exc``: a ``RateLimitLatch`` keeps the wait its response asked for.
+
+    A retry the latch itself stopped is no new rate limit: it leaves a set latch's wait as it is, so an
+    unreadable or short shared latch is never stretched to the default wait and published.
+    """
+    if _stopped_by_latch(exc) and cancel_event.is_set():
+        return
     if isinstance(cancel_event, RateLimitLatch):
         cancel_event.note(rate_limit_headers(exc))
     else:

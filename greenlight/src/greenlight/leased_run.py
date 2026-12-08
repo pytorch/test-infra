@@ -75,8 +75,12 @@ def repo_run(
     memory: ScanMemory,
     max_dispatches: int | None,
     owner: str | None = None,
+    drain_complete: bool = False,
 ) -> RepoRun:
-    """``entry``'s run on ``minted``'s tokens, under ``owner``'s lease (None: no lease)."""
+    """``entry``'s run on ``minted``'s tokens, under ``owner``'s lease (None: no lease).
+
+    ``drain_complete`` is the store's flag for the repo's drain.
+    """
     return RepoRun(
         invocation,
         run_config(options.config, minted.repo, minted.dispatch),
@@ -89,6 +93,7 @@ def repo_run(
         options.ref,
         options.timeout_minutes,
         owner,
+        drain_complete,
     )
 
 

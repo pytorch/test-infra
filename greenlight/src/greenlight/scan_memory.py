@@ -135,6 +135,10 @@ class ScanMemory:
         self._drain_pass = None
         self._drain_completed_by = None
 
+    def has_drain(self) -> bool:
+        """Whether any drain state is kept: an off-since time, a pass under way, or a completed drain."""
+        return self._off_since is not None or self._drain_pass is not None or self._drain_completed_by is not None
+
     def drain_pass(self) -> DrainPass | None:
         return self._drain_pass
 

@@ -15,7 +15,7 @@ its listed ``updated_at`` and head and the approver set are unchanged, but finge
 would dispatch (``scan_memory``); ``--pr`` and ``--force`` never touch the cache. Every listing tick that
 reaches its dispatch phase without a rate limit, and whose dispatch hits none, relabels the PRs it listed
 that are reverted, kept by the recency filter or Stale-skipped, judging only the PRs whose eligibility
-the tick already decided (it reads no PR's files). ``optional=False`` (a safety-only repo)
+is known without a files read (it reads no PR's files). ``optional=False`` (a safety-only repo)
 skips all of the optional work and raises only the safety work's errors; a full tick whose safety work
 met no rate limit clears any kept fingerprints and still counts as the last full tick, so a safety-only
 repo is not listed in full on every tick and never reuses pre-outage fingerprints when served again,
@@ -78,7 +78,8 @@ class PreparedScan:
     ``fingerprint_numbers`` are the PRs the fan-out may fingerprint: the ``--pr`` target, or on a listing
     scan the ``recent`` PRs, each asked about (``Authority.eligible``) before it is fingerprinted.
     ``dispatch_failed`` holds the PRs whose dispatch failed, appended as each one fails, so a stop later in
-    the optional work leaves them for its caller to report.
+    the optional work leaves them for its caller to report. ``stopped`` says why the caller's request meter
+    stopped a request (a stopped retry reaches the scan as a per-PR failure), or None.
     """
 
     entry: RepoEntry
@@ -119,6 +120,7 @@ class PreparedScan:
     failed: list[int] = field(default_factory=list)
     optional_failed: list[int] = field(default_factory=list)
     dispatch_failed: list[int] = field(default_factory=list)
+    stopped: Callable[[], str | None] = field(default=lambda: None)
 
 
 def finish(prepared: PreparedScan, *, optional: bool = True, marks_full_tick: bool = True) -> None:
@@ -213,15 +215,17 @@ def _fan_out(
 
 
 def _label_pass(scan: PreparedScan, skips: list[tuple[int, ReviewSkip]]) -> verdict_labels.LabelPass:
-    """The label pass of a listing tick: its eligibility over the recent PRs this tick already judged.
+    """The label pass of a listing tick: its eligibility over the recent PRs known without a files read.
 
-    It reads no PR's files: a recent PR the tick did not judge (the fan-out settled it from the cache or
-    stopped before it) keeps its labels until a tick judges it. Once a rate limit stopped the tick the
-    pass does not start.
+    It reads no PR's files: a recent PR whose eligibility needs one the tick did not make (the fan-out
+    settled it from the cache or stopped before it) keeps its labels until a tick judges it. Once a rate
+    limit stopped the tick the pass does not start.
     """
     repo = scan.entry.repo
     known = (
-        [] if scan.cancel_event.is_set() else [number for number in scan.recent if scan.authority.was_judged(number)]
+        []
+        if scan.cancel_event.is_set()
+        else [number for number in scan.recent if scan.authority.decided_without_read(number)]
     )
     return verdict_labels.LabelPass(
         repo=repo,
@@ -316,9 +320,9 @@ def _fan_out_and_dispatch(scan: PreparedScan, abandoned: list[int]) -> None:
         if scan.pr is None:
             scan.label_prs(_label_pass(scan, skips))
         # Marked before finish raises for the per-PR failures: one failing PR must not hold every later
-        # tick to a full listing. A stop (raised by the dispatch or the label pass, or a rate limit either
-        # latched) leaves it due.
-        if not scan.cancel_event.is_set():
+        # tick to a full listing. A stop (raised by the dispatch or the label pass, a rate limit either
+        # latched, or a retry the meter stopped) leaves it due.
+        if not scan.cancel_event.is_set() and scan.stopped() is None:
             _mark_full_tick(scan)
     # Only the --pr recheck path on non-shadow repos posts refusals; a listing-scan skip gets no
     # refusal (already logged), and a shadow repo stays silent on public PR comments. skips can hold

@@ -610,6 +610,20 @@ def test_a_stop_raised_by_the_label_pass_leaves_the_full_tick_due(stop):
     assert memory.full_tick_due(_NOW + timedelta(minutes=1))
 
 
+def test_a_retry_the_meter_stopped_during_the_last_dispatch_leaves_the_full_tick_due():
+    def dispatch(*_args, **_kwargs):
+        raise RuntimeError("retry stopped: past its deadline")
+
+    memory = ScanMemory()
+    prepared, _dispatched = _dispatching(dispatch=dispatch, memory=memory)
+    prepared.stopped = lambda: "past its deadline"
+
+    with pytest.raises(RuntimeError), prepared.stack:
+        review_finish.finish(prepared)
+
+    assert memory.full_tick_due(_NOW + timedelta(minutes=1))
+
+
 def test_a_failed_dispatch_stays_on_the_scan_when_a_later_dispatch_is_cut():
     attempts: list[int] = []
 
@@ -765,3 +779,57 @@ def test_the_label_pass_reads_no_files_and_judges_only_the_recent_prs_this_tick_
     [label_pass] = labelled
     assert reads == [7, 1, 2, 3, 4]
     assert (list(label_pass.eligible), list(label_pass.ineligible)) == ([1, 2, 3, 4], [7])
+
+
+def test_the_label_pass_decides_without_reads_the_prs_whose_eligibility_needs_no_files():
+    rules = (
+        merge_authz.compile_rule("docs", ["docs/**"], frozenset({"carol"})),
+        merge_authz.compile_rule("all", ["**"], frozenset({"dave"})),
+    )
+    numbers = [1, 2, 3]
+    reads: list[int] = []
+    labelled: list[verdict_labels.LabelPass] = []
+
+    def fetch_pr(number: int) -> Any:
+        reads.append(number)
+        return _FilesPR(("docs/a.md",), head=_Ref("feature", f"h{number}"))
+
+    states = {
+        number: PRState(
+            pr_number=number, status="NO_LAND", eval_hash=_HASH, head_sha=f"h{number}", version=_NOW, run_id=1
+        )
+        for number in numbers
+    }
+    prepared = prepared_scan(
+        max_dispatches=0,
+        fingerprint_numbers=numbers,
+        recent=numbers,
+        states=states,
+        labels_by_number=dict.fromkeys(numbers, ()),
+        head_sha_by_number={number: f"h{number}" for number in numbers},
+        updated_at_by_number=dict.fromkeys(numbers, _NOW),
+        build_github=lambda _token, **_kwargs: object(),
+        fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"h{number}", _HASH),
+        dispatch=lambda *_args, **_kwargs: None,
+        emit_dispatched=lambda **_kwargs: None,
+        poke=lambda _number: None,
+        label_prs=labelled.append,
+    )
+    # PR 3 is listed on a base trymerge refuses, so it has no author entry.
+    prepared.authority = Authority(
+        rules=rules,
+        authors={1: "carol", 2: "dave"},
+        fetch_pr=fetch_pr,
+        failed=prepared.failed,
+        cancel_event=prepared.cancel_event,
+        recorded=prepared.states.keys(),
+    )
+
+    with prepared.stack:
+        review_finish.finish(prepared)
+
+    # With dispatching paused nothing is fingerprinted; the catch-all author's PR 2 and the refused-base
+    # PR 3 are still decided for the label pass, and the path-scoped PR 1 is left undecided unread.
+    [label_pass] = labelled
+    assert reads == []
+    assert (list(label_pass.eligible), list(label_pass.ineligible)) == ([2], [3])

@@ -161,7 +161,7 @@ class Worker:
         memory = decode_memory(item.memory, repo)
         with contextlib.ExitStack() as stack:
             invocation = Invocation(stack, self.seams, self.store, start=self.started_monotonic)
-            self._work(invocation, settings, memory, bot_login)
+            self._work(invocation, settings, memory, bot_login, drain_complete=item.drain_complete)
             leased_run.record_latch(invocation, self.store)
         outcomes = invocation.outcomes
         outcomes.name_the_rate_limit()
@@ -169,7 +169,9 @@ class Worker:
             raise RuntimeError("; ".join(outcomes.errors))
         return "done"
 
-    def _work(self, invocation: Invocation, settings: Settings, memory: ScanMemory, bot_login: str) -> None:
+    def _work(
+        self, invocation: Invocation, settings: Settings, memory: ScanMemory, bot_login: str, *, drain_complete: bool
+    ) -> None:
         repo, entry = self.repo, settings.entry
         minted = leased_run.mint(invocation, self.tokens, repo)
         if minted is None or entry is None or not self._identity_checked(invocation, entry, minted.repo):
@@ -185,6 +187,7 @@ class Worker:
             memory=memory,
             max_dispatches=cap,
             owner=self.owner,
+            drain_complete=drain_complete,
         )
         run.phase_a()
         run.phase_b()
