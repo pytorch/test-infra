@@ -157,6 +157,91 @@ class TestCallbackLambdaHandler(unittest.TestCase):
         self.assertEqual(response["statusCode"], 500)
 
 
+class TestReleaseDispatchRoute(unittest.TestCase):
+    """POST /github/release-dispatch is OIDC-verified and handled apart from callbacks."""
+
+    PATH = "/github/release-dispatch"
+
+    def setUp(self):
+        import utils.config
+
+        utils.config._cached_config = None
+        for target in (
+            "callback.lambda_function.jwt_helper.load_ci_providers",
+            "callback.lambda_function.get_config",
+        ):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _send(self, body=None, **kwargs):
+        body = json.dumps({"tag": "v2.16.0-rc9"} if body is None else body)
+        return lambda_handler(_event(path=self.PATH, body=body, **kwargs), {})
+
+    def test_route_validation(self):
+        self.assertEqual(self._send(method="GET")["statusCode"], 405)
+
+    @patch("callback.lambda_function.jwt_helper.verify_oidc_token")
+    @patch("callback.lambda_function.callback_handler.handle")
+    @patch("callback.lambda_function.release_dispatch_handler.handle")
+    def test_the_verified_claims_and_the_body_go_to_the_dispatch_handler(
+        self, mock_dispatch, mock_callback, mock_oidc
+    ):
+        claims = {"repository": "pytorch/test-infra", "job_workflow_ref": "w@r"}
+        mock_oidc.return_value = claims
+        mock_dispatch.return_value = {"ok": True, "dispatched": []}
+
+        response = self._send()
+
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"ok": True, "dispatched": []})
+        args = mock_dispatch.call_args[0]
+        self.assertEqual(args[1], claims)
+        self.assertEqual(args[2], {"tag": "v2.16.0-rc9"})
+        mock_callback.assert_not_called()
+
+    @patch("callback.lambda_function.jwt_helper.verify_oidc_token")
+    @patch("callback.lambda_function.release_dispatch_handler.handle")
+    def test_a_callback_is_not_sent_to_the_dispatch_handler(
+        self, mock_dispatch, mock_oidc
+    ):
+        mock_oidc.return_value = {"repository": "org/repo"}
+        with patch("callback.lambda_function.callback_handler.handle") as mock_handle:
+            mock_handle.return_value = {"ok": True}
+            lambda_handler(_event(), {})
+        mock_dispatch.assert_not_called()
+
+    @patch("callback.lambda_function.jwt_helper.verify_oidc_token")
+    def test_a_workflow_that_is_not_listed_gets_a_403(self, mock_oidc):
+        mock_oidc.return_value = {"repository": "org/repo", "job_workflow_ref": "w@r"}
+
+        response = self._send()
+
+        self.assertEqual(response["statusCode"], 403)
+
+    @patch("callback.lambda_function.jwt_helper.verify_oidc_token")
+    def test_an_invalid_token_gets_a_401(self, mock_oidc):
+        mock_oidc.side_effect = HTTPException(401, "Invalid authorization token")
+
+        self.assertEqual(self._send()["statusCode"], 401)
+
+    def test_a_request_without_a_token_gets_a_401(self):
+        self.assertEqual(self._send(headers={})["statusCode"], 401)
+
+    @patch("callback.lambda_function.jwt_helper.verify_oidc_token")
+    @patch("callback.lambda_function.release_dispatch_handler.handle")
+    def test_exception_headers_reach_the_response(self, mock_dispatch, mock_oidc):
+        mock_oidc.return_value = {"repository": "pytorch/test-infra"}
+        mock_dispatch.side_effect = HTTPException(
+            503, "try again later", headers={"Retry-After": "60"}
+        )
+
+        response = self._send()
+
+        self.assertEqual(response["statusCode"], 503)
+        self.assertEqual(response["headers"]["Retry-After"], "60")
+
+
 class TestDelegatedLateReport(unittest.TestCase):
     """A late report from a configured workflow is handled as the repo it names."""
 
