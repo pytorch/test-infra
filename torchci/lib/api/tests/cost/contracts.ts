@@ -1,11 +1,15 @@
-// The cost page: the types the page and its API share. Pure TypeScript with type-only imports (no zod or React at
-// runtime), so lib/api and the page both import it.
+// The cost page: the types the page and its API share. Pure TypeScript with type-only imports and windows.ts's plain
+// constants (no zod or React at runtime), so lib/api and the page both import it.
 import type {
   CostMachine,
   CostTrend,
   RunnerHours,
   RunnerHoursRow,
 } from "lib/api/tests/cost/types";
+import {
+  DEFAULT_TREND_SPLIT,
+  type TrendSplit,
+} from "lib/api/tests/cost/windows";
 import type { EnvironmentRecord, EnvVarsRecord } from "lib/api/tests/types";
 import type { CostUnit, PreparedHours } from "lib/tests/cost/runnerHours";
 import type { ReactNode } from "react";
@@ -408,10 +412,12 @@ function apiUrl(
   for (const w of [...workflows].sort()) search.append("workflow", w);
   return `/api/tests/cost${path}?${search}`;
 }
+// split only when not the default, occupancy: the cost page's URLs never carry it.
 export const costTrendDaysUrl = (
   repo: string,
   workflows: readonly string[],
-  days: number
+  days: number,
+  split: TrendSplit = DEFAULT_TREND_SPLIT
 ) =>
   apiUrl(
     "/trend",
@@ -419,6 +425,9 @@ export const costTrendDaysUrl = (
       ["repo", repo],
       ["rollup", "day"],
       ["periods", String(Math.min(days, MAX_TREND_DAYS))],
+      ...(split !== DEFAULT_TREND_SPLIT
+        ? ([["split", split]] as [string, string][])
+        : []),
     ],
     workflows
   );
@@ -529,7 +538,7 @@ export function current<T>(
     : undefined;
 }
 export const trendEcho = (t: CostTrend) =>
-  costTrendDaysUrl(t.repo, t.workflows, t.periods.length);
+  costTrendDaysUrl(t.repo, t.workflows, t.periods.length, t.split);
 export const scopeEcho = (s: CostScope) =>
   costScopeUrl(s.repo, s.workflows, s.a, s.b, s.trail, s.by, s.piece);
 export const seriesEcho = (s: CostSeries) =>

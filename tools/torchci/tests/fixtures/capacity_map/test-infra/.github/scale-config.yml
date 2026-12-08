@@ -1,0 +1,13 @@
+runner_types:
+  linux.2xlarge:
+    instance_type: c5.2xlarge
+    os: linux
+  linux.g5.4xlarge.nvidia.gpu:
+    instance_type: g5.4xlarge
+    os: linux
+  linux.p3.8xlarge.nvidia.gpu:
+    instance_type: p3.8xlarge
+    os: linux
+  windows.g4dn.xlarge:
+    instance_type: g4dn.xlarge
+    os: windows

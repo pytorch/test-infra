@@ -771,6 +771,7 @@ describe("trendContext", () => {
       repo: "pytorch/pytorch",
       rollup: "day",
       workflows: [],
+      split: "occupancy",
       start: "2026-10-09",
       end: "2026-11-20",
       periods: [],

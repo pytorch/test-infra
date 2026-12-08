@@ -38,6 +38,7 @@ function trendOf(
     repo: "pytorch/pytorch",
     rollup: "day",
     workflows: [],
+    split: "occupancy",
     start: DAYS[0],
     end: "2026-11-20",
     periods: DAYS,

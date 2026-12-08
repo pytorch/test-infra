@@ -1,4 +1,9 @@
-import { COST_WINDOWS, TREND_ROLLUPS } from "lib/api/tests/cost/windows";
+import {
+  COST_WINDOWS,
+  DEFAULT_TREND_SPLIT,
+  TREND_ROLLUPS,
+  TREND_SPLITS,
+} from "lib/api/tests/cost/windows";
 import {
   EnvironmentRecordSchema,
   EnvVarsRecordSchema,
@@ -234,6 +239,12 @@ export const CostTrendSchema = z
     workflows: z
       .array(z.string())
       .describe("The workflows counted, lowercase; empty for every workflow."),
+    split: z
+      .enum(TREND_SPLITS)
+      .default(DEFAULT_TREND_SPLIT)
+      .describe(
+        "How the cells' runner-hours split each test job's wall time among its test files, as asked: occupancy or test_ratio. daily, by runner label, sums the same under either."
+      ),
     start: DAY.describe("The first period's first day, YYYY-MM-DD."),
     end: DAY.describe(
       "Today (UTC), YYYY-MM-DD, exclusive: the last period runs through yesterday."

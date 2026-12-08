@@ -302,7 +302,12 @@ describe("getCostTrend", () => {
           : [{ day_utc: "2026-11-02", pushes: "48" }]
       );
     const answer = await getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "week", workflow: ["pull", "trunk"] },
+      {
+        repo: "pytorch/pytorch",
+        rollup: "week",
+        workflow: ["pull", "trunk"],
+        split: "occupancy",
+      },
       NOW
     );
     expect(query.mock.calls.map((c) => c[2])).toEqual([
@@ -340,6 +345,7 @@ describe("getCostTrend", () => {
     expect(answer).toMatchObject({
       rollup: "week",
       workflows: ["pull", "trunk"],
+      split: "occupancy",
       start: "2026-05-11",
       end: "2026-11-05",
       cells: [[25, 0, 0, 4, 1]],
@@ -352,7 +358,12 @@ describe("getCostTrend", () => {
       .spyOn(clickhouse, "queryClickhouse")
       .mockResolvedValue([]);
     const answer = await getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "day", periods: 49 },
+      {
+        repo: "pytorch/pytorch",
+        rollup: "day",
+        periods: 49,
+        split: "occupancy",
+      },
       new Date("2027-01-02T06:00:00Z")
     );
     expect(
@@ -373,11 +384,25 @@ describe("getCostTrend", () => {
       .spyOn(clickhouse, "queryClickhouse")
       .mockResolvedValue([]);
     const answer = await getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "day" },
+      { repo: "pytorch/pytorch", rollup: "day", split: "occupancy" },
       NOW
     );
     expect(query.mock.calls[0][1]).toMatchObject({ workflows: [] });
     expect(answer.workflows).toEqual([]);
+  });
+
+  test("the test-time split asks its column for the cells, the daily totals as ever, and echoes it", async () => {
+    const query = jest
+      .spyOn(clickhouse, "queryClickhouse")
+      .mockResolvedValue([]);
+    const answer = await getCostTrend(
+      { repo: "pytorch/pytorch", rollup: "day", split: "test_ratio" },
+      NOW
+    );
+    expect(query.mock.calls[0][0]).toBe(trendQuery("day", "test_ratio"));
+    expect(query.mock.calls[1][0]).toBe(trendDailyQuery());
+    expect(answer.split).toBe("test_ratio");
+    expect(CostTrendSchema.safeParse(answer).success).toBe(true);
   });
 
   test("each rollup's SQL starts its periods as periodStart does, and reads each day's latest computation", () => {
@@ -426,6 +451,8 @@ describe("app/api/tests/cost/trend", () => {
     { repo: "pytorch/pytorch", periods: "0" },
     { repo: "pytorch/pytorch", periods: "1.5" },
     { repo: "pytorch/pytorch", periods: "many" },
+    { repo: "pytorch/pytorch", split: "time" },
+    { repo: "pytorch/pytorch", split: ["occupancy", "test_ratio"] },
   ])(
     "rejects invalid or unsupported parameters before querying %j",
     async (query) => {
@@ -443,8 +470,10 @@ describe("app/api/tests/cost/trend", () => {
     expect(getTrend).toHaveBeenCalledWith({
       repo: "pytorch/pytorch",
       rollup: "day",
+      split: "occupancy",
     });
     expect(res.body).toEqual(ANSWER);
+    expect(res.body.split).toBe("occupancy");
     expect(res.headers.get("Cache-Control")).toBe("private, max-age=600");
     expect(res.headers.get("Vary")).toBe("Authorization, Cookie");
   });
@@ -460,7 +489,25 @@ describe("app/api/tests/cost/trend", () => {
       repo: "pytorch/pytorch",
       rollup: "month",
       workflow: ["pull", "trunk"],
+      split: "occupancy",
     });
+  });
+
+  test("takes split=test_ratio, and names the splits when given another", async () => {
+    const res = await get({ repo: "pytorch/pytorch", split: "test_ratio" });
+    expect(res.status).toBe(200);
+    expect(getTrend).toHaveBeenCalledWith({
+      repo: "pytorch/pytorch",
+      rollup: "day",
+      split: "test_ratio",
+    });
+    const bad = await get({ repo: "pytorch/pytorch", split: "time" });
+    expect(bad.body.issues).toEqual([
+      {
+        path: ["split"],
+        message: "split must be one of: occupancy, test_ratio",
+      },
+    ]);
   });
 
   test("takes periods up to 400 as a number", async () => {
@@ -470,6 +517,7 @@ describe("app/api/tests/cost/trend", () => {
       repo: "pytorch/pytorch",
       rollup: "day",
       periods: 366,
+      split: "occupancy",
     });
     const over = await get({ repo: "pytorch/pytorch", periods: "401" });
     expect(over.body.issues).toEqual([
@@ -500,7 +548,7 @@ describe("trend OpenAPI", () => {
   const operation = (document.paths["/api/tests/cost/trend"] as any).get;
   const schemas = document.components.schemas as Record<string, any>;
 
-  test("documents the repository, a rollup of day, week or month, and repeated workflows", () => {
+  test("documents the repository, a rollup of day, week or month, repeated workflows and the split", () => {
     expect(operation.operationId).toBe("getTestsCostTrend");
     expect(operation.tags).toEqual(["tests"]);
     expect(operation.parameters).toEqual(costTrendQueryParameters());
@@ -509,12 +557,23 @@ describe("trend OpenAPI", () => {
       "rollup",
       "workflow",
       "periods",
+      "split",
     ]);
     const rollup = operation.parameters.find((p: any) => p.name === "rollup");
     expect(rollup.schema).toMatchObject({
       enum: ["day", "week", "month"],
       default: "day",
     });
+    const split = operation.parameters.find((p: any) => p.name === "split");
+    expect(split.schema).toMatchObject({
+      enum: ["occupancy", "test_ratio"],
+      default: "occupancy",
+    });
+    expect(split.required).toBeFalsy();
+    expect(schemas.CostTrend.properties.split.enum).toEqual([
+      "occupancy",
+      "test_ratio",
+    ]);
   });
 
   test("answers CostTrend, compact, with no prices; errors for bad parameters and failures, no 429", () => {

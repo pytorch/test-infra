@@ -133,6 +133,7 @@ const TREND: CostTrend = {
   repo: REPO,
   rollup: "day",
   workflows: [],
+  split: "occupancy",
   start: DAYS[0],
   end: TODAY,
   periods: DAYS,

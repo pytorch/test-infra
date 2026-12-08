@@ -84,6 +84,7 @@ function serve(
     repo: "pytorch/pytorch",
     rollup: "day",
     workflows: [],
+    split: "occupancy",
     start: w.start,
     end: w.end,
     periods: w.periods,

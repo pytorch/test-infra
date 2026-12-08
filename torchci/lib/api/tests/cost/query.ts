@@ -1,4 +1,8 @@
-import type { TrendRollup } from "lib/api/tests/cost/windows";
+import {
+  DEFAULT_TREND_SPLIT,
+  type TrendRollup,
+  type TrendSplit,
+} from "lib/api/tests/cost/windows";
 import { CI_DATABASE } from "lib/api/tests/database";
 import { catalogLabelSql } from "lib/api/tests/options/options";
 
@@ -208,9 +212,19 @@ const LATEST_DAY_ROWS = latestDayRows(IN_WINDOW);
 // day is whole from the 03:30 computation after it.
 export const FILLING_HOURS = 27;
 
-// The runner time of pushes to main among a group's rows: what cost per
-// commit divides by the pushes.
-export const MAIN_MS = `sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms`;
+// Each split's column of runner time (TREND_SPLITS): both split the same
+// job wall time among its test files.
+const SPLIT_MS: Record<TrendSplit, string> = {
+  occupancy: "occupancy_runner_milliseconds",
+  test_ratio: "test_ratio_runner_milliseconds",
+};
+
+// The runner time of pushes to main among a group's rows, by a split: what
+// cost per commit divides by the pushes.
+function mainMs(split: TrendSplit): string {
+  return `sumIf(${SPLIT_MS[split]}, trigger = 'push:main') AS main_ms`;
+}
+export const MAIN_MS = mainMs("occupancy");
 
 // A workflow by its file, as the runner-hours name it: pull for
 // .github/workflows/pull.yml.
@@ -249,14 +263,18 @@ const PERIOD_START: Record<TrendRollup, string> = {
 // over a year is about a tenth of the work, then split evenly among each
 // file's owners (ci.owners, read now) as the runner-hours are, or the bucket
 // of hours no owner is given. Rounded to 0.0001 h, a third of a second.
-export function trendQuery(rollup: TrendRollup): string {
+// split picks the column; occupancy is the cost page's.
+export function trendQuery(
+  rollup: TrendRollup,
+  split: TrendSplit = DEFAULT_TREND_SPLIT
+): string {
   return `
 WITH
   cells AS (
     SELECT toString(${PERIOD_START[rollup]}) AS period, test_file,
       arrayStringConcat(runner_labels, ',') AS label,
-      sum(occupancy_runner_milliseconds) AS ms,
-      ${MAIN_MS}
+      sum(${SPLIT_MS[split]}) AS ms,
+      ${mainMs(split)}
     FROM ${TEST_COST}
     WHERE repo = {repo: String}
       AND ${IN_WINDOW}
@@ -283,7 +301,8 @@ SETTINGS join_use_nulls = 0`;
 // the scope's workflows ran. A day is filling while its latest computation
 // began less than FILLING_HOURS after the day began: jobs that started on it
 // are still finishing. The day is spelled day_utc: an alias named day would
-// stand for the column in WHERE.
+// stand for the column in WHERE. Occupancy for every split: both split the
+// same job wall time, so a runner label's day sums the same under either.
 export function trendDailyQuery(): string {
   return `
 SELECT toString(day) AS day_utc,

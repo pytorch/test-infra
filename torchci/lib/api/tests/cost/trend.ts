@@ -206,7 +206,7 @@ export async function getCostTrend(
   const [rows, dailyRows, pushRows]: [TrendRow[], DailyRow[], PushesRow[]] =
     await Promise.all([
       queryClickhouse(
-        trendQuery(params.rollup),
+        trendQuery(params.rollup, params.split),
         { repo: params.repo, workflows, ...window.params },
         "tests_cost_trend"
       ),
@@ -226,6 +226,7 @@ export async function getCostTrend(
     repo: params.repo,
     rollup: params.rollup,
     workflows,
+    split: params.split,
     start: window.start,
     end: window.end,
     periods: window.periods,

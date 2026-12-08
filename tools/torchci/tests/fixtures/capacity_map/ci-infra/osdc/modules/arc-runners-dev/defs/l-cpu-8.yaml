@@ -1,0 +1,5 @@
+# Same name as arc-runners/defs/l-cpu-8.yaml: the first module wins.
+runner:
+  name: l-cpu-8
+  instance_type: g5.4xlarge
+  gpu: 1

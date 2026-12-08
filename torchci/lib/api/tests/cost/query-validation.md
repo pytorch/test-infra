@@ -138,6 +138,48 @@ and none from about April 3: less than the year to date the same query
 reads from then on (about 43 M rows by December). The pushes read every
 row of `default.push` whatever the range (Pushes to main, below).
 
+### The test-time split (`split=test_ratio`)
+
+`trendQuery(rollup, split)` sums `test_ratio_runner_milliseconds` instead
+of `occupancy_runner_milliseconds` for both the hours and the push:main
+hours; nothing else changes. With the default, occupancy, the SQL is the
+same text as before, byte for byte (`test/api/tests/cost/query.test.ts`
+pins it). `trendDailyQuery` stays on occupancy.
+
+Measured 2026-12-07 UTC through the read-only datasource with literal
+parameters: pytorch/pytorch, day rollup, 2026-10-26..2026-12-06 UTC (end
+2026-12-07 UTC, data from 2026-10-29), every workflow.
+
+- Rows: 46,538 under each split, on the same 2,097 period × label keys.
+  Each split's sorted answer was identical over its 6 runs, so no day was
+  recomputed between them.
+- Same totals: per period and label, the hours differ by at most 0.0010 h
+  (push:main 0.0011 h). That is the 0.0001 h rounding of up to 70 owner
+  rows per key (per answer). The window holds 1,797,361.81 h (−0.002 h)
+  and push:main 399,150.36 h under both. The daily query's day × label
+  rows match the test-time cells to 0.0007 h, so it needs no split.
+- Different owners: 41,341 of the 46,538 cells differ, and 2.5% of the
+  hours (44,890 h) move between owners (absolute cell differences sum to
+  5.0%). 71 of 72 owners move; unattributed:no_test_reports does not (jobs
+  without test reports keep their whole wall time under both). The
+  largest moves among the 12 largest owners: unattributed:no_owner
+  +25.4%, fx −10.3%, aotdispatch +4.4%, autograd −4.2%, decompositions
+  −3.8%, inductor and dynamo +1.8%; the other five move less than 1.5%.
+
+EXPLAIN `indexes = 1` gives the same plan for both, but for the column:
+test_cost keeps 377 of 389 granules after the primary key; EXPLAIN
+ESTIMATE reads 3.06 M rows, 377 marks, for both. Wall time through the
+datasource, which adds about 1.2 s (`SELECT 1`), in alternating runs,
+medians:
+
+| Form                             | Runs | Occupancy | Test-time share | `SELECT 1` |
+| -------------------------------- | ---- | --------- | --------------- | ---------- |
+| Full answer (46,538 rows)        | 6    | 2.17 s    | 2.08 s          | 1.19 s     |
+| Wrapped in one `count()`/`sum()` | 8    | 1.60 s    | 1.61 s          | 1.37 s     |
+
+The two are the same within noise: both columns are UInt64 on the same
+rows.
+
 ## Pushes to main
 
 Pushes per day come from `default.push`: distinct head commits pushed to

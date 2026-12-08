@@ -762,6 +762,7 @@ describe("the headline facts with a scope", () => {
     repo: REPO,
     rollup: "day",
     workflows,
+    split: "occupancy",
     start: DAYS[0],
     end: "2026-11-19",
     periods: DAYS,
