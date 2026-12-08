@@ -869,34 +869,6 @@
       "linux"
     ]
   ],
-  "test_layout_TN_dynamic_k (__main__.LayoutCoverageWildcardTest)": [
-    "194899",
-    "https://github.com/pytorch/pytorch/issues/194899",
-    [
-      "linux"
-    ]
-  ],
-  "test_layout_TT (__main__.LayoutCoverageWildcardTest)": [
-    "196670",
-    "https://github.com/pytorch/pytorch/issues/196670",
-    [
-      "linux"
-    ]
-  ],
-  "test_layout_TT_dynamic_k (__main__.LayoutCoverageWildcardTest)": [
-    "194900",
-    "https://github.com/pytorch/pytorch/issues/194900",
-    [
-      "linux"
-    ]
-  ],
-  "test_layout_TT_dynamic_n (__main__.LayoutCoverageWildcardTest)": [
-    "196405",
-    "https://github.com/pytorch/pytorch/issues/196405",
-    [
-      "linux"
-    ]
-  ],
   "test_load_from_branch (__main__.TestHub)": [
     "201497",
     "https://github.com/pytorch/pytorch/issues/201497",
