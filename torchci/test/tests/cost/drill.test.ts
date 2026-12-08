@@ -1921,6 +1921,64 @@ describe("per active PR", () => {
     }
   });
 
+  test("a side without a figure judges a row by its hours a day, never hiding every row", () => {
+    const old = {
+      ...prTiny,
+      sides: prTiny.sides.map(({ days, pushes, filling }) => ({
+        days,
+        pushes,
+        filling,
+      })),
+      cells: prTiny.cells.map((c) => c.slice(0, 6)),
+    } as unknown as CostScope;
+    const v = levelView(old, pr);
+    for (const key of ["inductor", "dynamo"]) {
+      expect(rowByKey(v, key)).toMatchObject({
+        a: null,
+        b: null,
+        blankA: "no PR data",
+        blankB: "no PR data",
+        hidden: false,
+      });
+    }
+    // Under the per day floor on both sides it stays hidden.
+    const tiny = {
+      ...old,
+      cells: old.cells.map((c) =>
+        c[2] === 1 ? [...c.slice(0, 4), 0.01, 0] : c
+      ),
+    } as CostScope;
+    expect(rowByKey(levelView(tiny, pr), "dynamo")!.hidden).toBe(true);
+    // B without a split shows dynamo, under the floor on A per active PR.
+    const bNone: CostScope = {
+      ...prTiny,
+      sides: [
+        prTiny.sides[0],
+        { ...prTiny.sides[1], pr_unclassified: prTiny.sides[1].days },
+      ],
+    };
+    expect(rowByKey(levelView(bNone, pr), "dynamo")).toMatchObject({
+      a: 0,
+      b: null,
+      blankB: "no PR data",
+      notOnPr: false,
+      hidden: false,
+    });
+    // Zero active PRs on A's days with a split: judged by A's hours a day.
+    const zero: CostScope = {
+      ...prTiny,
+      sides: [
+        { ...prTiny.sides[0], active_prs: [0, 0, 0] },
+        { ...prTiny.sides[1], active_prs: [0, 0] },
+      ],
+    };
+    const z = levelView(zero, pr);
+    expect(z.rows.map((r) => [r.key, r.blankA, r.blankB, r.hidden])).toEqual([
+      ["inductor", "–", "–", false],
+      ["dynamo", "–", "–", false],
+    ]);
+  });
+
   test("the live root: children sum to the total over the same active PRs", () => {
     const v = levelView(root, pr);
     const prA = root.cells

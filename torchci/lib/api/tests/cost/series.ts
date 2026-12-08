@@ -36,7 +36,7 @@ export function compactSeries(
   range: { from: string; to: string },
   rows: ScopeRow[],
   dayRows: ScopeDayRow[],
-  prRows: ActivePrsRow[] = []
+  prRows: ActivePrsRow[]
 ): Pick<
   CostSeries,
   | "days"
@@ -57,7 +57,7 @@ export function compactSeries(
       label: r.label,
       h: Number(r.runner_hours),
       mainH: Number(r.main_runner_hours),
-      prH: Number(r.pr_runner_hours ?? 0),
+      prH: Number(r.pr_runner_hours),
     }))
     .filter((r) => r.h > 0);
   const childHours = new Map<string, number>();
@@ -125,8 +125,9 @@ export async function getCostSeries(
   const started = performance.now();
   // About a second for six weeks of a pair's files; a year of every owner's
   // days reads the year's rows once; the active PRs read workflow_run apart,
-  // in parallel, in about 2-3.5 seconds (query-validation.md): not a heavy
-  // query.
+  // in parallel, in about 1.6 seconds and 3.8 CPU-seconds for two weeks
+  // (query-validation.md): not a heavy query. The server keeps their answer
+  // a minute, which later requests for the same days then read.
   const [rows, dayRows, prRows]: [ScopeRow[], ScopeDayRow[], ActivePrsRow[]] =
     await Promise.all([
       queryClickhouse(
@@ -138,7 +139,8 @@ export async function getCostSeries(
       queryClickhouse(
         activePrsQuery("days"),
         bound,
-        "tests_cost_series_active_prs"
+        "tests_cost_series_active_prs",
+        true
       ),
     ]);
   return {

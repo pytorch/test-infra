@@ -127,7 +127,11 @@ banner's organization jobs (`/api/tests/cost/coverage/jobs`), 9.2 seconds on
 one thread for the page's 14 days and 14.1 for the 28 it accepts
 (5.1 and 9.5 seconds at 4 threads). The cases gate, the drill's scope and
 series and the banner's test segments stay untagged at 0.1 to 1.6 seconds on
-one thread. Leave a query off when it is
+one thread, and so do the active pull requests the trend, scope and series
+count from `workflow_run` beside them: 3.8 to 4.8 seconds on one thread for
+two weeks to the trend's 40 days (12.6 and 14.4 before they read the runs'
+start first), their answer kept a minute by the server's query cache.
+Leave a query off when it is
 fast: the cost runner-hours read about 0.3 CPU-seconds
 (`lib/api/tests/cost/query-validation.md`), and the catalog, options and test
 detail reads answer in milliseconds. The summary's statements, three in the
@@ -361,13 +365,13 @@ old route in the same change.
 | `GET /api/tests/job/{job_id}`                            | One GitHub job, what its recorded tests did, its steps, and its test files with their runs and their tests by status                                                  | `lib/api/tests/job/`               |
 | `GET /api/tests/pull/{number}?repo=owner/name`           | A pull request's newest head commit as HUD knows it, and the pull request's page                                                                                      | `lib/api/tests/pull/`              |
 | `GET /api/tests/cost`                                    | Test-job runner-hours of the last 1, 3 or 7 whole UTC days by owner, workflow and machine, from the test_cost rollup, with the PR update and merge signals; prototype | `lib/api/tests/cost/`              |
-| `GET /api/tests/cost/trend`                              | Test-job runner-hours by day, week or month, owner and runner label, all and of pushes to main, with daily totals and pushes to main; prototype                       | `lib/api/tests/cost/trend.ts`      |
+| `GET /api/tests/cost/trend`                              | Test-job runner-hours by day, week or month, owner and runner label, all, of pushes to main and of PR jobs, with daily totals, pushes and active PRs; prototype       | `lib/api/tests/cost/trend.ts`      |
 | `GET /api/releases`                                      | The releases the release portal tracks, with progress, phase and status, and the ones not out yet; public                                                             | `lib/api/releases/`                |
 | `GET /api/releases/{version}`                            | One release's board: its phases and steps from the release config, the state of each, and the links of the release; public                                            | `lib/api/releases/`                |
 | `GET /api/releases/{version}/config`                     | The release's resolved config (shared steps merged with its own file); public                                                                                         | `lib/api/releases/`                |
 | `GET /api/releases/{version}/artifacts`                  | The release's expected artifacts and whether each is present, missing, size_anomalous or unexpected, problems first, with the counts; public                          | `lib/api/releases/`                |
-| `GET /api/tests/cost/scope`                              | A drill scope's children (owners, machines, files, lanes or labels) in two periods by runner label and piece, all and of pushes to main; prototype                    | `lib/api/tests/cost/scope.ts`      |
-| `GET /api/tests/cost/series`                             | A drill scope's runner-hours by day, child and runner label: the cost page's bars below the owner root; prototype                                                     | `lib/api/tests/cost/series.ts`     |
+| `GET /api/tests/cost/scope`                              | A drill scope's children (owners, machines, files, lanes or labels) in two periods by runner label and piece, all, of pushes to main and of PR jobs; prototype        | `lib/api/tests/cost/scope.ts`      |
+| `GET /api/tests/cost/series`                             | A drill scope's runner-hours by day, child and runner label, all, of pushes to main and of PR jobs: the cost page's bars below the owner root; prototype              | `lib/api/tests/cost/series.ts`     |
 | `GET /api/tests/cost/owners`                             | Test-job runner-hours of a range of days by owner, workflow, machine and label, by day with piece=day: the cost page's owner bars over B; prototype                   | `lib/api/tests/cost/owners.ts`     |
 | `GET /api/tests/cost/cases`                              | A test file's configurations and largest test-case moves on one machine in two periods, from the runs table, behind a size gate; heavy; prototype                     | `lib/api/tests/cost/cases.ts`      |
 | `GET /api/tests/cost/coverage`                           | A repository's test-job runner-hours by day, segment (running, setup and idle, no reports, out of scope) and runner label; prototype                                  | `lib/api/tests/cost/coverage.ts`   |
@@ -920,8 +924,9 @@ runner-hours go, as one small fact table by owner, workflow, machine and
 machine source (about 1,500 rows a day), which the cost page sums for any
 scope itself. It counts runner time only, no queue, and reads the rollup
 `ci.test_cost` (`clickhouse_db_schema/ci/000004` and `000005` hold its table
-and the view that fills it; `test/api/tests/cost/query.test.ts` keeps the SQL
-on its columns). Its SQL is in
+and the view that fills it, `000007` the trigger `pull_request` beside
+`push:main` and `other`; `test/api/tests/cost/query.test.ts` keeps the SQL on
+its columns). Its SQL is in
 `lib/api/tests/cost/query.ts`; measurements and checks against
 `workflow_job` and HUD's cost analysis are in
 [query-validation.md](../../lib/api/tests/cost/query-validation.md).

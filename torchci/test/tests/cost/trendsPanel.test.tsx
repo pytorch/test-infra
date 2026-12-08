@@ -8,10 +8,16 @@ import TrendsPanel, {
   disclosures,
   pricedNote,
 } from "components/tests/cost/trends/TrendsPanel";
-import { barHead, perLabel } from "components/tests/cost/trends/TrendTooltip";
+import {
+  barHead,
+  daysLine,
+  perLabel,
+} from "components/tests/cost/trends/TrendTooltip";
 import type {
   BarsScope,
   CostSeries,
+  Day,
+  Pricer,
   TrendsPanelProps,
   TrendsQuery,
 } from "lib/api/tests/cost/contracts";
@@ -658,5 +664,141 @@ describe("per active PR", () => {
       "1.3 h per commit"
     );
     expect(perLabel("hours", "pr", 3.7)).toBe("3.7 h per active PR");
+  });
+});
+
+// Per active PR with nothing to divide: a side or bar whose PR split holds
+// no active PR, or ($) whose PR hours are all unpriced, reads blank as the
+// drill does, never 0.
+describe("per active PR without a divisor", () => {
+  // Every day priced but the gaps, each label at the price.
+  const stub = (price: number | null, gaps: Day[] = []): Pricer => ({
+    set: {
+      file: "rates.json",
+      metaFile: null,
+      basis: null,
+      generatedAt: null,
+      legacy: true,
+      periods: [],
+    },
+    rate: (_label, day) => (gaps.includes(day) ? null : price),
+    piece: () => ({ rate: null, priced: 0, exact: true }),
+    dayKind: (day) => (gaps.includes(day) ? "gap" : "legacy"),
+    segments: () => [],
+    coverageLine: () => null,
+  });
+  const withPrs = (prs: (_day: Day, _prs: number) => number) =>
+    CostTrendSchema.parse({
+      ...TREND_JSON,
+      daily: {
+        ...TREND_JSON.daily,
+        active_prs: TREND_JSON.daily.active_prs.map((n, i) =>
+          prs(TREND_JSON.daily.days[i], n)
+        ),
+      },
+    });
+  // Oct 29 holds 19 PR hours over no active PR.
+  const noOct29 = withPrs((d, n) => (d === "2026-10-29" ? 0 : n));
+  const sides = {
+    a: { from: "2026-10-29", to: "2026-10-29" },
+    b: { from: "2026-11-04", to: "2026-11-04" },
+  };
+  const panel = (patch: Partial<TrendsQuery>, p: Partial<TrendsPanelProps>) => {
+    const q = query({ per: "pr", ...sides, ...patch });
+    return words(
+      renderToStaticMarkup(
+        <TrendsPanel
+          {...props({ query: q, compare: resolveCompare(q, ctx), ...p })}
+        />
+      )
+    );
+  };
+  const stacksOf = (
+    folded: ReturnType<typeof foldBars>,
+    per: TrendsQuery["per"],
+    pricer: Pricer | null = null
+  ) =>
+    trendStacks(folded, {
+      repo: "pytorch/pytorch",
+      unit: pricer === null ? "hours" : "usd",
+      per,
+      pricer,
+      scope: ROOT,
+      colored: [],
+    });
+  const dayFold = (a = answer) =>
+    foldBars(trendDayCells(a), "day", shownRange("day", 42, ctx.end), ctx);
+  const at = (f: ReturnType<typeof foldBars>, day: string) =>
+    f.bars.findIndex((b) => b.start === day);
+
+  it("reads a side with a PR split and no active PR as –, comparing nothing", () => {
+    const text = panel({}, { answer: noOct29 });
+    expect(text).toContain("A · –");
+    expect(text).toContain("B · 4.8 h per active PR");
+    expect(text).not.toContain("vs A");
+    expect(text).not.toMatch(/A · 0 h/);
+  });
+
+  it("in $ reads no rates when every PR hour is unpriced, – with no priced active PR", () => {
+    const none = panel({ unit: "usd" }, { pricer: stub(null) });
+    expect(none).toContain("A · no rates");
+    expect(none).toContain("B · no rates");
+    expect(none).not.toMatch(/\$0[.0-9]* per active PR/);
+    const zero = panel({ unit: "usd" }, { answer: noOct29, pricer: stub(2) });
+    expect(zero).toContain("A · –");
+    expect(zero).toContain("B · $9.50 per active PR");
+    expect(zero).not.toContain("vs A");
+  });
+
+  it("heads a bar with no active PR –, and one with every PR hour unpriced no rates", () => {
+    const f = dayFold(noOct29);
+    expect(barHead(stacksOf(f, "pr"), f, at(f, "2026-10-29"))).toBe("–");
+    const unpriced = stacksOf(dayFold(), "pr", stub(null));
+    expect(barHead(unpriced, dayFold(), at(dayFold(), "2026-11-04"))).toBe(
+      "no rates"
+    );
+    // Per day and per commit as before: their days are priced.
+    for (const per of ["day", "commit"] as const) {
+      const st = stacksOf(dayFold(), per, stub(null));
+      expect(barHead(st, dayFold(), at(dayFold(), "2026-11-04"))).toBe(
+        perLabel("usd", per, 0)
+      );
+    }
+  });
+
+  it("heads a week whose days with a PR split are all in a rate gap no rates", () => {
+    // Oct 19 – 25: Oct 22 (no split) priced, Oct 23 – 25 in a gap.
+    const week = foldBars(
+      trendDayCells(answer),
+      "week",
+      shownRange("week", 4, ctx.end),
+      ctx
+    );
+    const b = at(week, "2026-10-19");
+    const gap = stub(2, ["2026-10-23", "2026-10-24", "2026-10-25"]);
+    const st = stacksOf(week, "pr", gap);
+    expect(st.pricedDays[b]).toBe(1);
+    expect(st.pricedPrDays[b]).toBe(0);
+    expect(barHead(st, week, b)).toBe("no rates");
+    expect(barHead(stacksOf(week, "day", gap), week, b)).not.toBe("no rates");
+  });
+
+  it("leaves the total off a partial bar with no active PR", () => {
+    const week = (a: typeof answer) =>
+      foldBars(trendDayCells(a), "week", shownRange("week", 4, ctx.end), ctx);
+    const none = week(withPrs(() => 0));
+    const b = at(none, "2026-11-02");
+    expect(daysLine(stacksOf(none, "pr"), none, b)).toBe(
+      "3 of 7 days so far with data"
+    );
+    const some = week(answer);
+    expect(daysLine(stacksOf(some, "pr"), some, b)).toBe(
+      "3 of 7 days so far with data · 57 h total"
+    );
+    // Per commit and per day as before.
+    expect(daysLine(stacksOf(none, "commit"), none, b)).toMatch(/ h total$/);
+    expect(daysLine(stacksOf(none, "day"), none, b)).toBe(
+      "3 of 7 days so far with data"
+    );
   });
 });

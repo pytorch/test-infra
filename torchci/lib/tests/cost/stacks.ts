@@ -93,6 +93,7 @@ export interface Stacks {
   hours: Float64Array; // per bar: runner-hours behind the bar (raw, per day, main or PR)
   unpriced: Float64Array; // per bar: raw hours with no rate
   pricedDays: Int32Array; // per bar: days with data and a rate period
+  pricedPrDays: Int32Array; // per bar: priced days with a PR-trigger split
   keyTotals: Float64Array; // Σ value per key over the bars (legend)
   keyGroup: Int32Array; // cells.keys → key index (-1: none)
   lit: number | null; // the key a hovered drill row lights (drawn at the baseline)
@@ -397,10 +398,12 @@ export function trendStacks(folded: Folded, opts: StackOptions): Stacks {
   // (on days with a PR split); in $ only those on days with rates.
   const divisor = new Float64Array(nb);
   const pricedDays = new Int32Array(nb);
+  const pricedPrDays = new Int32Array(nb);
   for (let d = 0; d < nd; d++) {
     const b = folded.dayBar[d];
     if (b < 0 || !priced[d]) continue;
     pricedDays[b]++;
+    if (cells.prClassified[d]) pricedPrDays[b]++;
     if (per !== "day") divisor[b] += perDivisor(cells, d, per);
   }
   bars.forEach((bar, b) => {
@@ -428,6 +431,7 @@ export function trendStacks(folded: Folded, opts: StackOptions): Stacks {
     hours,
     unpriced,
     pricedDays,
+    pricedPrDays,
     keyTotals,
     keyGroup,
     lit,

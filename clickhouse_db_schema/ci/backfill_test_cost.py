@@ -20,27 +20,26 @@ Connection as migrate.py's: CLICKHOUSE_ENDPOINT, _USERNAME, _PASSWORD.
 """
 
 import argparse
+import http.client
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Sequence
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "tests"), str(HERE.parent)]
+import backfill_test_cost_s3 as reports  # noqa: E402
 import backfill_test_cost_stage as stage  # noqa: E402
-import check_test_cost  # noqa: E402  (clickhouse_db_schema/tests, on the path)
+import check_test_cost  # noqa: E402
+import migrate  # noqa: E402
+from backfill_test_cost_stage import Abort, BASELINE, C, COLUMNS, Day, ts  # noqa: E402
 
 
-reports, migrate, lit, ts = stage.reports, stage.migrate, stage.lit, stage.ts
-Abort, Day, BASELINE, COLUMNS, C = (
-    stage.Abort,
-    stage.Day,
-    stage.BASELINE,
-    stage.COLUMNS,
-    stage.C,
-)
+lit = migrate.literal
 SANDBOX_TARGET = f"{migrate.SANDBOX}.test_cost"
 BACKUP = check_test_cost.BACKUP
+SCRATCH = ("runs", "computed", "stage")
 # An AI agent must never, under any circumstances, pass this flag. It makes the
 # backfill write ci.test_cost; only a human decides that, by hand.
 DANGEROUSLY_AND_IRREVERSIBLY_WRITE_CI = "--dangerously-and-irreversibly-write-ci"
@@ -57,7 +56,7 @@ ONE_BLOCK = (
 )
 LATEST = "SELECT if(count() = 0, '', toString(max(computed_at))) AS at FROM {} WHERE {}"
 GATE = f"""SELECT count() AS rows, count() - uniqExact({stage.K}, trigger) AS repeated_keys,
-    countIf(held_milliseconds > occupancy_runner_milliseconds + 1) AS rows_held_over_occupancy,
+    countIf(held_milliseconds > occupancy_runner_milliseconds) AS rows_held_over_occupancy,
     uniqExact(computed_at) - 1 AS extra_computations FROM {{}}"""
 BACKUP_TABLE = f"""CREATE TABLE IF NOT EXISTS {BACKUP}
 ENGINE = MergeTree ORDER BY (repo, day, backed_up_at)
@@ -66,6 +65,12 @@ RESTORE = f"""INSERT INTO {{target}} ({C})
 SELECT {", ".join(COLUMNS[:-1])}, now64(3, 'UTC') FROM {BACKUP}
 WHERE source_table = {{target_name}} AND {{where}} AND backed_up_at = {{at}}
 SETTINGS {ONE_BLOCK}"""
+DROP_BY_NAME = f"never with `migrate.py drop`, which also deletes {BACKUP}"
+
+
+class Unsettled(Abort):
+    """The publish INSERT's outcome is unknown: it may still run, or have
+    committed. The day's stage table is kept."""
 
 
 class Db:
@@ -147,8 +152,10 @@ def restore_sql(target: str, repo: str, day: date, backed_up_at: str) -> str:
 
 
 def publish(db: Db, ctx: Day, target: str, at: str, rows: int) -> None:
-    """Back up the target's latest computation, then write the stage."""
+    """Back up the target's latest computation, check it is still the
+    latest, then write the stage."""
     db.write(BACKUP_TABLE.format(target=target, target_name=lit(target), at=ts(at)))
+    undo = f"nothing to restore: {target} had no computation of the day"
     if ctx.target_at:
         current = ctx.computation(target, ctx.target_at)
         db.write(
@@ -156,19 +163,37 @@ def publish(db: Db, ctx: Day, target: str, at: str, rows: int) -> None:
             f"SELECT {C}, {ts(at)}, {lit(target)} FROM {current}"
         )
         backup = (
-            f"{BACKUP} WHERE source_table = {lit(target)} AND backed_up_at = {ts(at)}"
+            f"{BACKUP} WHERE source_table = {lit(target)} AND {ctx.where} "
+            f"AND backed_up_at = {ts(at)}"
         )
         want, got = (
-            db.rows(f"SELECT count() AS n FROM {t}")[0]["n"] for t in (current, backup)
+            int(db.rows(f"SELECT count() AS n FROM {t}")[0]["n"])
+            for t in (current, backup)
         )
-        if want != got or not int(want):
+        if want != got or not want:
             raise Abort(f"the backup holds {got} of {want} rows")
+        undo = restore_sql(target, ctx.repo, ctx.day, at).replace("\n", " ")
         print(f"   backed up {got} rows computed {ctx.target_at}; to restore them:")
-        print("   " + restore_sql(target, ctx.repo, ctx.day, at).replace("\n", " "))
-    db.write(
-        f"INSERT INTO {target} ({C}) SELECT {C} FROM {ctx.table('stage')} SETTINGS {ONE_BLOCK}"
-    )
+        print(f"   {undo}")
+    now_at = latest(db, target, ctx)
+    if now_at != ctx.target_at:
+        raise Abort(f"{target} got a computation at {now_at} meanwhile")
     written = f"{target} WHERE {ctx.where} AND computed_at = {ts(at)}"
+    try:
+        db.write(
+            f"INSERT INTO {target} ({C}) SELECT {C} FROM {ctx.table('stage')} "
+            f"SETTINGS {ONE_BLOCK}"
+        )
+    except migrate.Failed as error:
+        if error.code is not None:
+            raise
+        raise Unsettled(
+            f"{error}. The INSERT may still be running, or have committed: "
+            f"SELECT count() FROM {written} gives {rows} once it has. To undo "
+            f"it: {undo}. {ctx.table('stage')} is kept for the INSERT that may "
+            f"still read it: drop it by name once that count settles, "
+            f"{DROP_BY_NAME}"
+        ) from error
     (row,) = db.rows(f"SELECT count() AS n, uniqExact(_part) AS parts FROM {written}")
     if int(row["n"]) != rows:
         raise Abort(f"wrote {row['n']} of {rows} rows at {at}: restore the backup")
@@ -210,6 +235,9 @@ def backfill(db: Db, args, target: str, ctx: Day) -> None:
         if args.execute
         else ""
     )
+    if args.execute:
+        print(f"   scratch tables {', '.join(ctx.table(k) for k in SCRATCH)}")
+    kept: List[str] = []
     try:
         if args.execute:
             db.write(
@@ -226,10 +254,29 @@ def backfill(db: Db, args, target: str, ctx: Day) -> None:
         recomputed = None if retained else stage.stage_expired(db, ctx, args, at)
         if args.execute:
             publish(db, ctx, target, at, gate(db, ctx, target, at, recomputed))
+    except Unsettled:
+        kept.append("stage")
+        raise
     finally:
         if args.execute:
-            for kind in ("runs", "computed", "stage"):
-                db.write(f"DROP TABLE IF EXISTS {ctx.table(kind)} SYNC")
+            drop_scratch(db, ctx, kept)
+
+
+def drop_scratch(db: Db, ctx: Day, kept: Sequence[str]) -> None:
+    """Drop the day's scratch tables but the kept ones. A failed drop is
+    printed, with the statement to run by hand, and the others go on."""
+    for kind in SCRATCH:
+        if kind in kept:
+            continue
+        sql = f"DROP TABLE IF EXISTS {ctx.table(kind)} SYNC"
+        try:
+            db.write(sql)
+        except migrate.Failed as error:
+            print(
+                f"   could not drop {ctx.table(kind)}: {error}; drop it by name, "
+                f"{DROP_BY_NAME}: {sql}",
+                file=sys.stderr,
+            )
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -258,7 +305,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error(f"--repo {args.repo!r}: expected owner/name")
     if args.write_ci and not args.execute:
         parser.error(f"{DANGEROUSLY_AND_IRREVERSIBLY_WRITE_CI} needs --execute")
-    if not reports.BASE_URL_RE.match(args.s3_base_url):
+    if not reports.BASE_URL_RE.fullmatch(args.s3_base_url):
         parser.error(
             f"--s3-base-url {args.s3_base_url!r}: expected http(s)://host[/path]"
         )
@@ -299,25 +346,44 @@ def main(argv=None) -> int:
                 )
             ]
         )
+        today = date.fromisoformat(
+            db.rows("SELECT toString(today()) AS today")[0]["today"]
+        )
     except (Abort, migrate.Failed) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(
         f"target {target}" + ("" if args.execute else "; dry run, nothing is written")
     )
-    recent, failures = datetime.now(timezone.utc).date() - timedelta(RECENT_DAYS), 0
+    recent, failures = today - timedelta(RECENT_DAYS), 0
+    oldest = today - timedelta(reports.MAX_AGE_DAYS)
     for day in args.days:
         if day >= recent:
             print(
                 f"== {day}: test_cost_mv recomputes it (today - {RECENT_DAYS} or later)"
             )
             continue
+        if day < oldest:
+            print(
+                f"   REFUSED {day}: older than today - {reports.MAX_AGE_DAYS}; S3 "
+                "deletes reports 90 days after they are written, so some of the "
+                "day's may be gone and its split would be wrong",
+                file=sys.stderr,
+            )
+            failures += len(repos)
+            continue
         for repo in repos:
             try:
                 if not reports.valid_repo(repo):
                     raise Abort(f"{repo!r} is not an owner/name repository")
                 backfill(db, args, target, Day(repo, day))
-            except (Abort, migrate.Failed, OSError, ValueError) as error:
+            except (
+                Abort,
+                migrate.Failed,
+                OSError,
+                ValueError,
+                http.client.HTTPException,
+            ) as error:
                 print(f"   ABORTED {repo} {day}: {error}", file=sys.stderr)
                 failures += 1
     print(f"{failures} (repo, day) aborted" if failures else "done")

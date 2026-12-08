@@ -13,7 +13,9 @@ import contextlib
 import io
 import os
 import re
+import sys
 import unittest
+from pathlib import Path
 from typing import Dict, List
 from unittest import mock
 
@@ -21,6 +23,7 @@ import check_test_cost
 from test_test_cost_migration import (
     apply,
     ci_migrations,
+    e2e_environment,
     E2ECase,
     insert_jobs,
     insert_runs,
@@ -28,6 +31,10 @@ from test_test_cost_migration import (
     rows as rows_of,
     server,
 )
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+import backfill_test_cost  # noqa: E402
 
 
 def source_row(d: str, group: str, wall: float) -> dict:
@@ -192,15 +199,14 @@ class CheckerOnTestTables(E2ECase):
         )
 
     def backup_table(self) -> str:
-        """The backfill's backup table, as backfill_test_cost.py creates it."""
-        table = f"{self.backup}.test_cost_backfill_backup"
-        server(self.database).run(
-            f"CREATE TABLE {table} ENGINE = MergeTree ORDER BY (repo, day, backed_up_at) "
-            f"AS SELECT {COLUMNS}, toDateTime64('2026-01-01 00:00:00', 3, 'UTC') "
-            f"AS backed_up_at, 'fortesting.test_cost' AS source_table "
-            f"FROM {self.database}.test_cost LIMIT 0"
+        """The backfill's backup table, made by its own statement."""
+        sql = backfill_test_cost.BACKUP_TABLE.format(
+            target=f"{self.database}.test_cost",
+            target_name="'fortesting.test_cost'",
+            at="toDateTime64('2026-01-01 00:00:00', 3, 'UTC')",
         )
-        return table
+        server(self.database).run(re.sub(r"\bfortesting\.", f"{self.backup}.", sql))
+        return f"{self.backup}.test_cost_backfill_backup"
 
     def copy(self, at: str, source: str = "") -> str:
         """A copy's backed_up_at and source_table, the checked table by default."""
@@ -208,17 +214,13 @@ class CheckerOnTestTables(E2ECase):
 
     def run_checks(self, days: str) -> Dict[str, List[str]]:
         """The checker's lines by check name, and its exit code under 'exit'."""
-        port = os.environ.get("CLICKHOUSE_E2E_PORT", "8123")
-        env = {
-            "CLICKHOUSE_ENDPOINT": f"http://{os.environ['CLICKHOUSE_E2E_HOST']}:{port}",
-            "CLICKHOUSE_USERNAME": os.environ.get("CLICKHOUSE_E2E_USER", "e2e"),
-            "CLICKHOUSE_PASSWORD": os.environ.get("CLICKHOUSE_E2E_PASSWORD", "e2e"),
-        }
         args = argparse.Namespace(
             days=days, repo=REPO, table=f"{self.database}.test_cost", sample=0
         )
         printed = io.StringIO()
-        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(printed):
+        with mock.patch.dict(os.environ, e2e_environment()), contextlib.redirect_stdout(
+            printed
+        ):
             checker = RenamingChecker(args)
             checker.renames = self.renames
             code = checker.run()

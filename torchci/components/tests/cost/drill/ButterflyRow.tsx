@@ -321,7 +321,7 @@ export default function ButterflyRow({
   const bandB = band ? frac(parent.b) : 0;
   // A row without the per's hours on either side: per commit, none on
   // pushes to main; per active PR, none PR-triggered.
-  const notOnMain =
+  const notOnPer =
     kind !== "total" &&
     ((per === "commit" && row.notOnMain) || (per === "pr" && row.notOnPr));
   const text = (v: number | null, approx: boolean) =>
@@ -331,7 +331,7 @@ export default function ButterflyRow({
     : row.a === null
     ? row.blankA
     : text(row.a, row.approxA);
-  const bText = notOnMain
+  const bText = notOnPer
     ? per === "pr"
       ? "not on PRs"
       : "not on main"
@@ -340,7 +340,7 @@ export default function ButterflyRow({
     : text(row.b, row.approxB);
   const showShare = totals !== undefined && kind !== "total" && !stale;
   const aShare = showShare ? shareText(row.a, totals.a) : "";
-  const bShare = showShare && !notOnMain ? shareText(row.b, totals.b) : "";
+  const bShare = showShare && !notOnPer ? shareText(row.b, totals.b) : "";
   const metric = changeMetric(row, chg);
   const zero = change.zero;
   const x = changeX(change, metric);
@@ -537,7 +537,7 @@ export default function ButterflyRow({
             }}
           />
         )}
-        {bars && !stale && !notOnMain && (
+        {bars && !stale && !notOnPer && (
           <BSegments
             a={row.a}
             b={row.b}
@@ -550,12 +550,11 @@ export default function ButterflyRow({
           sx={{
             ...valueSx,
             left:
-              bars && !notOnMain
+              bars && !notOnPer
                 ? `calc(${track(Math.max(s.end, bandB))} + 4px)`
                 : 8,
-            color:
-              notOnMain || row.b === null ? "text.disabled" : valueSx.color,
-            fontStyle: notOnMain ? "italic" : undefined,
+            color: notOnPer || row.b === null ? "text.disabled" : valueSx.color,
+            fontStyle: notOnPer ? "italic" : undefined,
           }}
         >
           {bText}
@@ -605,7 +604,7 @@ export default function ButterflyRow({
           <Box sx={{ ...num, color: "text.disabled" }}>…</Box>
           <Box sx={{ ...num, color: "text.disabled" }}>…</Box>
         </>
-      ) : notOnMain ? (
+      ) : notOnPer ? (
         <>
           <Box />
           <Box />

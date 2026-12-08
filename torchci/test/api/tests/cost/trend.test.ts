@@ -193,7 +193,10 @@ describe("compactTrend", () => {
     h: number,
     main = 0,
     pr = 0,
-    rows: { pr_rows?: number | string; other_rows?: number | string } = {}
+    rows: { pr_rows: number | string; other_rows: number | string } = {
+      pr_rows: 0,
+      other_rows: 0,
+    }
   ) => ({
     day_utc: d,
     label,
@@ -270,9 +273,10 @@ describe("compactTrend", () => {
         day("2026-11-02", "", 0, 0, 0, { pr_rows: 2, other_rows: 1 }),
         // Only pushes to main: nothing to split.
         day("2026-11-03", "linux.g6", 3, 3, 0, { pr_rows: 0, other_rows: 0 }),
-        // Rows without the counts read as nothing to split.
+        // Rows of neither trigger: nothing to split.
         day("2026-11-04", "linux.g6", 3),
       ],
+      [],
       []
     );
     expect(out.daily.days).toEqual([
@@ -295,6 +299,7 @@ describe("compactTrend", () => {
         // The rows outside the scope, folded into label '' at 0 h.
         { ...day("2026-11-03", "", 0), filling: 1 },
       ],
+      [],
       []
     );
     expect(out.labels).toEqual(["linux.g6"]);
@@ -318,7 +323,7 @@ describe("compactTrend", () => {
       day("2026-11-02", "linux.g6", 5.75, 0, 2.25),
       day("2026-11-03", "linux.2xlarge", 3, 1, 1.5),
     ];
-    const out = compactTrend(periods, rows, daily, []);
+    const out = compactTrend(periods, rows, daily, [], []);
     const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
     expect(total(out.cells.map((c) => c[3]))).toBe(8.75);
     expect(total(out.daily.cells.map((c) => c[2]))).toBe(8.75);
@@ -412,6 +417,13 @@ describe("getCostTrend", () => {
       undefined,
       undefined,
       undefined,
+    ]);
+    // Only the active PRs are kept by the server's query cache.
+    expect(query.mock.calls.map((c) => c[3])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      true,
     ]);
     expect(CostTrendSchema.safeParse(answer).success).toBe(true);
     expect(answer).toMatchObject({

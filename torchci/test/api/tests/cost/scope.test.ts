@@ -214,7 +214,7 @@ describe("compactScope", () => {
       main_runner_hours: 0,
       pr_runner_hours: 0.5,
     }));
-    const out = compactScope("o", A, B, rows, [], "day");
+    const out = compactScope("o", A, B, rows, [], [], "day");
     expect(out.pieces).toEqual([
       { side: 1, from: "2026-11-12", to: "2026-11-12" },
       { side: 1, from: "2026-11-13", to: "2026-11-13" },
@@ -258,6 +258,7 @@ describe("compactScope", () => {
         label: "y",
         runner_hours: 0.5,
         main_runner_hours: 0,
+        pr_runner_hours: 0,
         executed_hours: 0,
         skipped_hours: 0,
       },
@@ -268,6 +269,7 @@ describe("compactScope", () => {
         label: "x",
         runner_hours: 0,
         main_runner_hours: 0,
+        pr_runner_hours: 0,
         executed_hours: 0.125,
         skipped_hours: 0,
       },
@@ -288,7 +290,7 @@ describe("compactScope", () => {
       // Outside both sides, and a day the rollup does not hold.
       { day_utc: "2026-11-20", active_prs: 377 },
     ];
-    const out = compactScope("f", A, B, rows, days, "week", prRows);
+    const out = compactScope("f", A, B, rows, days, prRows, "week");
     expect(out.children).toEqual(["b.py", "a.py"]);
     expect(out.labels).toEqual(["y", "x"]);
     expect(out.pieces).toEqual([
@@ -324,11 +326,11 @@ describe("compactScope", () => {
         pr_unclassified: ["2026-11-12"],
       },
     ]);
-    expect(compactScope("o", A, B, rows, days).tests).toEqual([]);
+    expect(compactScope("o", A, B, rows, days, prRows).tests).toEqual([]);
   });
 
   test("a side with no days holds none", () => {
-    expect(scopeSide([], A)).toEqual({
+    expect(scopeSide([], A, [])).toEqual({
       days: [],
       pushes: [],
       filling: [],
@@ -367,11 +369,17 @@ describe("getCostScope", () => {
                 label: "linux.2xlarge",
                 runner_hours: 1,
                 main_runner_hours: 0,
+                pr_runner_hours: 0,
               },
             ]
           : id === "tests_cost_scope_days"
           ? [
-              { day_utc: "2026-11-05", filling: 0, pushes: 59 },
+              {
+                day_utc: "2026-11-05",
+                filling: 0,
+                pushes: 59,
+                pr_unclassified: 0,
+              },
               {
                 day_utc: "2026-11-12",
                 filling: 0,
@@ -439,6 +447,13 @@ describe("getCostScope", () => {
       undefined,
       undefined,
       undefined,
+    ]);
+    // Only the active PRs are kept by the server's query cache.
+    expect(query.mock.calls.map((c) => c[3])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      true,
     ]);
     expect(CostScopeSchema.parse(answer)).toEqual(answer);
     expect(answer.sides).toEqual([
@@ -528,6 +543,7 @@ describe("getCostScope", () => {
                 label: "linux.2xlarge",
                 runner_hours: 2,
                 main_runner_hours: 1,
+                pr_runner_hours: 0,
               },
             ]
           : []

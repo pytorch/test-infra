@@ -288,7 +288,7 @@ export interface ScopeRow {
   label: string;
   runner_hours: number | string;
   main_runner_hours: number | string;
-  pr_runner_hours?: number | string;
+  pr_runner_hours: number | string;
   executed_hours?: number | string;
   skipped_hours?: number | string;
 }
@@ -297,7 +297,7 @@ export interface ScopeDayRow {
   day_utc: string;
   filling: number | boolean | string;
   pushes: number | string;
-  pr_unclassified?: number | boolean | string;
+  pr_unclassified: number | boolean | string;
 }
 
 interface MachineRow {
@@ -344,7 +344,7 @@ export function pieceOf(
   return { side, from, to: ends.sort()[0] };
 }
 
-const isSet = (flag: number | boolean | string | undefined) =>
+const isSet = (flag: number | boolean | string) =>
   Number(flag) === 1 || flag === true;
 
 // A side's days as the answer holds them: the days the rollup holds inside
@@ -353,7 +353,7 @@ const isSet = (flag: number | boolean | string | undefined) =>
 export function scopeSide(
   dayRows: ScopeDayRow[],
   range: DayRange,
-  prRows: ActivePrsRow[] = []
+  prRows: ActivePrsRow[]
 ): ScopeSide {
   const rows = dayRows
     .filter((r) => r.day_utc >= range.from && r.day_utc <= range.to)
@@ -452,8 +452,8 @@ export function compactScope(
   b: DayRange,
   rows: ScopeRow[],
   dayRows: ScopeDayRow[],
-  span: PieceSpan = "week",
-  prRows: ActivePrsRow[] = []
+  prRows: ActivePrsRow[],
+  span: PieceSpan = "week"
 ): Pick<
   CostScope,
   "sides" | "pieces" | "children" | "labels" | "cells" | "tests"
@@ -465,7 +465,7 @@ export function compactScope(
     label: r.label,
     h: Number(r.runner_hours),
     mainH: Number(r.main_runner_hours),
-    prH: Number(r.pr_runner_hours ?? 0),
+    prH: Number(r.pr_runner_hours),
     executedH: Number(r.executed_hours ?? 0),
     skippedH: Number(r.skipped_hours ?? 0),
   }));
@@ -556,8 +556,10 @@ export async function getCostScope(
   };
   const started = performance.now();
   // About a second for a week a side, a few for a year a side; the active
-  // PRs read workflow_run apart, in parallel, in about 2-3.5 seconds
-  // (query-validation.md): not a heavy query.
+  // PRs read workflow_run apart, in parallel, in about 1.6 seconds and 4.4
+  // CPU-seconds for a week a side (query-validation.md): not a heavy query.
+  // The server keeps their answer a minute, which the drill's other requests
+  // for the same sides then read.
   const [rows, dayRows, machines, coOwners, environments, prRows]: [
     ScopeRow[],
     ScopeDayRow[],
@@ -588,10 +590,11 @@ export async function getCostScope(
     queryClickhouse(
       activePrsQuery("sides"),
       bound,
-      "tests_cost_scope_active_prs"
+      "tests_cost_scope_active_prs",
+      true
     ),
   ]);
-  const compact = compactScope(by, a, b, rows, dayRows, piece, prRows);
+  const compact = compactScope(by, a, b, rows, dayRows, prRows, piece);
   return {
     repo: params.repo,
     workflows,

@@ -294,21 +294,54 @@ describe("the active PRs", () => {
     expect(sides).toContain(DAYS.sides.replace(/\s+/g, " "));
   });
 
-  test("read no run before the repository's first day in the rollup, in every window, by a scalar on its (repo, day) prefix", () => {
+  test("read no run before the repository's first day in the rollup, in every window, by a scalar on its (repo, day) prefix; a repository without rows keeps none", () => {
     const clamp = `run_started_at >= (
-        SELECT toDateTime64(min(day), 3) FROM ${TEST_COST} WHERE repo = {repo: String}
+        SELECT if(count() = 0, toDateTime64('2200-01-01', 3), toDateTime64(min(day), 3))
+        FROM ${TEST_COST} WHERE repo = {repo: String}
       )`;
     for (const [name, sql] of Object.entries(SQL)) {
-      const where = sql.slice(sql.indexOf("WHERE"), sql.indexOf("GROUP BY id"));
-      expect([name, where]).toEqual([name, expect.stringContaining(clamp)]);
+      const prewhere = sql.slice(
+        sql.indexOf("PREWHERE"),
+        sql.indexOf("\n    WHERE")
+      );
+      expect([name, prewhere]).toEqual([name, expect.stringContaining(clamp)]);
     }
   });
 
-  test("take each run's latest version by _inserted_at, without FINAL, and leave out runs that ran no jobs", () => {
+  test("prewhere on the runs' start alone, the repository and the events after it", () => {
+    for (const [name, sql] of Object.entries(SQL)) {
+      const prewhere = sql.slice(
+        sql.indexOf("PREWHERE"),
+        sql.indexOf("\n    WHERE")
+      );
+      const where = sql.slice(
+        sql.indexOf("\n    WHERE"),
+        sql.indexOf("GROUP BY id")
+      );
+      expect([name, prewhere.length > 0, where.length > 0]).toEqual([
+        name,
+        true,
+        true,
+      ]);
+      for (const column of ["repository", "event", "head_branch"]) {
+        expect([name, prewhere.includes(column)]).toEqual([name, false]);
+      }
+      expect([name, where]).toEqual([
+        name,
+        expect.stringContaining("WHERE repository.full_name = {repo: String}"),
+      ]);
+      expect([name, where.includes("run_started_at")]).toEqual([name, false]);
+    }
+  });
+
+  test("take each attempt of a run as its latest version by _inserted_at, without FINAL, and leave out attempts that ran no jobs", () => {
     for (const sql of Object.values(SQL)) {
       expect(sql).toContain("FROM default.workflow_run\n");
       expect(sql).not.toContain("FINAL");
-      expect(sql).toContain("GROUP BY id");
+      // Per attempt, not per run: a re-run's attempt counts on its own
+      // start's day and its first attempt on its own, whatever days are
+      // asked for.
+      expect(sql).toContain("GROUP BY id, run_attempt\n");
       for (const column of [
         "run_started_at",
         "event",
@@ -340,6 +373,9 @@ describe("the active PRs", () => {
       "SELECT head_sha AS sha, number FROM materialized_views.pr_by_sha"
     );
     expect(sql).toContain("WHERE number IN repo_prs");
+    // An IN set needs no DISTINCT, which more than doubles the read's CPU.
+    expect(sql).toContain("SELECT number FROM default.pull_request");
+    expect(sql).not.toContain("DISTINCT number");
     expect(sql).toContain("sha_pr_cnt = 1 AND sha_pr > 0");
     expect(sql).toContain("concat('b:', hr, ':', hb)");
     expect(sql).toContain("toUInt32(uniqExact(");

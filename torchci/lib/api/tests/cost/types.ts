@@ -201,7 +201,7 @@ const HOURS = z.number().min(0);
 const ACTIVE_PRS = z
   .array(z.number().int().min(0))
   .describe(
-    "Each day's active pull requests, in days' order: the repository's distinct pull requests with a workflow run started that day (UTC) on a pull_request or pull_request_review event or a ciflow/ push, skipped and action_required runs left out, whatever the workflows asked for; 0 for a day without any. Cost per active PR divides the runner-hours of PR-triggered jobs (trigger pull_request) by them."
+    "Each day's active pull requests, in days' order: the repository's distinct pull requests with a workflow run, or a re-run's attempt, started that day (UTC) on a pull_request or pull_request_review event or a ciflow/ push, skipped and action_required attempts left out, whatever the workflows asked for; 0 for a day without any. Cost per active PR divides the runner-hours of PR-triggered jobs (trigger pull_request) by them."
   );
 const PR_UNCLASSIFIED = z
   .array(DAY)

@@ -702,9 +702,18 @@ function rowOf(
   const a = shownValue(fa, divisors[0], unit, basis);
   const b = shownValue(fb, divisors[1], unit, basis);
   const otherPer: Per = per === "day" ? "commit" : "day";
-  const hoursA = shownValue(fa, divisors[0], "hours", per) ?? 0;
-  const hoursB = shownValue(fb, divisors[1], "hours", per) ?? 0;
   const floor = hideFloor(per);
+  // Per active PR, a side with days but no figure (no PR split, or no
+  // active PR) is judged by its hours per day, so it never hides every row.
+  const visible = (f: ScopeFigures, d: SideDivisors): boolean => {
+    const v = shownValue(f, d, "hours", per);
+    if (v !== null) return v >= floor;
+    return (
+      per === "pr" &&
+      d.days > 0 &&
+      (shownValue(f, d, "hours", "day") ?? 0) >= HIDE_PER_DAY
+    );
+  };
   const { name, detail } = childName(by, key, info);
   return {
     key,
@@ -741,7 +750,7 @@ function rowOf(
       fb.prH === 0 &&
       divisors[0].prDays > 0 &&
       divisors[1].prDays > 0,
-    hidden: hoursA < floor && hoursB < floor,
+    hidden: !visible(fa, divisors[0]) && !visible(fb, divisors[1]),
     ...extra,
   };
 }

@@ -4,8 +4,10 @@ import { catalogLabelSql } from "lib/api/tests/options/options";
 
 // The rollup that holds test jobs' runner time by day, workflow, test file,
 // environment, runner labels and trigger, both attributions computed per job
-// (clickhouse_db_schema/ci/000004-test-cost-table.sql). Every query here sums
-// the two triggers together, pushes to main also apart where it counts them.
+// (clickhouse_db_schema/ci/000004-test-cost-table.sql; the triggers
+// push:main, pull_request and other are 000007-test-cost-pr-trigger.sql's).
+// Every query here sums the triggers together, pushes to main and
+// PR-triggered jobs also apart where it counts them.
 export const TEST_COST = `${CI_DATABASE}.test_cost`;
 
 // A test environment's machine, named as the tests page names its device:

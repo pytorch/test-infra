@@ -1,8 +1,9 @@
 """Tests of ci/backfill_test_cost.py.
 
 The unit tests need no ClickHouse: arguments, which S3 keys are kept, the
-ListObjectsV2 parsing and paging, the snapshot check, the plans and checks,
-and a dry run that sends only reads.
+ListObjectsV2 parsing and paging, which failures are retried, skipped or
+raised, the snapshot check, the plans and checks, days too old for S3, scratch
+drops that fail, and a dry run that sends only reads.
 
 BackfillEndToEnd runs the script on a throwaway ClickHouse: the ci migrations
 applied to a ci database, minimal default.workflow_job and workflow_run
@@ -26,6 +27,7 @@ any of them.
 """
 
 import contextlib
+import http.client
 import http.server
 import io
 import json
@@ -34,21 +36,25 @@ import re
 import sys
 import threading
 import unittest
+import urllib.error
 import urllib.parse
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Dict, List, Tuple
+from typing import Dict, List, Set, Tuple
 from unittest import mock
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+SCHEMA = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(SCHEMA / "ci"), str(SCHEMA)]
 import backfill_test_cost as backfill  # noqa: E402
-from test_test_cost_migration import SERVICE_WIDE, SOURCE_TABLES  # noqa: E402
+import backfill_test_cost_s3 as reports  # noqa: E402
+import backfill_test_cost_stage as stage  # noqa: E402
+import migrate  # noqa: E402
+import test_test_cost_migration as migration_test  # noqa: E402
 
 
-stage, reports, migrate = backfill.stage, backfill.reports, backfill.migrate
 lam = reports.lam
 HOST = os.environ.get("CLICKHOUSE_E2E_HOST", "")
 BUCKET = "gha-artifacts"
@@ -74,6 +80,47 @@ def listing_xml(objects: List[Tuple[str, datetime]], token: str = "") -> bytes:
     ).encode()
 
 
+def column_rows(trigger: str) -> List[dict]:
+    """system.columns rows of a test_cost table, its trigger of type trigger."""
+    return [
+        {"name": c, "type": trigger if c == "trigger" else "x"} for c in stage.COLUMNS
+    ]
+
+
+def answering(answers: List[Tuple[str, List[dict]]], sent: List[str]):
+    """An executor class answering each statement with the rows of the first
+    (marker, rows) whose marker it contains; it records them in sent."""
+
+    class Executor:
+        def run(self, sql):
+            sent.append(sql)
+            for marker, rows in answers:
+                if marker in sql:
+                    return "".join(json.dumps(row) + "\n" for row in rows)
+            raise AssertionError(f"unexpected statement {sql[:200]}")
+
+    return Executor
+
+
+class FakeDb:
+    """Db's interface for reports.load: the catalogs' id DEFAULTs, and writes
+    that fail as fail(sql, attempt) returns."""
+
+    def __init__(self, fail):
+        self.fail, self.writes = fail, []
+
+    def rows(self, sql):
+        return [
+            {"table": t, "default_expression": "1"} for t in lam.TEST_RUN_REPORTS_IDS
+        ]
+
+    def write(self, sql):
+        self.writes.append(sql)
+        error = self.fail(sql, len(self.writes))
+        if error:
+            raise error
+
+
 class UnitTests(unittest.TestCase):
     def test_arguments(self):
         args = backfill.parse_args(["--days", "2026-11-01:2026-11-03", "--repo", "a/b"])
@@ -90,6 +137,11 @@ class UnitTests(unittest.TestCase):
             ]
         )
         self.assertTrue(args.execute and args.write_ci)
+        for url in ["http://[::1]:9000/gha-artifacts", "http://127.0.0.1:8/b/c-d.e_f"]:
+            args = backfill.parse_args(
+                ["--days", "2026-11-01:2026-11-01", "--s3-base-url", url]
+            )
+            self.assertEqual(args.s3_base_url, url)
         bad = [
             ["--days", "2026-11-01"],
             ["--days", "2026-11-31:2026-12-01"],
@@ -100,9 +152,19 @@ class UnitTests(unittest.TestCase):
                 "2026-11-01:2026-11-01",
                 backfill.DANGEROUSLY_AND_IRREVERSIBLY_WRITE_CI,
             ],
-            ["--days", "2026-11-01:2026-11-01", "--s3-base-url", "https://x/'+y"],
-            ["--days", "2026-11-01:2026-11-01", "--s3-base-url", "https://x/{a,b}"],
             ["--days", "2026-11-01:2026-11-01", "--dangerously"],
+        ]
+        bad += [
+            ["--days", "2026-11-01:2026-11-01", "--s3-base-url", url]
+            for url in [
+                "https://x/'+y",
+                "https://x/{a,b}",
+                "https://x/a\n",
+                "https://x[1]/b",
+                "https://[::1]x/b",
+                "https://x/é",
+                "ftp://x/b",
+            ]
         ]
         bad += [
             ["--days", "2026-11-01:2026-11-01", "--repo", repo]
@@ -115,6 +177,7 @@ class UnitTests(unittest.TestCase):
                 "a b/c",
                 "a/b'",
                 "pyé/x",
+                "a/b\n",
                 "",
             ]
         ]
@@ -179,6 +242,11 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(reports.parse_listing(listing_xml([])), ([], None))
         with self.assertRaises(ValueError):
             reports.parse_listing(listing_xml([a]).replace(b"false", b"true"))
+        for page in [b"<ListBucketResult", listing_xml([a]).replace(b"Key>", b"Kay>")]:
+            with self.subTest(page=page), self.assertRaises(ValueError):
+                reports.parse_listing(page)
+        with self.assertRaises(ValueError):
+            reports.list_prefix("https://s3.example", "p/", lambda url: pages[""])
 
     def test_snapshot_check(self):
         at = "2026-11-05 03:30:00.000"
@@ -266,15 +334,6 @@ class UnitTests(unittest.TestCase):
     def test_dry_run_only_reads(self):
         day = datetime.now(timezone.utc).date() - timedelta(30)
         sent = []
-        columns = [
-            {
-                "name": c,
-                "type": "Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3)"
-                if c == "trigger"
-                else "x",
-            }
-            for c in stage.COLUMNS
-        ]
         totals = [
             dict(workflow_path=p, rows=1, **dict.fromkeys(stage.MS, 1))
             for p in ("m.yml", "p.yml")
@@ -286,22 +345,14 @@ class UnitTests(unittest.TestCase):
             {"path": "p.yml", "trigger": stage.PR, "job": "90", "run": "9"},
         ]
         answers = [
-            ("FROM system.columns", columns),
+            ("FROM system.columns", column_rows(migration_test.TRIGGER_TYPE)),
+            ("AS today", [{"today": str(day + timedelta(30))}]),
             ("AS at FROM ci.test_cost", [{"at": "2026-11-05 03:30:00.000"}]),
             ("AS at FROM fortesting.test_cost", [{"at": ""}]),
             ("AS floor FROM ci.runs", [{"floor": str(day + timedelta(1))}]),
             ("j.workflow_path AS path", jobs),
             ("GROUP BY workflow_path", totals),
         ]
-
-        class Executor:
-            def run(self, sql):
-                sent.append(sql)
-                for marker, rows in answers:
-                    if marker in sql:
-                        return "".join(json.dumps(row) + "\n" for row in rows)
-                raise AssertionError(f"unexpected statement {sql[:200]}")
-
         listed = []
 
         def fetch(url):
@@ -309,9 +360,9 @@ class UnitTests(unittest.TestCase):
             return listing_xml([("torchci-reports/o/r/7/70/a-1.report.jsonl", OLD)])
 
         out = io.StringIO()
-        with mock.patch.object(backfill, "connect", Executor), mock.patch.object(
-            reports, "fetch", fetch
-        ), contextlib.redirect_stdout(out):
+        with mock.patch.object(
+            backfill, "connect", answering(answers, sent)
+        ), mock.patch.object(reports, "fetch", fetch), contextlib.redirect_stdout(out):
             code = backfill.main(["--days", f"{day}:{day}", "--repo", "o/r"])
         self.assertEqual(code, 0, out.getvalue())
         for sql in sent:
@@ -330,36 +381,144 @@ class UnitTests(unittest.TestCase):
         self.assertIn("p.yml: 1 pull_request, 0 other jobs -> pull_request", text)
 
     def test_refuses_a_target_without_pull_request(self):
-        rows = [
-            {
-                "name": c,
-                "type": "Enum8('push:main' = 1, 'other' = 2)"
-                if c == "trigger"
-                else "x",
-            }
-            for c in stage.COLUMNS
-        ]
-
-        class Executor:
-            def run(self, sql):
-                return "".join(json.dumps(row) + "\n" for row in rows)
-
+        rows = column_rows("Enum8('push:main' = 1, 'other' = 2)")
         err = io.StringIO()
         with mock.patch.object(
-            backfill, "connect", Executor
+            backfill, "connect", answering([("", rows)], [])
         ), contextlib.redirect_stderr(err):
             code = backfill.main(["--days", "2026-11-01:2026-11-01", "--execute"])
         self.assertEqual(code, 1)
         self.assertIn("apply 000007 there first", err.getvalue())
+
+    def test_refuses_days_s3_may_have_lost_reports_of(self):
+        today = date(2026, 12, 8)
+        oldest = today - timedelta(reports.MAX_AGE_DAYS)
+        sent: List[str] = []
+        answers = [
+            ("FROM system.columns", column_rows(migration_test.TRIGGER_TYPE)),
+            ("AS today", [{"today": str(today)}]),
+        ]
+        out = io.StringIO()
+        with mock.patch.object(
+            backfill, "connect", answering(answers, sent)
+        ), mock.patch.object(
+            backfill, "backfill"
+        ) as called, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            days = f"{oldest - timedelta(1)}:{oldest}"
+            code = backfill.main(["--days", days, "--repo", "o/r"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn(
+            f"REFUSED {oldest - timedelta(1)}: older than today - 85", out.getvalue()
+        )
+        self.assertEqual([c.args[3].day for c in called.call_args_list], [oldest])
+
+    def test_fetch_retries_transient_failures_only(self):
+        def http_error(code):
+            return urllib.error.HTTPError("u", code, "m", None, None)
+
+        def get(outcomes):
+            calls = []
+
+            def urlopen(url, timeout):
+                calls.append(url)
+                outcome = outcomes[min(len(calls), len(outcomes)) - 1]
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return io.BytesIO(outcome)
+
+            with mock.patch.object(
+                reports.urllib.request, "urlopen", urlopen
+            ), mock.patch.object(reports, "BACKOFF", 0), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                try:
+                    return reports.fetch("u"), len(calls)
+                except Exception as error:
+                    return error, len(calls)
+
+        transient = [http_error(503), http_error(429), http_error(408)]
+        transient += [http.client.IncompleteRead(b"x"), TimeoutError("t")]
+        self.assertEqual(get([*transient[:3], b"page"]), (b"page", 4))
+        self.assertEqual(get([*transient[3:], b"page"]), (b"page", 3))
+        error, calls = get([http_error(500)])
+        self.assertEqual((error.code, calls), (500, reports.ATTEMPTS))
+        error, calls = get([http_error(404)])
+        self.assertEqual((error.code, calls), (404, 1))
+
+    def test_load_skips_content_errors_and_raises_the_rest(self):
+        def failed(code):
+            return migrate.Failed(f"code {code}", code)
+
+        def load(keys, fail):
+            db = FakeDb(fail)
+            with mock.patch.object(reports, "BACKOFF", 0), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                try:
+                    return reports.load(db, "t", "http://h/b", keys), len(db.writes)
+                except migrate.Failed as error:
+                    return error.code, len(db.writes)
+
+        def always(code):
+            return lambda sql, n: failed(code)
+
+        def with_k2(code):
+            return lambda sql, n: failed(code) if "k2" in sql else None
+
+        def twice(code):
+            return lambda sql, n: failed(code) if n < 3 else None
+
+        keys = ["k1", "k2", "k3"]
+        for code in reports.CONTENT_ERRORS:
+            # The batch fails, then each key on its own: only k2 is skipped.
+            self.assertEqual(load(keys, with_k2(code)), (["k2"], 4))
+            self.assertEqual(load(["k2"], always(code)), (["k2"], 1))
+        # Transient failures are retried, then the load goes on or raises.
+        for code in [None, *reports.TRANSIENT_ERRORS]:
+            self.assertEqual(load(keys, twice(code)), ([], 3))
+            self.assertEqual(load(keys, always(code)), (code, reports.ATTEMPTS))
+        # Any other error is raised at once.
+        self.assertEqual(load(keys, always(62)), (62, 1))
+        # A failure after the content error, key by key, is raised too.
+        self.assertEqual(
+            load(keys, lambda sql, n: failed(376 if n == 1 else 60)), (60, 2)
+        )
+
+    def test_insert_sql(self):
+        ids = dict.fromkeys(lam.TEST_RUN_REPORTS_IDS.values(), "1")
+        sql = reports.insert_sql("t", "http://h/b/a'b\\c", ids)
+        self.assertIn("s3('http://h/b/a\\'b\\\\c', 'LineAsString')", sql)
+        self.assertTrue(sql.endswith(f"SETTINGS {reports.LOAD_SETTINGS}"), sql[-200:])
+
+    def test_drop_scratch_goes_on_after_a_failed_drop(self):
+        dropped = []
+
+        class Writes:
+            def write(self, sql):
+                dropped.append(sql.split()[4])
+                if "_computed_" in sql:
+                    raise migrate.Failed("code 999", 999)
+
+        ctx = stage.Day("o/r", date(2026, 11, 1))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            backfill.drop_scratch(Writes(), ctx, ["stage"])
+        self.assertEqual(dropped, [ctx.table("runs"), ctx.table("computed")])
+        self.assertIn(
+            f"could not drop {ctx.table('computed')}: code 999", err.getvalue()
+        )
+        self.assertIn("never with `migrate.py drop`", err.getvalue())
 
 
 # --------------------------------------------------------------------------- end to end
 
 
 class S3(http.server.BaseHTTPRequestHandler):
-    """ListObjectsV2 (3 keys a page), GET and HEAD over OBJECTS."""
+    """ListObjectsV2 (3 keys a page), GET and HEAD over objects; GET and HEAD
+    of a key in failing answer 503 SlowDown."""
 
     objects: Dict[str, Tuple[bytes, datetime]] = {}
+    failing: Set[str] = set()
 
     def log_message(self, *args):
         pass
@@ -385,6 +544,8 @@ class S3(http.server.BaseHTTPRequestHandler):
                 token=page[-1][0] if len(keys) > 3 else "",
             )
             return self.reply(200, body)
+        if key in self.failing:
+            return self.reply(503, b"<Error><Code>SlowDown</Code></Error>")
         if key not in self.objects:
             return self.reply(404)
         body, modified = self.objects[key]
@@ -395,13 +556,7 @@ class S3(http.server.BaseHTTPRequestHandler):
 
 
 def server(database: str, settings: str = "") -> migrate.Http:
-    env = {
-        "CLICKHOUSE_ENDPOINT": f"http://{HOST}:{os.environ.get('CLICKHOUSE_E2E_PORT', '8123')}",
-        "CLICKHOUSE_USERNAME": os.environ.get("CLICKHOUSE_E2E_USER", "e2e"),
-        "CLICKHOUSE_PASSWORD": os.environ.get("CLICKHOUSE_E2E_PASSWORD", "e2e"),
-    }
-    with mock.patch.dict(os.environ, env):
-        executor = migrate.Http(database)
+    executor = migration_test.server(database)
     executor.url += settings
     return executor
 
@@ -478,7 +633,9 @@ class Scenario:
         )
         return int((midnight + timedelta(seconds=seconds)).timestamp() * 1000)
 
-    def report(self, job, run, runs, modified=OLD, bad_id=False) -> str:
+    def report(
+        self, job, run, runs, modified=OLD, bad_id=False, language="python"
+    ) -> str:
         lines = [
             {
                 "type": "report",
@@ -504,7 +661,7 @@ class Scenario:
                     "outcome_summary": "",
                     "started_at": self.stamp(start),
                     "ended_at": self.stamp(end),
-                    "language": "python",
+                    "language": language,
                 }
             )
         key = f"torchci-reports/{self.repo}/{run}/{job}/{runs[0][0]}-{uuid.uuid4()}.report.jsonl"
@@ -578,7 +735,7 @@ def view_rows(repo: str, day: date, database: str, workflow_run: str = "") -> st
     return stage.Day(repo, day).view(**params)
 
 
-def store_computation(table: str, repo: str, day: date, sql: str, at: str) -> None:
+def store_computation(table: str, sql: str, at: str) -> None:
     run(
         f"INSERT INTO {table} ({stage.C}) SELECT {', '.join(stage.COLUMNS[:-1])}, "
         f"toDateTime64('{at}', 3, 'UTC') FROM ({sql}) SETTINGS {stage.VIEW_SETTINGS}"
@@ -604,7 +761,7 @@ def latest_rows(table: str, repo: str, day: date, at: str = "") -> List[tuple]:
     ]
 
 
-def from_view(sql: str, owners_from: str = "") -> List[tuple]:
+def from_view(sql: str) -> List[tuple]:
     """latest_rows' shape for rows of a view query."""
     found = rows(
         f"SELECT {stage.K}, toString(trigger) AS trigger, owners, {', '.join(stage.MS)} FROM ({sql}) "
@@ -637,22 +794,11 @@ class BackfillEndToEnd(unittest.TestCase):
         cls.addClassCleanup(cls.drop)
         for name in ("ci", "fortesting", "history"):
             run(f"CREATE DATABASE {name}")
-        for sql in SOURCE_TABLES:
+        for sql in migration_test.SOURCE_TABLES:
             server("default").run(sql)
-        views = set()
-        for migration in migrate.migrations(stage.harness.SCHEMA / "ci"):
+        for migration in migration_test.ci_migrations("ci", "default", keep_views=()):
             for sql in migration.statements:
-                flat = " ".join(sql.split())
-                view = re.match(
-                    r"CREATE MATERIALIZED VIEW (?:IF NOT EXISTS )?(\w+) REFRESH ", flat
-                )
-                altered = re.match(r"ALTER TABLE (\w+) ", flat)
-                if view:
-                    views.add(view.group(1))
-                elif not (
-                    (altered and altered.group(1) in views) or SERVICE_WIDE.match(flat)
-                ):
-                    server("ci").run(sql)
+                server("ci").run(sql)
         for table in ("tests", "environments", "env_vars", "runs"):
             run(f"CREATE TABLE history.{table} AS ci.{table}")
         run("ALTER TABLE history.runs REMOVE TTL")
@@ -710,12 +856,19 @@ class BackfillEndToEnd(unittest.TestCase):
         )
         # a ciflow test job without reports: its row is all wall time
         main.job("ciflow", 4000, 4100, [])
-        # a report the replicator failed to ingest (bad run id) stays skipped
+        # reports the replicator failed to ingest (a bad run id, a language
+        # ci.tests lacks) stay skipped
         cls.bad = main.report(
             main.jobs[4][0],
             main.runs["ciflow"],
             [("test_ops.py", 1100, 1200)],
             bad_id=True,
+        )
+        cls.bad_language = main.report(
+            main.jobs[4][0],
+            main.runs["ciflow"],
+            [("test_ops.py", 1100, 1200)],
+            language="cobol",
         )
         # listed under the small side's run but refused: another day's job, a hostile name
         run_prefix = f"torchci-reports/pytorch/pytorch/{main.runs['ciflow']}"
@@ -755,19 +908,38 @@ class BackfillEndToEnd(unittest.TestCase):
         gone.job("dispatch", 0, 900, [[("test_nn.py", 10, 800)]])
         gone.job("dispatch", 1000, 1900, [[("test_ops.py", 1010, 1800)]])
 
+        # a mixed workflow for a baseline without 000007
+        narrow = Scenario("pytorch/narrow", EXPIRED, 8000)
+        narrow.job("ciflow", 0, 600, [[("test_nn.py", 10, 300)]])
+        narrow.job("dispatch", 0, 900, [[("test_nn.py", 10, 800)]])
+        narrow.job("dispatch", 1000, 1900, [[("test_ops.py", 1010, 1800)]])
+        # a small-side report S3 keeps refusing; without it, its job's row
+        # would be a no-report row that hides under the large side's
+        flaky = Scenario("pytorch/flaky", EXPIRED, 9000)
+        flaky.job("ciflow", 0, 600, [[("test_nn.py", 10, 300)]])
+        flaky.job("dispatch", 0, 900, [[("test_nn.py", 10, 800)]])
+        flaky.job("dispatch", 1000, 1900, [])
+        cls.flaky_key = flaky.keys[0]
+        # pull request only workflows for publish's own checks
+        more = [narrow, flaky]
+        for repo, first_id in (("pytorch/race", 10000), ("pytorch/unsettled", 11000)):
+            more.append(Scenario(repo, EXPIRED, first_id))
+            more[-1].job("pr", 0, 600, [[("test_nn.py", 10, 300)]])
+
         retained = Scenario("pytorch/pytorch", RETAINED, 5000)
         retained.job("pr", 0, 100, [[("test_nn.py", 10, 60)]])
         retained.job("main", 0, 500, [[("test_nn.py", 10, 400)]])
         retained.job("dispatch", 0, 300, [[("test_ops.py", 10, 200)]])
 
-        cls.scenarios = [main, snap, excess, gate, gone, retained]
+        expired = [main, snap, excess, gate, gone, *more]
+        cls.scenarios = expired + [retained]
         for scenario in cls.scenarios:
             scenario.insert()
         run(
             "INSERT INTO ci.owners (repo, file, owners) VALUES ('pytorch/pytorch', 'test_nn.py', ['nn'])"
         )
-        old_keys = [k for s in cls.scenarios[:5] for k in s.keys if k != missing]
-        assert ingest("history", cls.base, old_keys) == [cls.bad]
+        old_keys = [k for s in expired for k in s.keys if k != missing]
+        assert ingest("history", cls.base, old_keys) == [cls.bad, cls.bad_language]
         assert ingest("ci", cls.base, retained.keys) == []
         # ci.runs' first day ten days back: its floor is 9 days back
         floor_day = Scenario("pytorch/pytorch", TODAY - timedelta(10), 6000)
@@ -776,20 +948,18 @@ class BackfillEndToEnd(unittest.TestCase):
 
         # Baselines as 000005 computed them: pull request runs under 'other'.
         cls.truth = {}
-        for scenario in cls.scenarios[:5]:
+        for scenario in expired:
             two_way = view_rows(scenario.repo, EXPIRED, "history", TWO_WAY)
-            store_computation("ci.test_cost", scenario.repo, EXPIRED, two_way, BASE_AT)
+            store_computation("ci.test_cost", two_way, BASE_AT)
         store_computation(
             "ci.test_cost",
-            "pytorch/pytorch",
-            RETAINED,
             view_rows("pytorch/pytorch", RETAINED, "ci", TWO_WAY),
             BASE_AT,
         )
         # The truth: 000007's query over every report, with the owners the
         # baseline recorded; then owners change, which the backfill must not pick up.
         assert ingest("history", cls.base, [missing]) == []
-        for scenario in cls.scenarios[:5]:
+        for scenario in expired:
             cls.truth[scenario.repo] = from_view(
                 view_rows(scenario.repo, EXPIRED, "history")
             )
@@ -799,10 +969,17 @@ class BackfillEndToEnd(unittest.TestCase):
             "INSERT INTO ci.owners (repo, file, owners) VALUES ('pytorch/pytorch', 'test_nn.py', ['nn2'])"
         )
 
-    def backfill(self, *argv: str) -> Tuple[int, str]:
+    def backfill(self, *argv: str, settings: str = "", wrap=None) -> Tuple[int, str]:
+        """The script's exit code and output; settings are appended to its
+        connection URL, and wrap(executor) replaces its executor."""
+
+        def connect():
+            executor = server("default", self.SETTINGS + settings)
+            return wrap(executor) if wrap else executor
+
         out = io.StringIO()
         with mock.patch.object(
-            backfill, "connect", lambda: server("default", self.SETTINGS)
+            backfill, "connect", connect
         ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = backfill.main([*argv, "--s3-base-url", self.base])
         return code, out.getvalue()
@@ -826,7 +1003,7 @@ class BackfillEndToEnd(unittest.TestCase):
         code, out = self.backfill("--days", expired, "--repo", "pytorch/pytorch")
         self.assertEqual(code, 0, out)
         self.assertIn(
-            f"{TRUNK}: 2 pull_request, 2 other jobs; 3 reports on the small side, pull_request",
+            f"{TRUNK}: 2 pull_request, 2 other jobs; 4 reports on the small side, pull_request",
             out,
         )
         self.assertIn(
@@ -845,7 +1022,7 @@ class BackfillEndToEnd(unittest.TestCase):
         )
 
         # The expired day, over a sandbox holding the baseline: relabelled and
-        # subtracted workflows, one bad report skipped, the baseline backed up.
+        # subtracted workflows, the bad reports skipped, the baseline backed up.
         baseline = latest_rows("ci.test_cost", "pytorch/pytorch", EXPIRED)
         run(
             f"INSERT INTO fortesting.test_cost SELECT * FROM ci.test_cost WHERE repo = 'pytorch/pytorch' "
@@ -856,10 +1033,18 @@ class BackfillEndToEnd(unittest.TestCase):
         )
         self.assertEqual(code, 0, out)
         self.assertIn(
-            f"{TRUNK}: 2 pull_request, 2 other jobs; 3 reports on the small side, pull_request -> subtract",
+            f"{TRUNK}: 2 pull_request, 2 other jobs; 4 reports on the small side, pull_request -> subtract",
             out,
         )
-        self.assertIn("2 reports read, 1 skipped", out)
+        self.assertIn("2 reports read, 2 skipped", out)
+        for key, error in [
+            (self.bad, "CANNOT_PARSE_UUID"),
+            (self.bad_language, "UNKNOWN_ELEMENT_OF_ENUM"),
+        ]:
+            self.assertRegex(
+                out,
+                rf"not loaded, as the replicator could not: {re.escape(key)}: .*{error}",
+            )
         self.assertIn("in 1 part(s)", out)
         first = latest_rows("fortesting.test_cost", "pytorch/pytorch", EXPIRED)
         self.assert_close(first, self.truth["pytorch/pytorch"])
@@ -1027,6 +1212,215 @@ class BackfillEndToEnd(unittest.TestCase):
             exact=True,
         )
         self.assertEqual({r[5] for r in want}, {"push:main", "other", "pull_request"})
+
+    def scratch(self) -> List[str]:
+        """The scratch tables left in fortesting."""
+        return [
+            r["name"]
+            for r in rows(
+                "SELECT name FROM system.tables WHERE database = 'fortesting' "
+                "AND name LIKE 'backfill_test_cost_%' ORDER BY name"
+            )
+        ]
+
+    def test_a_transient_failure_aborts_the_day(self):
+        """A small-side report S3 keeps refusing (503) is retried, then the
+        day is left as it is: subtracting a small side without it would move
+        its time to the other trigger."""
+        days = f"{EXPIRED}:{EXPIRED}"
+        S3.failing.add(self.flaky_key)
+        self.addCleanup(S3.failing.discard, self.flaky_key)
+        with mock.patch.object(reports, "BACKOFF", 0):
+            code, out = self.backfill(
+                *("--days", days, "--repo", "pytorch/flaky", "--execute"),
+                # ClickHouse retries an S3 503 itself, s3_retry_attempts times
+                settings="&s3_retry_attempts=1",
+            )
+        self.assertEqual(code, 1, out)
+        retries = out.count(f"retrying loading {self.flaky_key}")
+        self.assertEqual(retries, reports.ATTEMPTS - 1, out)
+        self.assertIn("HTTP response code: 503", out)
+        self.assertIn(f"ABORTED pytorch/flaky {EXPIRED}", out)
+        self.assertEqual(
+            latest_rows("fortesting.test_cost", "pytorch/flaky", EXPIRED), []
+        )
+        self.assertEqual(self.scratch(), [])
+        # Once S3 serves it again, the day goes through.
+        S3.failing.discard(self.flaky_key)
+        code, out = self.backfill(
+            "--days", days, "--repo", "pytorch/flaky", "--execute"
+        )
+        self.assertEqual(code, 0, out)
+        self.assert_close(
+            latest_rows("fortesting.test_cost", "pytorch/flaky", EXPIRED),
+            self.truth["pytorch/flaky"],
+        )
+
+    def test_a_baseline_before_000007(self):
+        """ci.test_cost without 'pull_request' yet (000007 applied to the
+        sandbox first): the split day goes to the sandbox all the same."""
+        (create,) = rows("SHOW CREATE TABLE ci.test_cost")
+        two_way = (
+            create["statement"]
+            .replace(migration_test.TRIGGER_TYPE, "Enum8('push:main' = 1, 'other' = 2)")
+            .replace(
+                "CREATE TABLE ci.test_cost\n", "CREATE TABLE ci.test_cost_two_way\n"
+            )
+        )
+        self.assertNotIn("pull_request", two_way)
+        self.assertIn("ci.test_cost_two_way", two_way)
+        run(two_way)
+        self.addCleanup(run, "DROP TABLE IF EXISTS ci.test_cost_two_way SYNC")
+        run(
+            "INSERT INTO ci.test_cost_two_way SELECT * FROM ci.test_cost "
+            "WHERE repo = 'pytorch/narrow'"
+        )
+        run("EXCHANGE TABLES ci.test_cost AND ci.test_cost_two_way")
+        self.addCleanup(run, "EXCHANGE TABLES ci.test_cost AND ci.test_cost_two_way")
+        code, out = self.backfill(
+            "--days", f"{EXPIRED}:{EXPIRED}", "--repo", "pytorch/narrow", "--execute"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("-> subtract", out)
+        self.assert_close(
+            latest_rows("fortesting.test_cost", "pytorch/narrow", EXPIRED),
+            self.truth["pytorch/narrow"],
+        )
+
+    def test_rest_held_within_occupancy(self):
+        """Each side rounds its own columns, so a subtracted rest may hold
+        1 ms more than its occupancy: STAGE_EXPIRED caps it there and leaves
+        out a rest of zeros, and GATE counts any row holding more."""
+        ctx = stage.Day("pytorch/clamp", EXPIRED, base_at=BASE_AT)
+        computed, staged = ctx.table("computed"), ctx.table("stage")
+        for table in (computed, staged):
+            run(
+                f"CREATE TABLE {table} AS fortesting.test_cost "
+                "ENGINE = MergeTree ORDER BY tuple()"
+            )
+            self.addCleanup(run, f"DROP TABLE IF EXISTS {table} SYNC")
+
+        def insert(table, trigger, *files):
+            run(
+                f"INSERT INTO {table} ({stage.C}) VALUES "
+                + ", ".join(
+                    f"('{EXPIRED}', 'pytorch/clamp', '{TRUNK}', '{name}', '', 1, "
+                    f"['linux.2xlarge'], '{trigger}', [], {executed}, 0, {held}, "
+                    f"{occupancy}, {occupancy}, {stage.ts(BASE_AT)})"
+                    for name, executed, held, occupancy in files
+                )
+            )
+
+        insert("ci.test_cost", "other", ("a.py", 800, 1000, 1000), ("b.py", 0, 1, 1))
+        insert(computed, "pull_request", ("a.py", 400, 500, 501), ("b.py", 0, 0, 1))
+        small, none = stage.pairs([(TRUNK, stage.PR)]), stage.paths([])
+        sql = server("default", self.SETTINGS).run
+        sql(
+            stage.STAGE_EXPIRED.format(
+                stage=staged,
+                day=f"'{EXPIRED}'",
+                repo="'pytorch/clamp'",
+                at=stage.ts(BASE_AT),
+                small=small,
+                relabel=none,
+                relabel_pr=none,
+                computed_pairs=small,
+                large_pr=none,
+                subtract=stage.paths([TRUNK]),
+                where=ctx.where,
+                base_at=stage.ts(BASE_AT),
+                computed=computed,
+            )
+        )
+        got = rows(
+            "SELECT test_file, toString(trigger) AS t, toString(executed_test_milliseconds) AS e, "
+            "toString(held_milliseconds) AS h, toString(occupancy_runner_milliseconds) AS o, "
+            f"toString(test_ratio_runner_milliseconds) AS r FROM {staged} ORDER BY ALL"
+        )
+        self.assertEqual(
+            [tuple(r.values()) for r in got],
+            [
+                ("a.py", "other", "400", "499", "499", "499"),
+                ("a.py", "pull_request", "400", "500", "501", "501"),
+                ("b.py", "pull_request", "0", "0", "1", "1"),
+            ],
+        )
+
+        def over() -> str:
+            out = sql(backfill.GATE.format(staged) + "\nFORMAT JSONEachRow")
+            return str(json.loads(out)["rows_held_over_occupancy"])
+
+        self.assertEqual(over(), "0")
+        insert(staged, "other", ("c.py", 0, 2, 1))
+        self.assertEqual(over(), "1")
+
+    def test_publish_refuses_a_computation_after_the_gate(self):
+        real = backfill.gate
+        sneaked = "2099-01-01 00:00:00.000"
+
+        def then_another(db, ctx, target, at, recomputed):
+            checked = real(db, ctx, target, at, recomputed)
+            run(
+                f"INSERT INTO fortesting.test_cost SELECT * REPLACE (toDateTime64('{sneaked}', 3, 'UTC') "
+                f"AS computed_at) FROM ci.test_cost WHERE repo = 'pytorch/race' LIMIT 1"
+            )
+            return checked
+
+        with mock.patch.object(backfill, "gate", then_another):
+            code, out = self.backfill(
+                "--days", f"{EXPIRED}:{EXPIRED}", "--repo", "pytorch/race", "--execute"
+            )
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"got a computation at {sneaked} meanwhile", out)
+        self.assertEqual(
+            rows(
+                "SELECT toString(computed_at) AS at, toString(count()) AS n FROM fortesting.test_cost "
+                "WHERE repo = 'pytorch/race' GROUP BY at"
+            ),
+            [{"at": sneaked, "n": "1"}],
+        )
+        self.assertEqual(self.scratch(), [])
+
+    def test_an_unsettled_insert_keeps_the_stage(self):
+        """The publish INSERT commits, but its connection drops: the day is
+        reported unsettled with the check to run, and its stage table, which
+        a still running INSERT would read, is kept."""
+
+        class Dropped:
+            def __init__(self, executor):
+                self.executor = executor
+
+            def run(self, sql):
+                out = self.executor.run(sql)
+                if sql.startswith("INSERT INTO fortesting.test_cost (") and (
+                    "backfill_test_cost_stage_" in sql
+                ):
+                    raise migrate.Failed("cannot reach the server: timed out")
+                return out
+
+        code, out = self.backfill(
+            *("--days", f"{EXPIRED}:{EXPIRED}", "--repo", "pytorch/unsettled"),
+            "--execute",
+            wrap=Dropped,
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("may still be running, or have committed", out)
+        self.assertIn("nothing to restore", out)
+        kept = self.scratch()
+        self.assertEqual(len(kept), 1, kept)
+        self.assertIn("_stage_", kept[0])
+        self.assertIn(f"fortesting.{kept[0]} is kept", out)
+        run(f"DROP TABLE fortesting.{kept[0]} SYNC")
+        check, want = re.search(
+            r"(SELECT count\(\) FROM .*?) gives (\d+) once", out
+        ).groups()
+        self.assertEqual(
+            rows(check.replace("count()", "toString(count()) AS n")), [{"n": want}]
+        )
+        self.assert_close(
+            latest_rows("fortesting.test_cost", "pytorch/unsettled", EXPIRED),
+            self.truth["pytorch/unsettled"],
+        )
 
 
 class BackfillEndToEndOldAnalyzer(BackfillEndToEnd):

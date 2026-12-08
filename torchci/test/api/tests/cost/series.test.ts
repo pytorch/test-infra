@@ -24,7 +24,7 @@ const RANGE = { from: "2026-11-16", to: "2026-11-18" };
 const DAYS = [
   { day_utc: "2026-11-16", filling: 0, pushes: 45, pr_unclassified: 1 },
   { day_utc: "2026-11-17", filling: 0, pushes: 72, pr_unclassified: 0 },
-  { day_utc: "2026-11-18", filling: 1, pushes: 86 },
+  { day_utc: "2026-11-18", filling: 1, pushes: 86, pr_unclassified: 0 },
 ];
 const ACTIVE_PRS = [
   { day_utc: "2026-11-17", active_prs: "455" },
@@ -56,6 +56,7 @@ describe("compactSeries", () => {
         label: "y",
         runner_hours: 0.5,
         main_runner_hours: 0,
+        pr_runner_hours: 0,
       },
     ];
     expect(compactSeries("o", RANGE, rows, DAYS, ACTIVE_PRS)).toEqual({
@@ -84,7 +85,7 @@ describe("compactSeries", () => {
       main_runner_hours: 1,
       pr_runner_hours: 0.5,
     }));
-    const out = compactSeries("f", RANGE, rows, DAYS);
+    const out = compactSeries("f", RANGE, rows, DAYS, ACTIVE_PRS);
     expect(out.rest).toBe(true);
     expect(out.children).toHaveLength(SERIES_TOP + 1);
     expect(out.children[SERIES_TOP]).toBe("");
@@ -99,7 +100,7 @@ describe("compactSeries", () => {
     const total = (cells: number[][]) => cells.reduce((s, c) => s + c[3], 0);
     expect(total(out.cells)).toBe(rows.reduce((s, r) => s + r.runner_hours, 0));
     // Machines never fold.
-    expect(compactSeries("m", RANGE, rows, DAYS).rest).toBe(false);
+    expect(compactSeries("m", RANGE, rows, DAYS, ACTIVE_PRS).rest).toBe(false);
   });
 });
 
@@ -157,6 +158,12 @@ describe("getCostSeries", () => {
       undefined,
       undefined,
       undefined,
+    ]);
+    // Only the active PRs are kept by the server's query cache.
+    expect(query.mock.calls.map((c) => c[3])).toEqual([
+      undefined,
+      undefined,
+      true,
     ]);
     expect(CostSeriesSchema.parse(answer)).toEqual(answer);
     expect(answer.cells).toEqual([[1, 0, 0, 3, 1, 1.5]]);

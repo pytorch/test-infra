@@ -64,13 +64,44 @@ export function perLabel(unit: Unit, per: Per, value: number): string {
 }
 
 // A bar's head figure: "no data", "no PR data" (per active PR, no day with
-// a PR split), "no rates" ($, no day priced), else its value.
+// a PR split), "no rates" ($, no day priced; per active PR, no day with a PR
+// split priced or every PR hour unpriced), "–" (per active PR, no active PR
+// to divide by), else its value. Per active PR blanks as the drill's
+// blankText does.
 export function barHead(stacks: Stacks, folded: Folded, bar: number): string {
   const b = folded.bars[bar];
   if (b.data === 0) return "no data";
-  if (stacks.per === "pr" && b.prDays === 0) return "no PR data";
-  if (stacks.unit === "usd" && stacks.pricedDays[bar] === 0) return "no rates";
+  const usd = stacks.unit === "usd";
+  if (stacks.per === "pr") {
+    if (b.prDays === 0) return "no PR data";
+    const hours = stacks.hours[bar];
+    if (
+      usd &&
+      (stacks.pricedPrDays[bar] === 0 ||
+        (hours > 0 && stacks.unpriced[bar] >= hours))
+    ) {
+      return "no rates";
+    }
+    if (stacks.divisor[bar] === 0) return "–";
+  } else if (usd && stacks.pricedDays[bar] === 0) return "no rates";
   return perLabel(stacks.unit, stacks.per, stacks.total[bar]);
+}
+
+// A partial bar's days with data, per commit or per active PR with the
+// bar's total behind its figure; per active PR without a divisor has none.
+export function daysLine(
+  stacks: Stacks,
+  folded: Folded,
+  bar: number
+): string | null {
+  const note = daysNote(folded.bars[bar]);
+  if (note === null) return null;
+  const div = stacks.divisor[bar];
+  if (stacks.per === "day" || (stacks.per === "pr" && div === 0)) {
+    return `${note} with data`;
+  }
+  const total = amountLabel(costUnit(stacks.unit), stacks.total[bar] * div);
+  return `${note} with data · ${total} total`;
 }
 
 export interface TrendTooltipProps {
@@ -148,17 +179,8 @@ export default function TrendTooltip({
       lines.push(`${b.prDays} of ${b.data} days have PR split`);
     }
   }
-  const note = daysNote(b);
-  if (note !== null) {
-    lines.push(
-      stacks.per === "day"
-        ? `${note} with data`
-        : `${note} with data · ${amountLabel(
-            cu,
-            total * stacks.divisor[bar]
-          )} total`
-    );
-  }
+  const days = daysLine(stacks, folded, bar);
+  if (days !== null) lines.push(days);
   if (b.filling) lines.push("Includes a day still filling (reads low)");
   if (unit === "usd") {
     if (b.data > 0 && stacks.pricedDays[bar] === 0) {

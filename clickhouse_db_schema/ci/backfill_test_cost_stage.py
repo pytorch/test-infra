@@ -12,15 +12,14 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "tests"), str(HERE.parent)]
 import backfill_test_cost_s3 as reports  # noqa: E402
+import migrate  # noqa: E402
+import test_cost_harness as harness  # noqa: E402
 
 
-harness, migrate, lit = (
-    reports.test_cost_harness,
-    reports.migrate,
-    reports.migrate.literal,
-)
+lit = migrate.literal
 BASELINE = "ci.test_cost"
 PR, OTHER, MAIN = "pull_request", "other", "push:main"
 KEY = ["workflow_path", "test_file", "test_module", "environments_id", "runner_labels"]
@@ -62,9 +61,15 @@ EXCESS = f"""{DAY_CTES}SELECT DISTINCT s.workflow_path AS path
 FROM small AS s LEFT JOIN summed AS b ON {ON.format("s", "b")}
 WHERE {" OR ".join(f"s.{m} > b.b_{m} + 1" for m in MS)}
 SETTINGS join_use_nulls = 0"""
+# A subtracted workflow's rest of each column: baseline minus small side. Each
+# side rounds its columns on its own, so the rest's held time may come out 1 ms
+# over its occupancy: it is capped there.
+REST = {m: f"greatest(0, toInt64(b.b_{m}) - toInt64(s.{m}))" for m in MS}
+HELD, OCCUPANCY = "held_milliseconds", "occupancy_runner_milliseconds"
+REST[HELD] = f"least({REST[HELD]}, {REST[OCCUPANCY]})"
 # push:main rows as they are; relabelled workflows' summed rows; computed rows
 # (small sides, recomputed workflows) with the baseline's owners; and the
-# subtracted workflows' rest, baseline minus small side, rows of zeros left out.
+# subtracted workflows' rest, rows of zeros left out.
 STAGE_EXPIRED = f"""INSERT INTO {{stage}} ({C})
 {DAY_CTES}SELECT {{day}}, {{repo}}, {K}, label, owner_list, {", ".join(f"v_{m}" for m in MS)}, {{at}} FROM (
     SELECT {K}, toString(trigger) AS label, owners AS owner_list, {", ".join(f"{m} AS v_{m}" for m in MS)}
@@ -82,7 +87,7 @@ STAGE_EXPIRED = f"""INSERT INTO {{stage}} ({C})
     SELECT {K}, if(has({{large_pr}}, workflow_path), '{PR}', '{OTHER}'), b_owners,
         {", ".join(f"r_{m}" for m in MS)}
     FROM (
-        SELECT b.*, {", ".join(f"toUInt64(greatest(0, toInt64(b.b_{m}) - toInt64(s.{m}))) AS r_{m}" for m in MS)}
+        SELECT b.*, {", ".join(f"toUInt64({REST[m]}) AS r_{m}" for m in MS)}
         FROM summed AS b LEFT JOIN small AS s ON {ON.format("b", "s")}
         WHERE has({{subtract}}, b.workflow_path))
     WHERE greatest({", ".join(f"r_{m}" for m in MS)}) > 0)
@@ -225,8 +230,11 @@ def stage_expired(db, ctx: Day, args, at: str) -> List[str]:
         return []
     runs, computed = ctx.table("runs"), ctx.table("computed")
     reports.create_scratch(db, runs)
+    # The stage's types are the target's, whose trigger has 'pull_request'
+    # (the baseline's may not have it yet).
     db.write(
-        f"CREATE TABLE {computed} AS {BASELINE} ENGINE = MergeTree ORDER BY tuple()"
+        f"CREATE TABLE {computed} AS {ctx.table('stage')} "
+        "ENGINE = MergeTree ORDER BY tuple()"
     )
     view = ctx.view(
         retention_floor="1970-01-01",
@@ -235,15 +243,15 @@ def stage_expired(db, ctx: Day, args, at: str) -> List[str]:
     )
 
     def compute(sides: List[Tuple[str, str]], load: List[str]) -> List[str]:
-        failed = reports.load(db, runs, args.s3_base_url, load)
+        skipped = reports.load(db, runs, args.s3_base_url, load)
         db.write(COMPUTE.format(computed=computed, view=view, sides=pairs(sides)))
-        return failed
+        return skipped
 
     def small() -> List[Tuple[str, str]]:
         return [(p, flows[p].small) for p in plans["subtract"]]
 
     both = [(p, c) for p in plans["fallback"] for c in (PR, OTHER)]
-    failed = compute(small() + both, keys)
+    skipped = compute(small() + both, keys)
     common = {"where": ctx.where, "base_at": ts(ctx.base_at), "computed": computed}
     excess = [r["path"] for r in db.rows(EXCESS.format(small=pairs(small()), **common))]
     if excess and args.no_fallback:
@@ -261,9 +269,9 @@ def stage_expired(db, ctx: Day, args, at: str) -> List[str]:
             )
         ]
     if excess:
-        failed += compute([(p, flows[p].large) for p in excess], large)
+        skipped += compute([(p, flows[p].large) for p in excess], large)
     print(
-        f"   {len(keys) + len(large) - len(failed)} reports read, {len(failed)} skipped"
+        f"   {len(keys) + len(large) - len(skipped)} reports read, {len(skipped)} skipped"
     )
     both = [(p, c) for p in plans["fallback"] for c in (PR, OTHER)]
     db.write(

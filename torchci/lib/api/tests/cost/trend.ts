@@ -28,7 +28,7 @@ interface TrendRow {
   // Those of pushes to main, part of runner_hours.
   main_runner_hours: number;
   // Those of PR-triggered jobs, part of runner_hours.
-  pr_runner_hours?: number;
+  pr_runner_hours: number;
 }
 
 interface DailyRow {
@@ -36,12 +36,12 @@ interface DailyRow {
   label: string;
   runner_hours: number;
   main_runner_hours: number;
-  pr_runner_hours?: number;
+  pr_runner_hours: number;
   // 1 while the day's jobs may still be finishing (trendDailyQuery).
   filling?: number | boolean;
   // The group's rows with trigger pull_request and other (PR_SPLIT_ROWS).
-  pr_rows?: number | string;
-  other_rows?: number | string;
+  pr_rows: number | string;
+  other_rows: number | string;
 }
 
 interface PushesRow {
@@ -125,7 +125,7 @@ export function compactTrend(
   rows: TrendRow[],
   dailyRows: DailyRow[],
   pushRows: PushesRow[],
-  prRows: ActivePrsRow[] = []
+  prRows: ActivePrsRow[]
 ): Pick<CostTrend, "owners" | "labels" | "cells"> & {
   daily: Omit<CostTrend["daily"], "start">;
 } {
@@ -134,15 +134,15 @@ export function compactTrend(
     R extends {
       runner_hours: number;
       main_runner_hours: number;
-      pr_runner_hours?: number;
+      pr_runner_hours: number;
     }
   >(
     r: R
-  ): R & { pr_runner_hours: number } => ({
+  ): R => ({
     ...r,
     runner_hours: Number(r.runner_hours),
     main_runner_hours: Number(r.main_runner_hours),
-    pr_runner_hours: Number(r.pr_runner_hours ?? 0),
+    pr_runner_hours: Number(r.pr_runner_hours),
   });
   const kept = rows
     .map(numbers)
@@ -189,8 +189,8 @@ export function compactTrend(
   const split = new Map<string, { pr: number; other: number }>();
   for (const r of dailyAll) {
     const s = split.get(r.day_utc) ?? { pr: 0, other: 0 };
-    s.pr += Number(r.pr_rows ?? 0);
-    s.other += Number(r.other_rows ?? 0);
+    s.pr += Number(r.pr_rows);
+    s.other += Number(r.other_rows);
     split.set(r.day_utc, s);
   }
   const prUnclassified = days.filter((d) => {
@@ -237,8 +237,9 @@ export async function getCostTrend(
   // 0.4 CPU-seconds on today's rollup, and 3 for a year's months; the
   // pushes read three small columns of default.push in about a second; the
   // active PRs read workflow_run's runs of the daily totals' days the
-  // rollup holds in about 2.7 seconds, the slowest of the four
-  // (query-validation.md). None is a heavy query.
+  // rollup holds in about 1.8 seconds and 4.8 CPU-seconds, the slowest of
+  // the four (query-validation.md). None is a heavy query. The server keeps
+  // the active PRs a minute, which later requests for the same days read.
   const [rows, dailyRows, pushRows, prRows]: [
     TrendRow[],
     DailyRow[],
@@ -263,7 +264,8 @@ export async function getCostTrend(
     queryClickhouse(
       activePrsQuery("window"),
       { repo: params.repo, ...window.dailyParams },
-      "tests_cost_trend_active_prs"
+      "tests_cost_trend_active_prs",
+      true
     ),
   ]);
   const compact = compactTrend(

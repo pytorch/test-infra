@@ -510,35 +510,32 @@ export default function TrendsPanel(props: TrendsPanelProps) {
     const name = s.toUpperCase();
     const range = `${name} · ${rangeText(sel[s], false)}`;
     const grip = "drag to move it, click to pick it";
-    if (t.days === 0) {
-      return {
-        label: `${name} · no data`,
-        title: `${range} · no data · ${grip}`,
-        value: null,
-      };
-    }
+    const blank = (text: string, why: string = text): BandTab => ({
+      label: `${name} · ${text}`,
+      title: `${range} · ${why} · ${grip}`,
+      value: null,
+    });
+    if (t.days === 0) return blank("no data");
     // Per active PR over days without a PR split reads blank, never 0.
-    if (per === "pr" && t.prDays === 0) {
-      return {
-        label: `${name} · no PR data`,
-        title: `${range} · no PR data · ${grip}`,
-        value: null,
-      };
-    }
-    // $ over days without rates reads blank, never $0.
+    if (per === "pr" && t.prDays === 0) return blank("no PR data");
+    // $ over days without rates reads blank, never $0; per active PR also
+    // when every PR hour is unpriced, as the drill's blankText.
     if (
       unit === "usd" &&
-      (per === "day"
+      ((per === "day"
         ? t.pricedDays
         : per === "pr"
         ? t.pricedPrDays
-        : t.pricedPushes) === 0
+        : t.pricedPushes) === 0 ||
+        (per === "pr" && t.hours > 0 && t.unpriced >= t.hours))
     )
-      return {
-        label: `${name} · no rates`,
-        title: `${range} · no rates · ${grip}`,
-        value: null,
-      };
+      return blank("no rates");
+    // Per active PR with no active PR to divide by reads "–", never 0.
+    if (
+      per === "pr" &&
+      (unit === "usd" ? t.pricedActivePrs : t.activePrs) === 0
+    )
+      return blank("–", "no active PRs");
     const amount = fineAmountLabel(cu, t.value);
     const value = `${amount} ${perText}${
       priced === null ? "" : ` · ${priced}`

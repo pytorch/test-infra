@@ -269,8 +269,12 @@ describe("trendNeedDays: the one trend request holds every day the page reads ho
         label: "linux.g6",
         runner_hours: 1,
         main_runner_hours: 0,
+        pr_runner_hours: 0,
         filling: filling && d === yesterday ? 1 : 0,
+        pr_rows: 1,
+        other_rows: 0,
       })),
+      [],
       []
     );
     return {

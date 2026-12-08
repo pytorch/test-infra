@@ -419,6 +419,14 @@ describe("per active PR", () => {
     const a = spanTotals(fold, usd, A);
     // Oct 23 – 26 and 28: 5 priced days with a split, 24 active PRs.
     expect(a).toMatchObject({ pricedPrDays: 5, pricedActivePrs: 24 });
+    // Per bar: its priced days with a split (Oct 22 has none, Oct 27 no rate).
+    fold.bars.forEach((bar, i) => {
+      const split =
+        bar.data > 0 &&
+        bar.start !== "2026-10-22" &&
+        bar.start !== "2026-10-27";
+      expect(usd.pricedPrDays[i]).toBe(split ? 1 : 0);
+    });
     expect(a.usd).toBeCloseTo(2 * 18.5 * 5, 9);
     expect(a.unpriced).toBeCloseTo(18.5, 9);
     expect(a.value).toBeCloseTo((2 * 18.5 * 5) / 24, 9);

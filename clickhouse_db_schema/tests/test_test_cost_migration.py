@@ -41,7 +41,7 @@ import os
 import re
 import unittest
 import uuid
-from typing import List
+from typing import Dict, List, Sequence
 from unittest import mock
 
 from test_cost_harness import migrate, SCHEMA
@@ -94,15 +94,19 @@ JOBS = [
 ]
 
 
-def server(database: str) -> migrate.Http:
-    """migrate.py's client for `database` on the CLICKHOUSE_E2E_* server."""
+def e2e_environment() -> Dict[str, str]:
+    """migrate.py's connection variables naming the CLICKHOUSE_E2E_* server."""
     port = os.environ.get("CLICKHOUSE_E2E_PORT", "8123")
-    env = {
+    return {
         "CLICKHOUSE_ENDPOINT": f"http://{HOST}:{port}",
         "CLICKHOUSE_USERNAME": os.environ.get("CLICKHOUSE_E2E_USER", "e2e"),
         "CLICKHOUSE_PASSWORD": os.environ.get("CLICKHOUSE_E2E_PASSWORD", "e2e"),
     }
-    with mock.patch.dict(os.environ, env):
+
+
+def server(database: str) -> migrate.Http:
+    """migrate.py's client for `database` on the CLICKHOUSE_E2E_* server."""
+    with mock.patch.dict(os.environ, e2e_environment()):
         return migrate.Http(database)
 
 
@@ -116,9 +120,13 @@ def renamed(sql: str, database: str, sources: str) -> str:
     return re.sub(r"\bdefault\.(\w+)", rf"{sources}.\1", sql)
 
 
-def ci_migrations(database: str, sources: str) -> List[migrate.Migration]:
-    """The ci folder's migrations as migrate.py reads them, less health_mv and
-    the service-wide statements, their reads renamed (see the module doc)."""
+def ci_migrations(
+    database: str, sources: str, keep_views: Sequence[str] = (VIEW,)
+) -> List[migrate.Migration]:
+    """The ci folder's migrations as migrate.py reads them, less the
+    refreshable views not in keep_views (health_mv by default) with their
+    ALTERs, and less the service-wide statements, their reads renamed (see the
+    module doc)."""
     skipped = set()
     out = []
     for migration in migrate.migrations(FOLDER):
@@ -131,7 +139,7 @@ def ci_migrations(database: str, sources: str) -> List[migrate.Migration]:
                 re.IGNORECASE,
             )
             altered = re.match(r"ALTER TABLE (\w+) ", flat, re.IGNORECASE)
-            if view and view.group(1) != VIEW:
+            if view and view.group(1) not in keep_views:
                 skipped.add(view.group(1))
             elif (altered and altered.group(1) in skipped) or SERVICE_WIDE.match(flat):
                 pass

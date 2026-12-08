@@ -51,7 +51,7 @@ CLICKHOUSE_E2E_HOST=127.0.0.1 CLICKHOUSE_E2E_PORT=18123 \
 | `test_test_cost_migration.py` | Applies every `ci` migration through `migrate.py` to fresh databases (the view's `ci.*` and `default.*` reads renamed to them; `health_mv` and 000003's service-wide objects left out), then checks 000007: `trigger`'s three-value `Enum8`, rows written before it read back unchanged, it runs again cleanly, and a `SYSTEM REFRESH VIEW` appends each job's hours under its trigger. |
 | `check_test_cost.py` | Read-only sanity checks of the filled table after a refresh or backfill: freshness, both methods' totals agree, totals match job wall time in `default.workflow_job`, row bounds, rows for test jobs without reports, executed time against `ci.runs`, owner drift, parallelism and overhead, hours by trigger against `default.workflow_run`. `python3 check_test_cost.py --days 2026-11-01:2026-11-03`. Hours by trigger use 000007's three triggers on a day whose latest computation has `pull_request` rows, else 000005's two (`pull_request` counted as `other`), so days not recomputed since 000007 pass. Days before `ci.runs`' retention floor (the day after its oldest run, and no earlier than 12 days ago) have lost their runs: the no-report and executed-time checks report them as INFO, and the totals and trigger checks require at least their test jobs' wall time; the totals check also compares each such day's total with the first copy the backfill took of it from the checked table (earliest `backed_up_at` among rows whose `source_table` is the `--table` checked) in `fortesting.test_cost_backfill_backup`, when there is one. |
 | `test_check_test_cost.py` | `check_test_cost.py`'s per-day trigger rule, and the whole checker on databases built like the migration test's: a day as the view computes it, a day recomputed with two triggers, and a day past `ci.runs` retention against backups (the first copy of the checked table counts; later copies and the sandbox's do not). |
-| `test_backfill_test_cost.py` | `ci/backfill_test_cost.py` (below): argument checks, report key filtering, S3 listing pages, the snapshot check, each workflow's plan, the pre-write totals, and a dry run that only reads; end to end against a throwaway ClickHouse and a local mock S3, under both analyzers: an expired day with pull request only, other only and mixed workflows equal to the view's result over every report, a rerun giving the same rows, both fallbacks, the gate refusing a concurrent computation, reports gone from S3, a retained day, the backup and its restore. |
+| `test_backfill_test_cost.py` | `ci/backfill_test_cost.py` (below): argument checks, report key filtering, S3 listing pages and broken listings, which failures are retried, skipped or raised, the snapshot check, each workflow's plan, the pre-write totals, days too old for S3, scratch drops that fail, and a dry run that only reads; end to end against a throwaway ClickHouse and a local mock S3, under both analyzers: an expired day with pull request only, other only and mixed workflows equal to the view's result over every report (reports the replicator could not ingest skipped), a rerun giving the same rows, both fallbacks, a small-side report S3 keeps refusing aborting the day, a `ci.test_cost` without 000007, a subtracted rest's held time capped at its occupancy, the gate and the publish refusing a concurrent computation, a publish whose outcome is unknown keeping its stage table, reports gone from S3, a retained day, the backup and its restore. |
 
 Every test also checks the invariants: both methods add up to the counted
 jobs' wall time, held time adds up to busy time (the union of spans), and no
@@ -79,23 +79,57 @@ computation that readers then take as the day's latest, starting from
   the baseline was computed), or when the small side holds more time than the
   baseline on any row (a report the baseline lacked). `--no-fallback` aborts
   the day instead.
+- A subtracted workflow's rest has its held time capped at its occupancy:
+  each side rounds its own columns, so the difference can come out 1 ms over.
+
+Reading the reports, a failure that may pass when tried again (no ClickHouse
+error code, such as a dropped connection or a proxy's 502, 503 or 429; S3
+errors; timeouts; memory and concurrency limits: `TRANSIENT_ERRORS`) is
+retried with backoff, and so is a listing's (throttling, timeouts, S3 server
+and network errors). A report whose own content fails the replicator's SQL (an
+invalid run id, a language `ci.tests` lacks: `CONTENT_ERRORS`) is skipped, as
+the replicator failed on it and stored none of it. Any other failure, or one
+that outlasts its retries, aborts the day with nothing written: a small side
+missing a report would move its time to the other trigger without changing
+the totals the gate checks. Days older than `today() - 85` are refused: S3
+deletes the reports 90 days after they are written, so some may be gone.
+ClickHouse itself retries an S3 that keeps failing (its server setting
+`s3_retry_attempts`), past `max_execution_time`, so such a load ends as a
+client timeout after 600 s, which the script then retries.
 
 Nothing is written until the staged day passes these checks: it has rows, no
-repeated keys, and held time within occupancy; the target's latest
-computation is unchanged since it was read; per workflow, the baseline's
-totals, within 1 ms per row on all five columns for relabelled and subtracted
-workflows, and within 1 ms per row plus 1 % (`MAX_DRIFT`) for recomputed ones
-(fallbacks, and every workflow of a day `ci.runs` holds): either way on the
-wall time columns, only downwards on executed, skipped and held time, so a
-recomputation missing reports (expired from S3, say) is refused.
+repeated keys, and no row whose held time exceeds its occupancy; the target's
+latest computation is unchanged since it was read; per workflow, the
+baseline's totals, within 1 ms per row on all five columns for relabelled and
+subtracted workflows, and within 1 ms per row plus 1 % (`MAX_DRIFT`) for
+recomputed ones (fallbacks, and every workflow of a day `ci.runs` holds):
+either way on the wall time columns, only downwards on executed, skipped and
+held time, so a recomputation missing reports (expired from S3, say) is
+refused.
 
 Then the target's latest computation of the day is copied to
 `fortesting.test_cost_backfill_backup`, with `backed_up_at` (the new
-computation's `computed_at`) and `source_table`, and the day is written with
-one `INSERT` of one block, so readers never see half of it. Scratch tables
-`fortesting.backfill_test_cost_{runs,computed,stage}_<tag>` are dropped after
-each day, also when it fails; if the process is killed, drop them by hand
-(`migrate.py drop` lists the sandbox).
+computation's `computed_at`) and `source_table`, checked once more to be the
+latest, and the day is written with one `INSERT` of one block, so readers
+never see half of it. If that `INSERT` fails without a ClickHouse error code
+(a timeout, a dropped connection), it may still be running or have committed:
+the day is reported with the count to check and the restore, and its stage
+table is kept for the `INSERT` that may still read it.
+
+Each day of an `--execute` run prints its scratch tables,
+`fortesting.backfill_test_cost_{runs,computed,stage}_<tag>`. They are dropped
+after the day, also when it fails, but for a kept stage table; a drop that
+fails is printed and the others go on. Drop any left over (the process killed,
+a failed drop, a kept stage table once its count settles) by name:
+`DROP TABLE IF EXISTS fortesting.backfill_test_cost_stage_<tag> SYNC`, and
+find them with
+`SELECT name FROM system.tables WHERE database = 'fortesting' AND name LIKE 'backfill_test_cost_%'`.
+Never with `migrate.py drop`: it empties the whole sandbox, the backup
+included; copy `fortesting.test_cost_backfill_backup` elsewhere first if the
+sandbox must be emptied.
+
+One operator runs the backfill at a time: two runs on the same day can both
+pass the last check before either writes.
 
 Run order:
 
@@ -103,7 +137,8 @@ Run order:
    sandbox the backfill writes by default:
    `python3 migrate.py --folder ci apply --execute`.
 2. Dry run, which writes nothing:
-   `python3 ci/backfill_test_cost.py --days 2026-10-29:<today - 4>`. It covers
+   `python3 ci/backfill_test_cost.py --days 2026-10-29:<today - 4>` (days from
+   ClickHouse's `today() - 3` on are left to `test_cost_mv`). It covers
    every repository `ci.test_cost` has on those days, or one with
    `--repo owner/name`, and prints, per `(repo, day)`, whether `ci.runs` still
    holds it, each workflow's jobs and plan, and how many reports it would read.
