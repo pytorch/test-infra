@@ -112,6 +112,13 @@ describe("drill, bars, banner and cases OpenAPI", () => {
       false,
     ],
     [
+      "/api/tests/cost/backends",
+      "getTestsCostBackends",
+      ["repo", "window", "workflow"],
+      "CostBackends",
+      true,
+    ],
+    [
       "/api/tests/cost/coverage/jobs",
       "getTestsCostCoverageJobs",
       ["repo", "from", "to"],

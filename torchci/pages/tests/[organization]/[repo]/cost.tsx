@@ -1,4 +1,4 @@
-import { Stack } from "@mui/material";
+import { Stack, Tab, Tabs } from "@mui/material";
 import CoverageBanner from "components/tests/cost/banner/CoverageBanner";
 import DrillTable from "components/tests/cost/drill/DrillTable";
 import ScopeHead from "components/tests/cost/drill/ScopeHead";
@@ -9,6 +9,7 @@ import PageFacts from "components/tests/cost/PageFacts";
 import RatesControl from "components/tests/cost/rates/RatesControl";
 import RateStrip from "components/tests/cost/rates/RateStrip";
 import ScopeKeys from "components/tests/cost/ScopeKeys";
+import BackendTrends from "components/tests/cost/trends/BackendTrends";
 import TrendsPanel from "components/tests/cost/trends/TrendsPanel";
 import WorkflowsCard from "components/tests/cost/WorkflowsCard";
 import HubTabs from "components/tests/HubTabs";
@@ -31,6 +32,7 @@ import {
 } from "lib/api/tests/cost/contracts";
 import type { CostTrend, RunnerHours } from "lib/api/tests/cost/types";
 import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
+import { EXECUTORCH_REPO } from "lib/tests/cost/backend";
 import {
   costApiUrl,
   costChoices,
@@ -94,6 +96,8 @@ export default function Page() {
   const write = useCostUrl();
   const workflows = q.workflows;
   const t = q.trends;
+  const [showBackend, setShowBackend] = useState(false);
+  const backendMode = repo === EXECUTORCH_REPO && showBackend;
   const show = t.show ?? DEFAULT_SHOW[t.rollup];
 
   // ── The trend: one day-rollup fetch; weeks and months fold in the browser.
@@ -328,32 +332,73 @@ export default function Page() {
         trail={drill.trail}
         onTrailChange={drill.focus}
       />
-      <TrendsPanel
-        answer={trend.trend}
-        context={ctx}
-        loading={
-          trendUrl !== null && !current(trend.trend, trendUrl, trendEcho)
+      {repo === EXECUTORCH_REPO && (
+        <Tabs
+          value={backendMode ? "backend" : "test-jobs"}
+          onChange={(_, value) => setShowBackend(value === "backend")}
+          aria-label="CI runner-hours trend breakdown"
+        >
+          <Tab
+            id="test-jobs-tab"
+            aria-controls="cost-trend-panel"
+            label="Owner / Machine"
+            value="test-jobs"
+          />
+          <Tab
+            id="backend-tab"
+            aria-controls="cost-trend-panel"
+            label="Backend"
+            value="backend"
+          />
+        </Tabs>
+      )}
+      <div
+        id={repo === EXECUTORCH_REPO ? "cost-trend-panel" : undefined}
+        role={repo === EXECUTORCH_REPO ? "tabpanel" : undefined}
+        aria-labelledby={
+          repo === EXECUTORCH_REPO
+            ? backendMode
+              ? "backend-tab"
+              : "test-jobs-tab"
+            : undefined
         }
-        query={t}
-        compare={compare}
-        onQueryChange={onTrendsChange}
-        pricer={pricer}
-        runnerHours={prepared}
-        scope={drill.bars}
-        series={series}
-        seriesLoading={!drill.bars.fromTrend && !series}
-        workflowScope={workflowScope}
-        slots={{
-          trail: <ScopeTrail drill={drill} />,
-          head: <ScopeHead drill={drill} />,
-          table: <DrillTable drill={drill} />,
-        }}
-        renderStrip={(g) =>
-          pricer && !pricer.set.legacy ? (
-            <RateStrip pricer={pricer} {...g} />
-          ) : null
-        }
-      />
+      >
+        {backendMode ? (
+          <BackendTrends
+            workflows={workflows}
+            pricer={pricer}
+            unit={unit}
+            onUnitChange={(next) => onTrendsChange({ unit: next })}
+          />
+        ) : (
+          <TrendsPanel
+            answer={trend.trend}
+            context={ctx}
+            loading={
+              trendUrl !== null && !current(trend.trend, trendUrl, trendEcho)
+            }
+            query={t}
+            compare={compare}
+            onQueryChange={onTrendsChange}
+            pricer={pricer}
+            runnerHours={prepared}
+            scope={drill.bars}
+            series={series}
+            seriesLoading={!drill.bars.fromTrend && !series}
+            workflowScope={workflowScope}
+            slots={{
+              trail: <ScopeTrail drill={drill} />,
+              head: <ScopeHead drill={drill} />,
+              table: <DrillTable drill={drill} />,
+            }}
+            renderStrip={(g) =>
+              pricer && !pricer.set.legacy ? (
+                <RateStrip pricer={pricer} {...g} />
+              ) : null
+            }
+          />
+        )}
+      </div>
       {trend.error !== undefined && (
         <LoadError
           what="the trend"

@@ -270,6 +270,15 @@ argMax per id instead of `ORDER BY _inserted_at DESC LIMIT 1 BY id` (4.34 / 4.07
 extracted once per job (4.61 / 6.55 / 4.75 s vs 4.80 / 4.87 / 4.94 s). Neither beats
 run-to-run noise, so the form that mirrors test_cost_mv stays.
 
+### ExecuTorch backend trend
+
+`BACKEND_JOBS_SQL` uses the coverage job eligibility rules and filters to
+ExecuTorch before picking the latest row per job. A local ClickHouse fixture
+with 500,000 jobs and duplicate/skip/UTC boundary cases was explained and run
+six times per variant, alternating order: all 3,425 rows matched the same
+query with the repository filter after the pick. These are fixture checks,
+not production timing or plan validation.
+
 ### The cases gate
 
 `ci.runs` is sorted by `(tests_id, environments_id, …)` and partitioned by day. A file's
