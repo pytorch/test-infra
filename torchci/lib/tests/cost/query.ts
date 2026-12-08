@@ -33,7 +33,8 @@ import type { CostChoices, CostUnit } from "lib/tests/cost/runnerHours";
 // What the cost page shows, read from and written to its URL under
 // COST_PAGE_PARAMETER_DEFINITIONS' names, defaults left off: the workflow
 // scope (empty for every workflow), the trends' state (rollup, bars shown, A
-// and B or a relative preset, per day or per commit, hours or $), the
+// and B or a relative preset, per day, per commit or per active PR, hours or
+// $), the
 // drill-down's (the trail and how its tables are drawn), and the days of the
 // PR signals and the workflows card. Nothing is checked against an answer
 // here: names the data lacks stay in the URL, and the drill-down decides
@@ -112,7 +113,7 @@ function resolveTrends(asked: ReturnType<typeof decodeCostPage>): TrendsQuery {
       (a !== null && b !== null) || cmp === DEFAULT_PRESET[rollup] ? null : cmp,
     a,
     b,
-    per: asked.per === "commit" ? "commit" : "day",
+    per: asked.per === "commit" || asked.per === "pr" ? asked.per : "day",
     unit: asked.unit === "usd" ? "usd" : "hours",
     ...(minSlot === null ? {} : { minSlot }),
   };

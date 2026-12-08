@@ -1,6 +1,7 @@
 // How the trend's queries read ci.test_cost: each day as last computed, by
 // the runner labels a rates file prices, an owner's share split evenly,
-// pushes to main by their day; and the example trend beside the cost page's
+// pushes to main by their day, PR-triggered hours as the trigger
+// pull_request; and the example trend beside the cost page's
 // tests is what the endpoint makes of its rows, so the page's tests read a
 // real answer.
 
@@ -30,13 +31,19 @@ describe("how the trend reads the rows", () => {
     }
   });
 
-  test("runner-hours as milliseconds over 3,600,000, rounded to 0.0001 h; those of pushes to main as the trigger push:main", () => {
+  test("runner-hours as milliseconds over 3,600,000, rounded to 0.0001 h; those of pushes to main as the trigger push:main, of PRs as pull_request", () => {
     for (const sql of [trendSql, daily]) {
       expect(sql).toMatch(/round\(sum[\s\S]*?\/ 3600000, 4\) AS runner_hours/);
       expect(sql).toContain("AS main_runner_hours");
       expect(sql).toContain("trigger = 'push:main'");
-      expect(sql).not.toMatch(/trigger = 'other'/);
+      expect(sql).toContain("AS pr_runner_hours");
+      expect(sql).toContain("trigger = 'pull_request'");
+      // No hours are summed by the trigger other: it only marks the days
+      // without a PR-trigger split.
+      expect(sql).not.toMatch(/sumIf\([^)]*trigger = 'other'/);
     }
+    expect(trendSql).not.toMatch(/trigger = 'other'/);
+    expect(daily).toContain("countIf(trigger = 'other') AS other_rows");
   });
 
   test("an owner's share alike: a file's hours split evenly among its owners, the buckets for files without", () => {
@@ -61,27 +68,38 @@ describe("how the trend reads the rows", () => {
 });
 
 describe("the example trend is what the endpoint makes of its rows", () => {
-  test("trend.json: its cells, daily totals and pushes, as compactTrend answers them", () => {
-    const rows = trend.cells.map(([p, o, l, h, main]) => ({
+  test("trend.json: its cells, daily totals, pushes, active PRs and days without a PR-trigger split, as compactTrend answers them", () => {
+    const rows = trend.cells.map(([p, o, l, h, main, pr]) => ({
       period: trend.periods[p],
       owner: trend.owners[o],
       label: trend.labels[l],
       runner_hours: h,
       main_runner_hours: main,
+      pr_runner_hours: pr,
     }));
     const filling = new Set(trend.daily.filling);
-    const dailyRows = trend.daily.cells.map(([d, l, h, main]) => ({
+    const unclassified = new Set(trend.daily.pr_unclassified);
+    const dailyRows = trend.daily.cells.map(([d, l, h, main, pr]) => ({
       day_utc: trend.daily.days[d],
       label: trend.labels[l],
       runner_hours: h,
       main_runner_hours: main,
+      pr_runner_hours: pr,
       filling: filling.has(trend.daily.days[d]) ? 1 : 0,
+      pr_rows: unclassified.has(trend.daily.days[d]) ? 0 : 1,
+      other_rows: 1,
     }));
     const pushRows = trend.daily.days.map((day, d) => ({
       day_utc: day,
       pushes: trend.daily.pushes[d],
     }));
-    expect(compactTrend(trend.periods, rows, dailyRows, pushRows)).toEqual({
+    const prRows = trend.daily.days.map((day, d) => ({
+      day_utc: day,
+      active_prs: trend.daily.active_prs[d],
+    }));
+    expect(
+      compactTrend(trend.periods, rows, dailyRows, pushRows, prRows)
+    ).toEqual({
       owners: trend.owners,
       labels: trend.labels,
       cells: trend.cells,
@@ -89,6 +107,8 @@ describe("the example trend is what the endpoint makes of its rows", () => {
         days: trend.daily.days,
         filling: trend.daily.filling,
         pushes: trend.daily.pushes,
+        active_prs: trend.daily.active_prs,
+        pr_unclassified: trend.daily.pr_unclassified,
         cells: trend.daily.cells,
       },
     });

@@ -68,10 +68,16 @@ def counted_jobs(
 
 
 def trigger(job: Job) -> str:
-    """test_cost.trigger of the job's run, mirroring 000005: push:main for a
-    push to main or master, other for everything else."""
+    """test_cost.trigger of the job's run, mirroring 000007: push:main for a
+    push to main or master; pull_request for a pull_request or
+    pull_request_review run, or a push of a ciflow/ tag; other for everything
+    else."""
     if job.event == "push" and job.branch in ("main", "master"):
         return "push:main"
+    if job.event in ("pull_request", "pull_request_review") or (
+        job.event == "push" and job.branch.startswith("ciflow/")
+    ):
+        return "pull_request"
     return "other"
 
 

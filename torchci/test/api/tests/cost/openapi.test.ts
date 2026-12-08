@@ -149,3 +149,67 @@ describe("drill, bars, banner and cases OpenAPI", () => {
     expect(by.schema.enum).toEqual(["o", "m", "f", "lane", "label"]);
   });
 });
+
+describe("per active PR in the OpenAPI document", () => {
+  const document = buildOpenApiDocument();
+  const schemas = document.components.schemas as Record<string, any>;
+  const op = (path: string) => (document.paths[path] as any).get;
+  // A component, or a property's schema through its $ref.
+  const resolve = (schema: any): any =>
+    schema.$ref ? schemas[schema.$ref.split("/").pop()] : schema;
+  const parts: Record<string, any> = {
+    "CostTrend.daily": resolve(schemas.CostTrend.properties.daily),
+    "CostScope.sides[]": resolve(
+      schemas.CostScope.properties.sides.prefixItems?.[0] ??
+        schemas.CostScope.properties.sides.items
+    ),
+    CostSeries: schemas.CostSeries,
+  };
+
+  test("trend, scope and series name the PR-triggered hours in their cells, and each day's active PRs and days without a PR-trigger split", () => {
+    expect(schemas.CostTrend.properties.cells.description).toMatch(
+      /main_runner_hours, pr_runner_hours\]/
+    );
+    expect(parts["CostTrend.daily"].properties.cells.description).toMatch(
+      /\[day, label, runner_hours, main_runner_hours, pr_runner_hours\]/
+    );
+    expect(schemas.CostScope.properties.cells.description).toMatch(
+      /\[side, piece, child, label, runner_hours, main_runner_hours, pr_runner_hours\]/
+    );
+    expect(schemas.CostSeries.properties.cells.description).toMatch(
+      /\[day, child, label, runner_hours, main_runner_hours, pr_runner_hours\]/
+    );
+    for (const [name, part] of Object.entries(parts)) {
+      const { properties, required } = part;
+      expect([name, required]).toEqual([
+        name,
+        expect.arrayContaining(["active_prs", "pr_unclassified"]),
+      ]);
+      expect(properties.active_prs.description).toMatch(/pull_request/);
+      expect(properties.pr_unclassified.description).toMatch(
+        /no PR-trigger split/
+      );
+    }
+    for (const path of [
+      "/api/tests/cost/trend",
+      "/api/tests/cost/scope",
+      "/api/tests/cost/series",
+    ]) {
+      expect([path, op(path).description]).toEqual([
+        path,
+        expect.stringMatching(/pr_unclassified|PR-trigger split/),
+      ]);
+    }
+  });
+
+  test("the cost page's per takes pr, per active PR, beside day and commit", () => {
+    const page = (document.paths["/tests/{organization}/{repo}/cost"] as any)
+      .get;
+    const per = page.parameters.find((p: any) => p.name === "per");
+    expect(per.schema).toMatchObject({
+      enum: ["day", "commit", "pr"],
+      default: "day",
+    });
+    expect(per.description).toMatch(/pr \(per active PR\)/);
+  });
+});

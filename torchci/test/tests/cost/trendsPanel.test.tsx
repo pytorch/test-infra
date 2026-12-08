@@ -8,6 +8,7 @@ import TrendsPanel, {
   disclosures,
   pricedNote,
 } from "components/tests/cost/trends/TrendsPanel";
+import { barHead, perLabel } from "components/tests/cost/trends/TrendTooltip";
 import type {
   BarsScope,
   CostSeries,
@@ -535,5 +536,127 @@ describe("disclosures in $ (gap file)", () => {
     expect(Date.parse(`${firstGap} 2026`)).toBeGreaterThanOrEqual(
       Date.parse(`${ctx.firstDay}T00:00:00`)
     );
+  });
+});
+
+// Per active PR on trend.json: Oct 22 has no PR split; Nov 4 holds 19 PR
+// hours over 4 active PRs, Oct 23 – 28 18.5 a day over 30 in all.
+describe("per active PR", () => {
+  const shown = shownRange("day", 42, ctx.end);
+  const folded = foldBars(trendDayCells(answer), "day", shown, ctx);
+  const stacksOf = (per: TrendsQuery["per"]) =>
+    trendStacks(folded, {
+      repo: "pytorch/pytorch",
+      unit: "hours",
+      per,
+      pricer: null,
+      scope: ROOT,
+      colored: [],
+    });
+  const stacks = stacksOf("pr");
+  const at = (day: string) => folded.bars.findIndex((b) => b.start === day);
+
+  it("offers Per active PR beside Total and Per commit, and writes per=pr", () => {
+    const text = words(renderToStaticMarkup(<TrendsPanel {...props()} />));
+    expect(text).toContain("Total Per commit Per active PR");
+    const p = props();
+    const { r } = mount(p);
+    const key = r.root.find(
+      (n: ReactTestInstance) =>
+        typeof n.type === "string" &&
+        n.props["aria-pressed"] === false &&
+        n.children.includes("Per active PR")
+    );
+    act(() => key.props.onClick());
+    expect(p.onQueryChange).toHaveBeenCalledWith({ per: "pr" });
+  });
+
+  it("reads A without a PR split as no PR data, never 0, and B per active PR", () => {
+    const q = query({
+      per: "pr",
+      a: { from: "2026-10-22", to: "2026-10-22" },
+      b: { from: "2026-11-04", to: "2026-11-04" },
+    });
+    const text = words(
+      renderToStaticMarkup(
+        <TrendsPanel
+          {...props({ query: q, compare: resolveCompare(q, ctx) })}
+        />
+      )
+    );
+    expect(text).toContain("A · no PR data");
+    expect(text).toContain("B · 4.8 h per active PR");
+    expect(text).toContain("B: Nov 4, 1 day, 4.8 h per active PR");
+    expect(text).not.toContain("vs A");
+    expect(text).not.toMatch(/A · 0 h/);
+  });
+
+  it("discloses the days without a PR split, a side's coverage and one day's noise", () => {
+    const items = disclosures({
+      folded,
+      stacks,
+      sel: {
+        rollup: "day",
+        a: { from: "2026-10-22", to: "2026-10-28" },
+        b: { from: "2026-11-04", to: "2026-11-04" },
+        preset: null,
+      },
+      per: "pr",
+      unit: "hours",
+      pricer: null,
+      context: ctx,
+    });
+    expect(items).toEqual([
+      "1 of 14 days shown have no PR split (no bar)",
+      "A: 6 of 7 days have PR split",
+      "per active PR varies from day to day; compare 7 days to spot smaller changes",
+    ]);
+    const none = disclosures({
+      folded,
+      stacks,
+      sel: {
+        rollup: "day",
+        a: { from: "2026-10-22", to: "2026-10-22" },
+        b: { from: "2026-10-29", to: "2026-11-04" },
+        preset: null,
+      },
+      per: "pr",
+      unit: "hours",
+      pricer: null,
+      context: ctx,
+    });
+    expect(none).toContain("A has no PR split");
+    // Per day and per commit say nothing of the split.
+    for (const per of ["day", "commit"] as const) {
+      const text = disclosures({
+        folded,
+        stacks: stacksOf(per),
+        sel: {
+          rollup: "day",
+          a: { from: "2026-10-22", to: "2026-10-28" },
+          b: { from: "2026-10-29", to: "2026-11-04" },
+          preset: null,
+        },
+        per,
+        unit: "hours",
+        pricer: null,
+        context: ctx,
+      }).join(" · ");
+      expect(text).not.toMatch(/PR split/);
+    }
+  });
+
+  it("heads a bar without a PR split no PR data; a bar without data no data", () => {
+    expect(barHead(stacks, folded, at("2026-10-22"))).toBe("no PR data");
+    expect(barHead(stacks, folded, at("2026-10-01"))).toBe("no data");
+    expect(barHead(stacks, folded, at("2026-11-04"))).toBe(
+      "4.8 h per active PR"
+    );
+    // Per day and per commit as before.
+    expect(barHead(stacksOf("day"), folded, at("2026-10-22"))).toBe("37 h");
+    expect(barHead(stacksOf("commit"), folded, at("2026-11-04"))).toBe(
+      "1.3 h per commit"
+    );
+    expect(perLabel("hours", "pr", 3.7)).toBe("3.7 h per active PR");
   });
 });

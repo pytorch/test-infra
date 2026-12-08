@@ -1,8 +1,8 @@
 // The bars' stacks (lib/tests/cost/stacks.ts): the owner stack from trend.json
-// sums to each day's cells (hours, per commit and $), keys keep a
-// fixed order, and each /series scope (the live series answers beside this
-// file) stacks by machine, owner or one leaf series whose children add up to
-// the day's total; a hovered drill row is lit at the baseline.
+// sums to each day's cells (hours, per commit, per active PR and $), keys
+// keep a fixed order, and each /series scope (the live series answers beside
+// this file) stacks by machine, owner or one leaf series whose children add
+// up to the day's total; a hovered drill row is lit at the baseline.
 
 import {
   addDays,
@@ -17,6 +17,7 @@ import { parseRates, rateOf, type RatesFile } from "lib/tests/cost/rates";
 import { prepareRunnerHours } from "lib/tests/cost/runnerHours";
 import { shownRange, trendContext } from "lib/tests/cost/select";
 import {
+  barValue,
   keyMembers,
   spanTotals,
   type StackOptions,
@@ -358,5 +359,146 @@ describe("series stacks", () => {
     });
     const plain = trendStacks(f, opts({ scope: { ...scope, hover: null } }));
     expect(st.total[0]).toBeCloseTo(plain.total[0], 9);
+  });
+});
+
+// Per active PR: each bar's PR-triggered hours over its active PRs, both on
+// its days with a PR split only (trend.json: Oct 22 has none; 18.5 PR hours
+// a day Oct 23 – 28 over 30 active PRs, 19 a day Oct 29 – Nov 4 over 28).
+describe("per active PR", () => {
+  const pr = trendStacks(fold, opts({ per: "pr" }));
+  const A = { from: "2026-10-22", to: "2026-10-28" };
+  const B = { from: "2026-10-29", to: "2026-11-04" };
+
+  it("sums each day's PR hours over its active PRs, never a day without a split", () => {
+    fold.bars.forEach((bar, i) => {
+      const d = answer.daily.days.indexOf(bar.start);
+      const split = d >= 0 && !answer.daily.pr_unclassified.includes(bar.start);
+      const hours = answer.cells
+        .filter(([p]) => answer.periods[p] === bar.start)
+        .reduce((x, c) => x + c[5], 0);
+      const prs = split ? answer.daily.active_prs[d] : 0;
+      expect(pr.divisor[i]).toBe(prs);
+      expect(pr.total[i]).toBeCloseTo(prs > 0 ? hours / prs : 0, 9);
+    });
+    const at = (day: string) => fold.bars.findIndex((b) => b.start === day);
+    expect(pr.total[at("2026-10-22")]).toBe(0);
+    expect(pr.total[at("2026-10-23")]).toBeCloseTo(18.5 / 6, 9);
+    expect(pr.total[at("2026-10-29")]).toBeCloseTo(19 / 4, 9);
+    expect(Array.from(pr.total).every(Number.isFinite)).toBe(true);
+  });
+
+  it("reads A over its days with a PR split and B over all of its", () => {
+    const a = spanTotals(fold, pr, A);
+    expect(a).toMatchObject({ days: 7, prDays: 6, activePrs: 30, hours: 111 });
+    expect(a.value).toBeCloseTo(3.7, 9);
+    const b = spanTotals(fold, pr, B);
+    expect(b).toMatchObject({ days: 7, prDays: 7, activePrs: 28, hours: 133 });
+    expect(b.value).toBeCloseTo(4.75, 9);
+  });
+
+  it("divides a week bar by its active PRs on the days with a split", () => {
+    const week = foldBars(
+      trendDayCells(answer),
+      "week",
+      shownRange("week", 4, ctx.end),
+      ctx
+    );
+    const st = trendStacks(week, opts({ per: "pr" }));
+    const b = week.bars.findIndex((x) => x.start === "2026-10-19");
+    // Oct 23 – 25 (Oct 22 has no split): 3 × 18.5 h over 6 + 4 + 5.
+    expect(week.bars[b]).toMatchObject({ data: 4, prDays: 3, activePrs: 15 });
+    expect(st.divisor[b]).toBe(15);
+    expect(st.total[b]).toBeCloseTo(55.5 / 15, 9);
+    expect(st.hours[b]).toBeCloseTo(55.5, 9);
+  });
+
+  it("in $ leaves out the days without rates, numerator and divisor", () => {
+    const pricer = stubPricer(() => 2, ["2026-10-27"]);
+    const usd = trendStacks(fold, opts({ per: "pr", unit: "usd", pricer }));
+    const a = spanTotals(fold, usd, A);
+    // Oct 23 – 26 and 28: 5 priced days with a split, 24 active PRs.
+    expect(a).toMatchObject({ pricedPrDays: 5, pricedActivePrs: 24 });
+    expect(a.usd).toBeCloseTo(2 * 18.5 * 5, 9);
+    expect(a.unpriced).toBeCloseTo(18.5, 9);
+    expect(a.value).toBeCloseTo((2 * 18.5 * 5) / 24, 9);
+    const oct27 = fold.bars.findIndex((b) => b.start === "2026-10-27");
+    expect(usd.pricedDays[oct27]).toBe(0);
+    expect(usd.divisor[oct27]).toBe(0);
+    expect(usd.total[oct27]).toBe(0);
+  });
+
+  it("reads 0, never NaN, with PR hours and no active PR", () => {
+    const none = CostTrendSchema.parse({
+      ...TREND_JSON,
+      daily: {
+        ...TREND_JSON.daily,
+        active_prs: TREND_JSON.daily.active_prs.map(() => 0),
+      },
+    });
+    const f = foldBars(trendDayCells(none), "day", shown, ctx);
+    const st = trendStacks(f, opts({ per: "pr" }));
+    expect(Array.from(st.total).every((v) => v === 0)).toBe(true);
+    const b = spanTotals(f, st, B);
+    expect(b).toMatchObject({ prDays: 7, activePrs: 0, hours: 133, value: 0 });
+    const oct29 = f.bars.findIndex((x) => x.start === "2026-10-29");
+    expect(barValue(f, st, oct29, "pr")).toBeNull();
+  });
+
+  it("reads an answer from before the PR split as no day with one", () => {
+    const { active_prs: _a, pr_unclassified: _u, ...daily } = TREND_JSON.daily;
+    const old = {
+      ...TREND_JSON,
+      cells: TREND_JSON.cells.map((c) => c.slice(0, 5)),
+      daily: { ...daily, cells: daily.cells.map((c) => c.slice(0, 4)) },
+    } as never;
+    const f = foldBars(trendDayCells(old), "day", shown, ctx);
+    const st = trendStacks(f, opts({ per: "pr" }));
+    expect(Array.from(st.total).every((v) => v === 0)).toBe(true);
+    expect(spanTotals(f, st, B)).toMatchObject({ prDays: 0, value: 0 });
+    // Total and per commit read as from the new answer.
+    for (const per of ["day", "commit"] as const) {
+      const now = trendStacks(fold, opts({ per }));
+      const then = trendStacks(f, opts({ per }));
+      expect(Array.from(then.total)).toEqual(Array.from(now.total));
+      expect(spanTotals(f, then, A).value).toBe(spanTotals(fold, now, A).value);
+    }
+  });
+
+  it("reads a bar's other pers and Other owners' members per active PR", () => {
+    const oct29 = fold.bars.findIndex((b) => b.start === "2026-10-29");
+    expect(barValue(fold, pr, oct29, "pr")).toBeCloseTo(19 / 4, 9);
+    expect(barValue(fold, pr, oct29, "day")).toBeCloseTo(38, 9);
+    expect(barValue(fold, pr, oct29, "commit")).toBeCloseTo(10.75 / 8, 9);
+    const oct22 = fold.bars.findIndex((b) => b.start === "2026-10-22");
+    expect(barValue(fold, pr, oct22, "pr")).toBeNull();
+    const st = trendStacks(fold, opts({ per: "pr", repo: "example/repo" }));
+    const other = st.keys.findIndex((k) => k.id === "other_owners");
+    // Every owner is named for another repo: none in Other.
+    expect(keyMembers(fold, st, other, oct29)).toEqual([]);
+    const dynamo = st.keys.findIndex((k) => k.id === "dynamo");
+    expect(st.value[dynamo][oct29]).toBeCloseTo(8 / 4, 9);
+  });
+
+  it("stacks a series per active PR, its days without a split drawing no bar", () => {
+    const f = seriesFold(SERIES_OWNER);
+    const scope: BarsScope = {
+      ...ROOT,
+      trail: [{ dim: "o", value: "inductor" }],
+      by: "m",
+      fromTrend: false,
+    };
+    const st = trendStacks(f, opts({ per: "pr", scope }));
+    f.bars.forEach((bar, i) => {
+      const d = SERIES_OWNER.days.indexOf(bar.start);
+      const split = d >= 0 && !SERIES_OWNER.pr_unclassified.includes(bar.start);
+      const hours = SERIES_OWNER.cells
+        .filter(([day]) => day === d)
+        .reduce((x, c) => x + c[5], 0);
+      const prs = split ? SERIES_OWNER.active_prs[d] : 0;
+      expect(st.total[i]).toBeCloseTo(prs > 0 ? hours / prs : 0, 9);
+      if (bar.start <= "2026-10-31") expect(st.total[i]).toBe(0);
+      else expect(st.total[i]).toBeGreaterThan(0);
+    });
   });
 });

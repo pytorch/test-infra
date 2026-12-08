@@ -4,6 +4,7 @@ import { alpha, type Theme } from "@mui/material/styles";
 import {
   NO_OWNER,
   NO_TEST_REPORTS,
+  type Per,
   type ScopeBy,
   type Unit,
   UNKNOWN_MACHINE,
@@ -245,7 +246,7 @@ export interface ButterflyRowProps {
   change: ChangeScale;
   chg: "h" | "pct";
   unit: Unit;
-  per: "day" | "commit";
+  per: Per;
   swatch?: string | null;
   caret?: "open" | "closed" | null;
   label?: ReactNode; // in place of the row's name (fold line, "N more")
@@ -318,7 +319,11 @@ export default function ButterflyRow({
   const band = bars && parent !== null && !stale;
   const bandA = band ? frac(parent.a) : 0;
   const bandB = band ? frac(parent.b) : 0;
-  const notOnMain = per === "commit" && row.notOnMain && kind !== "total";
+  // A row without the per's hours on either side: per commit, none on
+  // pushes to main; per active PR, none PR-triggered.
+  const notOnMain =
+    kind !== "total" &&
+    ((per === "commit" && row.notOnMain) || (per === "pr" && row.notOnPr));
   const text = (v: number | null, approx: boolean) =>
     stale ? "…" : v === null ? "–" : `${approx ? "≈" : ""}${amount(unit, v)}`;
   const aText = stale
@@ -327,7 +332,9 @@ export default function ButterflyRow({
     ? row.blankA
     : text(row.a, row.approxA);
   const bText = notOnMain
-    ? "not on main"
+    ? per === "pr"
+      ? "not on PRs"
+      : "not on main"
     : row.b === null && !stale
     ? row.blankB
     : text(row.b, row.approxB);
@@ -711,7 +718,7 @@ export function rowTooltip(opts: {
   row: DrillRow;
   context: string;
   unit: Unit;
-  per: "day" | "commit";
+  per: Per;
   parentB: number | null;
   parentName: string;
 }): ReactNode {

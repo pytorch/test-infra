@@ -390,3 +390,50 @@ noise, so it was not kept. None is heavy: under 3 CPU-s for 28 days.
 Answer sizes, raw / gzip: 7 days 0.48 / 0.04 MB in hours, 0.71 / 0.12 MB with day cells
 (14,621 cells); 28 days 0.54 / 0.04 MB, 1.40 / 0.37 MB (52,357 cells). Re-measure once
 the rollup holds 90+ days.
+
+## Active PRs and PR-triggered hours
+
+Cost per active PR divides the runner-hours of trigger `pull_request` (`PR_MS`) by each
+day's active pull requests (`activePrsQuery` in `activePrs.ts`), read from
+`default.workflow_run` as its own query beside the others of `/trend`, `/scope` and
+`/series`, so an answer waits for the slowest query, not their sum. Measured 2026-12-08
+on production ClickHouse 26.6.1 through the read-only database user (the old analyzer),
+pytorch/pytorch, server time and peak memory per run:
+
+| Active PRs over                                   | Days | Server time | Peak memory |
+| ------------------------------------------------- | ---- | ----------- | ----------- |
+| One window, Dec 1 – 7                             | 7    | 2.06–3.33 s | 126–137 MB  |
+| Two sides back to back (7v7)                      | 14   | 2.8 s       | 171 MiB     |
+| One range, Nov 17 – Dec 7                         | 21   | 2.04 s      | 244 MB      |
+| Two sides, Nov 17 – 23 and Dec 1 – 7              | 14   | 1.89 s      | 226 MB      |
+| Two sides a year apart (Dec 1 – 7, 2025 and 2026) | 14   | 1.79 s      | 171 MB      |
+| The same, pruned to the span between the sides    | 14   | 2.95 s      | 1.48 GB     |
+| The trend's daily window, Jan 1 – Dec 7           | 341  | 4.38 s      | 1.36 GB     |
+| The same, from the rollup's first day (shipped)   | 341  | 2.72 s      | 351 MB      |
+| The widest range a request takes                  | 400  | 3.46 s      | 1.36 GiB    |
+
+Two sides prune `run_started_at` to their two ranges (an OR), not to the span between
+them: a year between the sides read the year. Every window also starts no earlier than
+the repository's first day in `test_cost` (2026-10-29 for pytorch/pytorch), a scalar on
+the table's `(repo, day)` prefix, since active PRs count only on days the rollup holds:
+the trend's daily window starts January 1 (or earlier), and without it every `/trend`
+read a year of runs, 4.4 s and 1.4 GB; with it, 2.7 s and 351 MB, the same counts. A
+repository without rows reads from 1970-01-01 (`min` over no rows), without error:
+pytorch/vision, Dec 1 – 7, 2.02 s / 93 MB. Dec 1 – 7 counted 539, 528, 454, 418, 162, 60
+and 359 active PRs for pytorch/pytorch.
+
+The PR-triggered hours add a `sumIf` beside push:main's to the queries that already read
+the rows; whether a day has a PR-trigger split (`pr_unclassified`) counts its latest
+computation's rows by trigger:
+
+| Query                                                | Days | Server time | Peak memory |
+| ---------------------------------------------------- | ---- | ----------- | ----------- |
+| `trendDailyQuery`, with `pr_runner_hours` and counts | 40   | 0.41 s      | 122 MB      |
+| `trendDailyQuery` as before                          | 40   | 0.63 s      | 73 MB       |
+| `trendQuery("week")`, with `pr_runner_hours`         | 43   | 0.56 s      | 199 MB      |
+| `scopeQuery` root by=o, with `pr_runner_hours` (7v7) | 14   | 0.79 s      | 121 MB      |
+| `scopeDaysQuery`, with `pr_unclassified` (7v7)       | 14   | 1.11 s      | 90 MB       |
+
+While the table's trigger is still `Enum8('push:main' = 1, 'other' = 2)`, every
+comparison with `'pull_request'` is false without error: the PR hours read 0 and every
+day is in `pr_unclassified`, as it should be until the days are recomputed.

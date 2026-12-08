@@ -1,20 +1,24 @@
 // Day cells folded into bars (lib/tests/cost/fold.ts), from the day-rollup
 // trend.json (14 days of cells Oct 22 – Nov 4, March 1 in the daily totals
 // only) and the live /series answers beside this file: every bar sums its days,
-// counts days with data and pushes, says "n of N days", and the drawn
-// window starts at the first bar with data; only the periods' days count, so
-// a side reaching before them averages the days they hold.
+// counts days with data, pushes and active PRs on days with a PR split, says
+// "n of N days", and the drawn window starts at the first bar with data; only
+// the periods' days count, so a side reaching before them averages the days
+// they hold.
 
 import {
   addDays,
   type BarsScope,
   type Day,
+  type Per,
 } from "lib/api/tests/cost/contracts";
 import { type CostTrend, CostTrendSchema } from "lib/api/tests/cost/types";
 import {
   daysNote,
   foldBars,
   isPartialBar,
+  perDivisor,
+  perHours,
   rollupUnits,
   rollupWord,
   seriesDayCells,
@@ -58,7 +62,8 @@ describe("trendDayCells", () => {
 
   // The periods Nov 1 – 7 and daily totals from Oct 25, as an answer whose
   // daily totals reach past its periods (January 1, the presets' days): 10 h
-  // a day, 2.5 h of it on pushes to main, 5 pushes, the earlier week too.
+  // a day, 2.5 h of it on pushes to main and 4 h PR-triggered, 5 pushes and
+  // 2 active PRs, the earlier week too.
   const days = Array.from({ length: 14 }, (_, i) => addDays("2026-10-25", i));
   const periods = days.slice(7);
   const wide: CostTrend = {
@@ -70,13 +75,15 @@ describe("trendDayCells", () => {
     periods,
     owners: ["inductor"],
     labels: ["linux.g6"],
-    cells: periods.map((_, p) => [p, 0, 0, 10, 2.5]),
+    cells: periods.map((_, p) => [p, 0, 0, 10, 2.5, 4]),
     daily: {
       start: days[0],
       days,
       filling: ["2026-10-30", "2026-11-07"],
       pushes: days.map(() => 5),
-      cells: days.map((_, d) => [d, 0, 10, 2.5]),
+      active_prs: days.map(() => 2),
+      pr_unclassified: [],
+      cells: days.map((_, d) => [d, 0, 10, 2.5, 4]),
     },
     query_duration_ms: 0,
   };
@@ -88,7 +95,7 @@ describe("trendDayCells", () => {
     preview: false,
     hover: null,
   };
-  const totals = (per: "day" | "commit") => {
+  const totals = (per: Per) => {
     const c = trendContext(wide);
     const fold = foldBars(
       trendDayCells(wide),
@@ -120,6 +127,55 @@ describe("trendDayCells", () => {
     expect(totals("day")).toMatchObject({ days: 3, hours: 30, value: 10 });
     // 7.5 h of pushes to main over the held days' 15 pushes, not 35.
     expect(totals("commit")).toMatchObject({ pushes: 15, value: 0.5 });
+    // 12 PR-triggered hours over the held days' 6 active PRs, not 14.
+    expect(totals("pr")).toMatchObject({
+      prDays: 3,
+      activePrs: 6,
+      hours: 12,
+      value: 2,
+    });
+  });
+
+  it("keeps each day's active PRs and PR split, and each cell's PR hours", () => {
+    expect(cells.activePrs).toEqual(answer.daily.active_prs.slice(1));
+    // Oct 22 has no PR split; every later day has.
+    expect(Array.from(cells.prClassified)).toEqual(
+      cells.days.map((d) => (d === "2026-10-22" ? 0 : 1))
+    );
+    answer.cells.forEach(([p, , , , , pr], c) => {
+      expect(cells.cellPr[c]).toBe(pr);
+      // per active PR leaves out a day without a PR split.
+      expect(perHours(cells, c, "pr")).toBe(
+        answer.periods[p] === "2026-10-22" ? 0 : pr
+      );
+      expect(perHours(cells, c, "commit")).toBe(cells.cellMain[c]);
+      expect(perHours(cells, c, "day")).toBe(cells.cellH[c]);
+    });
+    const oct22 = cells.days.indexOf("2026-10-22");
+    const oct23 = cells.days.indexOf("2026-10-23");
+    expect(cells.activePrs[oct22]).toBe(4);
+    expect(perDivisor(cells, oct22, "pr")).toBe(0);
+    expect(perDivisor(cells, oct23, "pr")).toBe(6);
+    expect(perDivisor(cells, oct23, "commit")).toBe(10);
+    expect(perDivisor(cells, oct23, "day")).toBe(1);
+  });
+
+  it("reads an answer from before the PR split as no day with one", () => {
+    // A cached answer: no active_prs, no pr_unclassified, 5-element cells.
+    const { active_prs: _a, pr_unclassified: _u, ...daily } = TREND_JSON.daily;
+    const old = {
+      ...TREND_JSON,
+      cells: TREND_JSON.cells.map((c) => c.slice(0, 5)),
+      daily: { ...daily, cells: daily.cells.map((c) => c.slice(0, 4)) },
+    } as unknown as CostTrend;
+    const c = trendDayCells(old);
+    expect(c.days).toEqual(cells.days);
+    expect(c.activePrs).toEqual(c.days.map(() => 0));
+    expect(Array.from(c.prClassified)).toEqual(c.days.map(() => 0));
+    expect(Array.from(c.cellPr)).toEqual(Array.from(c.cellPr).map(() => 0));
+    // Total and per commit read as from the new answer.
+    expect(Array.from(c.cellH)).toEqual(Array.from(cells.cellH));
+    expect(Array.from(c.cellMain)).toEqual(Array.from(cells.cellMain));
   });
 });
 
@@ -153,6 +209,10 @@ describe("foldBars", () => {
     expect(current.start).toBe("2026-11-02");
     expect(daysNote(current)).toBe("3 of 7 days so far");
     expect(current.pushes).toBe(24);
+    // Its Nov 2 – 4, each with a PR split: 12 active PRs.
+    expect(current).toMatchObject({ prDays: 3, activePrs: 12 });
+    // Oct 22 has no PR split: Oct 23 – 25 count, 6 + 4 + 5 active PRs.
+    expect(oct19).toMatchObject({ prDays: 3, activePrs: 15 });
     const month = foldBars(
       cells,
       "month",
@@ -223,6 +283,13 @@ describe("foldBars", () => {
     expect(isPartialBar(fold.bars[1])).toBe(false);
     expect(isPartialBar(fold.bars[3])).toBe(true);
     expect(daysNote(fold.bars[3])).toBe("3 of 7 days so far");
+    // Oct 29 – 31 have no PR split: the first bar counts Nov 1 alone.
+    expect(fold.bars.map((b) => [b.prDays, b.activePrs])).toEqual([
+      [1, 117],
+      [7, 371 + 419 + 436 + 410 + 395 + 160 + 120],
+      [7, 300 + 430 + 445 + 425 + 418 + 150 + 98],
+      [3, 380 + 440 + 452],
+    ]);
   });
 });
 

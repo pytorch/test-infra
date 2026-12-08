@@ -1,6 +1,7 @@
 import { GET } from "app/api/tests/cost/scope/route";
 import type { RawQuery } from "lib/api/parameters";
 import { ErrorResponseSchema } from "lib/api/schema";
+import { activePrsQuery } from "lib/api/tests/cost/activePrs";
 import {
   costScopeUrl,
   decodeTrail,
@@ -145,6 +146,38 @@ describe("the scope SQL", () => {
       "head_commit.timestamp < {to: Date} + 1"
     );
   });
+
+  test("a day has no PR-trigger split when its latest computation, over every workflow, holds other rows and no pull_request rows", () => {
+    for (const grain of ["sides", "days"] as const) {
+      const days = scopeDaysQuery(grain).replace(/\s+/g, " ");
+      expect(days).toContain(
+        "argMax(pr_rows, computed_at) = 0 AND argMax(other_rows, computed_at) > 0 AS pr_unclassified"
+      );
+      expect(days).toContain("countIf(trigger = 'pull_request') AS pr_rows");
+      expect(days).toContain("countIf(trigger = 'other') AS other_rows");
+      // One row per computation, so argMax picks the latest one's counts.
+      expect(days).toContain("GROUP BY day, computed_at");
+      expect(days).toContain("d.pr_unclassified AS pr_unclassified");
+    }
+  });
+
+  test("the cells hold PR-triggered hours beside pushes to main's, in the owners' share", () => {
+    for (const sql of [
+      scopeQuery("sides", [], "o"),
+      scopeQuery("days", PAIR, "f"),
+    ]) {
+      expect(sql).toContain(
+        "sumIf(occupancy_runner_milliseconds, trigger = 'pull_request') AS pr_ms"
+      );
+      expect(sql).toContain("AS pr_runner_hours");
+    }
+    expect(scopeQuery("sides", [], "o")).toContain(
+      "round(sum(pr_ms / length(owner_list)) / 3600000, 4) AS pr_runner_hours"
+    );
+    expect(scopeQuery("days", [], "m")).toContain(
+      "round(sum(pr_ms) / 3600000, 4) AS pr_runner_hours"
+    );
+  });
 });
 
 describe("compactScope", () => {
@@ -179,6 +212,7 @@ describe("compactScope", () => {
       label: "x",
       runner_hours: 1,
       main_runner_hours: 0,
+      pr_runner_hours: 0.5,
     }));
     const out = compactScope("o", A, B, rows, [], "day");
     expect(out.pieces).toEqual([
@@ -187,9 +221,9 @@ describe("compactScope", () => {
       { side: 1, from: "2026-11-16", to: "2026-11-16" },
     ]);
     expect(out.cells).toEqual([
-      [1, 0, 0, 0, 1, 0],
-      [1, 1, 0, 0, 1, 0],
-      [1, 2, 0, 0, 1, 0],
+      [1, 0, 0, 0, 1, 0, 0.5],
+      [1, 1, 0, 0, 1, 0, 0.5],
+      [1, 2, 0, 0, 1, 0, 0.5],
     ]);
   });
 
@@ -202,6 +236,7 @@ describe("compactScope", () => {
         label: "x",
         runner_hours: 1,
         main_runner_hours: 0.5,
+        pr_runner_hours: "0.25",
         executed_hours: 0.25,
         skipped_hours: 0,
       },
@@ -212,6 +247,7 @@ describe("compactScope", () => {
         label: "y",
         runner_hours: 3,
         main_runner_hours: 0,
+        pr_runner_hours: 2,
         executed_hours: 1,
         skipped_hours: 0.5,
       },
@@ -237,15 +273,22 @@ describe("compactScope", () => {
       },
     ];
     const days = [
-      { day_utc: "2026-11-18", filling: 1, pushes: "86" },
-      { day_utc: "2026-11-05", filling: 0, pushes: 59 },
+      { day_utc: "2026-11-18", filling: 1, pushes: "86", pr_unclassified: 0 },
+      { day_utc: "2026-11-05", filling: 0, pushes: 59, pr_unclassified: "1" },
       {
         day_utc: "2026-11-12",
         filling: false,
         pushes: null as unknown as number,
+        pr_unclassified: true,
       },
     ];
-    const out = compactScope("f", A, B, rows, days);
+    const prRows = [
+      { day_utc: "2026-11-05", active_prs: "390" },
+      { day_utc: "2026-11-18", active_prs: 402 },
+      // Outside both sides, and a day the rollup does not hold.
+      { day_utc: "2026-11-20", active_prs: 377 },
+    ];
+    const out = compactScope("f", A, B, rows, days, "week", prRows);
     expect(out.children).toEqual(["b.py", "a.py"]);
     expect(out.labels).toEqual(["y", "x"]);
     expect(out.pieces).toEqual([
@@ -254,9 +297,9 @@ describe("compactScope", () => {
       { side: 1, from: "2026-11-16", to: "2026-11-18" },
     ]);
     expect(out.cells).toEqual([
-      [0, 0, 1, 1, 1, 0.5],
-      [1, 1, 1, 0, 0.5, 0],
-      [1, 2, 0, 0, 3, 0],
+      [0, 0, 1, 1, 1, 0.5, 0.25],
+      [1, 1, 1, 0, 0.5, 0, 0],
+      [1, 2, 0, 0, 3, 0, 2],
     ]);
     // A row of skipped tests only adds test hours, never a 0 h cell.
     expect(out.tests).toEqual([
@@ -264,26 +307,45 @@ describe("compactScope", () => {
       [1, 0, 1.125, 0.5],
       [1, 1, 0, 0],
     ]);
+    // Active PRs aligned with each side's days, 0 for a day without a row.
     expect(out.sides).toEqual([
-      { days: ["2026-11-05"], pushes: [59], filling: [] },
+      {
+        days: ["2026-11-05"],
+        pushes: [59],
+        filling: [],
+        active_prs: [390],
+        pr_unclassified: ["2026-11-05"],
+      },
       {
         days: ["2026-11-12", "2026-11-18"],
         pushes: [0, 86],
         filling: ["2026-11-18"],
+        active_prs: [0, 402],
+        pr_unclassified: ["2026-11-12"],
       },
     ]);
     expect(compactScope("o", A, B, rows, days).tests).toEqual([]);
   });
 
   test("a side with no days holds none", () => {
-    expect(scopeSide([], A)).toEqual({ days: [], pushes: [], filling: [] });
+    expect(scopeSide([], A)).toEqual({
+      days: [],
+      pushes: [],
+      filling: [],
+      active_prs: [],
+      pr_unclassified: [],
+    });
+    // Active PRs on days the rollup does not hold make no days.
+    expect(
+      scopeSide([], A, [{ day_utc: "2026-11-05", active_prs: 3 }])
+    ).toMatchObject({ days: [], active_prs: [] });
   });
 });
 
 describe("getCostScope", () => {
   afterEach(() => jest.restoreAllMocks());
 
-  test("asks the cells, the days and the children's details, none heavy, and echoes the request", async () => {
+  test("asks the cells, the days, the children's details and the active PRs, none heavy, and echoes the request", async () => {
     const query = jest
       .spyOn(clickhouse, "queryClickhouse")
       .mockImplementation(async (_sql, _params, id) =>
@@ -296,6 +358,7 @@ describe("getCostScope", () => {
                 label: "linux.g6.4xlarge.experimental.nvidia.gpu",
                 runner_hours: 2,
                 main_runner_hours: 1,
+                pr_runner_hours: 0.5,
               },
               {
                 side: 0,
@@ -309,8 +372,15 @@ describe("getCostScope", () => {
           : id === "tests_cost_scope_days"
           ? [
               { day_utc: "2026-11-05", filling: 0, pushes: 59 },
-              { day_utc: "2026-11-12", filling: 0, pushes: 73 },
+              {
+                day_utc: "2026-11-12",
+                filling: 0,
+                pushes: 73,
+                pr_unclassified: 1,
+              },
             ]
+          : id === "tests_cost_scope_active_prs"
+          ? [{ day_utc: "2026-11-05", active_prs: 401 }]
           : id === "tests_cost_scope_machines"
           ? [
               {
@@ -342,7 +412,18 @@ describe("getCostScope", () => {
       "tests_cost_scope",
       "tests_cost_scope_days",
       "tests_cost_scope_machines",
+      "tests_cost_scope_active_prs",
     ]);
+    // The active PRs read the two sides' days of the repository, whatever
+    // the trail and workflows.
+    expect(query.mock.calls[3][0]).toBe(activePrsQuery("sides"));
+    expect(query.mock.calls[3][1]).toEqual({
+      repo: "pytorch/pytorch",
+      a_from: "2026-11-05",
+      a_to: "2026-11-11",
+      b_from: "2026-11-12",
+      b_to: "2026-11-18",
+    });
     expect(query.mock.calls[0][0]).toBe(scopeQuery("sides", params.trail, "m"));
     expect(query.mock.calls[0][1]).toEqual({
       repo: "pytorch/pytorch",
@@ -357,8 +438,29 @@ describe("getCostScope", () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     ]);
     expect(CostScopeSchema.parse(answer)).toEqual(answer);
+    expect(answer.sides).toEqual([
+      {
+        days: ["2026-11-05"],
+        pushes: [59],
+        filling: [],
+        active_prs: [401],
+        pr_unclassified: [],
+      },
+      {
+        days: ["2026-11-12"],
+        pushes: [73],
+        filling: [],
+        active_prs: [0],
+        pr_unclassified: ["2026-11-12"],
+      },
+    ]);
+    expect(answer.cells).toEqual([
+      [0, 0, 1, 1, 1, 0, 0],
+      [1, 1, 0, 0, 2, 1, 0.5],
+    ]);
     expect(answer.children).toEqual(["NVIDIA L4", "Unknown machine"]);
     expect(answer.info).toEqual([
       {
@@ -384,6 +486,33 @@ describe("getCostScope", () => {
       { side: 0, from: "2026-11-05", to: "2026-11-08" },
       { side: 1, from: "2026-11-12", to: "2026-11-15" },
     ]);
+  });
+
+  test("issues the cells, days and active-PR queries before awaiting any: wall time is the slowest, not the sum", async () => {
+    const pending: ((_rows: unknown[]) => void)[] = [];
+    jest
+      .spyOn(clickhouse, "queryClickhouse")
+      .mockImplementation(
+        () => new Promise((resolve) => pending.push(resolve as never))
+      );
+    const answer = getCostScope({
+      repo: "pytorch/pytorch",
+      a: "2026-11-05..2026-11-11",
+      b: "2026-11-12..2026-11-18",
+      trail: [],
+      by: "o",
+      piece: "week",
+    });
+    await Promise.resolve();
+    // by=o asks no children's details: the cells, the days, the active PRs.
+    expect(pending).toHaveLength(3);
+    for (const resolve of pending) resolve([]);
+    await expect(answer).resolves.toMatchObject({
+      sides: [
+        { days: [], active_prs: [], pr_unclassified: [] },
+        { days: [], active_prs: [], pr_unclassified: [] },
+      ],
+    });
   });
 
   test("piece day asks day pieces and answers them, echoing piece=day", async () => {

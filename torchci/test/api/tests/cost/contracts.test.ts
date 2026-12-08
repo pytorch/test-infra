@@ -67,7 +67,13 @@ exact<Both<z.infer<typeof CostOwnersSchema>, CostOwners>>(true);
 const A = { from: "2026-11-05", to: "2026-11-11" };
 const B = { from: "2026-11-12", to: "2026-11-18" };
 const TRAIL = decodeTrail("o:inductor;m:Linux%20x86_64%20avx512");
-const SIDE = { days: [], pushes: [], filling: [] };
+const SIDE = {
+  days: [],
+  pushes: [],
+  filling: [],
+  active_prs: [],
+  pr_unclassified: [],
+};
 
 describe("the drill, bars, banner and cases answers", () => {
   test("each echo rebuilds its request's URL, workflows in any order", () => {
@@ -84,7 +90,7 @@ describe("the drill, bars, banner and cases answers", () => {
       children: ["test/test_ops.py"],
       info: [{ coOwners: ["inductor", "module: tests"] }],
       labels: ["linux.2xlarge"],
-      cells: [[1, 0, 0, 0, 1.5, 0.25]],
+      cells: [[1, 0, 0, 0, 1.5, 0.25, 0.5]],
       tests: [[1, 0, 1, 0]],
       query_duration_ms: 1,
     });
@@ -101,10 +107,12 @@ describe("the drill, bars, banner and cases answers", () => {
       days: ["2026-11-18"],
       pushes: [86],
       filling: [],
+      active_prs: [418],
+      pr_unclassified: [],
       children: ["inductor"],
       rest: false,
       labels: ["x"],
-      cells: [[0, 0, 0, 2, 1]],
+      cells: [[0, 0, 0, 2, 1, 0.5]],
       query_duration_ms: 1,
     });
     const range = { from: "2026-10-08", to: "2026-11-18" };

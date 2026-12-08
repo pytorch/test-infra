@@ -1,9 +1,11 @@
-"""Run test_cost_mv's query (ci/000005-test-cost-view.sql) on literal
-inputs, so tests can check its occupancy and test-time-ratio arithmetic.
+"""Run test_cost_mv's query (its latest version, the MODIFY QUERY of
+ci/000007-test-cost-pr-trigger.sql) on literal inputs, so tests can check its
+occupancy and test-time-ratio arithmetic.
 
-The committed view SQL is read as is; its four sources are swapped for literal
-tables built from Python rows (default.workflow_job, ci.runs, ci.tests and
-ci.owners), and its window (today() - 3 .. today() + 1) for fixed dates. The
+The committed view SQL is read as is; its sources are swapped for literal
+tables built from Python rows (default.workflow_job, default.workflow_run,
+ci.runs, ci.tests and ci.owners), and its window (today() - 3 .. today() + 1)
+for fixed dates. rewritten_view() does the swapping for any replacement SQL. The
 query runs as a plain SELECT on the ClickHouse service that migrate.py uses
 (CLICKHOUSE_ENDPOINT, CLICKHOUSE_USERNAME, CLICKHOUSE_PASSWORD); it reads no
 real table and writes nothing, so a read-only user is enough.
@@ -28,7 +30,9 @@ from typing import Dict, List, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE.parent
-VIEW_SQL = SCHEMA / "ci" / "000005-test-cost-view.sql"
+# The file holding test_cost_mv's current query, after its MODIFY QUERY header.
+VIEW_SQL = SCHEMA / "ci" / "000007-test-cost-pr-trigger.sql"
+VIEW_HEADER = "\nALTER TABLE test_cost_mv MODIFY QUERY\n"
 TABLE_SQL = SCHEMA / "ci" / "000004-test-cost-table.sql"
 sys.path.insert(0, str(SCHEMA))
 import migrate  # noqa: E402
@@ -196,7 +200,7 @@ def sources(scenario: Scenario) -> Dict[str, str]:
     }
 
 
-# (pattern, replacement key, occurrences in the committed SQL)
+# (pattern, replacement holding one {key}, occurrences in the committed SQL)
 REWRITES = [
     (
         "(SELECT toDate(min(started_at)) + 1 FROM ci.runs)",
@@ -213,30 +217,57 @@ REWRITES = [
 ]
 
 
+REWRITE_KEYS = [re.search(r"\{(\w+)\}", r).group(1) for _, r, _ in REWRITES]
+
+
 def view_select() -> str:
-    """The view's SELECT, without its CREATE header and final SETTINGS."""
+    """The view's SELECT, without its MODIFY QUERY header and final SETTINGS."""
     sql = VIEW_SQL.read_text()
-    select = sql[sql.index("\nAS\nWITH\n") + len("\nAS\n") :]
+    select = sql[sql.index(VIEW_HEADER + "WITH\n") + len(VIEW_HEADER) :]
     select = re.sub(r"\nSETTINGS join_use_nulls[\s\S]*$", "", select)
     return select
 
 
-def scenario_sql(scenario: Scenario) -> str:
+def rewritten_view(params: Dict[str, str]) -> str:
+    """view_select() with each REWRITES pattern whose key is in params replaced,
+    its {key} filled with params[key] (SQL text: a SELECT for a source table, a
+    YYYY-MM-DD date for day_from, day_to and retention_floor). A pattern whose
+    key is absent stays as committed. Every pattern's count is checked against
+    the committed SQL first, and the replacements run in one pass, so SQL
+    passed in params is never rewritten itself."""
+    unknown = sorted(set(params) - set(REWRITE_KEYS))
+    if unknown:
+        raise ValueError(f"unknown rewrite keys {unknown}; known: {REWRITE_KEYS}")
     sql = view_select()
-    params = dict(
-        sources(scenario),
-        day_from=scenario.day_from,
-        day_to=scenario.day_to,
-        retention_floor=scenario.retention_floor,
-    )
-    for pattern, replacement, count in REWRITES:
+    for pattern, _, count in REWRITES:
         found = sql.count(pattern)
         if found != count:
             raise AssertionError(
                 f"{VIEW_SQL.name}: expected {count} of {pattern!r}, found {found}; update REWRITES"
             )
-        sql = sql.replace(pattern, replacement.format(**params))
-    return sql
+    replacements = {
+        pattern: replacement.format(**{key: params[key]})
+        for (pattern, replacement, _), key in zip(REWRITES, REWRITE_KEYS)
+        if key in params
+    }
+    if not replacements:
+        return sql
+    return re.sub(
+        "|".join(re.escape(pattern) for pattern in replacements),
+        lambda match: replacements[match.group(0)],
+        sql,
+    )
+
+
+def scenario_sql(scenario: Scenario) -> str:
+    return rewritten_view(
+        dict(
+            sources(scenario),
+            day_from=scenario.day_from,
+            day_to=scenario.day_to,
+            retention_floor=scenario.retention_floor,
+        )
+    )
 
 
 # Literal inputs of CI-sized scenarios exceed ClickHouse's default

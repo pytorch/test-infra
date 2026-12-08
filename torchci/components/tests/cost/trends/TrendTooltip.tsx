@@ -56,7 +56,21 @@ export function barTitle(folded: Folded, i: number): string {
 // bar's sum.
 export function perLabel(unit: Unit, per: Per, value: number): string {
   const amount = fineAmountLabel(costUnit(unit), value);
-  return per === "commit" ? `${amount} per commit` : amount;
+  return per === "commit"
+    ? `${amount} per commit`
+    : per === "pr"
+    ? `${amount} per active PR`
+    : amount;
+}
+
+// A bar's head figure: "no data", "no PR data" (per active PR, no day with
+// a PR split), "no rates" ($, no day priced), else its value.
+export function barHead(stacks: Stacks, folded: Folded, bar: number): string {
+  const b = folded.bars[bar];
+  if (b.data === 0) return "no data";
+  if (stacks.per === "pr" && b.prDays === 0) return "no PR data";
+  if (stacks.unit === "usd" && stacks.pricedDays[bar] === 0) return "no rates";
+  return perLabel(stacks.unit, stacks.per, stacks.total[bar]);
 }
 
 export interface TrendTooltipProps {
@@ -123,6 +137,16 @@ export default function TrendTooltip({
         ? `Per commit ${fineAmountLabel(cu, otherValue)} · ${pushes}`
         : `Per day ${fineAmountLabel(cu, otherValue)}`
     );
+  }
+  if (stacks.per === "pr" && b.prDays > 0) {
+    lines.push(
+      folded.rollup === "day"
+        ? `${b.activePrs} active PRs`
+        : `${Math.round(b.activePrs / b.prDays)} active PRs a day`
+    );
+    if (b.prDays < b.data) {
+      lines.push(`${b.prDays} of ${b.data} days have PR split`);
+    }
   }
   const note = daysNote(b);
   if (note !== null) {
@@ -203,11 +227,7 @@ export default function TrendTooltip({
           ))}
           <Box sx={{ ml: "auto" }} />
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            {b.data === 0
-              ? "no data"
-              : unit === "usd" && stacks.pricedDays[bar] === 0
-              ? "no rates"
-              : perLabel(unit, stacks.per, total)}
+            {barHead(stacks, folded, bar)}
           </Typography>
         </Box>
         {rows.map(({ key, k, value }) => {

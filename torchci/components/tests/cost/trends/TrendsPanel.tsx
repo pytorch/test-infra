@@ -20,11 +20,11 @@ import {
   type Unit,
 } from "lib/api/tests/cost/contracts";
 import { hatch } from "lib/tests/cost/colors";
+import { perWord, prSplitNote } from "lib/tests/cost/drill";
 import {
   type DayCells,
   foldBars,
   type Folded,
-  rollupWord,
   seriesDayCells,
   trendDayCells,
 } from "lib/tests/cost/fold";
@@ -80,7 +80,7 @@ const ROLLUPS: { value: Rollup; label: string }[] = [
 const DESCRIPTION = [
   "Test-job runner-hours per day, week or month, stacked by scope.",
   "Pick A or B, then click or drag the bars; Home/End scroll.",
-  "Per commit: push-to-main hours over pushes to main.",
+  "Per commit/active PR: push-to-main/PR hours over pushes/active PRs.",
 ].join("\n");
 
 const scopeKey = (s: BarsScope) =>
@@ -166,6 +166,25 @@ export function disclosures(input: {
       : [];
   });
   if (partial.length > 0) items.push(partial.join(", "));
+  if (per === "pr") {
+    // Per active PR leaves out the days without a PR-trigger split.
+    if (folded.window !== null) {
+      const shown = spanTotals(folded, stacks, folded.window);
+      const left = shown.days - shown.prDays;
+      if (left > 0) {
+        items.push(
+          `${left} of ${shown.days} days shown have no PR split (no bar)`
+        );
+      }
+    }
+    const split = (["a", "b"] as const).flatMap((s) => {
+      const t = spanTotals(folded, stacks, sel[s]);
+      return t.days > 0 && t.prDays < t.days
+        ? [prSplitNote(s.toUpperCase(), t)]
+        : [];
+    });
+    if (split.length > 0) items.push(split.join(", "));
+  }
   if (sel.rollup === "day" && per === "day") {
     const wa = weekendShare(ctx, sel.a);
     const wb = weekendShare(ctx, sel.b);
@@ -189,6 +208,14 @@ export function disclosures(input: {
   ) {
     items.push(
       "per commit varies about 5% from day to day; compare 7 days to spot smaller changes"
+    );
+  }
+  if (
+    per === "pr" &&
+    Math.min(dataDays(ctx, sel.a), dataDays(ctx, sel.b)) === 1
+  ) {
+    items.push(
+      "per active PR varies from day to day; compare 7 days to spot smaller changes"
     );
   }
   return items;
@@ -423,6 +450,13 @@ export default function TrendsPanel(props: TrendsPanelProps) {
       >
         Per commit
       </KeyButton>
+      <KeyButton
+        title="Per active PR: PR-triggered hours over each day's active PRs"
+        active={per === "pr"}
+        onClick={() => onQueryChange({ per: "pr" })}
+      >
+        Per active PR
+      </KeyButton>
     </Box>
   );
   const note = `· ${workflowScope ?? "all workflows"}`;
@@ -462,7 +496,7 @@ export default function TrendsPanel(props: TrendsPanelProps) {
   }
 
   const cu = costUnit(unit);
-  const perText = per === "day" ? rollupWord(rollup) : "per commit";
+  const perText = perWord(per, rollup);
   const sideFacts = (s: Side) => {
     const t = spanTotals(folded, stacks, sel[s]);
     return {
@@ -483,8 +517,23 @@ export default function TrendsPanel(props: TrendsPanelProps) {
         value: null,
       };
     }
+    // Per active PR over days without a PR split reads blank, never 0.
+    if (per === "pr" && t.prDays === 0) {
+      return {
+        label: `${name} · no PR data`,
+        title: `${range} · no PR data · ${grip}`,
+        value: null,
+      };
+    }
     // $ over days without rates reads blank, never $0.
-    if (unit === "usd" && (per === "day" ? t.pricedDays : t.pricedPushes) === 0)
+    if (
+      unit === "usd" &&
+      (per === "day"
+        ? t.pricedDays
+        : per === "pr"
+        ? t.pricedPrDays
+        : t.pricedPushes) === 0
+    )
       return {
         label: `${name} · no rates`,
         title: `${range} · no rates · ${grip}`,

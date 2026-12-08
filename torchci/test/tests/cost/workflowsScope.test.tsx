@@ -767,13 +767,15 @@ describe("the headline facts with a scope", () => {
     periods: DAYS,
     owners: ["inductor"],
     labels: [LABEL],
-    cells: DAYS.map((_, i) => [i, 0, 0, h, h / 10]),
+    cells: DAYS.map((_, i) => [i, 0, 0, h, h / 10, 0]),
     daily: {
       start: "2026-01-01",
       days: DAYS,
       filling: [],
       pushes: DAYS.map(() => 50),
-      cells: DAYS.map((_, i) => [i, 0, h, h / 10]),
+      active_prs: DAYS.map(() => 0),
+      pr_unclassified: [],
+      cells: DAYS.map((_, i) => [i, 0, h, h / 10, 0]),
     },
     query_duration_ms: 1,
   });

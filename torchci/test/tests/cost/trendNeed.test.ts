@@ -14,6 +14,7 @@ import {
   type Day,
   type DayRange,
   MAX_TREND_DAYS,
+  type Per,
   type Rollup,
   type TrendContext,
   trendNeedDays,
@@ -41,6 +42,11 @@ const index = (d: Day) => Math.round((ms(d) - ms(FIRST)) / 86_400_000);
 const hours = (d: Day) => 100 + ((index(d) * 37) % 101);
 const mainHours = (d: Day) => hours(d) / 4;
 const pushes = (d: Day) => 40 + (index(d) % 13);
+// PR-triggered hours and active PRs, on days with a PR split: every day
+// from Dec 10, 2026 (the days before were computed before the split).
+const PR_SPLIT = "2026-12-10";
+const prHours = (d: Day) => hours(d) / 2;
+const activePrs = (d: Day) => 300 + ((index(d) * 11) % 97);
 // Yesterday is still filling on every other end date.
 const fillingOn = (end: Day) => index(end) % 2 === 0;
 
@@ -70,15 +76,20 @@ function serve(
       label: "linux.g6",
       runner_hours: hours(d),
       main_runner_hours: mainHours(d),
+      pr_runner_hours: d >= PR_SPLIT ? prHours(d) : 0,
     })),
     daily.map((d) => ({
       day_utc: d,
       label: "linux.g6",
       runner_hours: hours(d),
       main_runner_hours: mainHours(d),
+      pr_runner_hours: d >= PR_SPLIT ? prHours(d) : 0,
       filling: fillingOn(end) && d === yesterday ? 1 : 0,
+      pr_rows: d >= PR_SPLIT ? 1 : 0,
+      other_rows: 1,
     })),
-    daily.map((d) => ({ day_utc: d, pushes: pushes(d) }))
+    daily.map((d) => ({ day_utc: d, pushes: pushes(d) })),
+    daily.map((d) => ({ day_utc: d, active_prs: activePrs(d) }))
   );
   return {
     repo: "pytorch/pytorch",
@@ -114,13 +125,19 @@ function truth(end: Day): TrendContext {
   return ctx;
 }
 
-// A side's true value: per bar of the rollup, or per commit.
-function trueValue(rollup: Rollup, per: "day" | "commit", r: DayRange) {
+// A side's true value: per bar of the rollup, per commit, or per active PR
+// over its days with a PR split (0 without one).
+function trueValue(rollup: Rollup, per: Per, r: DayRange) {
   const held = days(r).filter((d) => d >= FIRST);
   const sum = (f: (_day: Day) => number, ds: Day[]) =>
     ds.reduce((s, d) => s + f(d), 0);
+  const split = held.filter((d) => d >= PR_SPLIT);
   return per === "commit"
     ? sum(mainHours, held) / sum(pushes, held)
+    : per === "pr"
+    ? split.length === 0
+      ? 0
+      : sum(prHours, split) / sum(activePrs, split)
     : sum(hours, held) / rollupUnits(rollup, held);
 }
 
@@ -148,6 +165,11 @@ const SCENARIOS: [string, Partial<TrendsQuery>][] = [
   ["Day 14, 28 vs 28", { show: 14, cmp: "28v28" }],
   ["Day 42, 28 vs 28", { cmp: "28v28" }],
   ["Day 42, 28 vs 28 per commit", { cmp: "28v28", per: "commit" }],
+  ["Day 42, 28 vs 28 per active PR", { cmp: "28v28", per: "pr" }],
+  [
+    "Week 13, week over week per active PR",
+    { rollup: "week", show: 13, per: "pr" },
+  ],
   ["Day 42, month over month (a hand-written URL)", { cmp: "mom" }],
   ["Day 42, 7 vs 7", { cmp: "7v7" }],
   ["Week 13, week over week", { rollup: "week", show: 13 }],
