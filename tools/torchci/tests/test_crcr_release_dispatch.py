@@ -16,6 +16,7 @@ from analytics import crcr_release_dispatch as dispatch  # noqa: E402
 
 SHA = "a" * 40
 MODULE = "analytics.crcr_release_dispatch"
+BINARY = ".github/workflows/generated-linux-binary-manywheel-nightly.yml"
 
 
 def http_error(code, body="", headers=None):
@@ -59,26 +60,54 @@ class TestNewestCandidate(TestCase):
             self.assertIsNone(dispatch.newest_candidate())
 
 
-class TestBuildsFinished(TestCase):
-    def finished(self, runs):
+def run(status="completed", conclusion="success", name="build", path=BINARY):
+    return {
+        "path": path,
+        "status": status,
+        "conclusion": conclusion,
+        "name": name,
+        "html_url": f"https://github.com/runs/{name}",
+    }
+
+
+class TestBuildsNotReady(TestCase):
+    def not_ready(self, runs):
         with mock.patch(f"{MODULE}.rc_runs", return_value=runs) as rc_runs:
-            result = dispatch.builds_finished("v2.16.0-rc9", SHA)
+            result = dispatch.builds_not_ready("v2.16.0-rc9", SHA)
         rc_runs.assert_called_once_with("pytorch/pytorch", "v2.16.0-rc9", SHA)
         return result
 
     def test_not_while_a_build_is_running(self):
-        self.assertFalse(
-            self.finished([{"status": "completed"}, {"status": "in_progress"}])
+        self.assertIn(
+            "have not all finished",
+            self.not_ready([run(), run("in_progress", None)]),
         )
-        self.assertFalse(self.finished([{"status": "queued"}]))
+        self.assertIn("have not all finished", self.not_ready([run("queued", None)]))
 
     def test_not_before_any_build_started(self):
-        self.assertFalse(self.finished([]))
+        self.assertIn("have not all finished", self.not_ready([]))
 
-    def test_when_every_build_finished_whatever_the_result(self):
-        self.assertTrue(
-            self.finished([{"status": "completed", "conclusion": "failure"}] * 2)
+    def test_not_when_a_build_failed_or_was_cancelled(self):
+        reason = self.not_ready(
+            [
+                run(),
+                run(conclusion="failure", name="linux"),
+                run(conclusion="cancelled", name="win"),
+            ]
         )
+        self.assertIn("did not succeed: nothing sent.", reason)
+        self.assertIn("- linux: failure https://github.com/runs/linux", reason)
+        self.assertIn("- win: cancelled https://github.com/runs/win", reason)
+
+    def test_the_docker_images_do_not_count(self):
+        docker = ".github/workflows/docker-release.yml"
+        self.assertIsNone(
+            self.not_ready([run(), run(conclusion="failure", path=docker)])
+        )
+        self.assertIn("have not all finished", self.not_ready([run(path=docker)]))
+
+    def test_ready_when_every_build_succeeded(self):
+        self.assertIsNone(self.not_ready([run(), run()]))
 
 
 class TestMain(TestCase):
@@ -87,7 +116,7 @@ class TestMain(TestCase):
             "candidate": mock.patch(
                 f"{MODULE}.newest_candidate", return_value=("v2.16.0-rc9", SHA)
             ),
-            "finished": mock.patch(f"{MODULE}.builds_finished", return_value=True),
+            "not_ready": mock.patch(f"{MODULE}.builds_not_ready", return_value=None),
             "send": mock.patch(
                 f"{MODULE}.send",
                 return_value={
@@ -116,7 +145,7 @@ class TestMain(TestCase):
 
         self.assertEqual(code, 0)
         self.mocks["send"].assert_called_once_with("v2.16.0-rc9", dispatch.RELAY_URL)
-        self.mocks["finished"].assert_called_once_with("v2.16.0-rc9", SHA)
+        self.mocks["not_ready"].assert_called_once_with("v2.16.0-rc9", SHA)
         self.assertIn("sent to 2 repos", out)
 
     def test_nothing_is_sent_when_there_is_no_candidate(self):
@@ -127,13 +156,13 @@ class TestMain(TestCase):
         self.mocks["send"].assert_not_called()
         self.assertIn("nothing sent", out)
 
-    def test_nothing_is_sent_before_the_builds_finished(self):
-        self.mocks["finished"].return_value = False
+    def test_nothing_is_sent_until_the_builds_succeeded(self):
+        self.mocks["not_ready"].return_value = "not ready: nothing sent."
         code, out = self.run_main()
 
         self.assertEqual(code, 0)
         self.mocks["send"].assert_not_called()
-        self.assertIn("have not all finished", out)
+        self.assertIn("not ready: nothing sent.", out)
 
     def test_a_given_tag_is_sent_without_looking_for_a_candidate(self):
         code, _ = self.run_main("--tag", "v2.15.0-rc3")
@@ -141,7 +170,7 @@ class TestMain(TestCase):
         self.assertEqual(code, 0)
         self.mocks["send"].assert_called_once_with("v2.15.0-rc3", dispatch.RELAY_URL)
         self.mocks["candidate"].assert_not_called()
-        self.mocks["finished"].assert_not_called()
+        self.mocks["not_ready"].assert_not_called()
 
     def test_a_dry_run_sends_nothing(self):
         code, out = self.run_main("--dry-run")
@@ -173,14 +202,14 @@ class TestMain(TestCase):
             os.environ, {"GITHUB_STEP_SUMMARY": f"{folder}/summary.md"}
         ):
             self.run_main()
-            self.mocks["finished"].return_value = False
+            self.mocks["not_ready"].return_value = "not ready: nothing sent."
             self.run_main()
             summary = Path(f"{folder}/summary.md").read_text()
 
         self.assertIn(
             f"v2.16.0-rc9 ({SHA}): sent to 2 repos\n- org/a\n- org/b", summary
         )
-        self.assertIn("have not all finished", summary)
+        self.assertIn("not ready: nothing sent.", summary)
 
     def test_the_relay_url_can_be_changed(self):
         self.run_main("--relay-url", "https://example.com/dispatch")

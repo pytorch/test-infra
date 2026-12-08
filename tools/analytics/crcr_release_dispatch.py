@@ -4,7 +4,7 @@ Ask the downstream repos that opted in to CRCR release runs (`release` in their 
 events) to run their CI against the newest release candidate of pytorch/pytorch.
 
 The candidate is the highest v<version>-rc<N> tag of the newest release in flight. Nothing
-is sent until its binary builds have all finished. The tag goes to the relay with a
+is sent until its binary builds have all succeeded. The tag goes to the relay with a
 GitHub OIDC token (see the README of aws/lambda/cross_repo_ci_relay). Run daily, a
 candidate is sent again each day until the next one is tagged: the test index is updated
 hourly, so the downstream checks the wheel it installed.
@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dev_discuss_scan import releases_in_flight  # noqa: E402
-from nightly_scan import latest_rc, rc_runs  # noqa: E402
+from nightly_scan import DOCKER_WORKFLOW, latest_rc, rc_runs  # noqa: E402
 
 
 UPSTREAM = "pytorch/pytorch"
@@ -49,10 +49,24 @@ def newest_candidate() -> Optional[Tuple[str, str]]:
     return None
 
 
-def builds_finished(tag: str, sha: str) -> bool:
-    """Whether the binary builds of the tag have all finished, whatever their result."""
-    runs = rc_runs(UPSTREAM, tag, sha)
-    return bool(runs) and all(run["status"] == "completed" for run in runs)
+def builds_not_ready(tag: str, sha: str) -> Optional[str]:
+    """Why the tag is not sent yet, or None when its binary builds have all succeeded.
+
+    A failed build may leave the previous candidate's wheel on the test index. The docker
+    images are not needed downstream."""
+    runs = [
+        run for run in rc_runs(UPSTREAM, tag, sha) if run["path"] != DOCKER_WORKFLOW
+    ]
+    if not runs or any(run["status"] != "completed" for run in runs):
+        return f"The binary builds of {tag} have not all finished: nothing sent."
+    failed = [run for run in runs if run["conclusion"] != "success"]
+    if failed:
+        lines = "".join(
+            f"\n- {run['name']}: {run['conclusion']} {run['html_url']}"
+            for run in failed
+        )
+        return f"Some binary builds of {tag} did not succeed: nothing sent.{lines}"
+    return None
 
 
 def request(req: Request, what: str) -> Any:
@@ -134,8 +148,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             log("No release in flight has a release candidate tag yet: nothing sent.")
             return 0
         tag, sha = found
-        if not builds_finished(tag, sha):
-            log(f"The binary builds of {tag} have not all finished: nothing sent.")
+        reason = builds_not_ready(tag, sha)
+        if reason:
+            log(reason)
             return 0
     if args.dry_run:
         print(f"Would send {tag} to {args.relay_url}")

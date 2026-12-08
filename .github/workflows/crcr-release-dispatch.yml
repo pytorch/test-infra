@@ -2,7 +2,7 @@ name: CRCR release dispatch
 
 # Asks the downstream repos that opted in (`release` in their CRCR allowlist events) to
 # run their CI against the newest release candidate of pytorch/pytorch, once its binary
-# builds have finished. See "Running a release candidate" in
+# builds have all succeeded. See "Running a release candidate" in
 # aws/lambda/cross_repo_ci_relay/README.md.
 #
 # The relay trusts this workflow by its OIDC token (the repository and this file on
