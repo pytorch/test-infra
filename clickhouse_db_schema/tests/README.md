@@ -49,9 +49,97 @@ CLICKHOUSE_E2E_HOST=127.0.0.1 CLICKHOUSE_E2E_PORT=18123 \
 | `test_test_cost_toy.py` | Timelines small enough for pencil and paper, each drawn in its docstring with the arithmetic: overlapping, touching and identical spans; reports with many tests; gaps inside and between reports; skipped runs; C++ modules and xdist reports; multi-file reports; clipping to the job; which jobs count; runner labels; days `ci.runs` no longer holds; triggers; owners. |
 | `test_test_cost_realistic.py` | CI-sized shards (setup, serial phase, a pool of 3, stragglers, skips, C++) and one real job (`fixtures/`) against `reference.py`, a separate brute-force statement of the same definitions, to 1e-6 s per row and column. |
 | `test_test_cost_migration.py` | Applies every `ci` migration through `migrate.py` to fresh databases (the view's `ci.*` and `default.*` reads renamed to them; `health_mv` and 000003's service-wide objects left out), then checks 000007: `trigger`'s three-value `Enum8`, rows written before it read back unchanged, it runs again cleanly, and a `SYSTEM REFRESH VIEW` appends each job's hours under its trigger. |
-| `check_test_cost.py` | Read-only sanity checks of the filled table after a refresh or backfill: freshness, both methods' totals agree, totals match job wall time in `default.workflow_job`, row bounds, rows for test jobs without reports, executed time against `ci.runs`, owner drift, parallelism and overhead, hours by trigger against `default.workflow_run`. `python3 check_test_cost.py --days 2026-11-01:2026-11-03`. Hours by trigger use 000007's three triggers on a day whose latest computation has `pull_request` rows, else 000005's two (`pull_request` counted as `other`), so days not recomputed since 000007 pass. Days before `ci.runs`' retention floor (the day after its oldest run, and no earlier than 12 days ago) have lost their runs: the no-report and executed-time checks report them as INFO, and the totals and trigger checks require at least their test jobs' wall time; the totals check also compares each such day with its latest copy in `fortesting.test_cost_backfill_backup`, when that table exists. |
-| `test_check_test_cost.py` | `check_test_cost.py`'s per-day trigger rule, and the whole checker on databases built like the migration test's: a day as the view computes it, a day recomputed with two triggers, and a day past `ci.runs` retention with and without a matching backup. |
+| `check_test_cost.py` | Read-only sanity checks of the filled table after a refresh or backfill: freshness, both methods' totals agree, totals match job wall time in `default.workflow_job`, row bounds, rows for test jobs without reports, executed time against `ci.runs`, owner drift, parallelism and overhead, hours by trigger against `default.workflow_run`. `python3 check_test_cost.py --days 2026-11-01:2026-11-03`. Hours by trigger use 000007's three triggers on a day whose latest computation has `pull_request` rows, else 000005's two (`pull_request` counted as `other`), so days not recomputed since 000007 pass. Days before `ci.runs`' retention floor (the day after its oldest run, and no earlier than 12 days ago) have lost their runs: the no-report and executed-time checks report them as INFO, and the totals and trigger checks require at least their test jobs' wall time; the totals check also compares each such day's total with the first copy the backfill took of it from the checked table (earliest `backed_up_at` among rows whose `source_table` is the `--table` checked) in `fortesting.test_cost_backfill_backup`, when there is one. |
+| `test_check_test_cost.py` | `check_test_cost.py`'s per-day trigger rule, and the whole checker on databases built like the migration test's: a day as the view computes it, a day recomputed with two triggers, and a day past `ci.runs` retention against backups (the first copy of the checked table counts; later copies and the sandbox's do not). |
+| `test_backfill_test_cost.py` | `ci/backfill_test_cost.py` (below): argument checks, report key filtering, S3 listing pages, the snapshot check, each workflow's plan, the pre-write totals, and a dry run that only reads; end to end against a throwaway ClickHouse and a local mock S3, under both analyzers: an expired day with pull request only, other only and mixed workflows equal to the view's result over every report, a rerun giving the same rows, both fallbacks, the gate refusing a concurrent computation, reports gone from S3, a retained day, the backup and its restore. |
 
 Every test also checks the invariants: both methods add up to the counted
 jobs' wall time, held time adds up to busy time (the union of spans), and no
 row holds more than it is charged.
+
+## Backfilling `pull_request` into old days (`ci/backfill_test_cost.py`)
+
+`test_cost_mv` recomputes only `today() - 3 .. today()`, so days computed
+before 000007 keep their pull request jobs under `other`.
+`ci/backfill_test_cost.py` writes each `(repo, day)` once more, as one new
+computation that readers then take as the day's latest, starting from
+`ci.test_cost`'s latest computation of the day (the baseline):
+
+- Days `ci.runs` still holds in full (from `check_test_cost.RETENTION_FLOOR`:
+  the day after its oldest run, and no earlier than 12 days ago) are
+  recomputed with 000007's query, as the view runs it.
+- Older days: a workflow whose counted jobs that day are all pull request jobs,
+  or all others (or none), is relabelled. A workflow with both reads back from
+  S3 (`s3://gha-artifacts/torchci-reports/`, kept 90 days) the reports of the
+  side with fewer jobs, loads them with the replicator's SQL, computes that
+  side with 000007's query, and keeps the baseline minus that side as the
+  other.
+- Both sides of a workflow are recomputed from S3 instead when a report of its
+  small side may postdate the baseline (uploaded later than 5 minutes before
+  the baseline was computed), or when the small side holds more time than the
+  baseline on any row (a report the baseline lacked). `--no-fallback` aborts
+  the day instead.
+
+Nothing is written until the staged day passes these checks: it has rows, no
+repeated keys, and held time within occupancy; the target's latest
+computation is unchanged since it was read; per workflow, the baseline's
+totals, within 1 ms per row on all five columns for relabelled and subtracted
+workflows, and within 1 ms per row plus 1 % (`MAX_DRIFT`) for recomputed ones
+(fallbacks, and every workflow of a day `ci.runs` holds): either way on the
+wall time columns, only downwards on executed, skipped and held time, so a
+recomputation missing reports (expired from S3, say) is refused.
+
+Then the target's latest computation of the day is copied to
+`fortesting.test_cost_backfill_backup`, with `backed_up_at` (the new
+computation's `computed_at`) and `source_table`, and the day is written with
+one `INSERT` of one block, so readers never see half of it. Scratch tables
+`fortesting.backfill_test_cost_{runs,computed,stage}_<tag>` are dropped after
+each day, also when it fails; if the process is killed, drop them by hand
+(`migrate.py drop` lists the sandbox).
+
+Run order:
+
+1. Apply 000007 to `ci` (by hand, as `migrate.py` documents) and to the
+   sandbox the backfill writes by default:
+   `python3 migrate.py --folder ci apply --execute`.
+2. Dry run, which writes nothing:
+   `python3 ci/backfill_test_cost.py --days 2026-10-29:<today - 4>`. It covers
+   every repository `ci.test_cost` has on those days, or one with
+   `--repo owner/name`, and prints, per `(repo, day)`, whether `ci.runs` still
+   holds it, each workflow's jobs and plan, and how many reports it would read.
+3. The sandbox: the same with `--execute`, then
+   `python3 tests/check_test_cost.py --days ... --table fortesting.test_cost`.
+4. `ci.test_cost`: the same with `--execute --dangerously-and-irreversibly-write-ci`.
+   An AI agent must never pass this flag; only a human decides that, by hand.
+   `--skip-completed` skips days whose latest computation already has
+   `pull_request` rows and the baseline's wall time, so an interrupted run can
+   resume.
+5. Deploy the HUD change (any order is safe: days without the split read "no
+   PR data" in Per active PR).
+
+Each written day prints the `INSERT` that makes the computation it replaced
+the latest again. To undo the backfill of a day entirely, restore its earliest
+backup, which holds the day as the view computed it:
+
+```sql
+INSERT INTO ci.test_cost (day, repo, workflow_path, test_file, test_module, environments_id,
+    runner_labels, trigger, owners, executed_test_milliseconds, skipped_test_milliseconds,
+    held_milliseconds, occupancy_runner_milliseconds, test_ratio_runner_milliseconds, computed_at)
+SELECT day, repo, workflow_path, test_file, test_module, environments_id, runner_labels, trigger,
+    owners, executed_test_milliseconds, skipped_test_milliseconds, held_milliseconds,
+    occupancy_runner_milliseconds, test_ratio_runner_milliseconds, now64(3, 'UTC')
+FROM fortesting.test_cost_backfill_backup
+WHERE source_table = 'ci.test_cost' AND repo = 'pytorch/pytorch' AND day = toDate('2026-11-01')
+    AND backed_up_at = (SELECT min(backed_up_at) FROM fortesting.test_cost_backfill_backup
+        WHERE source_table = 'ci.test_cost' AND repo = 'pytorch/pytorch' AND day = toDate('2026-11-01'))
+SETTINGS max_threads = 1, max_insert_threads = 1, max_insert_block_size = 1000000000,
+    min_insert_block_size_rows = 1000000000, min_insert_block_size_bytes = 1000000000000
+```
+
+`test_backfill_test_cost.py`'s unit tests need no ClickHouse. Its end-to-end
+tests need a throwaway server named by `CLICKHOUSE_E2E_HOST` (and `_PORT`,
+`_USER`, `_PASSWORD`) whose 127.0.0.1 is this machine, such as a container on
+the host network, because the test serves the reports from a local mock S3
+(`CLICKHOUSE_E2E_FIXTURE_HOST` overrides the address). It creates and drops
+`ci`, `fortesting`, `history` and two `default` tables, so it refuses a server
+that already has them.

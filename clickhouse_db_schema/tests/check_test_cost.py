@@ -14,9 +14,10 @@ through its by_job projection.
 Days before ci.runs' retention floor (RETENTION_FLOOR) have lost their runs:
 the checks that need them (5 and 6) report those days as INFO, and checks 3
 and 9 hold them to a lower bound, the wall time of their test jobs; check 3
-also compares each such day's total with its copy in BACKUP, when the backfill
-left one. Check 9 compares a day by 000007's three triggers when its latest
-computation has pull_request rows, else by 000005's two (TWO_WAY).
+also compares each such day's total with the first copy the backfill took of
+it from the checked table into BACKUP, when there is one (never for an
+@file.sql stand-in). Check 9 compares a day by 000007's three triggers when
+its latest computation has pull_request rows, else by 000005's two (TWO_WAY).
 
 --table also takes "@file.sql": a SELECT used in place of the table, e.g. the
 view's query for one day, to try the checks before the table exists. --sample N
@@ -140,18 +141,16 @@ class Checker:
             f"AND {alias}day <= toDate('{self.d1}')"
         )
 
-    def latest(self, table: Optional[str] = None) -> str:
-        """test_cost rows of each (repo, day)'s latest computation, in the
-        checked table or in table."""
+    def latest(self) -> str:
+        """test_cost rows of each (repo, day)'s latest computation."""
         where = self.where()
-        if table is None and self.standin:
+        if self.standin:
             return f"latest AS (SELECT * FROM {self.table} WHERE {where})"
-        table = table or self.table
         return f"""latest AS (
         SELECT x.*
-        FROM {table} AS x
+        FROM {self.table} AS x
         INNER JOIN (
-            SELECT repo, day, max(computed_at) AS c FROM {table} WHERE {where} GROUP BY repo, day
+            SELECT repo, day, max(computed_at) AS c FROM {self.table} WHERE {where} GROUP BY repo, day
         ) AS l ON l.repo = x.repo AND l.day = x.day AND l.c = x.computed_at
         WHERE {self.where("x.")}
     )"""
@@ -162,14 +161,20 @@ class Checker:
         self.expired = {str(d) for d in self.days() if str(d) < self.floor}
 
     def backup_sums(self) -> None:
-        """Sets backup: BACKUP's total occupancy and rows per expired day,
-        from its latest copy of the day; none when BACKUP does not exist."""
+        """Sets backup: BACKUP's total occupancy and rows per expired day, from
+        the day's earliest copy taken from the checked table (the computation
+        the first backfill replaced; every backfill keeps the total); none
+        when BACKUP does not exist."""
+        source = f"source_table = {migrate.literal(self.table)}"
         try:
             rows = self.rows(f"""
-WITH {self.latest(BACKUP)}
-SELECT toString(day) AS d, sum(occupancy_runner_milliseconds) / 1000 AS occupancy, count() AS rows
-FROM latest
-GROUP BY day""")
+SELECT toString(x.day) AS d, sum(x.occupancy_runner_milliseconds) / 1000 AS occupancy, count() AS rows
+FROM {BACKUP} AS x
+INNER JOIN (
+    SELECT repo, day, min(backed_up_at) AS b FROM {BACKUP} WHERE {source} AND {self.where()} GROUP BY repo, day
+) AS f ON f.repo = x.repo AND f.day = x.day AND f.b = x.backed_up_at
+WHERE x.{source} AND {self.where("x.")}
+GROUP BY x.day""")
         except migrate.Failed as error:
             if error.code in NO_SUCH_TABLE:
                 return

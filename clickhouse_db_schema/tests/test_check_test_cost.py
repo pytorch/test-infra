@@ -168,23 +168,43 @@ class CheckerOnTestTables(E2ECase):
             "fortesting": self.backup,
         }
 
-    def expired_rows(self, table: str, pull_request_s: int, push_main_s: int) -> None:
+    def expired_rows(
+        self, table: str, pull_request_s: int, push_main_s: int, copy: str = ""
+    ) -> None:
         """today - 20's rows, one computation newer than the last one written:
         test jobs' wall time is 3600 s per trigger. A VALUES row evaluates
-        now64() on its own, so the computation's time is fetched once."""
+        now64() on its own, so the computation's time is fetched once. copy,
+        "<backed_up_at>, <source_table>" as SQL, writes them as a backup copy."""
         (now,) = rows_of(self.db, "SELECT toString(now64(3, 'UTC')) AS t")
+        columns = COLUMNS + (", backed_up_at, source_table" if copy else "")
         server(self.database).run(
-            f"INSERT INTO {table} ({COLUMNS}) VALUES "
+            f"INSERT INTO {table} ({columns}) VALUES "
             + ", ".join(
                 f"(today() - 20, '{REPO}', '.github/workflows/{workflow}.yml', "
                 f"'test_nn.py', '', 1, ['linux.2xlarge'], '{trigger}', ['nn'], "
-                f"1000, 0, 1000, {ms}, {ms}, toDateTime64('{now['t']}', 3, 'UTC'))"
+                f"1000, 0, 1000, {ms}, {ms}, toDateTime64('{now['t']}', 3, 'UTC')"
+                + (f", {copy})" if copy else ")")
                 for workflow, trigger, ms in (
                     ("pull", "pull_request", pull_request_s * 1000),
                     ("trunk", "push:main", push_main_s * 1000),
                 )
             )
         )
+
+    def backup_table(self) -> str:
+        """The backfill's backup table, as backfill_test_cost.py creates it."""
+        table = f"{self.backup}.test_cost_backfill_backup"
+        server(self.database).run(
+            f"CREATE TABLE {table} ENGINE = MergeTree ORDER BY (repo, day, backed_up_at) "
+            f"AS SELECT {COLUMNS}, toDateTime64('2026-01-01 00:00:00', 3, 'UTC') "
+            f"AS backed_up_at, 'fortesting.test_cost' AS source_table "
+            f"FROM {self.database}.test_cost LIMIT 0"
+        )
+        return table
+
+    def copy(self, at: str, source: str = "") -> str:
+        """A copy's backed_up_at and source_table, the checked table by default."""
+        return f"toDateTime64('{at}', 3, 'UTC'), '{source or self.database + '.test_cost'}'"
 
     def run_checks(self, days: str) -> Dict[str, List[str]]:
         """The checker's lines by check name, and its exit code under 'exit'."""
@@ -235,11 +255,17 @@ class CheckerOnTestTables(E2ECase):
 
     def test_expired_days_are_lower_bounds_and_match_their_backup(self):
         self.expired_rows(f"{self.database}.test_cost", 3600, 4200)
-        backup_table = f"{self.backup}.test_cost_backfill_backup"
-        server(self.database).run(
-            f"CREATE TABLE {backup_table} AS {self.database}.test_cost"
+        backup_table = self.backup_table()
+        # The first copy of the checked table is the reference; a later copy
+        # and a copy of another table (the sandbox's) are not.
+        self.expired_rows(
+            backup_table,
+            1000,
+            1000,
+            self.copy("2026-12-01 00:00:00", "fortesting.test_cost"),
         )
-        self.expired_rows(backup_table, 3000, 4800)
+        self.expired_rows(backup_table, 3000, 4800, self.copy("2026-12-02 00:00:00"))
+        self.expired_rows(backup_table, 3600, 3600, self.copy("2026-12-03 00:00:00"))
         day = self.day(-20)
         lines = self.run_checks(day)
         self.assertEqual(lines["exit"], ["0"], lines)
@@ -254,9 +280,10 @@ class CheckerOnTestTables(E2ECase):
         self.assertTrue(triggers.startswith("PASS"), triggers)
         self.assertIn(f"{day} push:main: table 1.2 h vs test jobs 1.0 h", triggers)
 
-        # A backup whose total differs fails check 3.
+        # A first copy whose total differs fails check 3.
         server(self.database).run(f"TRUNCATE TABLE {backup_table}")
-        self.expired_rows(backup_table, 3600, 3600)
+        self.expired_rows(backup_table, 3600, 3600, self.copy("2026-12-02 00:00:00"))
+        self.expired_rows(backup_table, 3000, 4800, self.copy("2026-12-03 00:00:00"))
         lines = self.run_checks(day)
         self.assertEqual(self.status(lines, "3 totals match workflow_job"), ["FAIL"])
         self.assertEqual(lines["exit"], ["1"])
