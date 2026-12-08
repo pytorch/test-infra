@@ -6,7 +6,7 @@ import { queryClickhouse } from "lib/clickhouse";
 
 interface CherryPicksDbRow {
   step_id: string;
-  details: string;
+  latest_details: string;
   last_checked: string;
 }
 
@@ -15,8 +15,10 @@ async function latestCherryPicksRows(
 ): Promise<CherryPicksDbRow[]> {
   return queryClickhouse(
     `
+-- The alias must not be "details": ClickHouse resolves aliases in WHERE, so the
+-- filter below would then read the aggregate (ILLEGAL_AGGREGATION).
 SELECT step_id,
-       argMax(details, observed_at) AS details,
+       argMax(details, observed_at) AS latest_details,
        toString(max(observed_at)) AS last_checked
 FROM ${RELEASE_DATABASE}.release_event
 WHERE release = {release: String}
@@ -36,7 +38,7 @@ export async function getTrackerCherryPicks(
   for (const row of await latestCherryPicksRows(version)) {
     let collected: unknown;
     try {
-      collected = JSON.parse(row.details);
+      collected = JSON.parse(row.latest_details);
     } catch {
       throw new Error("Release tracker observation has invalid JSON details");
     }

@@ -571,7 +571,7 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
           : [
               {
                 step_id: stepId,
-                details: detailsValue,
+                latest_details: detailsValue,
                 last_checked: "2026-12-03 10:00:00.000",
               },
             ]
@@ -602,6 +602,22 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
     expect(headers.get("Cache-Control")).toMatch(/^public, /);
   });
 
+  test("does not name the aggregate after the column its WHERE filters", async () => {
+    answerCherryPicks(details);
+    await callRoute(getCherryPicks, "/api/releases/{version}/cherry-picks", {
+      version: "2.16.0",
+    });
+    const sql = String(
+      query.mock.calls.find(([text]) =>
+        String(text).includes("release_tracker_cherry_picks")
+      )?.[0]
+    );
+    // ClickHouse resolves aliases in WHERE: `AS details` makes `details != ''` an
+    // aggregate in WHERE, and the query fails with ILLEGAL_AGGREGATION.
+    expect(sql).toMatch(/details != ''/);
+    expect(sql).not.toMatch(/\bAS details\b/);
+  });
+
   test("distinguishes an unscanned tracker from an empty tracker", async () => {
     answerCherryPicks(null);
     const { status, body } = await callRoute(
@@ -627,12 +643,12 @@ describe("GET /api/releases/{version}/cherry-picks", () => {
         ? [
             {
               step_id: "2.16",
-              details,
+              latest_details: details,
               last_checked: "2026-12-03 10:00:00.000",
             },
             {
               step_id: "3.3",
-              details: otherDetails,
+              latest_details: otherDetails,
               last_checked: "2026-12-04 10:00:00.000",
             },
           ]
