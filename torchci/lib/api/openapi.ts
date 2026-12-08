@@ -103,7 +103,7 @@ export function buildOpenApiDocument() {
       {
         name: RELEASES_TAG,
         description:
-          "The release portal API: JSON, public, for programs and people who want to see where a PyTorch release stands. No token needed.",
+          "The release portal API: JSON, public, for programs and people who want to see where a PyTorch release stands. A browser needs no token; a program calls the same paths under `/api/authed/` with a GitHub token, since the bot challenge refuses it on the public ones.",
       },
       {
         name: PAGES_TAG,
