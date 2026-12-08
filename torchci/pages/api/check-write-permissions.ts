@@ -3,8 +3,7 @@
  *
  * Returns 200 with the caller's GitHub login if they pass the shared HUD
  * GitHub gate (write access to pytorch/pytorch, or the allow list in
- * lib/auth/allowList.json), otherwise the gate's 401/403 error. Used by
- * pages that are restricted to PyTorch maintainers, e.g. /claude_billing.
+ * lib/auth/allowList.json), otherwise the gate's 401/403 error.
  */
 import { NextApiRequest, NextApiResponse } from "next";
 import {
