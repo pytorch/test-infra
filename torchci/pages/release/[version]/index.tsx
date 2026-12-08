@@ -15,6 +15,7 @@ import type {
   ReleaseIndex,
   ReleaseMilestoneItems,
   ReleaseReverts,
+  ReleaseTrackerCherryPicks,
 } from "lib/api/releases/types";
 import {
   isReleaseNotFound,
@@ -54,12 +55,14 @@ export function ReleaseBoardPageContent({
   board,
   index,
   milestone,
+  cherryPicks,
   reverts,
 }: {
   version: string | undefined;
   board: ReleaseResource<ReleaseBoard>;
   index: ReleaseResource<ReleaseIndex>;
   milestone: ReleaseResource<ReleaseMilestoneItems>;
+  cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks>;
   reverts: ReleaseResource<ReleaseReverts>;
 }) {
   if (version === undefined) {
@@ -145,6 +148,7 @@ export function ReleaseBoardPageContent({
 
       <ReleaseStepTable
         key={release.version}
+        cherryPicks={cherryPicks}
         milestone={milestone}
         phases={release.phases}
         reverts={reverts}
@@ -169,6 +173,11 @@ export default function ReleaseBoardPage() {
       ? null
       : `/api/releases/${encodeURIComponent(version)}/milestone`
   );
+  const cherryPicks = useReleaseResource<ReleaseTrackerCherryPicks>(
+    version === undefined || board.data === undefined
+      ? null
+      : `/api/releases/${encodeURIComponent(version)}/cherry-picks`
+  );
   const reverts = useReleaseResource<ReleaseReverts>(
     version === undefined || board.data === undefined
       ? null
@@ -187,6 +196,7 @@ export default function ReleaseBoardPage() {
       <ReleaseBoardPageContent
         version={version}
         board={board}
+        cherryPicks={cherryPicks}
         index={index}
         milestone={milestone}
         reverts={reverts}

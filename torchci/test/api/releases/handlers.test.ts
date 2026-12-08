@@ -1,4 +1,5 @@
 import { GET as getArtifacts } from "app/api/releases/[version]/artifacts/route";
+import { GET as getCherryPicks } from "app/api/releases/[version]/cherry-picks/route";
 import { GET as getConfig } from "app/api/releases/[version]/config/route";
 import { GET as getCrcr } from "app/api/releases/[version]/crcr/route";
 import { GET as getMilestone } from "app/api/releases/[version]/milestone/route";
@@ -15,6 +16,7 @@ import {
   ReleaseIndexSchema,
   ReleaseMilestoneItemsSchema,
   ReleaseRevertsSchema,
+  ReleaseTrackerCherryPicksSchema,
 } from "lib/api/releases/types";
 import { ErrorResponseSchema } from "lib/api/schema";
 import * as githubAuth from "lib/auth/githubAuth";
@@ -83,8 +85,8 @@ describe("GET /api/releases", () => {
       ga_date: null,
       status: "in_progress",
     });
-    // 33 steps, of which 1.15, 2.10, 2.11 and 5.3 are for information only
-    expect(body.releases[1].progress.total).toBe(29);
+    // 34 steps, of which 1.15, 2.10, 2.11 and 5.3 are for information only
+    expect(body.releases[1].progress.total).toBe(30);
     expect(headers.get("Cache-Control")).toMatch(/^public, /);
   });
 
@@ -231,7 +233,7 @@ describe("GET /api/releases/{version}/config", () => {
       type: "patch",
       branch: "release/2.15",
     });
-    expect(body.steps).toHaveLength(33);
+    expect(body.steps).toHaveLength(34);
   });
 
   test("a release with a file of its own has a config before any state exists", async () => {
@@ -526,6 +528,136 @@ describe("GET /api/releases/{version}/milestone", () => {
     const { status, body } = await callRoute(
       getMilestone,
       "/api/releases/{version}/milestone",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(500);
+    expect(body.code).toBe("internal_error");
+    expect(JSON.stringify(body)).not.toContain("not JSON");
+    error.mockRestore();
+  });
+});
+
+describe("GET /api/releases/{version}/cherry-picks", () => {
+  const details = JSON.stringify({
+    tracker: {
+      number: 207155,
+      title: "[v.2.16.0] Release Tracker",
+      url: "https://github.com/pytorch/pytorch/issues/207155",
+      state: "open",
+    },
+    branch: "release/2.16",
+    open: [
+      {
+        release_pr: 207999,
+        release_pr_url: "https://github.com/pytorch/pytorch/pull/207999",
+        title: "[release/2.16] Fix release blocker",
+        target_branch: "release/2.16",
+        status: "open",
+        comment_url:
+          "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
+        author: "release-manager",
+        category: "release-blocking",
+        trunk_pr: 207900,
+        trunk_pr_url: "https://github.com/pytorch/pytorch/pull/207900",
+      },
+    ],
+  });
+
+  function answerCherryPicks(detailsValue: string | null, stepId = "2.16") {
+    query.mockImplementation(async (sql: string) =>
+      sql.includes("check_type = 'release_tracker_cherry_picks'")
+        ? detailsValue === null
+          ? []
+          : [
+              {
+                step_id: stepId,
+                details: detailsValue,
+                last_checked: "2026-12-03 10:00:00.000",
+              },
+            ]
+        : [stateRow("2.16.0", "2.16")]
+    );
+  }
+
+  test("returns open tracker requests with their observation time", async () => {
+    answerCherryPicks(details);
+    const { status, body, headers } = await callRoute(
+      getCherryPicks,
+      "/api/releases/{version}/cherry-picks",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(ReleaseTrackerCherryPicksSchema.parse(body)).toEqual(body);
+    expect(body).toMatchObject({
+      version: "2.16.0",
+      steps: {
+        "2.16": {
+          branch: "release/2.16",
+          tracker: { number: 207155 },
+          open: [{ release_pr: 207999, status: "open" }],
+          last_checked: "2026-12-03T10:00:00.000Z",
+        },
+      },
+    });
+    expect(headers.get("Cache-Control")).toMatch(/^public, /);
+  });
+
+  test("distinguishes an unscanned tracker from an empty tracker", async () => {
+    answerCherryPicks(null);
+    const { status, body } = await callRoute(
+      getCherryPicks,
+      "/api/releases/{version}/cherry-picks",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      version: "2.16.0",
+      steps: {},
+    });
+  });
+
+  test("keeps tracker observations scoped to their release steps", async () => {
+    const otherDetails = JSON.stringify({
+      ...JSON.parse(details),
+      branch: "release/2.15",
+      open: [],
+    });
+    query.mockImplementation(async (sql: string) =>
+      sql.includes("check_type = 'release_tracker_cherry_picks'")
+        ? [
+            {
+              step_id: "2.16",
+              details,
+              last_checked: "2026-12-03 10:00:00.000",
+            },
+            {
+              step_id: "3.3",
+              details: otherDetails,
+              last_checked: "2026-12-04 10:00:00.000",
+            },
+          ]
+        : [stateRow("2.16.0", "2.16")]
+    );
+    const { status, body } = await callRoute(
+      getCherryPicks,
+      "/api/releases/{version}/cherry-picks",
+      { version: "2.16.0" }
+    );
+    expect(status).toBe(200);
+    expect(body.steps["2.16"].branch).toBe("release/2.16");
+    expect(body.steps["2.16"].open).toHaveLength(1);
+    expect(body.steps["3.3"].branch).toBe("release/2.15");
+    expect(body.steps["3.3"].open).toEqual([]);
+  });
+
+  test("does not expose malformed collector details", async () => {
+    const error = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    answerCherryPicks("not JSON");
+    const { status, body } = await callRoute(
+      getCherryPicks,
+      "/api/releases/{version}/cherry-picks",
       { version: "2.16.0" }
     );
     expect(status).toBe(500);
@@ -1022,6 +1154,7 @@ describe("public access", () => {
     const authorize = jest.spyOn(githubAuth, "authorizeGithubToken");
     query.mockImplementation(async (sql: string) =>
       sql.includes("check_type = 'milestone_outstanding_items'") ||
+      sql.includes("check_type = 'release_tracker_cherry_picks'") ||
       sql.includes("check_type = 'reverts_missing_from_branch'") ||
       sql.includes("check_type = 'crcr_summary'")
         ? []
@@ -1037,6 +1170,9 @@ describe("public access", () => {
         version: "2.16.0",
       }),
       callRoute(getMilestone, "/api/releases/{version}/milestone", {
+        version: "2.16.0",
+      }),
+      callRoute(getCherryPicks, "/api/releases/{version}/cherry-picks", {
         version: "2.16.0",
       }),
       callRoute(getReverts, "/api/releases/{version}/reverts", {

@@ -4,6 +4,7 @@ import type {
   ReleaseBoard,
   ReleaseMilestoneItems,
   ReleaseReverts,
+  ReleaseTrackerCherryPicks,
 } from "lib/api/releases/types";
 import type { ReleaseResource } from "lib/releasePortal/api";
 import { act, create, ReactTestRenderer } from "react-test-renderer";
@@ -32,6 +33,16 @@ const noReverts: ReleaseResource<ReleaseReverts> = {
     by_status: {},
     pending: [],
     last_checked: null,
+  },
+  error: undefined,
+  isLoading: false,
+  retry: async () => {},
+};
+
+const noCherryPicks: ReleaseResource<ReleaseTrackerCherryPicks> = {
+  data: {
+    version: "2.16.0",
+    steps: {},
   },
   error: undefined,
   isLoading: false,
@@ -69,6 +80,7 @@ test("completed phases can be expanded and folded again", () => {
   act(() => {
     renderer = create(
       <ReleaseStepTable
+        cherryPicks={noCherryPicks}
         milestone={noMilestone}
         phases={phases}
         reverts={noReverts}
@@ -104,7 +116,7 @@ const milestonePhases: ReleaseBoard["phases"] = [
       {
         ...phases[0].steps[0],
         id: "2.9",
-        name: "Cherry-pick requests triaged",
+        name: "No open feature or release-blocking issues in the milestone",
         status: "blocked",
         blocking: true,
       },
@@ -160,6 +172,7 @@ test("shows safe milestone item details only after expanding the related step", 
   act(() => {
     renderer = create(
       <ReleaseStepTable
+        cherryPicks={noCherryPicks}
         milestone={milestoneResource(milestoneItems())}
         phases={milestonePhases}
         reverts={noReverts}
@@ -198,6 +211,7 @@ test("explains unavailable milestone details and retries a failed request", () =
   act(() => {
     renderer = create(
       <ReleaseStepTable
+        cherryPicks={noCherryPicks}
         milestone={milestoneResource(
           undefined,
           { info: "The database is busy" },
@@ -258,6 +272,7 @@ test("distinguishes pending, unscanned, and empty milestone details", () => {
     act(() => {
       renderer = create(
         <ReleaseStepTable
+          cherryPicks={noCherryPicks}
           milestone={milestone}
           phases={milestonePhases}
           reverts={noReverts}
@@ -273,6 +288,206 @@ test("distinguishes pending, unscanned, and empty milestone details", () => {
       )!;
     act(() => detailButton.props.onClick());
 
+    expect(JSON.stringify(renderer.toJSON())).toContain(message);
+    act(() => renderer.unmount());
+  }
+});
+
+const cherryPickPhases: ReleaseBoard["phases"] = [
+  {
+    id: 2,
+    name: "RC build and validation",
+    collapsed: false,
+    steps: [
+      {
+        ...phases[0].steps[0],
+        id: "2.16",
+        name: "No open cherry-pick requests in the release tracker",
+        status: "in_progress",
+      },
+      {
+        ...phases[0].steps[0],
+        id: "3.3",
+        name: "No outstanding cherry-picks in the tracker",
+        status: "in_progress",
+      },
+    ],
+  },
+];
+
+function cherryPicksResource(
+  data: ReleaseTrackerCherryPicks | undefined,
+  error: unknown = undefined,
+  retry: () => Promise<void> = async () => {}
+): ReleaseResource<ReleaseTrackerCherryPicks> {
+  return {
+    data,
+    error,
+    isLoading: data === undefined && error === undefined,
+    retry,
+  };
+}
+
+function openCherryPicks(): ReleaseTrackerCherryPicks {
+  return {
+    version: "2.16.0",
+    steps: {
+      "2.16": {
+        branch: "release/2.16",
+        tracker: {
+          number: 207155,
+          title: "[v.2.16.0] Release Tracker",
+          url: "https://github.com/pytorch/pytorch/issues/207155",
+          state: "open",
+        },
+        open: [
+          {
+            release_pr: 207999,
+            release_pr_url: "https://github.com/pytorch/pytorch/pull/207999",
+            title: "Fix the release blocker",
+            target_branch: "release/2.16",
+            status: "open",
+            comment_url:
+              "https://github.com/pytorch/pytorch/issues/207155#issuecomment-1",
+            author: "release-manager",
+            category: "release-blocking",
+            trunk_pr: 207900,
+            trunk_pr_url: "javascript:alert(1)",
+          },
+        ],
+        last_checked: "2026-12-03T10:00:00.000Z",
+      },
+    },
+  };
+}
+
+function emptyCherryPicks(): ReleaseTrackerCherryPicks {
+  const cherryPicks = openCherryPicks();
+  return {
+    ...cherryPicks,
+    steps: {
+      "2.16": { ...cherryPicks.steps["2.16"], open: [] },
+    },
+  };
+}
+
+function cherryPicksForBothSteps(): ReleaseTrackerCherryPicks {
+  const cherryPicks = openCherryPicks();
+  return {
+    ...cherryPicks,
+    steps: {
+      ...cherryPicks.steps,
+      "3.3": {
+        ...cherryPicks.steps["2.16"],
+        branch: "release/2.15",
+        open: [
+          {
+            ...cherryPicks.steps["2.16"].open[0],
+            release_pr: 208000,
+            release_pr_url: "https://github.com/pytorch/pytorch/pull/208000",
+            title: "Fix the patch release blocker",
+            target_branch: "release/2.15",
+          },
+        ],
+      },
+    },
+  };
+}
+
+function cherryPickButton(renderer: ReactTestRenderer, stepId = "2.16") {
+  return renderer.root
+    .findAllByType(Button)
+    .find(
+      (button) =>
+        button.props["aria-label"] ===
+        `Open cherry-pick requests for step ${stepId}`
+    )!;
+}
+
+test("lists open tracker cherry-pick requests after expanding the step", () => {
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(
+      <ReleaseStepTable
+        cherryPicks={cherryPicksResource(openCherryPicks())}
+        milestone={noMilestone}
+        phases={cherryPickPhases}
+        reverts={noReverts}
+      />
+    );
+  });
+
+  expect(cherryPickButton(renderer).props["aria-expanded"]).toBe(false);
+  act(() => cherryPickButton(renderer).props.onClick());
+
+  const details = JSON.stringify(renderer.toJSON());
+  expect(cherryPickButton(renderer).props["aria-expanded"]).toBe(true);
+  expect(details).toContain("Release PR");
+  expect(details).toContain("#207999");
+  expect(details).toContain("Fix the release blocker");
+  expect(details).toContain("release/2.16");
+  expect(details).toContain("release-blocking");
+  expect(details).toContain("#207900");
+  expect(details).toContain("release-manager");
+  expect(details).not.toContain("javascript:");
+  act(() => renderer.unmount());
+});
+
+test("uses the observation for the expanded cherry-pick step", () => {
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(
+      <ReleaseStepTable
+        cherryPicks={cherryPicksResource(cherryPicksForBothSteps())}
+        milestone={noMilestone}
+        phases={cherryPickPhases}
+        reverts={noReverts}
+      />
+    );
+  });
+
+  act(() => cherryPickButton(renderer, "2.16").props.onClick());
+  expect(JSON.stringify(renderer.toJSON())).toContain("#207999");
+  expect(JSON.stringify(renderer.toJSON())).not.toContain("#208000");
+  act(() => cherryPickButton(renderer, "2.16").props.onClick());
+  act(() => cherryPickButton(renderer, "3.3").props.onClick());
+  expect(JSON.stringify(renderer.toJSON())).toContain("#208000");
+  expect(JSON.stringify(renderer.toJSON())).not.toContain("#207999");
+  act(() => renderer.unmount());
+});
+
+test("distinguishes unscanned and empty tracker cherry-pick requests", () => {
+  const cases: Array<{
+    cherryPicks: ReleaseResource<ReleaseTrackerCherryPicks>;
+    message: string;
+  }> = [
+    {
+      cherryPicks: cherryPicksResource(undefined),
+      message: "Loading open cherry-pick requests",
+    },
+    {
+      cherryPicks: noCherryPicks,
+      message: "Cherry-pick requests have not been scanned yet",
+    },
+    {
+      cherryPicks: cherryPicksResource(emptyCherryPicks()),
+      message: "No open cherry-pick requests in the release tracker",
+    },
+  ];
+
+  for (const { cherryPicks, message } of cases) {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <ReleaseStepTable
+          cherryPicks={cherryPicks}
+          milestone={noMilestone}
+          phases={cherryPickPhases}
+          reverts={noReverts}
+        />
+      );
+    });
+    act(() => cherryPickButton(renderer).props.onClick());
     expect(JSON.stringify(renderer.toJSON())).toContain(message);
     act(() => renderer.unmount());
   }
@@ -353,6 +568,7 @@ test("lists the pending reverts after expanding the revert step", () => {
   act(() => {
     renderer = create(
       <ReleaseStepTable
+        cherryPicks={noCherryPicks}
         milestone={noMilestone}
         phases={revertPhases}
         reverts={revertsResource(pendingReverts())}
@@ -413,6 +629,7 @@ test("distinguishes loading, failed, unscanned, and empty revert scans", () => {
     act(() => {
       renderer = create(
         <ReleaseStepTable
+          cherryPicks={noCherryPicks}
           milestone={noMilestone}
           phases={revertPhases}
           reverts={reverts}

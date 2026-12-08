@@ -301,7 +301,7 @@ steps:
     check: {type: manual_link, what_to_check: "The manual validation list on the validation issue is complete for this RC", link: "{validation_issue_url}"}
   - id: "2.9"
     phase: 2
-    name: Cherry-pick requests triaged
+    name: No open feature or release-blocking issues in the milestone
     tier: K
     owner: release-manager
     check: {type: milestone_outstanding_items, repo: pytorch/pytorch, milestone: "{milestone}", max_outstanding: 0}
@@ -357,6 +357,12 @@ steps:
     due: {anchor: branch_cut, offset_days: 7}
     depends_on: ["2.1"]
     check: {type: dev_discuss_post, title_starts_with: ["PyTorch {minor} RC1", "PyTorch Release {minor} RC1", "PyTorch {minor} Branch Cut is Complete and RC1", "PyTorch Release {minor} Branch Cut is Complete and RC1"]}
+  - id: "2.16"
+    phase: 2
+    name: No open cherry-pick requests in the release tracker
+    tier: K
+    owner: release-manager
+    check: {type: release_tracker_cherry_picks, repo: pytorch/pytorch, issue: "{tracker_issue}", branch: "{branch}", max_outstanding: 0}
 
   # ---------------------------------------------------------------- 3. Final release candidate
   - id: "3.1"
@@ -381,7 +387,7 @@ steps:
     owner: release-manager
     due: {anchor: final_rc, offset_days: -1}
     blocks_in_phase: true
-    check: {type: manual_link, what_to_check: "The tracker issue lists no cherry-pick that is still waiting for review", link: "{tracker_issue_url}"}
+    check: {type: release_tracker_cherry_picks, repo: pytorch/pytorch, issue: "{tracker_issue}", branch: "{branch}", max_outstanding: 0}
   - id: "3.4"
     phase: 3
     name: Final RC built and validated
