@@ -17,6 +17,7 @@ import {
 } from "../prStatus";
 import {
   getApprovalStatusFromReviews,
+  isAutomatedReview,
   PR_APPROVED,
   PR_CHANGES_REQUESTED,
 } from "../reviewApproval";
@@ -43,18 +44,17 @@ import {
 
 export const CIFLOW_TRUNK_LABEL = "ciflow/trunk";
 export const CIFLOW_PULL_LABEL = "ciflow/pull";
-// The automated PR review posts its reviews as this GitHub App.
-export const AUTOMATED_REVIEWER_LOGIN = "github-actions[bot]";
 // The first line of every review pytorch/pytorch's post_review.py posts.
 const AUTOMATED_REVIEW_MARKER = "<!-- hardened-pr-review -->";
 
+// A change request by pytorch/pytorch's hardened review, the only repo it runs on.
 export function isAutomatedReviewRequest(review: {
-  user?: { login?: string } | null;
+  user: { login: string } | null;
   state: string;
   body?: string | null;
 }): boolean {
   return (
-    review.user?.login === AUTOMATED_REVIEWER_LOGIN &&
+    isAutomatedReview(review, true) &&
     review.state.toUpperCase() === "CHANGES_REQUESTED" &&
     (review.body ?? "").startsWith(AUTOMATED_REVIEW_MARKER)
   );
@@ -213,6 +213,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
   // it cannot block the merge. A request on a later commit than the approval
   // still blocks: post_review.py blocks then only on the changes since. Any
   // other verdict of its (e.g. an approval) is kept and still counts.
+  // Its logins count as one reviewer: a change request by either drops both.
   async getApprovalStatus(ignoreAutomatedReview = false): Promise<string> {
     let reviews: PullRequestReview[] = await this.ctx.octokit.paginate(
       this.ctx.octokit.pulls.listReviews,
@@ -225,7 +226,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
     );
     const isPyTorchPyTorchRepo = isPyTorchPyTorch(this.owner, this.repo);
     const isAutomated = (review: PullRequestReview) =>
-      review.user?.login === AUTOMATED_REVIEWER_LOGIN;
+      isAutomatedReview(review, isPyTorchPyTorchRepo);
     const automatedVerdict = getApprovalStatusFromReviews(
       reviews.filter(isAutomated),
       isPyTorchPyTorchRepo

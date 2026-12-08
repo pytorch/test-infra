@@ -75,7 +75,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 48)
+        self.assertEqual(len(resolved["steps"]), 49)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_every_step_id_is_unique_and_in_its_phase(self):
@@ -150,6 +150,36 @@ class TestValidateShared(TestCase):
                 any("blocks_until_branch_cut is only for minor" in e for e in errors),
                 (types, errors),
             )
+
+    def test_blocks_in_phase_is_a_boolean(self):
+        self.assertEqual(self.errors(_shared(_step("1.1", blocks_in_phase=True))), [])
+        errors = self.errors(_shared(_step("1.1", blocks_in_phase="yes")))
+        self.assertTrue(
+            any("blocks_in_phase must be true or false" in e for e in errors), errors
+        )
+
+    def test_a_phase_can_start_on_a_milestone_date(self):
+        shared = _shared()
+        shared["phases"][1]["starts"] = "final_rc"
+        self.assertEqual(self.errors(shared), [])
+        for bad in ("someday", 3, None):
+            shared["phases"][1]["starts"] = bad
+            errors = self.errors(shared)
+            self.assertTrue(any("a phase must be" in e for e in errors), (bad, errors))
+        shared["phases"][1].pop("starts")
+        shared["phases"][1]["ends"] = "ga"
+        self.assertTrue(any("a phase must be" in e for e in self.errors(shared)))
+
+    def test_the_final_rc_phase_starts_on_its_date_and_blocks_on_open_items(self):
+        resolved = cfg.load_resolved("2.16.0")
+        phases = {p["id"]: p for p in resolved["phases"]}
+        self.assertEqual(phases[3].get("starts"), "final_rc")
+        self.assertEqual([p["id"] for p in resolved["phases"] if "starts" in p], [3])
+        steps = {s["id"]: s for s in resolved["steps"]}
+        self.assertEqual(
+            sorted(s["id"] for s in steps.values() if s.get("blocks_in_phase")),
+            ["3.1", "3.3"],
+        )
 
     def test_the_cancelled_post_step_is_for_patch_releases_only(self):
         patch = {s["id"]: s for s in cfg.load_resolved("2.15.1")["steps"]}
@@ -285,6 +315,11 @@ class TestApplicability(TestCase):
             for sid in ("1.2", "2.9", "3.1"):
                 self.assertEqual(
                     steps[sid]["check"]["type"], "milestone_outstanding_items"
+                )
+                self.assertNotIn("window", steps[sid])
+            for sid in ("2.16", "3.3"):
+                self.assertEqual(
+                    steps[sid]["check"]["type"], "release_tracker_cherry_picks"
                 )
                 self.assertNotIn("window", steps[sid])
 
@@ -525,6 +560,43 @@ class TestChecks(TestCase):
                     "type": "milestone_outstanding_items",
                     "repo": "a/b",
                     "milestone": "{milestone}",
+                    "max_outstanding": 0,
+                }
+            ),
+            [],
+        )
+        for bad in (
+            {
+                "type": "release_tracker_cherry_picks",
+                "repo": "a/b",
+                "issue": "",
+                "branch": "{branch}",
+                "max_outstanding": 0,
+            },
+            {
+                "type": "release_tracker_cherry_picks",
+                "repo": "a/b",
+                "issue": "{tracker_issue}",
+                "branch": "",
+                "max_outstanding": 0,
+            },
+            {
+                "type": "release_tracker_cherry_picks",
+                "repo": "not-a-repo",
+                "issue": "{tracker_issue}",
+                "branch": "{branch}",
+                "max_outstanding": -1,
+            },
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+        self.assertEqual(
+            self.errors(
+                {
+                    "type": "release_tracker_cherry_picks",
+                    "repo": "a/b",
+                    "issue": "{tracker_issue}",
+                    "branch": "{branch}",
                     "max_outstanding": 0,
                 }
             ),

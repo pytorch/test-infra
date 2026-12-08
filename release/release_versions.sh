@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Make sure to update these versions when doing a release first
-PYTORCH_VERSION=${PYTORCH_VERSION:-2.15.0}
+PYTORCH_VERSION=${PYTORCH_VERSION:-2.16.0}
 # Comma-separated accelerator folders left out when torch, libtorch, torchvision
 # and torchaudio are promoted to download.pytorch.org by
 # release-download-pytorch-org.yml. 2.15.0: cu130 is skipped. Set it to an empty

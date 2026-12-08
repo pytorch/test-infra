@@ -1,4 +1,5 @@
 import styles from "components/commit/commit.module.css";
+import { testsPageHref } from "components/commit/TestsPageLink";
 import CrcrPrSection from "components/crcr/CrcrPrSection";
 import {
   isFailedJob,
@@ -133,6 +134,7 @@ export default function CommitStatus({
       <VersionControlLinks
         githubUrl={commit.commitUrl}
         diffNum={commit.diffNum}
+        testsUrl={testsPageHref(repoOwner, repoName, commit.sha)}
       />
 
       <article className={styles.commitMessage}>

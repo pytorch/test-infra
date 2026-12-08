@@ -50,6 +50,10 @@ BUILDKITE_REPO_MAP: Dict[Tuple[str, str], dict] = {}
 # named repository.  A delegate can add late reports and nothing else.
 LATE_REPORT_DELEGATES: list[dict] = []
 
+# Workflows that may ask the relay for a release run: {"repository", "job_workflow_ref"},
+# both matched exactly.
+RELEASE_DISPATCHERS: list[dict] = []
+
 
 def _load_buildkite_repo_map(repo_map: dict) -> None:
     """Parse a repo_map dict into BUILDKITE_REPO_MAP entries."""
@@ -116,6 +120,38 @@ def _load_late_report_delegates(entries: object) -> None:
         LATE_REPORT_DELEGATES.append(parsed)
 
 
+def _load_release_dispatchers(entries: object) -> None:
+    """Parse ``providers.github.release_dispatchers`` into RELEASE_DISPATCHERS."""
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            logger.warning("Skipping release_dispatchers entry that is not a map")
+            continue
+        parsed = {
+            key: str(entry.get(key, "")).strip()
+            for key in ("repository", "job_workflow_ref")
+        }
+        # Skip an entry that is incomplete or does not pin the workflow to a ref.
+        if (
+            not all(parsed.values())
+            or "/" not in parsed["repository"]
+            or "@" not in parsed["job_workflow_ref"]
+        ):
+            logger.warning("Skipping invalid release_dispatchers entry: %s", entry)
+            continue
+        RELEASE_DISPATCHERS.append(parsed)
+
+
+def is_release_dispatcher(claims: dict) -> bool:
+    """Whether the verified token is from a workflow listed in RELEASE_DISPATCHERS."""
+    return any(
+        claims.get("repository") == dispatcher["repository"]
+        and claims.get("job_workflow_ref") == dispatcher["job_workflow_ref"]
+        for dispatcher in RELEASE_DISPATCHERS
+    )
+
+
 def load_ci_provider_mappings(raw: dict) -> None:
     """Populate repo maps from ci_providers.yml.
 
@@ -129,12 +165,14 @@ def load_ci_provider_mappings(raw: dict) -> None:
     """
     BUILDKITE_REPO_MAP.clear()
     LATE_REPORT_DELEGATES.clear()
+    RELEASE_DISPATCHERS.clear()
 
     providers = raw.get("providers")
     if providers and isinstance(providers, dict):
         gh = providers.get("github")
         if gh and isinstance(gh, dict):
             _load_late_report_delegates(gh.get("late_report_delegates"))
+            _load_release_dispatchers(gh.get("release_dispatchers"))
         bk = providers.get("buildkite")
         if bk and isinstance(bk, dict):
             repo_map = bk.get("repo_map")

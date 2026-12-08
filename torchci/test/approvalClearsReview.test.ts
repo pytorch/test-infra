@@ -142,6 +142,22 @@ describe("approvalClearsReview", () => {
     handleScope(scopes);
   });
 
+  test("an approval dismisses the review App's change request", async () => {
+    const request = {
+      ...botRequest(10),
+      user: { login: "pytorch-pr-review[bot]", type: "Bot" },
+      author_association: "NONE",
+    };
+    const scopes = [
+      mockReviews([request, humanApproval()]),
+      mockMergeRules(),
+      mockLive(),
+      mockDismiss(10),
+    ];
+    await probot.receive(approvalEvent());
+    handleScope(scopes);
+  });
+
   test("an approval of the head dismisses a request on an older commit without a re-run", async () => {
     const scopes = [
       mockReviews([botRequest(10, OLD), humanApproval()]),

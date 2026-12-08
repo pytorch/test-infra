@@ -58,6 +58,7 @@ const StepSchema = z.object({
   cancels_release: z.boolean().optional(),
   ends_phase: z.boolean().optional(),
   blocks_until_branch_cut: z.boolean().optional(),
+  blocks_in_phase: z.boolean().optional(),
   depends_on: z.array(z.string()).optional(),
   due: z
     .object({ anchor: z.string(), offset_days: z.number().int() })
@@ -80,7 +81,13 @@ const SharedSchema = z.object({
   version: z.number().int(),
   discovery: z.record(z.string(), z.unknown()),
   resources: z.record(z.string(), ResourceSchema),
-  phases: z.array(z.object({ id: z.number().int(), name: z.string() })),
+  phases: z.array(
+    z.object({
+      id: z.number().int(),
+      name: z.string(),
+      starts: z.enum(["branch_cut", "final_rc", "ga"]).optional(),
+    })
+  ),
   steps: z.array(StepSchema),
 });
 export type SharedConfig = z.infer<typeof SharedSchema>;

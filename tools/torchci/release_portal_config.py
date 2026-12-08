@@ -70,6 +70,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repo", "milestone", "max_outstanding"},
         "optional": set(),
     },
+    "release_tracker_cherry_picks": {
+        "required": {"repo", "issue", "branch", "max_outstanding"},
+        "optional": set(),
+    },
     "milestone_prs_on_branch": {
         "required": {"repo", "milestone"},
         "optional": set(),
@@ -140,6 +144,7 @@ STEP_FIELDS = {
     "cancels_release",
     "ends_phase",
     "blocks_until_branch_cut",
+    "blocks_in_phase",
     "depends_on",
     "due",
     "runbook",
@@ -354,14 +359,23 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 errors.append(
                     f"{where}: check pypi_release `{key}` must be a non-empty string"
                 )
-    elif ctype == "milestone_outstanding_items":
+    elif ctype in ("milestone_outstanding_items", "release_tracker_cherry_picks"):
+        repo = check.get("repo")
+        if "repo" in check and not (isinstance(repo, str) and "/" in repo):
+            errors.append(f"{where}: check {ctype} `repo` must be owner/name")
+        if ctype == "release_tracker_cherry_picks":
+            for key in ("issue", "branch"):
+                if key in check and not (isinstance(check[key], str) and check[key]):
+                    errors.append(
+                        f"{where}: check {ctype} `{key}` must be a non-empty string"
+                    )
         if "max_outstanding" in check and (
             not isinstance(check["max_outstanding"], int)
             or isinstance(check["max_outstanding"], bool)
             or check["max_outstanding"] < 0
         ):
             errors.append(
-                f"{where}: check milestone_outstanding_items `max_outstanding` must be a non-negative integer"
+                f"{where}: check {ctype} `max_outstanding` must be a non-negative integer"
             )
 
     unknown = _placeholders({k: v for k, v in check.items() if k != "type"}) - set(
@@ -418,6 +432,8 @@ def _step_errors(where: str, step: Any) -> List[str]:
                 f"{where}: blocks_until_branch_cut is only for minor releases (a patch "
                 "release has no branch cut), so it needs types: [minor]"
             )
+    if "blocks_in_phase" in step and not isinstance(step["blocks_in_phase"], bool):
+        errors.append(f"{where}: blocks_in_phase must be true or false")
     if "depends_on" in step and not (
         isinstance(step["depends_on"], list)
         and all(isinstance(d, str) for d in step["depends_on"])
@@ -486,16 +502,19 @@ def validate_shared(shared: Any, name: str = "steps.yml") -> List[str]:
         errors.append(f"{name}: phases must be a non-empty list")
     else:
         for phase in phases:
+            # `starts` (optional): the milestone date the phase starts on at the latest
             ok = (
                 isinstance(phase, dict)
-                and set(phase) == {"id", "name"}
+                and {"id", "name"} <= set(phase) <= {"id", "name", "starts"}
                 and isinstance(phase["id"], int)
                 and isinstance(phase["name"], str)
                 and phase["name"].strip()
+                and phase.get("starts", ANCHORS[0]) in ANCHORS
             )
             if not ok:
                 errors.append(
-                    f"{name}: a phase must be {{id: integer, name: string}}, got {phase!r}"
+                    f"{name}: a phase must be {{id: integer, name: string, starts: "
+                    f"optional, one of {', '.join(ANCHORS)}}}, got {phase!r}"
                 )
             elif phase["id"] in phase_ids:
                 errors.append(f"{name}: duplicate phase id {phase['id']}")

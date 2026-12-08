@@ -40,6 +40,7 @@ python3 -m pytest torchci/tests/test_release_portal_config.py
 version: 1
 phases:
   - {id: 2, name: RC build and validation}
+  - {id: 3, name: Final release candidate, starts: final_rc}   # starts: optional. branch_cut, final_rc or ga
 steps:
   - id: "2.3"                    # "<phase>.<n>", unique, a string
     phase: 2
@@ -50,6 +51,7 @@ steps:
     informational: true          # optional. Shown as information, not as work to do. Default false
     cancels_release: true        # optional, patch releases only (types: [patch]). Once done, the release is cancelled. Default false
     ends_phase: true             # optional. Once done, the release is in the next phase, whatever else of this phase is open. Default false
+    blocks_in_phase: true        # optional. Blocking while not done, once the release is in this phase. Default false
     depends_on: ["2.1"]          # optional. Step ids
     due: {anchor: ga, offset_days: -3}   # optional. branch_cut, final_rc or ga
     runbook: {script: release/promote.sh}   # optional. One of script, skill, url
@@ -87,6 +89,18 @@ stay on the board as they are (the phase is not collapsed). The branch cut annou
 open in the milestone (step 1.2). Otherwise a phase is over when all its steps that are not
 informational are done.
 
+A phase with **starts** begins on that date of the release file at the latest: from that day
+(UTC) the phases before it are over, and their open steps stay on the board as they are. Phase
+3 starts on `final_rc`, so in the final RC week a release is in the final RC phase although
+steps of RC build and validation (manual tests, tutorials) are still open. A release whose file
+has no such date moves on by its steps alone.
+
+A step with **blocks_in_phase** is blocking once the release is in the step's phase or a later
+one, while its collector records it as not done, whatever blocking flag the collector wrote. The
+open items of the milestone (step 3.1) and the open cherry-picks of the tracker (step 3.3) hold
+the final RC this way. A step its collector has not recorded, like a `manual_link` step, is not
+flagged, so it does not stay red for good.
+
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
 (its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
 done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
@@ -104,6 +118,7 @@ cannot read the state, scans the release as before.
 | `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
+| `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
@@ -139,6 +154,14 @@ computes it. Issues labelled `release-feature-request`, and the issues that stay
 is out (an `[RFC]`, the release tracker and the validation issue, found by their titles), are
 not counted. It works for a patch release too: 2.15.1 and 2.16.0 each
 have their own milestone, so both are checked at the same time.
+
+`release_tracker_cherry_picks` reads the release tracker's comments that use the
+standard `Link to release branch PR:` field. It follows each linked pull request and
+counts requests whose PR is still open. An open PR targeting another branch is kept in
+the evidence as `wrong_branch`; a link that does not identify a pull request is kept as
+`unresolved`. Neither is silently treated as complete. The collector records the tracker
+comment, its category and trunk-PR link when present, so the board can show the
+outstanding requests separately from milestone items.
 
 A pick often names its issue only in the PR body, which the squashed commit on the release
 branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the

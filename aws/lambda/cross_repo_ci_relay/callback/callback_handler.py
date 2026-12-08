@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 
 import utils.redis_helper as redis_helper
 from redis.exceptions import RedisError
-from utils import demotion, gh_helper
+from utils import demotion, gh_helper, release_tag
 from utils.allowlist import AllowlistLevel, AllowlistMap, CrcrEvent, load_allowlist
 from utils.config import RelayConfig
 from utils.hud import forward_to_hud
@@ -27,8 +26,6 @@ logger = logging.getLogger(__name__)
 
 _NIGHTLY_EVENT_TYPES = frozenset({"nightly", "periodic"})
 _RELEASE_EVENT_TYPE = "release"
-# A release candidate's tag ("v2.16.0-rc9") or a release's own tag ("v2.16.0").
-_RELEASE_TAG = re.compile(r"v(\d+\.\d+\.\d+)(?:-rc(\d+))?", re.ASCII)
 _LATE_REPORT_EVENT_TYPE = "late-report"
 MAX_LATE_REPORTS = 100
 
@@ -397,29 +394,14 @@ def _verify_release_tag(config: RelayConfig, tag: object, sha: str) -> dict[str,
     failure. When GitHub cannot be asked the answer is a retryable 503: nothing was
     written.
     """
-    match = _RELEASE_TAG.fullmatch(tag) if isinstance(tag, str) else None
-    if match is None:
+    release = release_tag.parse(tag)
+    if release is None:
         raise HTTPException(
             400,
             "release callback rejected: release_tag must be vX.Y.Z-rcN or vX.Y.Z, "
             f"got {tag!r}",
         )
-    try:
-        token = gh_helper.get_repo_access_token(
-            config.github_app_id,
-            config.github_app_private_key,
-            config.upstream_repo,
-        )
-        commit = gh_helper.get_tag_commit(
-            token=token, repo_full_name=config.upstream_repo, tag=tag
-        )
-    except Exception as exc:
-        logger.exception("could not look up release tag=%s", tag)
-        raise HTTPException(
-            503,
-            "could not check the release tag: try again later",
-            headers={"Retry-After": "60"},
-        ) from exc
+    commit = release_tag.commit_of(config, tag)
     if commit is None:
         raise HTTPException(
             400,
@@ -431,8 +413,7 @@ def _verify_release_tag(config: RelayConfig, tag: object, sha: str) -> dict[str,
             f"release callback rejected: tag {tag} is commit {commit}, "
             f"not delivery_id {sha}",
         )
-    release, rc = match.groups()
-    return {"release": release, "rc": "" if rc is None else f"rc{int(rc)}"}
+    return release
 
 
 def _handle_release_callback(

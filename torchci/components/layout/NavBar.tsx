@@ -138,10 +138,6 @@ function NavBar() {
       href: "/metrics/autorevert",
     },
     {
-      name: "Claude Billing",
-      href: "/claude_billing",
-    },
-    {
       name: "CRCR Metrics",
       href: "/crcr/metrics",
     },

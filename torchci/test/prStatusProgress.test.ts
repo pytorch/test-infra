@@ -7,6 +7,7 @@ import {
   upsertPrStatusSection,
 } from "lib/drciUtils";
 import * as github from "lib/github";
+import { PR_STATUS_END, PR_STATUS_START } from "lib/prStatus";
 import nock from "nock";
 import { handleScope, requireDeepCopy } from "./common";
 import { testOctokit, testProbot } from "./utils";
@@ -146,7 +147,7 @@ test("the triaged webhook promotes immediately and its label event refreshes Dr.
   handleScope(refresh);
 });
 
-test("drafts pause advancement and returning to review immediately promotes", async () => {
+test("moving back to draft clears the triage outcome, and a triaged PR returning to review promotes immediately", async () => {
   const bot = testProbot();
   bot.load(prStatusBot);
   const payload = requireDeepCopy("./fixtures/pull_request.labeled.json");
@@ -158,18 +159,26 @@ test("drafts pause advancement and returning to review immediately promotes", as
   Object.assign(payload.pull_request, pull({ draft: true }));
   let scopes = [
     nock("https://api.github.com")
-      .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
-      .reply(200, [])
       .get(`/repos/${REPO}/pulls/1`)
-      .reply(200, pull({ draft: true })),
-    commentRead(),
-    commentWrite((value) => {
-      expect(value).toContain("## PR Status: draft");
-      expect(value).not.toContain("deadline");
-    }),
+      .reply(200, pull({ draft: true }))
+      .delete(`/repos/${REPO}/issues/1/labels/triaged`)
+      .reply(200, [])
+      .get(`/repos/${REPO}/issues/1/labels?per_page=100`)
+      .reply(200, []),
+    commentRead(
+      `${DRCI_COMMENT_START}${PR_STATUS_START}\n## PR Status: triaged\n${PR_STATUS_END}${REST}`
+    ),
+    nock("https://api.github.com")
+      .patch(`/repos/${REPO}/issues/comments/10`, (body) => {
+        expect(body.body).not.toContain("## PR Status");
+        expect(body.body).toContain("existing results");
+        return true;
+      })
+      .reply(200, {}),
   ];
   await bot.receive({ name: "pull_request", payload, id: "draft" } as any);
   handleScope(scopes);
+  // The payload still carries triaged, as when Auto PR Triage has run again.
   payload.action = "ready_for_review";
   payload.pull_request.draft = false;
   scopes = [
@@ -220,24 +229,20 @@ test.each(["in progress", "ready for review", "missing actionable issue"])(
   "draft status works with only the %s label and survives a failed metadata read",
   async (label) => {
     const labels = [label];
-    const bot = testProbot();
-    bot.load(prStatusBot);
-    const payload = requireDeepCopy("./fixtures/pull_request.labeled.json");
-    payload.repository.owner.login = "pytorch";
-    payload.repository.name = "pytorch";
-    payload.repository.full_name = REPO;
-    delete payload.label;
-    payload.action = "converted_to_draft";
-    Object.assign(
-      payload.pull_request,
-      pull({ draft: true, labels: [{ name: label }] })
-    );
+    // A label added while the PR is a draft; converted_to_draft clears them.
     const scopes = [
-      statusReads({ pr: payload.pull_request }),
+      statusReads({ pr: pull({ draft: true, labels: [{ name: label }] }) }),
       commentRead(),
       commentWrite((value) => expect(value).toContain("## PR Status: draft")),
     ];
-    await bot.receive({ name: "pull_request", payload, id: "draft" } as any);
+    await upsertPrStatusSection(
+      writer,
+      "pytorch",
+      "pytorch",
+      1,
+      labels,
+      "author"
+    );
     handleScope(scopes);
 
     const failed = nock("https://api.github.com")
