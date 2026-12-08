@@ -18,6 +18,7 @@ from urllib3.util.retry import Retry
 from greenlight import github_client, quota, repo_scan
 from greenlight.constants import QUOTA_REFRESH_REQUESTS, TARGET_REPO
 from greenlight.guards import IterationTimeout
+from greenlight.latch import SharedLatch
 from greenlight.repo_config import BUILTIN_PYTORCH
 from greenlight.state_store import InProcessStore
 
@@ -113,6 +114,22 @@ def test_the_token_refuses_a_request_once_the_stop_gives_a_reason_before_countin
     assert not meter.latch.is_set()
 
 
+def test_a_latch_the_stop_sets_while_judging_stops_the_request_as_a_rate_limit():
+    meter = _meter()
+
+    def stop() -> str | None:
+        meter.latch.set()
+        return None
+
+    meter.stop = stop
+
+    assert meter.stop_reason() == quota.RATE_LIMIT
+    assert meter.stopped == quota.RATE_LIMIT
+    with pytest.raises(quota.RateLimitStop):
+        meter.auth("tok").authentication({})
+    assert meter.requests("B") == 0
+
+
 def test_both_stops_are_iteration_timeouts_so_every_per_pr_handler_re_raises_them():
     assert issubclass(quota.RepoBudgetExceeded, IterationTimeout)
     assert issubclass(quota.RateLimitStop, IterationTimeout)
@@ -148,7 +165,7 @@ def test_a_metered_retry_copies_every_parameter_of_its_base():
     assert retry.meter is meter
 
 
-def test_the_retry_urllib3_builds_next_keeps_the_meter_and_counts_the_attempt():
+def test_the_retry_urllib3_builds_next_keeps_the_meter_and_counts_the_attempt_after_its_wait():
     meter = _meter()
 
     retried = meter.retry(Retry(total=2)).increment("GET", "/x", error=ProtocolError("reset"))
@@ -156,7 +173,51 @@ def test_the_retry_urllib3_builds_next_keeps_the_meter_and_counts_the_attempt():
     assert isinstance(retried, quota.MeteredRetry)
     assert retried.meter is meter
     assert retried.total == 1
+    assert meter.requests("B") == 0
+    retried.sleep()
     assert meter.requests("B") == 1
+
+
+@pytest.mark.parametrize(
+    ("trip", "reason", "rate_limit"),
+    [
+        pytest.param(lambda meter: setattr(meter, "stop", lambda: "past its deadline"), "past its deadline", False),
+        pytest.param(lambda meter: meter.latch.set(), quota.RATE_LIMIT, True),
+    ],
+)
+def test_a_stop_that_trips_during_the_wait_ends_retrying_before_the_resend_without_counting(trip, reason, rate_limit):
+    meter = _meter()
+    retried = meter.retry(Retry(total=2)).increment("GET", "/x", error=ProtocolError("reset"))
+    trip(meter)
+
+    with pytest.raises(MaxRetryError) as excinfo:
+        retried.sleep()
+
+    stopped = excinfo.value.reason
+    assert isinstance(stopped, quota.RetryStopped)
+    assert (stopped.stop, stopped.rate_limit) == (reason, rate_limit)
+    assert str(stopped) == f"greenlight stopped retrying: {reason}"
+    assert excinfo.value.url == "/x"
+    assert meter.requests("B") == 0
+    assert meter.stopped == reason
+
+
+def test_the_check_after_the_wait_polls_the_shared_latch_as_a_request_would():
+    store = InProcessStore()
+    store.extend_latch(1500.0, 1000.0)
+    tick = quota.TickMeter(clock=lambda: 1000.0, shared=SharedLatch(store, lambda: 1000.0))
+    meter = tick.meter(_REPO)
+    meter.phase = "B"
+    for _ in range(QUOTA_REFRESH_REQUESTS):
+        meter.count()
+    retried = meter.retry(Retry(total=2)).increment("GET", "/x", error=ProtocolError("reset"))
+
+    with pytest.raises(MaxRetryError) as excinfo:
+        retried.sleep()
+
+    assert isinstance(excinfo.value.reason, quota.RetryStopped)
+    assert excinfo.value.reason.rate_limit
+    assert tick.latch.until == 1500.0
 
 
 def test_a_stop_ends_retrying_a_connection_error_without_counting():
@@ -166,6 +227,8 @@ def test_a_stop_ends_retrying_a_connection_error_without_counting():
         meter.retry(Retry(total=2)).increment("GET", "/x", error=ProtocolError("reset"))
 
     assert str(excinfo.value.reason) == "greenlight stopped retrying: past its deadline"
+    assert isinstance(excinfo.value.reason, quota.RetryStopped)
+    assert not excinfo.value.reason.rate_limit
     assert meter.requests("B") == 0
     assert meter.stopped == "past its deadline"
 
@@ -178,6 +241,8 @@ def test_a_set_latch_ends_retrying_without_counting():
         meter.retry(Retry(total=2)).increment("GET", "/x", error=ProtocolError("reset"))
 
     assert str(excinfo.value.reason) == "greenlight stopped retrying: rate limit"
+    assert isinstance(excinfo.value.reason, quota.RetryStopped)
+    assert excinfo.value.reason.rate_limit
     assert meter.requests("B") == 0
 
 
@@ -404,6 +469,43 @@ def test_a_stop_that_trips_during_a_retry_ends_it_and_the_next_request_raises_th
         _get(client)
     assert type(refused.value) is quota.RepoBudgetExceeded
     assert str(refused.value) == "pytorch/vision: past its deadline"
+    assert server.hits == 1
+
+
+def test_a_deadline_the_retry_wait_crosses_ends_it_unresent_and_the_next_request_raises_the_stop(
+    github_at, retry_sleeps
+):
+    server = github_at([(500, {}), (500, {})])
+    meter = _meter(stop=lambda: "past its deadline" if retry_sleeps else None)
+    client = _fast_client(meter)
+
+    with pytest.raises(RetryError) as excinfo:
+        _get(client)
+
+    stopped = excinfo.value.args[0].reason
+    assert isinstance(stopped, quota.RetryStopped)
+    assert not stopped.rate_limit
+    assert not github_client.is_rate_limit_error(excinfo.value)
+    assert server.hits == meter.requests("B") == 1
+    assert len(retry_sleeps) == 1
+    with pytest.raises(quota.RepoBudgetExceeded, match=r"^pytorch/vision: past its deadline$"):
+        _get(client)
+    assert server.hits == 1
+
+
+def test_a_latch_set_during_the_retry_wait_ends_it_unresent_as_a_rate_limit(github_at, monkeypatch):
+    server = github_at([(500, {}), (500, {})])
+    meter = _meter()
+    monkeypatch.setattr(Retry, "sleep", lambda self, response=None: meter.latch.set())
+    client = _fast_client(meter)
+
+    with pytest.raises(RetryError) as excinfo:
+        _get(client)
+
+    assert github_client.is_rate_limit_error(excinfo.value)
+    assert server.hits == meter.requests("B") == 1
+    with pytest.raises(quota.RateLimitStop):
+        _get(client)
     assert server.hits == 1
 
 

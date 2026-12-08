@@ -5,7 +5,8 @@ The planner (``fanout``) runs pytorch/pytorch's and each worker (``worker``) its
 - ``mint`` the repo token (None, recorded as the repo's error, when it cannot be had; the installation's
   quota is read with it from then on) and the dispatch token (None, recorded, when it cannot be had: the
   run then does its safety work only);
-- ``repo_run`` builds the run on those tokens;
+- ``repo_run`` builds the run on those tokens, with the lease's ``owner`` it saves its memory under mid-run
+  (None when the run holds no lease);
 - ``keep_memory`` saves the run's memory under the lease with the tick (``scan_memory.save_memory``, which
   the CLI's scan calls with no lease and no tick);
 - ``release`` gives the lease back;
@@ -73,8 +74,9 @@ def repo_run(
     served: bool,
     memory: ScanMemory,
     max_dispatches: int | None,
+    owner: str | None = None,
 ) -> RepoRun:
-    """``entry``'s run on ``minted``'s tokens."""
+    """``entry``'s run on ``minted``'s tokens, under ``owner``'s lease (None: no lease)."""
     return RepoRun(
         invocation,
         run_config(options.config, minted.repo, minted.dispatch),
@@ -86,6 +88,7 @@ def repo_run(
         max_dispatches,
         options.ref,
         options.timeout_minutes,
+        owner,
     )
 
 

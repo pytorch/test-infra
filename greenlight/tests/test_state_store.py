@@ -179,5 +179,25 @@ def test_an_item_with_unknown_values_reads_as_empty_fields():
     assert item.memory is None
 
 
+def test_every_config_record_field_reads_back_from_the_attributes_it_is_written_to():
+    record = ConfigRecord(
+        kind="file",
+        text="t",
+        etag='"e"',
+        size=3,
+        read_at=1.0,
+        attempted_at=2.0,
+        reason="r",
+        valid_text="v",
+        served=True,
+        work_since=4.0,
+        reported="p",
+    )
+    attributes = {name: value for name, value in state_store.config_attributes(record).items() if value is not None}
+
+    assert set(attributes) == set(state_store.CONFIG_ATTRIBUTE_NAMES)
+    assert state_store.repo_item(_REPO, attributes).config == record
+
+
 def test_the_epoch_is_shown_as_utc():
     assert state_store.epoch_text(0.0) == "1970-01-01T00:00:00+00:00"

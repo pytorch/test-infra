@@ -22,7 +22,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from greenlight.config import Config
+from greenlight.config import Config, read_count
 from greenlight.constants import (
     AWS_REGION,
     BOT_LOGIN_SUFFIX,
@@ -58,22 +58,13 @@ def _require_env(name: str) -> str:
     return value
 
 
+# Zero is a deliberate pause switch: the scan still lists, still revokes its approval on a
+# reverted or ineligible PR and still writes GL/* labels, it just fingerprints and dispatches
+# nothing. A negative magnitude means the same thing once the scan clamps it, so it can only be
+# a typo -- and one whose symptom is a silent stall: read_count refuses it. "-0" is not that typo
+# and is accepted: it parses to zero because it is zero.
 def _max_dispatches_from_env() -> int:
-    raw = os.environ.get(_MAX_DISPATCHES_ENV, "").strip()
-    if not raw:
-        return _DEFAULT_MAX_DISPATCHES_PER_SCAN
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{_MAX_DISPATCHES_ENV} must be an integer, got {raw!r}") from exc
-    # Zero is a deliberate pause switch: the scan still lists, still revokes its approval on a
-    # reverted or ineligible PR and still writes GL/* labels, it just fingerprints and dispatches
-    # nothing. A negative magnitude means the same thing once the scan clamps it, so it can only be
-    # a typo -- and one whose symptom is a silent stall. "-0" is not that typo and is accepted: it
-    # parses to zero because it is zero.
-    if value < 0:
-        raise ValueError(f"{_MAX_DISPATCHES_ENV} must not be negative, got {value}")
-    return value
+    return read_count(os.environ, _MAX_DISPATCHES_ENV, _DEFAULT_MAX_DISPATCHES_PER_SCAN)
 
 
 def _require_clickhouse_host() -> None:
@@ -130,12 +121,12 @@ def _tick(event: Mapping[str, object], started: float) -> str:
 
 
 def handler(event: dict[str, object], context: object) -> dict[str, str]:  # noqa: ARG001
+    started, started_monotonic = time.time(), time.monotonic()
     from greenlight.app_tokens import AppTokens, require_key  # lazy: keeps this module importable without PyGithub
     from greenlight.fanout import Planner, lambda_invoker
     from greenlight.state_dynamo import DynamoStore
     from greenlight.worker import Worker
 
-    started = time.time()
     payload = _role(event)
     secret_store_name = _require_env("SECRET_STORE_NAME")
     app_id = _require_env("GITHUB_APP_ID")
@@ -168,6 +159,7 @@ def handler(event: dict[str, object], context: object) -> dict[str, str]:  # noq
             ref=DEFAULT_DISPATCH_REF,
             timeout_minutes=DEFAULT_TIMEOUT_MINUTES,
             started=started,
+            started_monotonic=started_monotonic,
             max_dispatches=max_dispatches,
         ).run()
         return {"status": status}
@@ -182,5 +174,6 @@ def handler(event: dict[str, object], context: object) -> dict[str, str]:  # noq
         ref=DEFAULT_DISPATCH_REF,
         timeout_minutes=DEFAULT_TIMEOUT_MINUTES,
         started=started,
+        started_monotonic=started_monotonic,
     ).run()
     return {"status": "ok"}

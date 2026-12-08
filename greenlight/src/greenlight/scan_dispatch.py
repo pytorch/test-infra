@@ -2,7 +2,8 @@
 
 The ``--max`` cap goes to the stalest candidates first. A dispatched PR gets an
 ``AI_REVIEW_DISPATCHED`` marker row and, once that row is written and unless the PR is shadow, a
-Dr. CI poke. A rate limit on a dispatch sets the run's cancel event, and once that event is set no
+Dr. CI poke. A PR whose dispatch fails is recorded as soon as it fails, in the caller's list when it
+passes one. A rate limit on a dispatch sets the run's cancel event, and once that event is set no
 further candidate is dispatched: the rest are deferred to a later tick.
 """
 
@@ -89,10 +90,12 @@ def _dispatch_pending(
     poke: Callable[[int], None],
     shadow_for_pr: Callable[[int], bool],
     cancel_event: threading.Event,
+    failed: list[int] | None = None,
 ) -> list[int]:
+    """Dispatch ``pending`` and return the PRs whose dispatch failed: ``failed``, appended to as each fails."""
     ordered = sorted(pending, key=_staleness_key)
     limit = len(ordered) if max_dispatches is None else max(0, max_dispatches)
-    dispatch_failed: list[int] = []
+    dispatch_failed = [] if failed is None else failed
     for position, candidate in enumerate(ordered[:limit]):
         if cancel_event.is_set():
             _defer(ordered[position:limit], "a rate limit stopped this tick's GitHub work")

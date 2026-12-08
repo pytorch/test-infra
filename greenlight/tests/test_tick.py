@@ -25,7 +25,7 @@ from greenlight.guards import IterationTimeout
 from greenlight.latch import SharedLatch
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_gate import HUMAN_APPROVED, ReviewSkip
-from greenlight.scan_memory import ScanMemory
+from greenlight.scan_memory import ScanMemory, decode_memory, save_memory
 from greenlight.state_store import InProcessStore, StoreError
 from greenlight.tick_outcomes import RATE_LIMITED, Outcomes
 from tests.test_review_finish import _HASH, _FilesPR, _Ref, prepared_scan
@@ -51,6 +51,7 @@ class _Prepared:
     repo: str
     max_dispatches: int | None
     optional_failed: list[int] = field(default_factory=list)
+    dispatch_failed: list[int] = field(default_factory=list)
 
 
 class _Fakes:
@@ -141,8 +142,11 @@ def _run(
     dispatch_token: str | None = "dispatch",  # noqa: S107
     memory: ScanMemory | None = None,
     max_dispatches: int | None = 5,
+    store: InProcessStore | None = None,
+    owner: str | None = None,
+    seams: tick.Seams | None = None,
 ) -> tick.RepoRun:
-    invocation = tick.Invocation(stack, fakes.seams())
+    invocation = tick.Invocation(stack, fakes.seams() if seams is None else seams)
     invocation.watch_quota("repo-token")
     return tick.RepoRun(
         invocation,
@@ -150,11 +154,12 @@ def _run(
         entry,
         served,
         ScanMemory() if memory is None else memory,
-        InProcessStore(),
+        InProcessStore() if store is None else store,
         "bot[bot]",
         max_dispatches,
         "main",
         45,
+        owner,
     )
 
 
@@ -676,6 +681,8 @@ def _path_scoped_run(
     phase_a: tuple[int, ...] = (),
     fingerprint: Any = None,
     dispatched: list[int] | None = None,
+    dispatch: Any = None,
+    memory: ScanMemory | None = None,
 ) -> tick.RepoRun:
     """A run of ``numbers``, every one by the path-scoped ``carol``, finished through the real ``review_finish``.
 
@@ -711,8 +718,9 @@ def _path_scoped_run(
             updated_at_by_number=dict.fromkeys(numbers, _NOW),
             build_github=lambda _token, **_kwargs: object(),
             fingerprint=fingerprint or (lambda *_args: ReviewSkip(HUMAN_APPROVED, "approved by alice")),
-            dispatch=lambda _client, number, *_args, **_kwargs: (dispatched if dispatched is not None else []).append(
-                number
+            dispatch=dispatch
+            or (
+                lambda _client, number, *_args, **_kwargs: (dispatched if dispatched is not None else []).append(number)
             ),
             emit_dispatched=lambda **_kwargs: None,
             label_prs=lambda _label_pass: None,
@@ -726,7 +734,7 @@ def _path_scoped_run(
         tick.run_config(make_config(), "repo-token", "dispatch"),
         entry,
         True,
-        ScanMemory(),
+        ScanMemory() if memory is None else memory,
         InProcessStore(),
         "bot[bot]",
         5,
@@ -782,3 +790,156 @@ def test_many_path_scoped_prs_fingerprint_and_dispatch_within_another_repos_requ
     assert run.phase_b_outcome == "done"
     assert len(dispatched) == 5
     assert run.invocation.meter.meter(_GATE.repo).requests("B") < OTHER_REPO_REQUEST_BUDGET // 10
+
+
+def test_a_fast_tick_cut_after_a_failed_dispatch_still_names_that_dispatch(make_config, caplog):
+    attempts: list[int] = []
+
+    def fetch_pr(_meter: quota.RequestMeter, number: int) -> Any:
+        return _FilesPR(("docs/index.md",), head=_Ref("feature", f"h{number}"))
+
+    def dispatch(_client: Any, number: int, *_args: Any, **_kwargs: Any) -> None:
+        attempts.append(number)
+        if len(attempts) == 1:
+            raise GithubException(500, {"message": "server error"})
+        raise quota.RepoBudgetExceeded("pytorch/vision: past its deadline")
+
+    def fingerprint(_client: Any, _repo: str, number: int, _authorized: Any, _skip: bool) -> Any:
+        return (f"h{number}", _HASH)
+
+    memory = ScanMemory()
+    memory.mark_full_tick(_NOW)
+    with contextlib.ExitStack() as stack, caplog.at_level(logging.WARNING, logger="greenlight"):
+        run = _path_scoped_run(
+            stack,
+            make_config,
+            _GATE,
+            [1, 2, 3],
+            fetch_pr=fetch_pr,
+            fingerprint=fingerprint,
+            dispatch=dispatch,
+            memory=memory,
+        )
+        errors = _all(run)
+
+    assert run.phase_b_outcome == "cut"
+    assert "its PRs wait for the next tick" in caplog.text
+    assert errors == [f"{_GATE.repo}: Phase B failed to dispatch 1 PR(s) before it stopped: [{attempts[0]}]"]
+
+
+@pytest.mark.parametrize(("due", "cut_error"), [(True, True), (False, False)])
+def test_a_gate_repos_prepare_cut_in_phase_b_still_names_the_prs_its_safety_work_failed_on(make_config, due, cut_error):
+    fakes = _Fakes()
+
+    def prepare(_config: Any, *, entry: RepoEntry, max_dispatches: int | None, **kwargs: Any) -> Any:
+        fakes.events.append(f"prepare {entry.repo}")
+        kwargs["failed"].append(3)
+        raise quota.RepoBudgetExceeded("pytorch/vision: past its deadline")
+
+    memory = ScanMemory()
+    if not due:
+        memory.mark_full_tick(_NOW)
+    seams = dataclasses.replace(fakes.seams(), run_prepare=prepare)
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, memory=memory, seams=seams)
+        errors = _all(run)
+
+    assert fakes.events == ["prepare pytorch/vision"]
+    assert (run.phase_b_outcome, run.prepared, run.prepare_failed) == ("cut", None, [3])
+    cut = ["pytorch/vision: Phase B cut short: pytorch/vision: past its deadline; its full tick did not fit"]
+    assert errors == [
+        *(cut if cut_error else []),
+        "pytorch/vision: its safety work failed on 1 PR(s) before it stopped: [3]",
+    ]
+
+
+def _drained(store: InProcessStore, repo: str) -> ScanMemory:
+    """``repo``'s memory with a completed drain, stored as such under ``me``'s lease with tick ``t0``."""
+    memory = ScanMemory()
+    memory.complete_drain(1)
+    assert store.acquire_lease(repo, "me", expires=2000.0, now=1000.0)
+    save_memory(store, repo, memory, owner="me", now=1000.0, tick="t0")
+    assert store.read_repo(repo).drain_complete
+    return memory
+
+
+def test_a_served_repo_clears_its_completed_drain_in_the_store_before_phase_b(make_config):
+    store = InProcessStore()
+    fakes = _Fakes()
+    memory = _drained(store, _VISION.repo)
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, memory=memory, store=store, owner="me")
+        run.phase_a()
+        item = store.read_repo(_VISION.repo)
+        assert (item.drain_complete, item.last_tick, item.last_completed_at) == (False, "t0", 1000.0)
+        assert decode_memory(item.memory, _VISION.repo).drain_completed_by() is None
+        assert fakes.events == []
+        run.phase_b()
+        run.close()
+
+    assert run.invocation.outcomes.errors == []
+    assert fakes.events == ["prepare pytorch/vision max=5", "finish pytorch/vision optional=True max=5"]
+
+
+def test_a_failed_save_of_the_cleared_drain_holds_back_phase_b(make_config):
+    store = InProcessStore()
+    fakes = _Fakes()
+    memory = _drained(store, _VISION.repo)
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, memory=memory, store=store, owner="another")
+        errors = _all(run)
+
+    assert store.read_repo(_VISION.repo).drain_complete
+    assert run.held == tick.DRAIN_KEPT
+    assert fakes.events == []
+    [error] = errors
+    assert error.startswith("pytorch/vision: clearing its completed drain failed: pytorch/vision: the lease of another")
+
+
+def test_a_run_without_a_lease_saves_nothing_mid_run(make_config):
+    store = InProcessStore()
+    fakes = _Fakes()
+    memory = _drained(store, _VISION.repo)
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, memory=memory, store=store)
+        run.phase_a()
+
+    assert memory.drain_completed_by() is None
+    assert store.read_repo(_VISION.repo).drain_complete
+    assert run.held is None
+
+
+def test_a_phase_b_that_returns_after_its_meter_stopped_a_request_is_a_cut(make_config):
+    fakes = _Fakes()
+
+    def finish(prepared: _Prepared, *, optional: bool, marks_full_tick: bool = True) -> None:
+        fakes.events.append(f"finish optional={optional}")
+        if optional:
+            meter = fakes.prepare_kwargs["build_github"].keywords["meter"]
+            meter.stop = lambda: "past its deadline"
+            assert meter.stop_reason() == "past its deadline"
+            prepared.optional_failed.append(4)
+
+    seams = dataclasses.replace(fakes.seams(), run_finish=finish)
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION, seams=seams)
+        run.invocation.meter.meter(_VISION.repo).stopped = "an earlier stop"
+        errors = _all(run)
+
+    assert run.phase_b_outcome == "cut"
+    assert not run.finished
+    assert fakes.events[-1] == "finish optional=False"
+    assert errors == [
+        "pytorch/vision: Phase B cut short: past its deadline; its full tick did not fit",
+        "pytorch/vision: Phase B failed on 1 PR(s) before it stopped: [4]",
+    ]
+
+
+def test_a_stop_recorded_before_phase_b_does_not_make_a_finished_phase_b_a_cut(make_config):
+    fakes = _Fakes()
+    with contextlib.ExitStack() as stack:
+        run = _run(fakes, stack, make_config, _VISION)
+        run.invocation.meter.meter(_VISION.repo).stopped = "an earlier stop"
+        errors = _all(run)
+
+    assert (run.phase_b_outcome, errors) == ("done", [])

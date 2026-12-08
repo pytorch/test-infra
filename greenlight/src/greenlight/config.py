@@ -55,7 +55,8 @@ def _read_float(env: Mapping[str, str], key: str, default: float) -> float:
         raise ValueError(f"{key} must be a number, got {raw!r}") from exc
 
 
-def _read_count(env: Mapping[str, str], key: str, default: int) -> int:
+def read_count(env: Mapping[str, str], key: str, default: int) -> int:
+    """``key``'s non-negative integer in ``env``; ``default`` when unset or blank, else ``ValueError``."""
     raw = _clean(env.get(key))
     if raw is None:
         return default
@@ -154,7 +155,7 @@ class Config:
                 source, "PYTORCH_GREENLIGHT_DRCI_POKE_DELAY_SECONDS", _DEFAULT_DRCI_POKE_DELAY_SECONDS
             ),
             state_table=source.get("PYTORCH_GREENLIGHT_STATE_TABLE"),
-            max_workers=_read_count(source, "PYTORCH_GREENLIGHT_MAX_WORKERS", _DEFAULT_MAX_WORKERS),
+            max_workers=read_count(source, "PYTORCH_GREENLIGHT_MAX_WORKERS", _DEFAULT_MAX_WORKERS),
             github_token=source.get("PYTORCH_GREENLIGHT_GITHUB_TOKEN"),
             dispatch_token=source.get("PYTORCH_GREENLIGHT_DISPATCH_TOKEN"),
             drci_token=source.get("PYTORCH_GREENLIGHT_DRCI_TOKEN"),

@@ -33,7 +33,8 @@ trymerge accepts, either one valid `merge_rules.yaml` rule naming the author cov
 PR changes, or on a `write_permission` repo the author is a User account holding its `minimum_role`
 (default `write`, covering every path) (TRUSTED_AUTHORS.md). A PR whose files read failed or was
 skipped after a rate limit, or whose file listing was empty or disagreed with its count, is neither
-eligible nor ineligible that tick, so a current verdict keeps its label.
+eligible nor ineligible that tick, and so is one the tick did not judge (its fingerprint settled from
+the cache, or the fan-out stopped before reaching it): a current verdict keeps its label.
 
 *Will not review again* means the tick itself found a reason for which the gate refuses at once
 rather than waiting: a human has decided the PR (a merge-authorized approval, or changes requested

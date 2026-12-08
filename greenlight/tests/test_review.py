@@ -4038,3 +4038,32 @@ def test_prepare_defaults_to_a_fresh_cancel_event(make_config):
 
 def test_prepare_keeps_no_dispatch_token_when_it_has_none(make_config):
     assert _prepared_scan(make_config, dispatch_token=None).dispatch_token is None
+
+
+def test_prepare_collects_its_failures_into_the_callers_list_as_they_happen(make_config):
+    failed: list[int] = []
+
+    def get_pr(_client: Any, _repo: str, number: int) -> Any:
+        if number == 1:
+            raise RuntimeError("PR 1 down")
+        raise IterationTimeout("stopped")
+
+    with contextlib.ExitStack() as stack, pytest.raises(IterationTimeout):
+        review.prepare(
+            make_config(github_token="t"),
+            entry=BUILTIN_PYTORCH,
+            stack=stack,
+            build_github=lambda _token, **_kwargs: _CLIENT,
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2)],
+            read_state=lambda _repo, _numbers: {},
+            read_reverted=lambda _repo, numbers: set(numbers),
+            get_pr=get_pr,
+            bot_login="greenlight-app[bot]",
+            resolve_merge_rules=_merge_rules,
+            now=lambda: _NOW,
+            dispatch_token="t",
+            failed=failed,
+        )
+
+    assert failed == [1]
+    assert _prepared_scan(make_config, failed=failed).failed is failed

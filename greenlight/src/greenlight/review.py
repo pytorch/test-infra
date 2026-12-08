@@ -124,6 +124,7 @@ if TYPE_CHECKING:
         resolve_merge_rules: Required[Callable[[], MergeRulesSnapshot]]
         memory: ScanMemory | None
         dispatch_token: Required[str | None]
+        failed: list[int] | None
 
     class RunFn(Protocol):
         def __call__(
@@ -206,12 +207,14 @@ def prepare(
     memory: ScanMemory | None = None,
     cancel_event: threading.Event | None = None,
     dispatch_token: str | None,
+    failed: list[int] | None = None,
 ) -> PreparedScan | None:
     """Run ``entry``'s safety work; None when the scan stops early (a refused requester or ``--pr`` target).
 
     The clients, the Dr. CI poke pool and the fingerprint workers are closed and drained when ``stack``
     exits. ``cancel_event`` defaults to a fresh event. ``dispatch_token`` is the token for the dispatch,
-    None when there is none (a tick that could not mint it runs only the safety work).
+    None when there is none (a tick that could not mint it runs only the safety work). ``failed``, when
+    given, collects the PRs the safety work fails on as it fails, and becomes the ``PreparedScan``'s.
     """
     repo = entry.repo
     if entry.mode == "off":
@@ -257,7 +260,7 @@ def prepare(
     )
     states = read_state(repo, pr_numbers)
     evaluated_at = now()
-    failed: list[int] = []
+    failed = [] if failed is None else failed
     # Owned here (not inside the helpers) so finish can read it back after the fan-out: a rate limit
     # trips it, which gates the dispatch phase. It reflects "the cancel event fired," which
     # is broader than a non-empty `abandoned` -- a rate limit on the last task leaves nothing to
@@ -329,7 +332,7 @@ def prepare(
             assessed_head=authority.assessed_head,
         )
     else:
-        fingerprint_numbers, recent, ineligible = pr_numbers, [], []
+        fingerprint_numbers, recent = pr_numbers, []
     return PreparedScan(
         entry=entry,
         stack=stack,
@@ -352,7 +355,6 @@ def prepare(
         authorized_logins=authorized_logins,
         fingerprint_numbers=fingerprint_numbers,
         recent=recent,
-        ineligible=ineligible,
         excluded=excluded,
         skip_on_approval=skip_on_approval,
         labels_by_number=labels_by_number,

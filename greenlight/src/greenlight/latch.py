@@ -19,6 +19,7 @@ invocation's errors.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -36,11 +37,12 @@ logger = logging.getLogger(__name__)
 
 
 def seconds(raw: object) -> float | None:
-    """``raw`` as a number of seconds, None when it is none."""
+    """``raw`` as a finite number of seconds, None when it is none."""
     try:
-        return float(str(raw))
+        value = float(str(raw))
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
 
 def rate_limit_until(headers: Mapping[str, str] | None, now: float) -> float:

@@ -145,17 +145,21 @@ def dispatch_client(
             close_client(other)
 
 
-def _is_exhausted_429_retry(exc: BaseException) -> bool:
-    # The patient authz client force-lists 429: once its retries run out urllib3 raises MaxRetryError
-    # whose reason is a ResponseError naming the status, and requests wraps that in a RetryError.
+def _is_rate_limit_retry(exc: BaseException) -> bool:
+    # requests wraps urllib3's MaxRetryError in a RetryError; its reason names a 429 once the patient authz
+    # client's retries run out (it force-lists 429), or is the RetryStopped of a metered retry a latch ended.
     from requests.exceptions import RetryError
     from urllib3.exceptions import MaxRetryError, ResponseError
+
+    from greenlight.quota import RetryStopped
 
     if isinstance(exc, RetryError) and exc.args:
         exc = exc.args[0]
     if not isinstance(exc, MaxRetryError):
         return False
     reason = exc.reason
+    if isinstance(reason, RetryStopped):
+        return reason.rate_limit
     return isinstance(reason, ResponseError) and str(reason) == ResponseError.SPECIFIC_ERROR.format(status_code=429)
 
 
@@ -178,7 +182,7 @@ def is_rate_limit_error(exc: BaseException) -> bool:
     # GithubException); 429 must stay off _build_retry's forcelist or it surfaces as a RetryError.
     from github import GithubException, RateLimitExceededException
 
-    if isinstance(exc, RateLimitExceededException) or _is_exhausted_429_retry(exc):
+    if isinstance(exc, RateLimitExceededException) or _is_rate_limit_retry(exc):
         return True
     if not isinstance(exc, GithubException):
         return False

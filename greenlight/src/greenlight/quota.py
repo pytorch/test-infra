@@ -9,14 +9,18 @@ once per request, before it is sent: outside the primary's Phase A it first poll
 other repos' work, never the primary's safety work; it raises ``RateLimitStop`` once the latch is set and
 ``RepoBudgetExceeded`` once the meter's ``stop`` gives a reason, and otherwise counts the request.
 ``MeteredRetry.increment`` runs once per retry attempt, before its sleep: on a rate-limit response it sets
-the latch, and on a set latch or a stop it ends the retrying; otherwise it counts the attempt urllib3 will
-make. It never raises an ``IterationTimeout``, since requests turns any ``OSError`` raised inside urllib3
-into a ``ConnectionError``: the next request's ``authentication`` raises the typed signal instead. urllib3
-calls it on a response only when the ``Retry`` would retry that status, so a 429 off the fail-fast client's
-forcelist, and any 403, reach the caller as a ``GithubException`` for its own rate-limit check. The one
-rate-limit response it does not latch at once is a 429 on the primary's patient client
-(``github_client.build_authz_client``) in its Phase A, which has no deadline: one asking to wait no longer
-than that retry's ``retry_after_max`` is waited out and counted, and latches only once the retries run out.
+the latch, and on a set latch or a stop it ends the retrying. urllib3 calls it on a response only when the
+``Retry`` would retry that status, so a 429 off the fail-fast client's forcelist, and any 403, reach the
+caller as a ``GithubException`` for its own rate-limit check. The one rate-limit response it does not latch
+at once is a 429 on the primary's patient client (``github_client.build_authz_client``) in its Phase A,
+which has no deadline: one asking to wait no longer than that retry's ``retry_after_max`` is waited out and
+counted, and latches only once the retries run out. urllib3 resends the request after the sleep without
+``authentication``, so ``MeteredRetry.sleep`` checks the latch and the stop after it as ``authentication``
+would, ending the retrying on one and otherwise counting the resend. A retry ends with a ``MaxRetryError``
+whose reason is a ``RetryStopped``, which requests wraps in a ``RetryError``; one the latch ended is a rate
+limit to ``github_client.is_rate_limit_error``. Neither raises an ``IterationTimeout``, since requests turns
+any ``OSError`` raised inside urllib3 into a ``ConnectionError``: the next request's ``authentication``
+raises the typed signal instead.
 PyGithub's 301, 302 and 202 follow-ups pass neither seam and are not counted.
 
 ``QuotaGauge`` estimates the installation's remaining requests between reads of ``GET /rate_limit``
@@ -70,6 +74,15 @@ class RepoBudgetExceeded(IterationTimeout):
 
 class RateLimitStop(IterationTimeout):
     """The tick's rate-limit latch is set: no further GitHub request starts this tick."""
+
+
+class RetryStopped(ResponseError):
+    """Why a metered retry ended before its next attempt; ``rate_limit`` when the latch ended it."""
+
+    def __init__(self, stop: str) -> None:
+        super().__init__(f"greenlight stopped retrying: {stop}")
+        self.stop = stop
+        self.rate_limit = stop == RATE_LIMIT
 
 
 class TickMeter:
@@ -135,11 +148,13 @@ class RequestMeter:
         self._tick.add_request()
 
     def stop_reason(self) -> str | None:
-        """Why this repo's work must stop now, recorded in ``stopped``: a set latch, else ``stop``'s reason."""
+        """Why this repo's work must stop now, recorded in ``stopped``: a set latch, else ``stop``'s reason.
+
+        The latch is checked again after ``stop``, since a quota read it makes can meet a rate limit and set it.
+        """
+        reason = None if self.latch.is_set() or self.stop is None else self.stop()
         if self.latch.is_set():
-            reason: str | None = RATE_LIMIT
-        else:
-            reason = None if self.stop is None else self.stop()
+            reason = RATE_LIMIT
         if reason is not None:
             self.stopped = reason
         return reason
@@ -148,10 +163,15 @@ class RequestMeter:
         self.stopped = RATE_LIMIT
         self.latch.note(headers)
 
-    def before_request(self) -> None:
+    def request_stop(self) -> str | None:
+        """``stop_reason`` before a request goes out, after polling the shared latch outside the primary's
+        Phase A."""
         if not self.primary_phase_a:
             self.latch.poll()
-        reason = self.stop_reason()
+        return self.stop_reason()
+
+    def before_request(self) -> None:
+        reason = self.request_stop()
         if reason is None:
             return
         if self.latch.is_set():
@@ -180,7 +200,7 @@ class CountingToken(Auth.Token):
 
 
 class MeteredRetry(Retry):
-    """A urllib3 ``Retry`` that counts each retry attempt and ends retrying on a rate limit or a stop."""
+    """A urllib3 ``Retry`` that counts each attempt it resends and ends retrying on a rate limit or a stop."""
 
     def __init__(self, *, meter: RequestMeter, **params: Any) -> None:
         super().__init__(**params)
@@ -203,10 +223,7 @@ class MeteredRetry(Retry):
             self._latch(response, "the invocation stops its GitHub work")
             reason = ResponseError(ResponseError.SPECIFIC_ERROR.format(status_code=response.status))
             raise MaxRetryError(_pool, url, reason)  # type: ignore[arg-type]
-        stop = self.meter.stop_reason()
-        if stop is not None:
-            logger.warning("%s: no retry of %s %s: %s", self.meter.repo, method, url, stop)
-            raise MaxRetryError(_pool, url, ResponseError(f"greenlight stopped retrying: {stop}"))  # type: ignore[arg-type]
+        self._end_on(self.meter.stop_reason(), method, url, _pool)
         try:
             retry = super().increment(method, url, response, error, _pool, _stacktrace)
         except MaxRetryError:
@@ -220,8 +237,20 @@ class MeteredRetry(Retry):
                 response.status,
                 response.headers.get("Retry-After"),
             )
-        self.meter.count()
         return retry
+
+    def sleep(self, response: BaseHTTPResponse | None = None) -> None:
+        """Wait as urllib3 asks, then refuse or count the resend that follows, which skips ``authentication``."""
+        super().sleep(response)
+        last = self.history[-1] if self.history else None
+        self._end_on(self.meter.request_stop(), last and last.method, last and last.url, None)
+        self.meter.count()
+
+    def _end_on(self, stop: str | None, method: str | None, url: str | None, pool: ConnectionPool | None) -> None:
+        if stop is None:
+            return
+        logger.warning("%s: no retry of %s %s: %s", self.meter.repo, method, url, stop)
+        raise MaxRetryError(pool, url, RetryStopped(stop))  # type: ignore[arg-type]
 
     def _waits_out(self, response: BaseHTTPResponse) -> bool:
         """A 429 the primary's patient client waits out in its Phase A: one asking to wait no longer than

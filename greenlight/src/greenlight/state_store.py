@@ -158,21 +158,22 @@ def _text(value: Value | None) -> str | None:
 
 def repo_item(repo: str, attributes: Mapping[str, Value]) -> RepoItem:
     """The ``RepoItem`` of ``repo`` from its item's attributes."""
-    kind = _text(attributes.get("cfg_kind"))
-    size = _number(attributes.get("cfg_size"))
+    config = {name: attributes.get(attribute) for name, attribute in _CONFIG_ATTRIBUTES.items()}
+    kind = _text(config["kind"])
+    size = _number(config["size"])
     memory = attributes.get(MEMORY)
     record = ConfigRecord(
         kind=kind if kind in _CONFIG_KINDS else None,
-        text=_text(attributes.get("cfg_text")),
-        etag=_text(attributes.get("cfg_etag")),
+        text=_text(config["text"]),
+        etag=_text(config["etag"]),
         size=None if size is None else int(size),
-        read_at=_number(attributes.get("cfg_read_at")),
-        attempted_at=_number(attributes.get("cfg_attempted_at")),
-        reason=_text(attributes.get("cfg_reason")),
-        valid_text=_text(attributes.get("cfg_valid_text")),
-        served=attributes.get("served") is True,
-        work_since=_number(attributes.get("work_since")),
-        reported=_text(attributes.get("reported")),
+        read_at=_number(config["read_at"]),
+        attempted_at=_number(config["attempted_at"]),
+        reason=_text(config["reason"]),
+        valid_text=_text(config["valid_text"]),
+        served=config["served"] is True,
+        work_since=_number(config["work_since"]),
+        reported=_text(config["reported"]),
     )
     return RepoItem(
         repo=repo,

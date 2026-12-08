@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from github import GithubException, RateLimitExceededException
 
+from greenlight import tick, worker
 from greenlight.constants import LEASE_DURATION, OTHER_REPO_MAX_DISPATCHES, TARGET_REPO
 from greenlight.scan_memory import ScanMemory, decode_memory, encode_memory
 from greenlight.state_store import ConfigRecord
@@ -233,6 +234,27 @@ def test_a_lease_lost_before_the_release_is_only_logged(make_config, caplog):
     assert "its lease was no longer held at release" in caplog.text
 
 
+@pytest.mark.parametrize(("start", "expected"), [(None, 90.0), (0.0, 0.0)])
+def test_the_phase_b_deadline_counts_from_the_handlers_start_when_given(make_config, monkeypatch, start, expected):
+    world = World()
+    _served(world)
+    world.monotonic[0] = 90.0
+    built: list[Any] = []
+    real = tick.Invocation
+
+    def invocation(*args: Any, **kwargs: Any) -> Any:
+        built.append(real(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(worker, "Invocation", invocation)
+    runner = _worker(world, make_config)
+    runner.started_monotonic = start
+
+    assert runner.run() == "done"
+
+    assert [found.started for found in built] == [expected]
+
+
 def test_a_worker_event_round_trips_through_its_parser():
     assert parse_payload(worker_event(_REPO, "t1", 2)) == WorkerPayload(_REPO, "t1", 2)
 
@@ -248,6 +270,12 @@ def test_a_worker_event_round_trips_through_its_parser():
         ({"greenlight_worker": {"repo": _REPO, "tick": "t", "dispatch_cap": -1}}, "non-negative integer"),
         ({"greenlight_worker": {"repo": _REPO, "tick": "t", "dispatch_cap": True}}, "non-negative integer"),
         ({"greenlight_worker": {"repo": TARGET_REPO, "tick": "t", "dispatch_cap": 1}}, "runs in the planner"),
+        ({"greenlight_worker": {"repo": "PyTorch/PyTorch", "tick": "t", "dispatch_cap": 1}}, "runs in the planner"),
+        ({"greenlight_worker": {"repo": " pytorch/pytorch", "tick": "t", "dispatch_cap": 1}}, "one owner/name repo"),
+        *(
+            ({"greenlight_worker": {"repo": slug, "tick": "t", "dispatch_cap": 1}}, "one owner/name repo")
+            for slug in ("pytorch/..", "pytorch/", "/x", "pytorch/vision?x=1", "./vision", 7)
+        ),
     ],
 )
 def test_any_other_worker_event_is_refused(event, match):

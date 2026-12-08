@@ -1326,6 +1326,19 @@ def test_is_rate_limit_error_false_for_an_exhausted_retry_of_another_status():
     assert github_client.is_rate_limit_error(RetryError()) is False
 
 
+def test_is_rate_limit_error_true_only_for_a_retry_the_rate_limit_latch_stopped():
+    from urllib3.exceptions import MaxRetryError
+
+    from greenlight import quota
+
+    def stopped(stop: str) -> MaxRetryError:
+        return MaxRetryError(None, "/x", reason=quota.RetryStopped(stop))  # type: ignore[arg-type]
+
+    assert github_client.is_rate_limit_error(RetryError(stopped(quota.RATE_LIMIT))) is True
+    assert github_client.is_rate_limit_error(stopped(quota.RATE_LIMIT)) is True
+    assert github_client.is_rate_limit_error(RetryError(stopped("past its deadline"))) is False
+
+
 def test_is_rate_limit_error_classifies_a_real_exhausted_429_from_a_requests_stack():
     import http.server
     import threading

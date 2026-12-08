@@ -37,8 +37,9 @@ Each tick, in this order:
 4. It invokes one worker per repo with work and a free lease, the repos whose last completed run is
    oldest first, at most `PYTORCH_GREENLIGHT_MAX_WORKERS` running at once, counting the workers
    still running from earlier ticks. An `off` repo whose drain is complete has no work.
-5. `pytorch/pytorch`'s **Phase B**, then its memory is saved under its lease with the tick, and the
-   lease released.
+5. `pytorch/pytorch`'s **Phase B**, only once the listing's report of it passes the same checks (when
+   the listing failed, its own identity read with its repo token does; a failed read holds Phase B
+   back), then its memory is saved under its lease with the tick, and the lease released.
 6. One outcome line per repo, the shared latch extended by any rate limit this invocation met, and
    one error naming every problem, which fails the invocation.
 
@@ -270,6 +271,8 @@ Beyond the variables the README lists for every path, the Lambda reads `SECRET_S
 4. Cut over in one infrastructure change: pin that release tag and raise
    `reserved_concurrent_executions` from 1 to `MAX_WORKERS + 2`. Roll both back together, never the
    tag alone: an older release relies on a concurrency of 1 for its single-flight.
+   The EventBridge schedule must already be `rate(2 minutes)` (`TICK_INTERVAL`): the planner's
+   stale-run check counts ticks of that length.
 5. Any time after step 2, land in `pytorch/pytorch` its own `.github/greenlight/config.yml`
    (`status_comment: drci`, `safety: pytorchbot`, `eligibility: merge_rules`, `mode: active`), a
    CODEOWNERS line protecting it, and a CI step running `greenlight check-config` on it.

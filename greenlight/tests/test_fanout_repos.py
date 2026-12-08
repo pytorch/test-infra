@@ -253,6 +253,20 @@ def test_a_busy_lease_is_left_alone_and_takes_a_worker_slot(make_config):
     assert planner.lines["pytorch/c"].outcome == "skipped"
 
 
+@pytest.mark.parametrize(("expires", "invoked"), [(START + 100, []), (START - 1, ["pytorch/b"])])
+def test_a_repo_without_work_whose_worker_still_runs_takes_a_worker_slot(make_config, expires, invoked):
+    world = _world(identity("pytorch/x"))
+    world.store.acquire_lease("pytorch/x", "earlier-worker", expires=expires, now=START - 200)
+    _with_work(world, "pytorch/b")
+
+    planner = _tick(world, make_config, max_workers=1)
+
+    assert planner.lines["pytorch/x"].outcome == "absent"
+    assert [event["greenlight_worker"]["repo"] for event in world.invoked] == invoked
+    if not invoked:
+        assert planner.lines["pytorch/b"] == fanout_repos.Line("skipped", "no free worker this tick")
+
+
 @pytest.mark.parametrize(("repos", "cap"), [(1, 5), (2, 5), (3, 3), (4, 2), (11, 1)])
 def test_the_others_share_the_dispatch_pool(make_config, repos, cap):
     world = _world()

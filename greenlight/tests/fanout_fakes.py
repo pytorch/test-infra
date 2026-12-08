@@ -86,6 +86,7 @@ class Prepared:
     repo: str
     max_dispatches: int | None
     optional_failed: list[int] = field(default_factory=list)
+    dispatch_failed: list[int] = field(default_factory=list)
 
 
 class Tokens:

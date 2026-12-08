@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from github import GithubException, RateLimitExceededException
 
-from greenlight import config_cache, fanout, fanout_repos, tick
+from greenlight import config_cache, fanout, fanout_repos, repo_scan, tick
 from greenlight.constants import AWS_REGION, LEASE_DURATION, QUOTA_REFRESH_REQUESTS, TARGET_REPO
 from greenlight.fanout import Planner
 from greenlight.scan_memory import ScanMemory, decode_memory, encode_memory
@@ -223,6 +223,100 @@ def test_pytorch_gets_no_phase_b_when_the_listing_refuses_it(make_config, listin
 
     assert f"finish {TARGET_REPO} optional=False max=0 no-mark" in world.events
     assert planner.lines[TARGET_REPO].outcome == "safety-only"
+
+
+_LISTING_DOWN = GithubException(500, {"message": "down"})
+
+
+def _identity_clients(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every client ``fanout`` reads an identity with."""
+    seen: list[Any] = []
+    real = repo_scan.fetch_identity
+
+    def fetch(client: Any, repo: str) -> Any:
+        seen.append(client)
+        return real(client, repo)
+
+    monkeypatch.setattr(repo_scan, "fetch_identity", fetch)
+    return seen
+
+
+def test_with_the_listing_failed_pytorchs_own_identity_read_lets_its_phase_b_run(make_config, monkeypatch):
+    world = World(failures={"listing": _LISTING_DOWN})
+    clients = _identity_clients(monkeypatch)
+
+    planner = _fails(world, make_config, "the installation listing failed")
+
+    assert world.events.index("listing") < world.events.index(f"identity {TARGET_REPO}")
+    assert f"finish {TARGET_REPO} optional=True max=30" in world.events
+    assert planner.lines[TARGET_REPO].outcome == "served"
+    [client] = clients
+    assert (client.token, client.meter.repo, client.closed) == (f"token-{TARGET_REPO}", TARGET_REPO, 1)
+
+
+@pytest.mark.parametrize(
+    ("found", "refusal"),
+    [
+        pytest.param(identity(TARGET_REPO, private=True), "it is private", id="private"),
+        pytest.param(identity(TARGET_REPO, archived=True), "it is archived", id="archived"),
+        pytest.param(identity(TARGET_REPO, branch="master"), "its default branch is 'master'", id="branch"),
+        pytest.param(identity("pytorch/PyTorch"), "GitHub names it 'pytorch/PyTorch'", id="renamed"),
+    ],
+)
+def test_with_the_listing_failed_pytorchs_own_identity_read_can_refuse_its_phase_b(make_config, found, refusal):
+    world = World(failures={"listing": _LISTING_DOWN}, identities={TARGET_REPO: found})
+
+    planner = _fails(world, make_config, f"pytorch/pytorch: no Phase B this tick: {refusal}")
+
+    assert f"prepare {TARGET_REPO} active max=0" in world.events
+    assert f"finish {TARGET_REPO} optional=False max=0 no-mark" in world.events
+    line = planner.lines[TARGET_REPO]
+    assert line.outcome == "safety-only"
+    assert (line.detail or "").startswith(f"no Phase B: {refusal}")
+
+
+def test_with_the_listing_failed_a_failed_identity_read_holds_back_pytorchs_phase_b(make_config, monkeypatch):
+    world = World(failures={"listing": _LISTING_DOWN, f"identity {TARGET_REPO}": GithubException(502, {})})
+    clients = _identity_clients(monkeypatch)
+
+    planner = _fails(world, make_config, "pytorch/pytorch: its identity read failed")
+
+    assert f"finish {TARGET_REPO} optional=False max=0 no-mark" in world.events
+    assert planner.lines[TARGET_REPO].outcome == "safety-only"
+    assert "no Phase B this tick: its identity could not be read" in str(planner.invocation.outcomes.errors)
+    [client] = clients
+    assert (client.token, client.meter.repo, client.closed) == (f"token-{TARGET_REPO}", TARGET_REPO, 1)
+
+
+def test_with_the_stored_repos_unlisted_pytorchs_own_identity_read_still_guards_its_phase_b(make_config):
+    world = World(identities={TARGET_REPO: identity(TARGET_REPO, archived=True)})
+    world.store.failing = {"scan_repos"}
+
+    planner = _fails(world, make_config, "no Phase B this tick: it is archived")
+
+    assert "listing" not in world.events
+    assert f"identity {TARGET_REPO}" in world.events
+    assert planner.lines[TARGET_REPO].outcome == "safety-only"
+
+
+def test_with_the_listing_failed_a_safety_only_pytorch_reads_no_identity(make_config):
+    world = World(failures={"listing": _LISTING_DOWN}, files={TARGET_REPO: file_answer("mode: off\n")})
+
+    _fails(world, make_config, "the installation listing failed")
+
+    assert f"identity {TARGET_REPO}" not in world.events
+
+
+@pytest.mark.parametrize(("start", "expected"), [(None, 90.0), (0.0, 0.0)])
+def test_the_phase_b_deadline_counts_from_the_handlers_start_when_given(make_config, start, expected):
+    world = World()
+    world.monotonic[0] = 90.0
+    planner = _planner(world, make_config)
+    planner.started_monotonic = start
+
+    planner.run()
+
+    assert planner.invocation.started == expected
 
 
 def test_a_failed_save_or_release_of_pytorch_fails_the_tick(make_config):

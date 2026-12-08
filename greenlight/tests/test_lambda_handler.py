@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 import sys
+import time
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -110,6 +111,28 @@ def test_the_schedule_runs_the_planner(fakes):
     assert isinstance(kwargs["started"], float)
     assert "BOT_LOGIN" not in os.environ
     assert "PYTORCH_GREENLIGHT_GITHUB_TOKEN" not in os.environ
+
+
+@pytest.mark.parametrize(("event", "role"), [(_SCHEDULE, "planner"), (_WORKER, "worker")])
+def test_both_roles_get_the_monotonic_start_read_before_any_setup(fakes, monkeypatch, event, role):
+    order: list[str] = []
+    real_load = lambda_handler._load_secret
+
+    def monotonic() -> float:
+        order.append("start")
+        return 5.0
+
+    def load_secret(name: str) -> dict[str, str]:
+        order.append("secret")
+        return real_load(name)
+
+    monkeypatch.setattr(time, "monotonic", monotonic)
+    monkeypatch.setattr(lambda_handler, "_load_secret", load_secret)
+
+    lambda_handler.handler(json.loads(json.dumps(event)), object())
+
+    assert order == ["start", "secret"]
+    assert fakes[role].kwargs["started_monotonic"] == 5.0
 
 
 def test_a_schedule_without_its_time_ticks_on_the_invocations_start(fakes):

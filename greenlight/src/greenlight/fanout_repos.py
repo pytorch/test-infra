@@ -8,9 +8,10 @@ repo whose read keeps failing goes behind the others): it revalidates the repo's
 only reported), decides its settings (``config_cache.decide``), refuses an entry the listing fails
 (``repo_scan.identity_problem``), and stores the updated config record before any worker can read it. A
 repo with work (``repo_scan.has_work``: an ``off`` repo whose drain is complete has none) is a candidate.
-Each candidate whose lease is free gets one worker, at most ``max_workers`` running at once, the repos
-whose last completed run is oldest first, each with an equal share of ``OTHERS_DISPATCH_POOL`` (at least
-one, at most ``OTHER_REPO_MAX_DISPATCHES``; none while ``--max`` is zero or below). The fan-out starts no
+Each candidate whose lease is free gets one worker, at most ``max_workers`` running at once (every stored
+repo whose lease is held counts, a candidate or not), the repos whose last completed run is oldest first,
+each with an equal share of ``OTHERS_DISPATCH_POOL`` (at least one, at most ``OTHER_REPO_MAX_DISPATCHES``;
+none while ``--max`` is zero or below). The fan-out starts no
 config read ``FANOUT_BUDGET`` after it started, and still invokes every candidate it planned: the repos it
 did not read are deferred, and are read next tick before the ones read this tick.
 
@@ -44,10 +45,9 @@ from greenlight.tick_outcomes import RATE_LIMITED
 from greenlight.worker import worker_event
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from greenlight.app_tokens import AppTokens
-    from greenlight.repo_config import RepoEntry
     from greenlight.repo_scan import RepoIdentity, RepoWork
     from greenlight.state_store import ConfigRecord, StateStore
     from greenlight.tick import Invocation
@@ -73,7 +73,6 @@ class Line:
 class _Candidate:
     repo: str
     item: RepoItem
-    entry: RepoEntry
     work: RepoWork
     work_since: float | None
 
@@ -151,7 +150,7 @@ class FanOut:
                 deferred.append(items[repo])
             elif candidate := self._plan(repo, listing.get(repo.lower()), items[repo], tokens):
                 candidates.append(candidate)
-        self._invoke(candidates)
+        self._invoke(candidates, items.values())
         now = self._now()
         for item in deferred:
             if item.config.work_since is not None:
@@ -231,7 +230,7 @@ class FanOut:
             self.lines[repo] = Line("drained" if work.kind == "drain" else "safety-only", problem)
             return None
         self.lines[repo] = Line("draining" if work.kind == "drain" else "served", problem)
-        return _Candidate(repo, item, entry, work, work_since)
+        return _Candidate(repo, item, work, work_since)
 
     def _stale(self, item: RepoItem, work_since: float | None, now: float) -> None:
         since = [at for at in (item.last_completed_at, work_since) if at is not None]
@@ -241,7 +240,8 @@ class FanOut:
             self.invocation.outcomes.error(item.repo, problem)
             self._settle(item.repo, self.lines[item.repo].outcome, problem)
 
-    def _invoke(self, candidates: list[_Candidate]) -> None:
+    def _invoke(self, candidates: list[_Candidate], items: Iterable[RepoItem]) -> None:
+        """Start the free candidates' workers, while fewer than ``max_workers`` of ``items`` hold a lease."""
         now = self._now()
         if candidates and self.invocation.meter.latch.is_set():
             for candidate in candidates:
@@ -256,7 +256,8 @@ class FanOut:
             self.invocation.outcomes.problem(
                 f"{len(candidates)} repos have work, more than PYTORCH_GREENLIGHT_MAX_WORKERS ({self.max_workers})"
             )
-        chosen = free[: max(0, self.max_workers - len(busy))]
+        running = sum(1 for item in items if not item.lease_free(now))
+        chosen = free[: max(0, self.max_workers - running)]
         cap = dispatch_cap(self.max_dispatches, sum(1 for candidate in chosen if candidate.work.optional))
         for candidate in busy:
             self._settle(candidate.repo, "busy", "its lease is held by another invocation")

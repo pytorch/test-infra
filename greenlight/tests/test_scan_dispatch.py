@@ -482,3 +482,29 @@ def test_an_event_already_set_defers_every_candidate(caplog):
         "deferred PR #1 dispatch: a rate limit stopped this tick's GitHub work",
         "deferred PR #2 dispatch: a rate limit stopped this tick's GitHub work",
     ]
+
+
+def test_each_failed_dispatch_lands_in_the_callers_list_before_a_later_stop_propagates():
+    failed: list[int] = [7]
+
+    def dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
+        if number == 1:
+            raise RuntimeError("dispatch boom")
+        raise IterationTimeout("stopped")
+
+    with pytest.raises(IterationTimeout):
+        scan_dispatch._dispatch_pending(
+            _CLIENT,
+            [_candidate(1, run_id=None), _candidate(2, run_id=None)],
+            repo=TARGET_REPO,
+            ref="main",
+            max_dispatches=None,
+            dispatch=dispatch,
+            emit_dispatched=lambda **_kwargs: None,
+            poke=_noop_poke,
+            shadow_for_pr=_never_shadow,
+            cancel_event=threading.Event(),
+            failed=failed,
+        )
+
+    assert failed == [7, 1]

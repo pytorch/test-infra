@@ -154,9 +154,11 @@ def eligibility_resolver(entry: RepoEntry) -> tuple[str, Callable[[Github], Merg
 def eligibility_client(entry: RepoEntry, token: str, *, meter: RequestMeter | None = None) -> Callable[[], Github]:
     """The primary's eligibility client (``build_authz_client``), else the fail-fast one.
 
-    The primary's client rides out a short rate limit only on the unmetered single-repo path
-    (``scan_repo``); inside the tick, ``meter`` counts and stops the client's requests and latches the
-    tick on the first rate limit, without waiting it out (``quota``).
+    The primary's client is the patient one: on the unmetered single-repo path (``scan_repo``) it waits out
+    a short rate limit. Inside the tick, ``meter`` counts and stops its requests (``quota.MeteredRetry``):
+    in the primary's Phase A it still waits out a 429 asking to wait no longer than ``retry_after_max``,
+    and it latches the tick at once on any other rate limit, on any rate limit in Phase B, or once its
+    retries run out.
     """
     if is_primary(entry.repo):
         return lambda: github_client.build_authz_client(token, meter=meter)

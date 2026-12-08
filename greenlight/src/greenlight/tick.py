@@ -8,7 +8,9 @@ errors (``tick_outcomes.Outcomes``), its start and its ``ExitStack``. A ``RepoRu
 
 - **Phase A**, safety work, never stopped by a budget or a floor: an ``off`` repo runs its drain slice, a
   ``pytorchbot`` repo ``review.prepare`` (the revert guard and the ineligible revoke), a ``gate`` repo
-  nothing yet. A safety-only repo stops here.
+  nothing yet. Any other repo first forgets its drain; a completed one is cleared in the store under the
+  run's lease (``owner``) before anything else, and a failed save holds back Phase B. A safety-only repo
+  stops here.
 - **Phase B**, optional work: ``review.prepare`` (unless Phase A prepared it) and ``review_finish.finish``,
   stopped ``WORKER_DEADLINE`` after the invocation started, below the quota floor (``QUOTA_FLOOR_PRIMARY``
   for the primary, ``QUOTA_FLOOR_OTHERS`` for the others) and, for a repo other than the primary, once its
@@ -18,11 +20,14 @@ Every GitHub client of a repo shares its ``quota.RequestMeter``; its Phase B ``s
 ``RepoBudgetExceeded`` before the next request, which ends that repo's optional work: a cut. A rate limit
 sets the invocation's latch, which every meter then refuses; Phase B reads the shared latch again before it
 starts. ``RepoRun.close`` raises, as the repo's error, the safety work's failures of a prepared scan Phase B
-did not finish, and logs the repo's request counts per phase with the installation's quota. Only a run
-with no optional work marks its full tick done there (when its safety work met no rate limit): a run whose
-Phase B was cut short or held back (``hold``, the latch, no dispatch token) leaves it due. How Phase B
-ended (``phase_b_outcome``; one that returned with the latch set is a rate-limit stop) or why it did not
-run (``held``) is kept for the planner's outcome line.
+did not finish, or the PRs a ``review.prepare`` that a stop ended failed on, and logs the repo's request
+counts per phase with the installation's quota. Only a run with no optional work marks its full tick done
+there (when its safety work met no rate limit): a run whose Phase B was cut short or held back (``hold``,
+the latch, no dispatch token) leaves it due. A Phase B that was cut short or stopped by a rate limit
+reports the PRs it failed on and failed to dispatch. How Phase B ended (``phase_b_outcome``; one that
+returned with the latch set is a rate-limit stop, and one that returned after its meter stopped a request,
+as a stopped retry leaves it, is a cut) or why it did not run (``held``) is kept for the planner's outcome
+line.
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ import dataclasses
 import functools
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import TYPE_CHECKING
 
 from greenlight import drain, github_client, repo_scan, review, review_finish
@@ -44,6 +49,7 @@ from greenlight.constants import (
 from greenlight.latch import SharedLatch
 from greenlight.quota import QuotaGauge, TickMeter, core_quota, phase_b_stop
 from greenlight.repo_config import is_primary
+from greenlight.scan_memory import save_memory
 from greenlight.tick_outcomes import RATE_LIMITED, Outcome, Outcomes
 
 if TYPE_CHECKING:
@@ -62,6 +68,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NO_DISPATCH_TOKEN = "without the dispatch token no review can be dispatched"  # noqa: S105
+DRAIN_KEPT = "the state store still says its drain is complete, so no review may be dispatched"
 
 
 @dataclass(frozen=True)
@@ -94,9 +101,10 @@ class Invocation:
     gauge: QuotaGauge = field(init=False)
     started: float = field(init=False)
     start_quota: str = "unknown"
+    start: InitVar[float | None] = None
 
-    def __post_init__(self) -> None:
-        self.started = self.seams.monotonic()
+    def __post_init__(self, start: float | None) -> None:
+        self.started = self.seams.monotonic() if start is None else start
         shared = None if self.store is None else SharedLatch(self.store, self.seams.clock)
         self.meter = TickMeter(self.seams.clock, shared)
         self.outcomes = Outcomes(self.meter)
@@ -120,7 +128,11 @@ class Invocation:
 
 @dataclass
 class RepoRun:
-    """One repo's run: ``config`` carries its repo token and the dispatch token (None when it could not be had)."""
+    """One repo's run: ``config`` carries its repo token and the dispatch token (None when it could not be had).
+
+    ``owner`` holds the repo's lease (None: the run saves no memory). ``prepare_failed`` collects the PRs every
+    ``review.prepare`` of the run failed on, as they fail, so a prepare a stop ended still reports them.
+    """
 
     invocation: Invocation
     config: Config
@@ -132,6 +144,8 @@ class RepoRun:
     max_dispatches: int | None
     ref: str
     timeout_minutes: int
+    owner: str | None = None
+    prepare_failed: list[int] = field(default_factory=list)
     prepared: PreparedScan | None = None
     finished: bool = False
     held: str | None = None
@@ -163,6 +177,7 @@ class RepoRun:
             memory=self.memory,
             cancel_event=self.invocation.meter.latch,
             dispatch_token=self.config.dispatch_token,
+            failed=self.prepare_failed,
         )
         return self.prepared
 
@@ -179,10 +194,28 @@ class RepoRun:
         if (problem := repo_scan.drain_error(report)) is not None:
             self.invocation.outcomes.error(self.repo, problem)
 
+    def _forget_drain(self) -> None:
+        """Forget the drain; a completed one also in the store, before any review can be dispatched.
+
+        A stored completed drain lets a later switch back to ``off`` return at once without dismissing the
+        approvals this run may dispatch, so a failed save holds back Phase B.
+        """
+        completed = self.memory.drain_completed_by() is not None
+        self.memory.clear_drain()
+        if not completed or self.owner is None:
+            return
+        invocation, owner = self.invocation, self.owner
+
+        def save() -> None:
+            save_memory(self.store, self.repo, self.memory, owner=owner, now=invocation.seams.clock(), tick=None)
+
+        if invocation.outcomes.attempt(self.repo, "clearing its completed drain", save) != "done":
+            self.hold(DRAIN_KEPT)
+
     def phase_a(self) -> None:
         work, outcomes = self.work, self.invocation.outcomes
         if work.kind != "drain":
-            self.memory.clear_drain()
+            self._forget_drain()
         if work.kind == "none" or outcomes.skipped(self.repo, "Phase A"):
             return
         if work.kind == "drain":
@@ -216,6 +249,7 @@ class RepoRun:
         )
         invocation.gauge.refresh()
         meter.phase = "B"
+        meter.stopped = None
         meter.stop = phase_b_stop(
             meter,
             gauge=invocation.gauge,
@@ -236,11 +270,19 @@ class RepoRun:
         if outcome == "done" and invocation.meter.latch.is_set():
             outcomes.error(self.repo, f"Phase B stopped: {RATE_LIMITED}")
             outcome = "rate limit"
+        elif outcome == "done" and meter.stopped is not None:
+            outcomes.shortfall(self.repo, f"Phase B cut short: {meter.stopped}", full_tick_due=full_tick_due)
+            outcome = "cut"
         self.phase_b_outcome = outcome
         if outcome in ("done", "failed"):
             self.finished = True
         elif self.prepared is not None:
             outcomes.failed_before(self.repo, outcome, self.prepared.optional_failed)
+            if dispatch_failed := sorted(set(self.prepared.dispatch_failed)):
+                outcomes.error(
+                    self.repo,
+                    f"Phase B failed to dispatch {len(dispatch_failed)} PR(s) before it stopped: {dispatch_failed}",
+                )
 
     def close(self) -> None:
         """Raise the unfinished safety work's failures as the repo's error, and log the repo's requests."""
@@ -250,6 +292,10 @@ class RepoRun:
                 invocation.seams.run_finish, self.prepared, optional=False, marks_full_tick=not self.work.optional
             )
             invocation.outcomes.attempt(self.repo, "Phase A (safety work)", finish)
+        elif self.prepared is None and (failed := sorted(set(self.prepare_failed))):
+            invocation.outcomes.error(
+                self.repo, f"its safety work failed on {len(failed)} PR(s) before it stopped: {failed}"
+            )
         invocation.gauge.refresh()
         meter = invocation.meter.meter(self.repo)
         logger.info(

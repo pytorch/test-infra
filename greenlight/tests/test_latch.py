@@ -51,10 +51,27 @@ def _latch(store: _Store, count: list[int] | None = None) -> RateLimitLatch:
         pytest.param(None, 1060.0, id="no-headers"),
         pytest.param({"x-ratelimit-remaining": "0", "x-ratelimit-reset": "99999"}, 1900.0, id="clamped"),
         pytest.param({"retry-after": "3600"}, 1900.0, id="retry-after-clamped"),
+        pytest.param({"retry-after": "nan"}, 1060.0, id="retry-after-nan"),
+        pytest.param({"retry-after": "inf"}, 1060.0, id="retry-after-inf"),
+        pytest.param({"retry-after": "-inf"}, 1060.0, id="retry-after-minus-inf"),
+        pytest.param(
+            {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "inf", "retry-after": "20"}, 1020.0, id="reset-inf"
+        ),
+        pytest.param({"x-ratelimit-remaining": "0", "x-ratelimit-reset": "NaN"}, 1060.0, id="reset-nan"),
     ],
 )
 def test_a_rate_limit_waits_until_its_reset_else_retry_after_else_a_minute_never_past_fifteen(headers, until):
     assert latch.rate_limit_until(headers, 1000.0) == until
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "Infinity", "soon", None])
+def test_a_wait_that_is_not_a_finite_number_of_seconds_is_none(raw):
+    assert latch.seconds(raw) is None
+
+
+def test_a_finite_number_of_seconds_is_read():
+    assert latch.seconds("1.5") == 1.5
+    assert latch.seconds(30) == 30.0
 
 
 def test_the_headers_of_a_rate_limit_failure_are_found_when_it_carries_some():

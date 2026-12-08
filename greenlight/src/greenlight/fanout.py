@@ -8,8 +8,10 @@
    safety work never waits on a worker;
 3. reads the shared latch again, then the fan-out (``fanout_repos.FanOut``), unless the store failed, the
    shared latch holds, or this invocation met a rate limit, in which case every stored repo is skipped;
-4. pytorch/pytorch's Phase B, unless one of those holds or the installation listing refuses it; its memory
-   is saved under its lease with the tick, and the lease released (``leased_run``);
+4. pytorch/pytorch's Phase B, unless one of those holds or GitHub's report of it fails a live check
+   (``repo_scan.identity_problem``): the installation listing's, else, when the listing (or the stored
+   repos' listing) failed, its own read with its repo token, whose failure holds Phase B back too; its
+   memory is saved under its lease with the tick, and the lease released (``leased_run``);
 5. one ``greenlight repo outcome: <repo> <outcome> [<detail>]`` line per repo, pytorch/pytorch's from what
    its Phase B did (``primary_line``), the shared latch extended by any rate limit met, and one error raised
    naming every problem.
@@ -91,7 +93,9 @@ def lambda_invoker(function_name: str) -> Callable[[Mapping[str, object]], None]
 
 @dataclass
 class Planner:
-    """One planner invocation; ``started`` is its wall-clock start (epoch seconds), its leases' base."""
+    """One planner invocation; ``started`` is its wall-clock start (epoch seconds), its leases' base, and
+    ``started_monotonic`` the same start on the monotonic clock (None: when ``run`` starts), its Phase B
+    deadline's base."""
 
     config: Config
     tick: str
@@ -103,6 +107,7 @@ class Planner:
     ref: str
     timeout_minutes: int
     started: float
+    started_monotonic: float | None = None
     seams: Seams = field(default_factory=Seams)
     lines: dict[str, Line] = field(default_factory=dict)
     owner: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -115,12 +120,14 @@ class Planner:
     def run(self) -> None:
         """Run the tick; raise one error naming every problem found."""
         with contextlib.ExitStack() as stack:
-            self.invocation = Invocation(stack, self.seams, self.store)
+            self.invocation = Invocation(stack, self.seams, self.store, start=self.started_monotonic)
             try:
                 self._read_latch()
                 primary = self._primary_phase_a()
                 if (why := self._why_no_fan_out()) is None:
-                    self._fan_out()
+                    listing = self._fan_out()
+                    if primary is not None:
+                        self._check_primary(primary, listing)
                 else:
                     self._skip_others(why)
                 if primary is not None:
@@ -228,6 +235,7 @@ class Planner:
             served=settings.served,
             memory=memory,
             max_dispatches=self.max_dispatches,
+            owner=self.owner if self.leased and not self.store_down else None,
         )
         run.phase_a()
         return run
@@ -259,23 +267,36 @@ class Planner:
             self.lines,
         )
 
-    def _fan_out(self) -> None:
+    def _fan_out(self) -> dict[str, RepoIdentity] | None:
+        """The fan-out; the installation listing, or None when it, or the stored repos' listing, failed."""
         stored = self._stored()
-        if stored is None:
-            return
-        listing = self._fan_out_state().run(stored)
-        if listing is not None:
-            self._refuse_primary(listing)
+        return None if stored is None else self._fan_out_state().run(stored)
 
-    def _refuse_primary(self, listing: Mapping[str, RepoIdentity]) -> None:
-        """Hold back pytorch/pytorch's Phase B when the installation listing refuses it."""
-        identity = listing.get(TARGET_REPO.lower())
-        if identity is None:
-            self.refusal = f"{INSTALLATION} does not list it"
+    def _check_primary(self, run: RepoRun, listing: Mapping[str, RepoIdentity] | None) -> None:
+        """Hold back pytorch/pytorch's Phase B unless GitHub's report of it passes every live check: the
+        installation listing's, else, with no listing, its own read with its repo token."""
+        if listing is not None:
+            identity, missing = listing.get(TARGET_REPO.lower()), f"{INSTALLATION} does not list it"
+        elif not run.work.optional or self.invocation.meter.latch.is_set():
+            return
         else:
-            self.refusal = repo_scan.identity_problem(BUILTIN_PYTORCH, identity)
+            identity, missing = self._read_identity(run), "its identity could not be read"
+        self.refusal = missing if identity is None else repo_scan.identity_problem(BUILTIN_PYTORCH, identity)
         if self.refusal is not None:
             self.invocation.outcomes.error(TARGET_REPO, f"no Phase B this tick: {self.refusal}")
+
+    def _read_identity(self, run: RepoRun) -> RepoIdentity | None:
+        """GitHub's report of pytorch/pytorch read with its repo token; None, recorded, when it failed."""
+        token = run.config.github_token
+        if token is None:
+            return None
+        client = self.invocation.metered(TARGET_REPO)(token)
+        try:
+            return self.invocation.outcomes.result(
+                TARGET_REPO, "its identity read", lambda: repo_scan.fetch_identity(client, TARGET_REPO)
+            )
+        finally:
+            github_client.close_client(client)
 
     def _primary_phase_b(self, run: RepoRun, why: str | None) -> None:
         held_back = why or self.refusal

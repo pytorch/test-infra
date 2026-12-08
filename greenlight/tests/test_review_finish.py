@@ -91,7 +91,6 @@ def prepared_scan(**overrides: Any) -> PreparedScan:
         "authorized_logins": frozenset({"alice"}),
         "fingerprint_numbers": [1],
         "recent": [1],
-        "ineligible": [],
         "excluded": frozenset(),
         "skip_on_approval": True,
         "labels_by_number": {1: ()},
@@ -592,6 +591,50 @@ def test_a_full_tick_is_marked_after_its_dispatch_unless_a_stop_ended_it(failure
     assert memory.full_tick_due(_NOW + timedelta(minutes=1)) is not marked
 
 
+@pytest.mark.parametrize(
+    "stop",
+    [quota.RepoBudgetExceeded("pytorch/pytorch: past its deadline"), quota.RateLimitStop("latched")],
+    ids=["cut", "rate-limit"],
+)
+def test_a_stop_raised_by_the_label_pass_leaves_the_full_tick_due(stop):
+    def label_prs(_label_pass: verdict_labels.LabelPass) -> None:
+        raise stop
+
+    memory = ScanMemory()
+    prepared, dispatched = _dispatching(label_prs=label_prs, memory=memory)
+
+    with pytest.raises(type(stop)), prepared.stack:
+        review_finish.finish(prepared)
+
+    assert len(dispatched) == 3
+    assert memory.full_tick_due(_NOW + timedelta(minutes=1))
+
+
+def test_a_failed_dispatch_stays_on_the_scan_when_a_later_dispatch_is_cut():
+    attempts: list[int] = []
+
+    def dispatch(_client, number, _head, _hash, _ref, *, shadow, repo):
+        attempts.append(number)
+        if len(attempts) == 1:
+            raise GithubException(500, {"message": "server error"})
+        raise quota.RepoBudgetExceeded("pytorch/pytorch: past its deadline")
+
+    prepared, _dispatched = _dispatching(dispatch=dispatch)
+
+    with pytest.raises(quota.RepoBudgetExceeded), prepared.stack:
+        review_finish.finish(prepared)
+
+    assert len(attempts) == 2
+    assert prepared.dispatch_failed == attempts[:1]
+
+
+def test_a_safety_only_finish_leaves_the_failed_dispatches_to_the_optional_works_report():
+    prepared, _dispatched = _dispatching()
+    prepared.dispatch_failed.append(2)
+
+    review_finish.finish(prepared, optional=False, marks_full_tick=False)
+
+
 def test_a_shared_latch_set_meanwhile_is_read_before_the_dispatch_and_holds_it_back():
     store = InProcessStore()
     shared = SharedLatch(store, lambda: 1000.0)
@@ -677,7 +720,7 @@ def test_the_optional_works_files_reads_are_recorded_apart_from_the_safety_works
         review_finish.finish(prepared, optional=False, marks_full_tick=False)
 
 
-def test_the_label_pass_judges_only_recent_prs_already_judged_or_recorded():
+def test_the_label_pass_reads_no_files_and_judges_only_the_recent_prs_this_tick_judged():
     docs_rules = (merge_authz.compile_rule("docs", ["docs/**"], frozenset({"carol"})),)
     numbers = list(range(1, 9))
     reads: list[int] = []
@@ -685,7 +728,7 @@ def test_the_label_pass_judges_only_recent_prs_already_judged_or_recorded():
 
     def fetch_pr(number: int) -> Any:
         reads.append(number)
-        return _FilesPR(("torch/a.py",) if number == 8 else ("docs/a.md",), head=_Ref("feature", f"h{number}"))
+        return _FilesPR(("torch/a.py",) if number >= 7 else ("docs/a.md",), head=_Ref("feature", f"h{number}"))
 
     state = PRState(pr_number=8, status="LAND", eval_hash=_HASH, head_sha="h8", version=_NOW, run_id=1)
     prepared = prepared_scan(
@@ -711,12 +754,14 @@ def test_the_label_pass_judges_only_recent_prs_already_judged_or_recorded():
         cancel_event=prepared.cancel_event,
         recorded=prepared.states.keys(),
     )
+    assert prepared.authority.revocable(7)
 
     with prepared.stack:
         review_finish.finish(prepared)
 
-    # Four workers ask about PRs 1-4 and the cap of one stops the fan-out there; the label pass then reads
-    # only the recorded PR 8, never PRs 5-7, whose labels it would leave alone anyway.
+    # PR 7 was judged before the fan-out; four workers ask about PRs 1-4 and the cap of one stops the
+    # fan-out there. The label pass reads nothing: the recorded PR 8, never judged this tick, keeps its
+    # labels, like PRs 5 and 6.
     [label_pass] = labelled
-    assert reads == [1, 2, 3, 4, 8]
-    assert (list(label_pass.eligible), list(label_pass.ineligible)) == ([1, 2, 3, 4], [8])
+    assert reads == [7, 1, 2, 3, 4]
+    assert (list(label_pass.eligible), list(label_pass.ineligible)) == ([1, 2, 3, 4], [7])

@@ -1,7 +1,9 @@
 """The scan Lambda's worker: one repo's run, invoked asynchronously by the planner (``fanout``).
 
 Its event is only ``{"greenlight_worker": {"repo": ..., "tick": ..., "dispatch_cap": n}}`` (``worker_event``);
-``parse_payload`` refuses any other shape, and pytorch/pytorch, whose run is the planner's. ``Worker.run``:
+``parse_payload`` refuses any other shape, a repo that is not a strict ``owner/name`` slug
+(``constants.validate_repo``), and pytorch/pytorch in any letter case, whose run is the planner's.
+``Worker.run``:
 
 1. takes the repo's lease, and ends, logging, when another invocation holds it;
 2. reads the repo's item, and ends when its run already completed this tick (a replayed invocation);
@@ -32,8 +34,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from greenlight import config_cache, github_client, leased_run, repo_scan
-from greenlight.constants import LEASE_DURATION, OTHER_REPO_MAX_DISPATCHES
-from greenlight.repo_config import is_primary
+from greenlight.constants import (
+    LEASE_DURATION,
+    OTHER_REPO_MAX_DISPATCHES,
+    TARGET_REPO,
+    normalize_repo,
+    validate_repo,
+)
 from greenlight.scan_memory import decode_memory
 from greenlight.state_store import epoch_text
 from greenlight.tick import Invocation, Seams
@@ -73,25 +80,34 @@ def worker_cap(payload_cap: int, max_dispatches: int | None) -> int:
     return min(payload_cap, OTHER_REPO_MAX_DISPATCHES)
 
 
+def _is_slug(repo: str) -> bool:
+    try:
+        validate_repo(repo)
+    except ValueError:
+        return False
+    return True
+
+
 def parse_payload(event: Mapping[str, object]) -> WorkerPayload:
     """The worker payload ``event`` carries; ``ValueError`` on any other shape."""
     body = event.get(WORKER_KEY)
     if set(event) != {WORKER_KEY} or not isinstance(body, dict) or set(body) != _PAYLOAD_KEYS:
         raise ValueError(f"a worker event is exactly {{{WORKER_KEY!r}: {{{', '.join(sorted(_PAYLOAD_KEYS))}}}}}")
     repo, tick, cap = body["repo"], body["tick"], body["dispatch_cap"]
-    if not isinstance(repo, str) or repo.count("/") != 1 or not isinstance(tick, str) or not tick:
+    if not isinstance(repo, str) or not _is_slug(repo) or not isinstance(tick, str) or not tick:
         raise ValueError(f"a worker event names one owner/name repo and a tick, got {repo!r} and {tick!r}")
     if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
         raise ValueError(f"a worker event's dispatch_cap is a non-negative integer, got {cap!r}")
-    if is_primary(repo):
+    if normalize_repo(repo) == normalize_repo(TARGET_REPO):
         raise ValueError(f"{repo} runs in the planner, never in a worker")
     return WorkerPayload(repo, tick, cap)
 
 
 @dataclass
 class Worker:
-    """One worker invocation; ``started`` is its wall-clock start (epoch seconds), its lease's base, and
-    ``max_dispatches`` the handler's current ``--max``."""
+    """One worker invocation; ``started`` is its wall-clock start (epoch seconds), its lease's base,
+    ``started_monotonic`` the same start on the monotonic clock (None: when its run starts), its Phase B
+    deadline's base, and ``max_dispatches`` the handler's current ``--max``."""
 
     config: Config
     payload: WorkerPayload
@@ -102,6 +118,7 @@ class Worker:
     timeout_minutes: int
     started: float
     max_dispatches: int | None
+    started_monotonic: float | None = None
     seams: Seams = field(default_factory=Seams)
     owner: str = field(default_factory=lambda: uuid.uuid4().hex)
 
@@ -143,7 +160,7 @@ class Worker:
         bot_login = self.resolve_bot_login()
         memory = decode_memory(item.memory, repo)
         with contextlib.ExitStack() as stack:
-            invocation = Invocation(stack, self.seams, self.store)
+            invocation = Invocation(stack, self.seams, self.store, start=self.started_monotonic)
             self._work(invocation, settings, memory, bot_login)
             leased_run.record_latch(invocation, self.store)
         outcomes = invocation.outcomes
@@ -160,7 +177,14 @@ class Worker:
         options = leased_run.RunOptions(self.config, self.store, bot_login, self.ref, self.timeout_minutes)
         cap = worker_cap(self.payload.dispatch_cap, self.max_dispatches)
         run = leased_run.repo_run(
-            invocation, options, minted, entry, served=settings.served, memory=memory, max_dispatches=cap
+            invocation,
+            options,
+            minted,
+            entry,
+            served=settings.served,
+            memory=memory,
+            max_dispatches=cap,
+            owner=self.owner,
         )
         run.phase_a()
         run.phase_b()
