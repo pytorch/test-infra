@@ -1111,13 +1111,6 @@
       "xpu"
     ]
   ],
-  "test_profiler_experimental_tree (__main__.TestProfilerTreeXPU)": [
-    "207274",
-    "https://github.com/pytorch/pytorch/issues/207274",
-    [
-      "xpu"
-    ]
-  ],
   "test_pyobject_redispatch_requires_keyset (__main__.TestCustomOpWithCompiledAutograd)": [
     "189067",
     "https://github.com/pytorch/pytorch/issues/189067",
