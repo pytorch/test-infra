@@ -90,6 +90,14 @@ for pkg in ${pkgs_to_promote}; do
         mv "${orig_pkg}" "${output_tmp_dir}/"
     fi
 
+    # Keep the METADATA and size of what is staged (also on a dry run) for
+    # check_staged_metadata.py; the wheels themselves are removed below
+    if [[ -n "${STAGED_METADATA_DIR:-}" ]]; then
+        for whl in *.whl; do
+            python "${DIR}/check_staged_metadata.py" --record "${whl}" --dir "${STAGED_METADATA_DIR}"
+        done
+    fi
+
     (
         set -x
         aws s3 cp ${DRY_RUN_FLAG} *.whl "s3://pytorch-backup/${PACKAGE_NAME}-${PACKAGE_VERSION}-pypi-staging/"

@@ -87,6 +87,8 @@ jobs:
             fi
 
             if [[ ${PACKAGE} == 'torch' ]]; then
+              # Read by the "Check the staged torch metadata" step
+              export STAGED_METADATA_DIR="${RUNNER_TEMP}/staged-metadata"
               # shellcheck disable=SC2086
               PLATFORM="manylinux_2_28_x86_64"  VERSION_SUFFIX="${LINUX_VERSION_SUFFIX}" ARCH="${CUDA_ARCH}" upload_pypi_to_staging ${PACKAGE} "${!version}"
               # shellcheck disable=SC2086
@@ -138,6 +140,20 @@ jobs:
               # shellcheck disable=SC2086
               PLATFORM="win_amd64"              VERSION_SUFFIX="${CPU_VERSION_SUFFIX}"                      upload_pypi_to_staging ${PACKAGE} "${!version}"
             fi
+
+      # Every staged torch wheel must declare the same metadata; the summary shows
+      # it, and compares the Python 3.11 wheels with the previous minor release
+      - name: Check the staged torch metadata
+        if: ${{ inputs.package == 'torch' }}
+        shell: bash
+        run: |
+            set -euo pipefail
+            source ./release/release_versions.sh
+            python release/pypi/check_staged_metadata.py \
+              --dir "${RUNNER_TEMP}/staged-metadata" \
+              --package torch \
+              --version "${PYTORCH_VERSION}" \
+              --compare-python 3.11
 
       # always(): staging fans out over several platforms, so a mid-run failure
       # still leaves a partial set in the staging bucket worth listing.
