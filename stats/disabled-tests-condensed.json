@@ -178,6 +178,13 @@
       "rocm"
     ]
   ],
+  "test_codegen_per_stream_alignment_copy_multi_stream (__main__.TestUserStreamCompile)": [
+    "194171",
+    "https://github.com/pytorch/pytorch/issues/194171",
+    [
+      "linux"
+    ]
+  ],
   "test_codegen_structure_three_stream_pipeline (__main__.TestUserStreamCompile)": [
     "181318",
     "https://github.com/pytorch/pytorch/issues/181318",
@@ -1161,13 +1168,6 @@
     "188705",
     "https://github.com/pytorch/pytorch/issues/188705",
     []
-  ],
-  "test_regional_fallback_by_default_invoke_subgraph_xpu (__main__.GPUTests)": [
-    "195876",
-    "https://github.com/pytorch/pytorch/issues/195876",
-    [
-      "xpu"
-    ]
   ],
   "test_reinplacement_canonicalizes_philox_result (__main__.TestReinplacingPassCorrectness)": [
     "205674",
