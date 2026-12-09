@@ -38,6 +38,33 @@ output_tmp_dir="$(mktemp -d)"
 trap 'rm -rf ${tmp_dir} ${output_tmp_dir}' EXIT
 pushd "${output_tmp_dir}"
 
+prep_args=(--output-dir .)
+check_requires_dist() { :; }
+# The Linux and Windows torch wheels on PyPI declare the same Requires-Dist: the Linux
+# CUDA wheels drop the Windows CUDA requirements (the PyPI Windows wheel is a CPU
+# build) and the Windows wheel gets the Linux ones,
+# PYTORCH_EXTRA_INSTALL_REQUIREMENTS[CUDA_STABLE]["linux"] and triton, read from the
+# release branch (see requires_dist.py). macOS wheels have no version suffix and are
+# staged as they are.
+if [[ "${PACKAGE_NAME}" == "torch" && -n "${VERSION_SUFFIX}" ]]; then
+    python -c "import packaging.requirements" 2>/dev/null || pip install packaging==24.2
+    requires_dist_file="${tmp_dir}/requires-dist.txt"
+    python "${DIR}/requires_dist.py" --branch "release/${PACKAGE_VERSION%.*}" > "${requires_dist_file}"
+    echo "Platform requirements for the Linux and Windows torch wheels:"
+    cat "${requires_dist_file}"
+    # One "<hash of Requires-Dist> <wheel>" line per wheel, kept across the per-platform
+    # calls of one job, so a wheel that differs from those staged before it fails
+    requires_dist_record="${RUNNER_TEMP:-/tmp}/torch-${PACKAGE_VERSION}-requires-dist.txt"
+    prep_args+=(--requires-dist-file "${requires_dist_file}" --requires-dist-record "${requires_dist_record}")
+    check_requires_dist() {
+        if [[ $(cut -d' ' -f1 "${requires_dist_record}" | sort -u | wc -l) -ne 1 ]]; then
+            cat "${requires_dist_record}"
+            echo "Error: the Linux and Windows torch wheels do not all declare the same Requires-Dist"
+            exit 1
+        fi
+    }
+fi
+
 # Dry run by default
 DRY_RUN=${DRY_RUN:-enabled}
 # On dry run just echo the commands that are meant to be run
@@ -57,7 +84,8 @@ for pkg in ${pkgs_to_promote}; do
 
 
     if [[ -n "${VERSION_SUFFIX}" ]]; then
-        OUTPUT_DIR="${output_tmp_dir}" python "${DIR}/prep_binary_for_pypi.py" "${orig_pkg}" --output-dir .
+        OUTPUT_DIR="${output_tmp_dir}" python "${DIR}/prep_binary_for_pypi.py" "${orig_pkg}" "${prep_args[@]}"
+        check_requires_dist
     else
         mv "${orig_pkg}" "${output_tmp_dir}/"
     fi

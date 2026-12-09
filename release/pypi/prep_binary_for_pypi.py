@@ -3,13 +3,18 @@
 """
 Preps binaries for publishing to PyPI by removing the version suffix normally added for binaries.
 
+With --requires-dist-file, also replaces the wheel's platform requirements with the
+ones in that file (see requires_dist.py), so the Linux and Windows wheels of a
+release declare the same Requires-Dist.
+
 Usage:
-$ python prep_binary_for_pypi_auditwheel.py <path_to_whl_file> [<path_to_more_whl_files>...]
+$ python prep_binary_for_pypi.py <path_to_whl_file> [<path_to_more_whl_files>...]
 
 Uses auditwheel for wheel manipulation and will output wheels in your current directory
 """
 
 import argparse
+import hashlib
 import os
 import shutil
 import sys
@@ -17,7 +22,11 @@ import tempfile
 from pathlib import Path
 
 
-def process_wheel(whl_file, output_dir=None):
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from requires_dist import requires_dist, uniform_requires_dist  # noqa: E402
+
+
+def process_wheel(whl_file, output_dir=None, platform_reqs=None, record=None):
     # Check if auditwheel is installed
     try:
         from auditwheel.wheeltools import InWheelCtx
@@ -117,6 +126,16 @@ def process_wheel(whl_file, output_dir=None):
                     os.path.join(ctx.path, new_dist_info_dir),
                 )
 
+            if platform_reqs is not None:
+                metadata_file = os.path.join(ctx.path, new_dist_info_dir, "METADATA")
+                with open(metadata_file, "r", encoding="utf-8") as f:
+                    metadata = uniform_requires_dist(f.read(), platform_reqs)
+                with open(metadata_file, "w", encoding="utf-8") as f:
+                    f.write(metadata)
+                print("Requires-Dist:")
+                for requirement in requires_dist(metadata):
+                    print(f"  {requirement}")
+
             # Let auditwheel handle recreating the RECORD file when the context exits
             pass
 
@@ -137,7 +156,13 @@ def process_wheel(whl_file, output_dir=None):
             shutil.move(tmp_whl, output_wheel)
             print(f"Successfully created: {output_wheel}")
         else:
-            print(f"Error: Could not find created wheel at {tmp_whl}")
+            raise RuntimeError(f"Could not find created wheel at {tmp_whl}")
+
+        if record is not None and platform_reqs is not None:
+            # One line per wheel; the caller checks that every wheel has the same hash
+            digest = hashlib.sha256("\n".join(requires_dist(metadata)).encode())
+            with open(record, "a", encoding="utf-8") as f:
+                f.write(f"{digest.hexdigest()} {new_wheel_filename}\n")
 
 
 def main():
@@ -150,19 +175,42 @@ def main():
         default=None,
         help="Directory to output processed wheels (default: current directory)",
     )
+    parser.add_argument(
+        "--requires-dist-file",
+        default=None,
+        help="Platform requirements, one per line, that replace the wheel's own",
+    )
+    parser.add_argument(
+        "--requires-dist-record",
+        default=None,
+        help="File to append '<hash of Requires-Dist> <wheel>' to",
+    )
 
     args = parser.parse_args()
     output_dir = args.output_dir or os.getcwd()
     os.makedirs(output_dir, exist_ok=True)
 
+    platform_reqs = None
+    if args.requires_dist_file:
+        with open(args.requires_dist_file, encoding="utf-8") as f:
+            platform_reqs = [line.strip() for line in f if line.strip()]
+
+    failed = False
     for whl_file in args.wheel_files:
         if not os.path.exists(whl_file):
             print(f"Error: Wheel file not found: {whl_file}")
+            failed = True
             continue
         try:
-            process_wheel(whl_file, output_dir)
+            process_wheel(
+                whl_file, output_dir, platform_reqs, args.requires_dist_record
+            )
         except Exception as e:
             print(f"Error processing {whl_file}: {e}")
+            failed = True
+    if failed and platform_reqs is not None:
+        # A wheel without the uniform Requires-Dist must not be staged
+        sys.exit(1)
 
 
 if __name__ == "__main__":

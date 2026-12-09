@@ -9,7 +9,7 @@ import re
 import sys
 import traceback
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, cast, Dict, Iterable, List, Optional, Tuple, Union
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -2009,9 +2009,164 @@ def record_release_test_pr_steps(
 # ---------------------------------------------------------------- GitHub refs, issues, versions
 # The release portal steps whose check is one of these are recorded by
 # record_github_steps: a branch or tag exists (github_ref_exists), the tracker or the
-# validation issue is open or closed (github_issue_state), and the version on the
-# default branch is past the release (version_bumped).
-GITHUB_STEP_CHECK_TYPES = ("github_ref_exists", "github_issue_state", "version_bumped")
+# validation issue is open or closed (github_issue_state), the version on the default
+# branch is past the release (version_bumped), or the tracker has no outstanding cherry-pick
+# pull requests (release_tracker_cherry_picks).
+GITHUB_STEP_CHECK_TYPES = (
+    "github_ref_exists",
+    "github_issue_state",
+    "version_bumped",
+    "release_tracker_cherry_picks",
+)
+SIMPLE_GITHUB_STEP_CHECK_TYPES = (
+    "github_ref_exists",
+    "github_issue_state",
+    "version_bumped",
+)
+
+
+def _tracker_field_value(body: str, field: str) -> Optional[str]:
+    """The value in one standard release-tracker field, with its list marker removed."""
+    match = re.search(
+        rf"(?im)^{re.escape(field)}:[ \t]*(?:\r?\n[ \t]*(?:[-*][ \t]*)?)?(.+?)[ \t]*$",
+        body,
+    )
+    return match.group(1).strip() if match else None
+
+
+def _tracker_linked_pr_number(body: str, field: str, repo_name: str) -> Optional[int]:
+    """The same-repository PR number on one standard release-tracker field."""
+    value = _tracker_field_value(body, field)
+    if value is None:
+        return None
+    match = re.fullmatch(
+        rf"<?(?:https://github\.com/{re.escape(repo_name)}/pull/(\d+)"
+        rf"(?:[/?#][^\s>]*)?|#(\d+))>?",
+        value,
+    )
+    return int(match.group(1) or match.group(2)) if match else None
+
+
+def tracker_cherry_pick_requests(
+    comments: Iterable[Dict[str, Any]],
+    repo_name: str,
+    branch: str,
+    pr_for: Callable[[int], Optional[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Outstanding release-branch PRs declared with the tracker's standard field."""
+    requests: Dict[int, Dict[str, Any]] = {}
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        release_pr = _tracker_linked_pr_number(
+            body, "Link to release branch PR", repo_name
+        )
+        if release_pr is None:
+            continue
+        trunk_pr = _tracker_linked_pr_number(
+            body, "Link to landed trunk PR (if applicable)", repo_name
+        )
+        pr = pr_for(release_pr)
+        request = {
+            "release_pr": release_pr,
+            "release_pr_url": f"https://github.com/{repo_name}/pull/{release_pr}",
+            "comment_url": comment.get("html_url"),
+            "author": (comment.get("user") or {}).get("login"),
+            "category": _tracker_field_value(body, "Criteria Category"),
+            "trunk_pr": trunk_pr,
+            "trunk_pr_url": (
+                f"https://github.com/{repo_name}/pull/{trunk_pr}"
+                if trunk_pr is not None
+                else None
+            ),
+        }
+        if pr is None:
+            requests[release_pr] = {
+                **request,
+                "title": "Release PR was not found",
+                "target_branch": None,
+                "status": "unresolved",
+            }
+            continue
+        if pr.get("state") != "open":
+            continue
+        base = pr.get("base") or {}
+        target_branch = base.get("ref") if isinstance(base, dict) else None
+        requests[release_pr] = {
+            **request,
+            "release_pr_url": pr.get("html_url", request["release_pr_url"]),
+            "title": pr.get("title", ""),
+            "target_branch": target_branch,
+            "status": "open" if target_branch == branch else "wrong_branch",
+        }
+    return [requests[number] for number in sorted(requests)]
+
+
+def tracker_cherry_pick_step_rows(
+    release: str,
+    branch: str,
+    steps: List[Dict[str, Any]],
+    tracker: Optional[Dict[str, Any]],
+    comments: Iterable[Dict[str, Any]],
+    pr_for: Callable[[int], Optional[Dict[str, Any]]],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """Rows for tracker comments whose release-branch PR is still open."""
+    if tracker is None:
+        details: Dict[str, Any] = {"tracker": None, "branch": branch, "open": []}
+        status, evidence, url = "todo", "no release tracker found yet", ""
+    else:
+        check = steps[0]["check"]
+        open_requests = tracker_cherry_pick_requests(
+            comments, check["repo"], branch, pr_for
+        )
+        details = {
+            "tracker": tracker,
+            "branch": branch,
+            "open": open_requests,
+        }
+        if open_requests:
+            numbers = ", ".join(
+                f"#{request['release_pr']}"
+                + (" (unresolved)" if request["status"] == "unresolved" else "")
+                for request in open_requests
+            )
+            evidence = (
+                f"{len(open_requests)} outstanding cherry-pick request"
+                f"{'s' if len(open_requests) != 1 else ''} in #{tracker['number']}: {numbers}"
+            )
+        else:
+            evidence = f"No outstanding cherry-pick requests in #{tracker['number']}"
+        url = tracker["url"]
+    return [
+        {
+            "release": release,
+            "step_id": step["id"],
+            "rc": "",
+            "status": (
+                status
+                if tracker is None
+                else (
+                    "done"
+                    if len(details["open"]) <= step["check"]["max_outstanding"]
+                    else "in_progress"
+                )
+            ),
+            "blocking": 0,
+            "evidence_text": evidence,
+            "evidence_url": url,
+            "check_type": "release_tracker_cherry_picks",
+            "source": "collector",
+            "run_id": run_id,
+            "run_url": run_url,
+            "config_sha": config_sha,
+            "details": json.dumps(details),
+            "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        }
+        for step in steps
+    ]
 
 
 def fill_step_template(
@@ -2063,7 +2218,7 @@ def github_step_rows(
     for step in config["steps"]:
         check = step["check"]
         ctype = check["type"]
-        if ctype not in GITHUB_STEP_CHECK_TYPES:
+        if ctype not in SIMPLE_GITHUB_STEP_CHECK_TYPES:
             continue
         step_rcs: List[Optional[str]] = []
         if step.get("rc_scoped") and rcs:
@@ -2216,23 +2371,32 @@ def record_github_steps(
     check_types: Optional[Iterable[str]] = None,
 ) -> None:
     """
-    Check the release's github_ref_exists, github_issue_state and version_bumped steps
-    on GitHub and print the state of each. With write, record those rows in
-    misc.release_event.
+    Check the release's GitHub-backed portal steps and print the state of each. With
+    write, record those rows in misc.release_event.
     """
     from torchci.release_portal_config import discover_issue_links
 
     check_types = set(check_types or GITHUB_STEP_CHECK_TYPES)
     steps = [s for s in config["steps"] if s["check"]["type"] in check_types]
     if not steps:
-        print(
-            f"{release} has no github_ref_exists, github_issue_state or version_bumped step"
-        )
+        print(f"{release} has no GitHub-backed release portal step")
         return
+    simple_steps = [
+        step
+        for step in steps
+        if step["check"]["type"] in SIMPLE_GITHUB_STEP_CHECK_TYPES
+    ]
+    tracker_steps = [
+        step
+        for step in steps
+        if step["check"]["type"] == "release_tracker_cherry_picks"
+    ]
     links: Optional[Dict[str, Any]] = None
     issue_repo = config["discovery"]["tracker_issue"]["repo"]
 
-    def issue_for(issue: str) -> Optional[Dict[str, Any]]:
+    def issue_for(
+        issue: str, repo_name: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         nonlocal links
         number: Optional[int] = int(issue) if issue.isdigit() else None
         if number is None:
@@ -2241,7 +2405,9 @@ def record_github_steps(
             number = _issue_number(links.get(issue.strip("{}")))
             if number is None:
                 return None
-        data = fetch_json(f"https://api.github.com/repos/{issue_repo}/issues/{number}")
+        data = fetch_json(
+            f"https://api.github.com/repos/{repo_name or issue_repo}/issues/{number}"
+        )
         return {
             "number": data["number"],
             "title": data["title"],
@@ -2251,22 +2417,64 @@ def record_github_steps(
 
     rcs = (
         gh_release_candidates("pytorch/pytorch", release)
-        if any(s.get("rc_scoped") for s in steps)
+        if any(s.get("rc_scoped") for s in simple_steps)
         else []
     )
     run_id, run_url = workflow_run_info()
-    rows = github_step_rows(
-        release,
-        {**config, "steps": steps},
-        gh_ref_exists,
-        issue_for,
-        gh_file_first_line,
-        rcs,
-        os.environ.get("GITHUB_SHA", "0" * 40),
-        run_id,
-        run_url,
-        datetime.now(timezone.utc),
+    observed_at = datetime.now(timezone.utc)
+    rows = (
+        github_step_rows(
+            release,
+            {**config, "steps": simple_steps},
+            gh_ref_exists,
+            issue_for,
+            gh_file_first_line,
+            rcs,
+            os.environ.get("GITHUB_SHA", "0" * 40),
+            run_id,
+            run_url,
+            observed_at,
+        )
+        if simple_steps
+        else []
     )
+    tracker_groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for step in tracker_steps:
+        check = step["check"]
+        branch = fill_step_template(check["branch"], release, config["branch"])
+        tracker_groups.setdefault(
+            (check["repo"], str(check["issue"]), branch), []
+        ).append(step)
+    for (repo_name, issue, branch), grouped_steps in tracker_groups.items():
+        tracker = issue_for(issue, repo_name)
+        comments: Iterable[Dict[str, Any]] = []
+        if tracker is not None:
+            owner, project = repo_name.split("/", 1)
+            comments = get_issue_comments(owner, project, tracker["number"])
+        prs: Dict[int, Optional[Dict[str, Any]]] = {}
+
+        def pr_for(number: int) -> Optional[Dict[str, Any]]:
+            if number not in prs:
+                prs[number] = cast(
+                    Optional[Dict[str, Any]],
+                    _fetch_or_none(
+                        f"https://api.github.com/repos/{repo_name}/pulls/{number}"
+                    ),
+                )
+            return prs[number]
+
+        rows += tracker_cherry_pick_step_rows(
+            release,
+            branch,
+            grouped_steps,
+            tracker,
+            comments,
+            pr_for,
+            os.environ.get("GITHUB_SHA", "0" * 40),
+            run_id,
+            run_url,
+            observed_at,
+        )
     for row in rows:
         suffix = f" {row['rc']}" if row["rc"] else ""
         print(f"step {row['step_id']}{suffix}: {row['status']}: {row['evidence_text']}")

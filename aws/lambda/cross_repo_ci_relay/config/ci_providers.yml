@@ -29,6 +29,11 @@ providers:
       - repository: pytorch/test-infra
         job_workflow_ref: pytorch/test-infra/.github/workflows/vllm-torch-nightly-triage.yml@refs/heads/main
         on_behalf_of: vllm-project/vllm
+    # Workflows that may ask the relay to dispatch a release run: same matching as the
+    # delegates above (the repository and the exact job_workflow_ref).
+    release_dispatchers:
+      - repository: pytorch/test-infra
+        job_workflow_ref: pytorch/test-infra/.github/workflows/crcr-release-dispatch.yml@refs/heads/main
   buildkite:
     # Pipeline-to-repo mapping (Buildkite OIDC has no "repository" claim).
     # Keys are immutable organization_id/pipeline_id UUIDs.

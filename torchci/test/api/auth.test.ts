@@ -208,6 +208,7 @@ describe("the GitHub gate on app/api routes", () => {
       "/api/releases",
       "/api/releases/{version}",
       "/api/releases/{version}/artifacts",
+      "/api/releases/{version}/cherry-picks",
       "/api/releases/{version}/config",
       "/api/releases/{version}/crcr",
       "/api/releases/{version}/milestone",
