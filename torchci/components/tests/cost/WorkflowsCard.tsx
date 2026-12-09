@@ -15,7 +15,6 @@ import {
   type CostView,
   highlightName,
   type PreparedHours,
-  scopeName,
   toggled,
   workflowRows,
 } from "lib/tests/cost/runnerHours";
@@ -39,9 +38,9 @@ export interface WorkflowsCardProps {
 // The scope picker: every workflow's runner-hours as a share of the whole
 // window, a fixed base, so ticking one never moves the others. The largest
 // few are listed, with any ticked one pinned, the rest behind "+ N more"
-// and a search. Ticking workflows makes a custom scope; the band's keys pick
-// every workflow or a preset. With a highlight, each workflow's highlighted
-// hours draw over its bar.
+// and a search. Ticking workflows makes a custom scope; the card's keys, as
+// the row's Workflows select does, pick every workflow or a preset. With a
+// highlight, each workflow's highlighted hours draw over its bar.
 export default function WorkflowsCard({
   prepared,
   view,
@@ -79,9 +78,7 @@ export default function WorkflowsCard({
       <ScopeKeys
         presets={presets}
         scope={scope}
-        scopeLabel={scopeName(prepared, view)}
         onScopeChange={onScopeChange}
-        showCustom={false}
       />
     </Box>
   );

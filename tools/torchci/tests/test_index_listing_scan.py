@@ -84,11 +84,11 @@ class TestObservations(TestCase):
 
     def test_unfamiliar_wheels_and_docker_tags_produce_unexpected_rows(self):
         upload = "2026-12-01T11:00:00Z"
-        for source in ("download.pytorch.org", "pypi", "dockerhub"):
-            if source == "dockerhub":
+        for source in ("download.pytorch.org", "pypi", "dockerhub", "ghcr"):
+            if source in ("dockerhub", "ghcr"):
                 known = "2.16.0-cuda13.2-cudnn9-runtime"
                 extras = ("2.16.0-debug", "2.16.0-debug-devel")
-                reader = partial(scan.observed_docker, release=RELEASE)
+                reader = partial(scan.observed_docker, release=RELEASE, source=source)
             else:
                 known = "torch-2.16.0+cpu-cp311-cp311-linux_x86_64.whl"
                 extras = (
@@ -290,6 +290,42 @@ class TestObservations(TestCase):
         ), patch.object(
             scan, "docker_expectations", return_value=expected
         ) as policy, patch.object(scan, "docker_files", return_value=[]):
+            found, observed, warnings = scan.collect_step(RELEASE, step, object(), {})
+        self.assertEqual(found, expected)
+        self.assertEqual(observed, [])
+        self.assertEqual(warnings, [])
+        policy.assert_called_once_with(RELEASE)
+
+    def test_ghcr_collection_uses_rc_docker_policy(self):
+        step = {
+            "id": "2.17",
+            "check": {
+                "type": "index_listing",
+                "index": "ghcr",
+                "channel": "test",
+                "package_types": ["docker"],
+            },
+        }
+        expected = [
+            ExpectedArtifact(
+                ArtifactKey(
+                    "docker",
+                    "pytorch",
+                    "cpu",
+                    "",
+                    "linux",
+                    "aarch64",
+                    "ghcr",
+                    "runtime",
+                ),
+                "https://github.com/orgs/pytorch/packages/container/package/pytorch-test",
+            )
+        ]
+        with patch.object(
+            scan,
+            "ghcr_docker_expectations",
+            return_value=expected,
+        ) as policy, patch.object(scan, "ghcr_docker_files", return_value=[]):
             found, observed, warnings = scan.collect_step(RELEASE, step, object(), {})
         self.assertEqual(found, expected)
         self.assertEqual(observed, [])

@@ -92,13 +92,16 @@ the page that shows it as `hud_url`.
   content starts under it. A choice that narrows one part of a page stays
   with that part, as a column's filter stays in its header. A page added
   to the hub is one more entry in `PAGES` and starts this way. The cost
-  page's two choices, the workflow scope and the rates file, are its own
-  controls rather than `HubSelect`s: the scope is a row of keys, its presets
-  in sight, and the rates file is a file to add, not a choice from a menu.
-  The row's details are under
-  [Rendering decisions](#rendering-decisions). The rule is for the pages
-  in the tabs: a test's page and a commit's are each about one thing and
-  open with a breadcrumb back to these (`PageHeader`).
+  page's two choices are the row's too: the workflow scope a `HubSelect`,
+  "Workflows All", and the rates file a split button in a key's frame
+  (`hubKeyFrameSx`), "Download rates | Add rates…", since a file is fetched
+  and added rather than chosen. Under the row, a page's
+  headline figures are a band of cells (`FigureBand`), a name over a figure
+  and its caption: the tests page's starter queries and the cost page's
+  facts are one look, and neither is a row of pills. The row's details are
+  under [Rendering decisions](#rendering-decisions). The rule is for the
+  pages in the tabs: a test's page and a commit's are each about one thing
+  and open with a breadcrumb back to these (`PageHeader`).
 - Both themes, always. Colors come from the theme palette through
   `useTheme()`: text colors, the divider for hairlines, the greys of the
   pills. Nothing is painted a fixed color.
@@ -605,7 +608,16 @@ the page that shows it as `hud_url`.
   source, which frees the first, does not pull the focus back to the first.
   Until the options arrive three placeholders hold the controls' places, as
   wide as the controls are on the defaults (146, 126 and 128px), and the
-  table shows its loading state.
+  table shows its loading state. The key's frame is shared
+  (`hubKeyFrameSx`: its edge, corners, fill, lift, font, the ring while its
+  menu is open and the edge under the pointer; all but its padding and its
+  focus ring), as are its room, its icons and the weight of what it holds
+  (`HUB_KEY_PADDING`, `HUB_KEY_GAP`, `HUB_KEY_ICON_SX`,
+  `HUB_KEY_VALUE_WEIGHT`), so the cost page's rates control, a split button
+  of actions rather than a choice, looks as a choice does without copying
+  its styles. A choice that can be long (a set of workflows) ends in an
+  ellipsis past 240px (`displayMaxWidth`), as the rates control's file name
+  does, and an option's second line wraps at 320px.
 - The band (`ViewBand`) sits between the row and the table: the options'
   views as cells side by side in one frame, the table's border around them
   and hairlines between them (each cell's shadow, cast into the 1px gap of
@@ -641,7 +653,11 @@ the page that shows it as `hud_url`.
   1280px, where a cell is 202px, the three longest captions, "pull and
   trunk, 12 hours", "failing or flaky, 3 hours" (119px, cut by 4px) and "of
   tests, all attempts", end in an ellipsis. The band
-  replaces a row of chips that sat on the caption's line.
+  replaces a row of chips that sat on the caption's line. How a band looks,
+  its frame, the cell's grid, its name, figure and caption, the cell's
+  tooltip and the placeholders, is `FigureBand`, which the cost page's facts
+  share (`FigureCell`, a cell to read rather than press); `ViewBand` adds
+  the drawn button, the status dots and the marking.
 - The marked cell (URL and state says when a cell is marked) is marked as a
   whole, not by its button alone: a wash of the accent over the cell, as
   strong as the theme makes a selected item (`action.selectedOpacity`, 0.08
@@ -693,7 +709,9 @@ the page that shows it as `hud_url`.
   second request is never one from before the refresh.
 - "Updated n mins ago" (`Updated`) is the table's caption: right-aligned
   just above the grid's top-right corner, in the secondary color, inside
-  `TestsTable`, which has the listing's `refreshed_at`. It has the line
+  `TestsTable`, which has the listing's `refreshed_at`. The caption's line
+  and type are `Caption` (`CaptionLine`, `CaptionText`), which the note
+  under the cost page's facts band shares. It has the line
   between the band and the table to itself: a summary of the sort and the
   filters beside it, and a Reset button, were tried in mockups and left out
   (2026-11-24). The headers say what is sorted and filtered, and the Tests
@@ -1647,23 +1665,68 @@ section has the method. The old `/cost/v2` path redirects here with its
 query.
 
 - The hub's row (`HubTabs`), Cost its own tab, is the title (Best Practice
-  has the rule). At its right end are the workflow scope keys (All
-  workflows, the API's presets such as PR Critical Path, and Custom while
-  the workflows card sets one; `ScopeKeys`) and the rates control
-  (`RatesControl`): "Download rates", a link to the internal
-  rates file that opens in a new tab, "Add rates…" and Format. A rates.json
-  (with its optional rates.meta.json), picked or dropped anywhere on the page,
-  is read in the browser into the page's memory: never sent, stored or put in
-  the URL, and a reload drops it (`lib/tests/cost/ratePeriods.ts`). Each UTC
-  day is priced by the rate period covering it, and only the days the file
-  lists are priced: a day in none (a hole, or before the first or after the
-  last period) reads as no rates, never $0. To price recent days the file must list a period for
-  them, which its meta may mark provisional. The API holds no prices.
-- Headline facts (`PageFacts`): the scope, annualized, per day and per commit
-  runner-hours and the share attributed to owners over the last 28 whole
-  days, then the PR update and merge signals of the window (pull and trunk on
-  pushes to main). They follow the workflow scope only, never the trail or
-  A/B, as the caption at the row's end says.
+  has the rule). At its right end are the page's two choices, as the tests
+  page's are. The workflow scope (`WorkflowsSelect`) is a `HubSelect`,
+  "Workflows All": All, the API's presets, each with its workflows under its
+  name ("PR Critical Path", "pull + trunk"), and, while the URL holds a set
+  the workflows card ticked that is no preset, that set: the key shortens it
+  ("Workflows pull + trunk + 3 more", cut with an ellipsis past 240px), and
+  the menu lists it last and chosen as Custom with every workflow under it,
+  where choosing it keeps it. Every other choice writes the URL's
+  workflows, a new history entry, as the card's keys do. The presets'
+  descriptions stay on the card's keys. Until the 7-day answer brings the
+  presets a placeholder holds its place (132px, estimated rather than
+  measured); if that answer fails, All and the URL's own set are offered,
+  and the menu drops its hint about the workflows card, which is not drawn.
+  The select says the scope, so no fact repeats it.
+- The rates control (`RatesControl`) is a split button in a key's frame
+  (`hubKeyFrameSx`: the edge, corners, fill, font and hover of the choice
+  beside it), so it says what to do and looks as the row's choices do:
+  Download rates, a link to the internal rates file (a new tab; Meta
+  employees; HUD never fetches it), a rule, then Add rates…, the file
+  picker. Each part is a link or a button of its own with its icon, a wash
+  under the pointer and the keys' focus ring, and its tooltip says what it
+  is for: "Price runner-hours: rates.json + optional rates.meta.json · This
+  tab only · never sent · reload clears". Once rates are loaded
+  the second part names the rates.json, a step heavier and cut with an
+  ellipsis past 240px, and what it holds, muted ("4 weekly periods");
+  pressing it replaces the files, its tooltip has the set in full (its
+  days, meta file, provisional periods and basis), and ✕ beside it clears
+  them. Format, beside the button, opens the file format, a dialog (a
+  popover with the dialog role and a name) with the two example files.
+  While files are dragged over the page the frame is lit, edged and ringed
+  in the accent as a key is while its menu is open, and the second part
+  reads "Drop rates files to load". A rates.json (with its optional
+  rates.meta.json), picked or dropped anywhere on the page, is read in the
+  browser into the page's memory: never sent, stored or put in the URL, and
+  a reload drops it
+  (`lib/tests/cost/ratePeriods.ts`). Files that cannot be read are said in
+  an alert under the row (`RatesError`), as a choice that fails to load is
+  on the tests page (`LoadError`), with Dismiss in place of Retry and the
+  loaded rates kept. Each UTC day is priced by the rate period covering it,
+  and only the days the file lists are priced: a day in none (a hole, or
+  before the first or after the last period) reads as no rates, never $0.
+  To price recent days the file must list a period for them, which its
+  meta may mark provisional. The API holds no prices.
+- Headline facts (`PageFacts`): a band of figures (`FigureBand`), as the
+  tests page's starter queries are, of cells to read (`FigureCell`):
+  Annualized, Per day and Per commit runner-hours (or $) and the share
+  Attributed to owners over the last 28 whole days, then the PR update and
+  merge signals of the 7-day answer (pull and trunk on pushes to main). Each
+  is a name, a figure and a caption: "Per day · 41.6K · runner-hours a
+  day", "$83.2K · a day" in $, "84% · of runner-hours", "1.2 h · median
+  pull run" with the duration's unit set small as the tests page sets one.
+  A blank figure is a dash and its caption says why ("no rates", "no data",
+  "no runs"); a figure with fewer priced days than days is marked ≈. Each
+  cell's tooltip says how it is counted, in at most three lines. While the
+  trend loads each fact's figure is a skeleton under its name and beside
+  its caption, and while the 7-day answer loads its two signals' cells are
+  held whole, so the band has its six columns before the answers as after.
+  They follow the workflow scope only, never the trail or A/B, as the note
+  under the band at its right end says ("Last 28 days · signals last 7 days
+  · A/B picks don't apply"), where the tests page has "Updated", from the
+  same caption pieces (`FigureBandNote` on `Caption`); while the trend loads
+  a skeleton about as wide as that note (45.5ch, estimated) holds its place.
 - Coverage banner (`components/tests/cost/banner`): what share of the
   organization's CI runner-hours the page covers over B's days, as one strip
   (other repositories; this repository's builds, lint and other jobs; test
@@ -1792,8 +1855,14 @@ query.
   with its word, which goes below about 1720px), the row (Cost leading to
   the cost page and Tests back, the page's own tab clearing every parameter;
   the choices dropping under the tabs, the hairline staying under the tabs,
-  in a window narrower than about 840px; the cost page's row and title as
-  they were), an
+  in a window narrower than about 840px; on the cost page, the Workflows
+  select (a preset, All, and a set ticked in the workflows card shown and
+  kept), the rates control (Tab reaching each part with its ring, the
+  download in a new tab, the picker from Add rates… and from the loaded
+  file's name, ✕ clearing, the Format popover and the focus back on Format
+  after it, the frame lit and "Drop rates files to load" while a file is
+  dragged over the page, the alert for a bad file), and the facts band lined up with the tests page's band in both
+  themes, held in place while the answers load), an
   empty repository (`/tests/pytorch/no-such-repo`), an invalid sort (`?sort=bogus`) and a
   choice the options do not offer (`?window=5d` or `?device_name=none`, which
   show the default), and a URL carrying exact name filters

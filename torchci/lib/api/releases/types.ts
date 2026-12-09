@@ -629,7 +629,7 @@ export const ArtifactRowSchema = z
     source: z
       .string()
       .describe(
-        "Publication destination: download.pytorch.org, pypi or dockerhub."
+        "Publication destination: download.pytorch.org, pypi, dockerhub or ghcr."
       ),
     variant: z
       .string()

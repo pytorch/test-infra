@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analytics.artifact_expectations import (  # noqa: E402
     built_libtorch_expectations,
     docker_expectations,
+    ghcr_docker_expectations,
     libtorch_expectations,
     load_build_matrix,
     promotion_exclusions,
@@ -45,6 +46,7 @@ from analytics.artifact_sources import (  # noqa: E402
     docker_files,
     download_libtorch,
     download_wheels,
+    ghcr_docker_files,
     pypi_cuda,
     read_json,
     wheel_accelerator,
@@ -246,11 +248,13 @@ def observed_libtorch(files: List[PublishedFile], release: str) -> List[ListedAr
     return observed
 
 
-def observed_docker(files: List[PublishedFile], release: str) -> List[ListedArtifact]:
+def observed_docker(
+    files: List[PublishedFile], release: str, source: str = "dockerhub"
+) -> List[ListedArtifact]:
     observed = []
     for file in files:
-        key = docker_key(file, release) or unrecognized_key(
-            file, "docker", "pytorch", "dockerhub"
+        key = docker_key(file, release, source) or unrecognized_key(
+            file, "docker", "pytorch", source
         )
         observed.append(
             ListedArtifact(key, file.url, file.size_bytes, file.uploaded_at, 200)
@@ -270,6 +274,15 @@ def collect_step(
     if source == "dockerhub":
         expected = docker_expectations(release)
         return expected, observed_docker(docker_files(release), release), warnings
+    if source == "ghcr":
+        if channel != "test":
+            raise ValueError("GHCR Docker collection is only defined for RC artifacts")
+        expected = ghcr_docker_expectations(release)
+        return (
+            expected,
+            observed_docker(ghcr_docker_files(release), release, source),
+            warnings,
+        )
     excluded = promotion_exclusions(release) if channel == "release" else []
     libraries = []
     all_libraries = []
@@ -365,6 +378,8 @@ def baseline_sizes(
     if release is None:
         return {}
     source = step["check"]["index"]
+    if source == "ghcr":
+        return {}
     observed = []
     if source == "dockerhub":
         observed = observed_docker(docker_files(release), release)

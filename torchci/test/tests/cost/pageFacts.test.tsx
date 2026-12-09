@@ -1,8 +1,10 @@
-// The facts row under the cost page's title
-// (components/tests/cost/PageFacts), rendered on the server: its pills in
-// order over the last 28 whole days of the root trend, a light caption with
-// that window and the signals' that says A/B moves neither, $ with a stub
-// pricer and the FAKE weekly rates, and the PR signals of the 7-day answer.
+// The facts band under the cost page's row
+// (components/tests/cost/PageFacts), rendered on the server: its cells in
+// order over the last 28 whole days of the root trend, each a name, a figure
+// and a caption, a note under the band with that window and the signals'
+// that says A/B moves neither, the places held while the answers load, $
+// with a stub pricer and the FAKE weekly rates, and the PR signals of the
+// 7-day answer.
 
 import { createTheme, ThemeProvider } from "@mui/material/styles";
 import PageFacts, {
@@ -127,7 +129,7 @@ function render(
     <ThemeProvider theme={createTheme({ palette: { mode } })}>
       <PageFacts
         trend={trendOf()}
-        scope="all workflows"
+        loading={false}
         unit="hours"
         pricer={null}
         runnerHours={runnerHours}
@@ -136,6 +138,10 @@ function render(
     </ThemeProvider>
   );
 }
+
+const STYLE = /<style\b[^>]*>([\s\S]*?)<\/style>/g;
+const css = (markup: string) =>
+  Array.from(markup.matchAll(STYLE), (m) => m[1]).join("\n");
 
 function words(markup: string): string {
   return markup
@@ -147,12 +153,36 @@ function words(markup: string): string {
     .replace(/\s+/g, " ")
     .trim();
 }
-// The caption's words.
-function caption(markup: string): string {
-  const m = markup.match(
-    /MuiTypography-caption[^>]*>([\s\S]*?)<\/span><\/section>/
-  );
+// The note's words: the paragraph under the band.
+function note(markup: string): string {
+  const m = markup.match(/<p class="MuiTypography-root[^>]*>([\s\S]*?)<\/p>/);
   return m === null ? "" : words(`<x>${m[1]}</x>`);
+}
+// The band's cells, each its words, or "(placeholder)" for a cell held
+// for a signal: the band's child divs, found by their depth.
+function cells(markup: string): string[] {
+  const band = markup
+    .replace(STYLE, "")
+    .split('role="group" aria-label="Page facts">')[1];
+  const found: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (const m of band.matchAll(/<(\/?)div\b[^>]*>/g)) {
+    if (m[1] === "") {
+      if (depth === 0) start = m.index!;
+      depth += 1;
+    } else if (depth === 0) {
+      break;
+    } else {
+      depth -= 1;
+      if (depth === 0) found.push(band.slice(start, m.index! + m[0].length));
+    }
+  }
+  return found.map((cell) =>
+    words(cell) === "" && cell.includes("MuiSkeleton-root")
+      ? "(placeholder)"
+      : words(cell)
+  );
 }
 // Every title attribute, unescaped.
 function titles(markup: string): string[] {
@@ -168,45 +198,62 @@ function titles(markup: string): string[] {
 const PER_DAY = 31_500;
 const WINDOW = "Last 28 days";
 
-describe("page facts row", () => {
-  test("the pills in order over the last 28 days, then the PR signals", () => {
+describe("page facts band", () => {
+  test("the cells in order over the last 28 days, then the PR signals, each a name, a figure and a caption", () => {
     for (const mode of ["light", "dark"] as const) {
       const html = render({}, mode);
-      expect(words(html)).toBe(
-        [
-          "Across all workflows",
-          `Annualized ${hoursLabel(PER_DAY * 365)} runner-hours a year`,
-          `Per day ${hoursLabel(PER_DAY)} runner-hours`,
-          `Per commit ${amount("hours", 20)}`,
-          "Attributed to owners 75%",
-          "PR update signals 1.2 h",
-          "PR merge signals none",
-          `${WINDOW} · signals last 7 days · A/B picks don't apply`,
-        ].join(" ")
+      expect(cells(html)).toEqual([
+        `Annualized ${hoursLabel(PER_DAY * 365)} runner-hours a year`,
+        `Per day ${hoursLabel(PER_DAY)} runner-hours a day`,
+        // A commit's runner-hours to a tenth (amount), the unit captioned.
+        `Per commit ${amount("hours", 20).replace(
+          / h$/,
+          ""
+        )} runner-hours a commit`,
+        "Attributed to owners 75% of runner-hours",
+        // A duration's unit set small beside its number, as the tests
+        // page's band sets one; no runs, a dash, said in the caption.
+        "PR update signals 1.2 h median pull run",
+        "PR merge signals — no runs",
+      ]);
+      expect(note(html)).toBe(
+        `${WINDOW} · signals last 7 days · A/B picks don't apply`
       );
+      // One band of six across at full width, named for assistive
+      // technology; the workflow scope is the row's, not a cell.
+      expect(html).toMatch(/role="group" aria-label="Page facts"/);
+      expect(css(html)).toContain(
+        "grid-template-columns:repeat(6, minmax(0, 1fr));"
+      );
+      expect(words(html)).not.toMatch(/Across|workflows/);
     }
     expect(hoursLabel(PER_DAY * 365)).toBe("11.5M");
+    expect(amount("hours", 20)).toBe("20 h");
   });
 
-  test("the caption: the figures' window and the signals', A/B picks don't apply, kept whole when it wraps", () => {
+  test("the note: the figures' window and the signals', A/B picks don't apply, kept whole when it wraps", () => {
     const html = render({});
-    expect(caption(html)).toBe(
+    expect(note(html)).toBe(
       `${WINDOW} · signals last 7 days · A/B picks don't apply`
     );
-    // Light, small, at the row's end; each part one unbroken run.
+    // Under the band at its right end, in the type of the tests page's
+    // "Updated": body2 in the secondary color; each part one unbroken run.
     expect(html).toMatch(
-      /MuiTypography-caption[^"]*" title="Whole days only; the A\/B picks below don&#x27;t change these"/
+      /<p class="MuiTypography-root MuiTypography-body2 [^"]*" title="Whole days only; the A\/B picks below don&#x27;t change these"/
     );
     expect(html).toContain(
       `<span class="MuiBox-root css-epvm6">${WINDOW}</span> · <span class="MuiBox-root css-epvm6">signals last 7 days · A/B picks don&#x27;t apply</span>`
     );
-    expect(html).toMatch(/\.css-epvm6\{white-space:nowrap;\}/);
-    expect(html).toMatch(/margin-left:auto;/);
+    expect(css(html)).toMatch(/\.css-epvm6\{white-space:nowrap;\}/);
+    const line = css(html).match(
+      /\{display:-webkit-box;[^}]*justify-content:flex-end;min-height:26px;\}/
+    );
+    expect(line?.[0]).toContain("align-items:flex-end;");
     // A 1-day signals window is "day", not "1 days".
     const oneDay = render({
       runnerHours: { ...runnerHours, window: "1d" } as RunnerHours,
     });
-    expect(caption(oneDay)).toBe(
+    expect(note(oneDay)).toBe(
       `${WINDOW} · signals last day · A/B picks don't apply`
     );
     expect(titles(oneDay)).toContain(
@@ -214,15 +261,15 @@ describe("page facts row", () => {
     );
     expect(titles(oneDay).join("\n")).not.toContain("1 days");
     // Without the signals, the window alone.
-    expect(caption(render({ runnerHours: undefined }))).toBe(
+    expect(note(render({ runnerHours: undefined }))).toBe(
       `${WINDOW} · A/B picks don't apply`
     );
   });
 
-  test("each pill's title says how it is counted, in at most three lines", () => {
+  test("each cell's title says how it is counted, in at most three lines", () => {
     const html = render({});
     const t = titles(html);
-    // The row has no title of its own: the caption says the window.
+    // The band has no title of its own: the note says the window.
     expect(html).not.toMatch(/aria-label="Page facts" title=/);
     expect(t).toContain(
       `Per day × 365; ${hoursLabel((PER_DAY * 365) / 12)} runner-hours a month`
@@ -245,42 +292,102 @@ describe("page facts row", () => {
     );
   });
 
-  test("fewer days while the data holds fewer; dots while the scope's trend loads", () => {
+  test("fewer days while the data holds fewer", () => {
     const late = render({ trend: trendOf(14) });
-    expect(caption(late)).toBe(
+    expect(note(late)).toBe(
       "Last 21 days · signals last 7 days · A/B picks don't apply"
     );
     expect(titles(late)).toContain(
       "Daily mean of Oct 29 – Nov 18 (21 days), weekends included"
     );
-    expect(words(late)).toContain(
-      `Per day ${hoursLabel(PER_DAY)} runner-hours`
-    );
-    const loading = words(render({ trend: undefined, runnerHours: undefined }));
-    expect(loading).toBe(
-      "Across all workflows Annualized … Per day … Per commit … Attributed to owners …"
+    expect(cells(late)[1]).toBe(
+      `Per day ${hoursLabel(PER_DAY)} runner-hours a day`
     );
   });
 
-  test("a scope by name, a custom scope's workflows in its title", () => {
-    const html = render({
-      scope: "pull + trunk + 2 more",
-      scopeDetail: "pull, trunk, inductor, slow",
+  test("the places held while the answers load, so the band does not move; dashes once they fail", () => {
+    // The trend on its way: each fact's name and caption, a skeleton for
+    // its figure, and none of the titles that need its days; the 7-day
+    // answer on its way: its two signals' cells held whole; the note's
+    // place held.
+    const loading = render({
+      trend: undefined,
+      loading: true,
+      runnerHours: undefined,
+      signalsLoading: true,
     });
-    expect(words(html)).toContain("Across pull + trunk + 2 more");
-    expect(titles(html)).toContain("pull, trunk, inductor, slow");
+    expect(cells(loading)).toEqual([
+      "Annualized runner-hours a year",
+      "Per day runner-hours a day",
+      "Per commit runner-hours a commit",
+      "Attributed to owners of runner-hours",
+      "(placeholder)",
+      "(placeholder)",
+    ]);
+    expect(
+      loading.replace(STYLE, "").match(/class="MuiSkeleton-root/g)
+    ).toHaveLength(4 + 2 * 3 + 1);
+    expect(css(loading)).toContain(
+      "grid-template-columns:repeat(6, minmax(0, 1fr));"
+    );
+    expect(titles(loading)).toEqual([
+      "Share of runner-hours in test files with an owner in today's owners list",
+    ]);
+    // The note's place is held at about its width on the defaults.
+    expect(note(loading)).toBe("");
+    const held =
+      /<p class="MuiTypography-root[^>]*><span class="MuiSkeleton-root[^"]*\b(css-[\w-]+)"/.exec(
+        loading.replace(STYLE, "")
+      )?.[1];
+    expect(held).toBeDefined();
+    expect(css(loading)).toMatch(
+      new RegExp(`\\.${held}\\{[^}]*width:45\\.5ch;`)
+    );
+    // The trend failed and the 7-day answer too: a dash for each fact, and
+    // no signals to hold places for.
+    const failed = render({
+      trend: undefined,
+      loading: false,
+      runnerHours: undefined,
+      signalsLoading: false,
+    });
+    expect(cells(failed)).toEqual([
+      "Annualized — runner-hours a year",
+      "Per day — runner-hours a day",
+      "Per commit — runner-hours a commit",
+      "Attributed to owners — of runner-hours",
+    ]);
+    expect(failed).not.toContain("MuiSkeleton-root");
+    // The signals arrive after the facts: the facts are read meanwhile.
+    expect(
+      cells(render({ runnerHours: undefined, signalsLoading: true }))
+    ).toEqual([
+      `Annualized ${hoursLabel(PER_DAY * 365)} runner-hours a year`,
+      `Per day ${hoursLabel(PER_DAY)} runner-hours a day`,
+      `Per commit 20 runner-hours a commit`,
+      "Attributed to owners 75% of runner-hours",
+      "(placeholder)",
+      "(placeholder)",
+    ]);
+  });
+
+  test("days without data: a dash, and the caption says why", () => {
+    const empty = trendOf(36);
+    expect(cells(render({ trend: empty })).slice(0, 3)).toEqual([
+      "Annualized — no data",
+      "Per day — no data",
+      "Per commit — no data",
+    ]);
   });
 
   test("$ with a stub pricer: each figure in $, ≈ and priced days for a gap, no rates for none", () => {
     const full = render({ unit: "usd", pricer: stubPricer() });
-    expect(words(full)).toContain(
-      [
-        `Annualized ${amount("usd", 60_000 * 365)} a year`,
-        `Per day ${amount("usd", 60_000)}`,
-        `Per commit ${amount("usd", 40)}`,
-        "Attributed to owners 75%",
-      ].join(" ")
-    );
+    expect(cells(full).slice(0, 4)).toEqual([
+      `Annualized ${amount("usd", 60_000 * 365)} a year`,
+      `Per day ${amount("usd", 60_000)} a day`,
+      `Per commit ${amount("usd", 40)} a commit`,
+      "Attributed to owners 75% of runner-hours",
+    ]);
     // 1.5K of 31.5K hours a day have no rate; none of the pushes' hours.
     expect(titles(full)).toContain(
       `Per day × 365; ${amount(
@@ -297,12 +404,11 @@ describe("page facts row", () => {
       unit: "usd",
       pricer: stubPricer(["2026-11-16", "2026-11-30"]),
     });
-    expect(words(gap)).toContain(
-      `Annualized ≈${amount("usd", 60_000 * 365)} a year Per day ≈${amount(
-        "usd",
-        60_000
-      )} Per commit ≈${amount("usd", 40)}`
-    );
+    expect(cells(gap).slice(0, 3)).toEqual([
+      `Annualized ≈${amount("usd", 60_000 * 365)} a year`,
+      `Per day ≈${amount("usd", 60_000)} a day`,
+      `Per commit ≈${amount("usd", 40)} a commit`,
+    ]);
     expect(titles(gap)).toContain(
       `Per day × 365; ≈${amount(
         "usd",
@@ -313,9 +419,12 @@ describe("page facts row", () => {
       unit: "usd",
       pricer: stubPricer(["2026-10-01", "2026-11-30"]),
     });
-    expect(words(none)).toContain(
-      "Annualized no rates Per day no rates Per commit no rates Attributed to owners 75%"
-    );
+    expect(cells(none).slice(0, 4)).toEqual([
+      "Annualized — no rates",
+      "Per day — no rates",
+      "Per commit — no rates",
+      "Attributed to owners 75% of runner-hours",
+    ]);
   });
 
   test("$: hours without a rate said from 0.5% of the window's, per commit by the pushes' hours", () => {
@@ -359,8 +468,8 @@ describe("page facts row", () => {
       ])
     );
     const html = render({ unit: "usd", pricer });
-    expect(words(html)).toMatch(
-      /Annualized ≈\$[\d.]+[KM] a year Per day ≈\$[\d.]+K Per commit ≈\$[\d.]+ /
+    expect(cells(html).slice(0, 3).join(" | ")).toMatch(
+      /^Annualized ≈\$[\d.]+[KM] a year \| Per day ≈\$[\d.]+K a day \| Per commit ≈\$[\d.]+ a commit$/
     );
     // Oct 22 – Nov 15 priced; Nov 16–18, after the file, are not.
     expect(

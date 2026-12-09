@@ -6,50 +6,40 @@ import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import {
   Box,
   ButtonBase,
-  IconButton,
   Popover,
   Tooltip,
   Typography,
   useTheme,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
 import RatesFormatPeriods from "components/tests/cost/rates/RatesFormatPeriods";
-import TextButton from "components/tests/TextButton";
+import {
+  HUB_KEY_GAP,
+  HUB_KEY_ICON_SX,
+  HUB_KEY_PADDING,
+  HUB_KEY_VALUE_WEIGHT,
+  HUB_SELECT_DISPLAY_MAX_WIDTH,
+  HUB_SELECT_HEIGHT,
+  HUB_SELECT_MENU_GAP,
+  HUB_SELECT_PLACEMENT,
+  hubKeyFrameSx,
+} from "components/tests/HubSelect";
 import type { RatesControlProps, RatesSet } from "lib/api/tests/cost/contracts";
-import { daySpanLabel, ratesChip } from "lib/tests/cost/ratePeriods";
+import { daySpanLabel, ratesChip, ratesHeld } from "lib/tests/cost/ratePeriods";
 import { RATES_FILE_URL } from "lib/tests/cost/rates";
 import {
-  headerBandColor,
-  headerBandHoverColor,
+  accentTextColor,
+  HEADER_KEY_RADIUS,
   headerKeyFocusRing,
-  headerRuleColor,
 } from "lib/tests/headerColors";
-import { PILL_HEIGHT } from "lib/tests/layout";
-import { type ReactNode, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
-const PRIVACY =
-  "They stay in this tab; HUD never receives or stores them, and reloading drops them.";
+const PRIVACY = "This tab only · never sent · reload clears";
 
-// A text action in the error line: underlined, so it reads as one.
-function RatesAction({
-  label,
-  onClick,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <TextButton label={label} onClick={onClick}>
-      <Box component="span" sx={{ textDecoration: "underline" }}>
-        {children}
-      </Box>
-    </TextButton>
-  );
-}
+// The frame's corners inside its edge, for a part at one of its ends, so
+// the part's wash under the pointer and its focus ring keep to the corners.
+const INNER_RADIUS = `calc(${HEADER_KEY_RADIUS} - 1px)`;
 
-// What the chip's tooltip adds to its words.
+// What the loaded set's tooltip adds to its words.
 function chipLines(rates: RatesSet): string[] {
   const provisional = rates.periods.filter((p) => p.status === "provisional");
   return [
@@ -75,45 +65,52 @@ function chipLines(rates: RatesSet): string[] {
   ];
 }
 
-// The hub row's rates control: one grey pill joining a link to download
-// the internal rates file and "Add rates…", which turns into a chip naming
-// the loaded rates.json (and its rates.meta.json) with ✕, and into "Drop
-// rates files to load" while files are dragged over the page (the page owns
-// the drop); then a Format text button for the popover, and one inline
-// error line under them. No edits.
+// The hub row's rates control, a split button in a key's frame
+// (hubKeyFrameSx), so it reads as the row's other controls do: a link to
+// download the internal rates file, a rule, then "Add rates…", which opens
+// the file picker; once rates are loaded that part names the rates.json, a
+// step heavier, and what it holds, muted ("4 weekly periods"), to replace
+// it, with ✕ to clear it. While files are dragged over the page (the page
+// owns the drop) the frame is lit, as a key is while its menu is open, and
+// the part says "Drop rates files to load". Beside it, Format opens the
+// file format's help. What went wrong reading files is the page's alert
+// under the row (RatesError). No edits; the rates never leave the page's
+// memory.
 export default function RatesControl({
   rates,
-  error,
   dragging,
   exampleLabels,
   onFiles,
   onClear,
-  onDismissError,
 }: RatesControlProps) {
   const theme = useTheme();
-  const dark = theme.palette.mode === "dark";
   const picker = useRef<HTMLInputElement>(null);
   const [formatAnchor, setFormatAnchor] = useState<HTMLElement | null>(null);
+  const formatOpen = formatAnchor !== null;
   const choose = () => picker.current?.click();
-  const warning = dark ? theme.palette.error.light : theme.palette.error.dark;
-  // A part of the pill, the pill's height; one pressed on its own darkens
-  // under the pointer.
+  const shift = theme.transitions.create("background-color", {
+    duration: theme.transitions.duration.shortest,
+  });
+  // A part of the frame, its height; one that can be pressed takes a wash
+  // under the pointer, so it is plain which part a click lands on, and the
+  // keyboard's focus ring, drawn over its neighbour.
   const part = {
     display: "inline-flex",
     alignItems: "center",
-    gap: 0.75,
-    height: "100%",
+    gap: HUB_KEY_GAP,
     minWidth: 0,
-    typography: "body2",
-    whiteSpace: "nowrap",
-    color: "text.primary",
-    "&.Mui-focusVisible": headerKeyFocusRing(theme),
+    font: "inherit",
   } as const;
   const pressable = {
     ...part,
-    "&:hover": { backgroundColor: headerBandHoverColor(theme) },
+    transition: shift,
+    "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+    "&:hover": { backgroundColor: theme.palette.action.hover },
+    "&.Mui-focusVisible": { ...headerKeyFocusRing(theme), zIndex: 1 },
   } as const;
-  const icon = { fontSize: 18, color: "text.secondary", flex: "none" };
+  const start = { borderRadius: `${INNER_RADIUS} 0 0 ${INNER_RADIUS}` };
+  const end = { borderRadius: `0 ${INNER_RADIUS} ${INNER_RADIUS} 0` };
+  const words = { fontWeight: HUB_KEY_VALUE_WEIGHT };
 
   // A plain link: the browser downloads the file, which then comes in as
   // any other does. HUD never fetches it; it opens only for Meta employees.
@@ -127,34 +124,28 @@ export default function RatesControl({
         href={RATES_FILE_URL}
         target="_blank"
         rel="noopener noreferrer"
-        sx={{
-          ...pressable,
-          flex: "none",
-          pl: 1.25,
-          pr: 1,
-          borderRadius: "999px 0 0 999px",
-        }}
+        sx={{ ...pressable, ...start, flex: "none", px: HUB_KEY_PADDING }}
       >
-        <DownloadRoundedIcon sx={icon} />
-        Download rates
+        <DownloadRoundedIcon sx={HUB_KEY_ICON_SX} />
+        <Box component="span" sx={words}>
+          Download rates
+        </Box>
       </ButtonBase>
     </Tooltip>
   );
 
-  const end = { pl: 1, pr: 1.25, borderRadius: "0 999px 999px 0" } as const;
   let main;
   if (dragging) {
     main = (
       <Box
         sx={{
           ...part,
-          ...end,
-          color: "primary.main",
-          fontWeight: 500,
-          backgroundColor: alpha(theme.palette.primary.main, dark ? 0.24 : 0.1),
+          ...words,
+          px: HUB_KEY_PADDING,
+          color: accentTextColor(theme),
         }}
       >
-        <UploadFileOutlinedIcon sx={{ fontSize: 18 }} />
+        <UploadFileOutlinedIcon sx={{ fontSize: HUB_KEY_ICON_SX.fontSize }} />
         Drop rates files to load
       </Box>
     );
@@ -163,27 +154,22 @@ export default function RatesControl({
       <Tooltip
         describeChild
         enterDelay={500}
-        title={`Price runner-hours with your rates.json (and its rates.meta.json). ${PRIVACY}`}
+        title={`Price runner-hours: rates.json + optional rates.meta.json · ${PRIVACY}`}
       >
-        <ButtonBase onClick={choose} sx={{ ...pressable, ...end }}>
-          <UploadFileOutlinedIcon sx={icon} />
-          Add rates…
+        <ButtonBase
+          onClick={choose}
+          sx={{ ...pressable, ...end, px: HUB_KEY_PADDING }}
+        >
+          <UploadFileOutlinedIcon sx={HUB_KEY_ICON_SX} />
+          <Box component="span" sx={words}>
+            Add rates…
+          </Box>
         </ButtonBase>
       </Tooltip>
     );
   } else {
     main = (
-      <Box
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 0.25,
-          minWidth: 0,
-          maxWidth: 360,
-          pl: 1,
-          pr: 0.25,
-        }}
-      >
+      <>
         <Tooltip
           describeChild
           enterDelay={500}
@@ -195,38 +181,48 @@ export default function RatesControl({
           <ButtonBase
             onClick={choose}
             aria-label={`Replace ${rates.file}`}
-            sx={{ ...part, borderRadius: "4px" }}
+            sx={{ ...pressable, pl: HUB_KEY_PADDING, pr: HUB_KEY_GAP }}
           >
-            <InsertDriveFileOutlinedIcon sx={{ ...icon, fontSize: 17 }} />
+            <InsertDriveFileOutlinedIcon sx={HUB_KEY_ICON_SX} />
             <Box
               component="span"
-              sx={{ overflow: "hidden", textOverflow: "ellipsis" }}
+              sx={{
+                ...words,
+                maxWidth: HUB_SELECT_DISPLAY_MAX_WIDTH,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
             >
-              {ratesChip(rates, true)}
+              {rates.file}
+            </Box>
+            <Box component="span" sx={{ color: "text.secondary" }}>
+              {ratesHeld(rates)}
             </Box>
           </ButtonBase>
         </Tooltip>
-        <IconButton
-          size="small"
+        <ButtonBase
           aria-label="Clear the rates"
           onClick={onClear}
-          sx={{ p: 0.25, color: "text.secondary" }}
+          sx={{
+            ...pressable,
+            ...end,
+            flex: "none",
+            px: 0.5,
+            color: "text.secondary",
+            "&:hover": {
+              ...pressable["&:hover"],
+              color: "text.primary",
+            },
+          }}
         >
           <CloseRoundedIcon sx={{ fontSize: 16 }} />
-        </IconButton>
-      </Box>
+        </ButtonBase>
+      </>
     );
   }
 
   return (
-    <Box
-      sx={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "flex-end",
-        minWidth: 0,
-      }}
-    >
+    <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minWidth: 0 }}>
       <input
         ref={picker}
         type="file"
@@ -241,112 +237,90 @@ export default function RatesControl({
         }}
       />
       <Box
+        role="group"
+        aria-label="Rates file"
         sx={{
-          display: "flex",
-          flexWrap: "wrap",
-          justifyContent: "flex-end",
-          alignItems: "center",
-          gap: 0.5,
+          display: "inline-flex",
+          alignItems: "stretch",
+          boxSizing: "border-box",
+          height: HUB_SELECT_HEIGHT,
           minWidth: 0,
-          maxWidth: "100%",
+          ...hubKeyFrameSx(theme, dragging),
         }}
       >
+        {download}
+        {/* The rule between the parts, in the frame's edge, which it
+            follows under the pointer and while the frame is lit. */}
         <Box
-          role="group"
-          aria-label="Rates file"
+          aria-hidden
           sx={{
-            display: "inline-flex",
-            alignItems: "stretch",
-            height: PILL_HEIGHT,
-            minWidth: 0,
-            borderRadius: "999px",
-            backgroundColor: headerBandColor(theme),
-            ...(dragging
-              ? {
-                  outline: `1.5px dashed ${theme.palette.primary.main}`,
-                  outlineOffset: "-1.5px",
-                }
-              : {}),
-          }}
-        >
-          {download}
-          <Box
-            aria-hidden
-            sx={{
-              flex: "none",
-              width: "1px",
-              my: 0.75,
-              backgroundColor: headerRuleColor(theme),
-            }}
-          />
-          {main}
-        </Box>
-        <ButtonBase
-          aria-haspopup="dialog"
-          aria-expanded={formatAnchor !== null}
-          aria-label="Rates file format"
-          onClick={(e) =>
-            setFormatAnchor(formatAnchor === null ? e.currentTarget : null)
-          }
-          sx={{
-            ...part,
             flex: "none",
-            gap: 0.25,
-            height: PILL_HEIGHT,
-            pl: 1,
-            pr: 0.5,
-            borderRadius: "999px",
-            color: formatAnchor === null ? "text.secondary" : "text.primary",
-            backgroundColor:
-              formatAnchor === null ? "transparent" : headerBandColor(theme),
-            "&:hover": {
-              color: "text.primary",
-              backgroundColor: headerBandColor(theme),
-            },
+            borderLeft: "1px solid",
+            borderLeftColor: "inherit",
           }}
-        >
-          Format
-          <KeyboardArrowDownRoundedIcon
-            aria-hidden
-            sx={{
-              fontSize: 18,
-              opacity: 0.7,
-              transform: formatAnchor === null ? "none" : "rotate(180deg)",
-              transition: theme.transitions.create("transform", {
-                duration: theme.transitions.duration.shorter,
-              }),
-            }}
-          />
-        </ButtonBase>
+        />
+        {main}
       </Box>
-      {/* As wide as the controls above, never wider: a long error wraps
-          rather than pushing the keys under the title. */}
-      <Box role="alert" sx={{ width: 0, minWidth: "100%", textAlign: "right" }}>
-        {error !== null && (
-          <Typography variant="body2" sx={{ mt: 0.5, color: warning }}>
-            <b>
-              {rates === null
-                ? "Couldn't read the rates files."
-                : `Kept ${rates.file}.`}
-            </b>{" "}
-            {error}{" "}
-            <RatesAction label="Dismiss the error" onClick={onDismissError}>
-              Dismiss
-            </RatesAction>
-          </Typography>
-        )}
-      </Box>
+      <ButtonBase
+        aria-haspopup="dialog"
+        aria-expanded={formatOpen}
+        aria-label="Rates file format"
+        onClick={(event) =>
+          setFormatAnchor(formatOpen ? null : event.currentTarget)
+        }
+        sx={{
+          flex: "none",
+          height: HUB_SELECT_HEIGHT,
+          pl: 1,
+          pr: 0.5,
+          gap: 0.25,
+          borderRadius: HEADER_KEY_RADIUS,
+          fontFamily: theme.typography.fontFamily,
+          fontSize: theme.typography.body2.fontSize,
+          whiteSpace: "nowrap",
+          color: formatOpen ? "text.primary" : "text.secondary",
+          backgroundColor: formatOpen
+            ? theme.palette.action.hover
+            : "transparent",
+          transition: shift,
+          "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+          "&:hover": {
+            color: "text.primary",
+            backgroundColor: theme.palette.action.hover,
+          },
+          "&.Mui-focusVisible": headerKeyFocusRing(theme),
+        }}
+      >
+        Format
+        <KeyboardArrowDownRoundedIcon
+          aria-hidden
+          sx={{
+            ...HUB_KEY_ICON_SX,
+            color: "inherit",
+            transform: formatOpen ? "rotate(180deg)" : "none",
+            transition: theme.transitions.create("transform", {
+              duration: theme.transitions.duration.shorter,
+            }),
+            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+          }}
+        />
+      </ButtonBase>
       <Popover
-        open={formatAnchor !== null}
+        open={formatOpen}
         anchorEl={formatAnchor}
         onClose={() => setFormatAnchor(null)}
-        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
-        transformOrigin={{ vertical: "top", horizontal: "right" }}
+        {...HUB_SELECT_PLACEMENT}
         slotProps={{
           paper: {
+            // A dialog by name, which MUI's popover does not make it: the
+            // button that opens it says so (aria-haspopup), and the focus
+            // moves into it.
+            role: "dialog",
+            "aria-label": "Rates file format",
             // Flat on the page's paper, so the examples' band grey reads
             // as it does on the page in either mode.
             sx: {
+              mt: HUB_SELECT_MENU_GAP,
               p: 1.5,
               maxWidth: "min(960px, calc(100vw - 32px))",
               backgroundImage: "none",
@@ -360,8 +334,7 @@ export default function RatesControl({
           variant="body2"
           sx={{ mt: 1.25, color: "text.secondary", maxWidth: "88ch" }}
         >
-          Drop rates.json (and its rates.meta.json) on the page, or choose them.{" "}
-          {PRIVACY}{" "}
+          Choose or drop both files · {PRIVACY} ·{" "}
           <Box
             component="a"
             href={RATES_FILE_URL}

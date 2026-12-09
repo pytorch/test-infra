@@ -317,7 +317,9 @@ def libtorch_key(
     return None
 
 
-def docker_key(file: PublishedFile, release: str) -> Optional[ArtifactKey]:
+def docker_key(
+    file: PublishedFile, release: str, source: str = "dockerhub"
+) -> Optional[ArtifactKey]:
     match = re.fullmatch(
         rf"{re.escape(release)}-cuda(\d+\.\d+)-(cudnn\d+-(?:runtime|devel))",
         file.filename,
@@ -330,7 +332,7 @@ def docker_key(file: PublishedFile, release: str) -> Optional[ArtifactKey]:
             "",
             file.os or "linux",
             file.arch or "x86_64",
-            "dockerhub",
+            source,
             match.group(2),
         )
     if file.filename in (f"{release}-runtime", f"{release}-devel"):
@@ -341,7 +343,7 @@ def docker_key(file: PublishedFile, release: str) -> Optional[ArtifactKey]:
             "",
             file.os or "linux",
             file.arch or "aarch64",
-            "dockerhub",
+            source,
             file.filename.removeprefix(f"{release}-"),
         )
     return None

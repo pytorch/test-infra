@@ -125,7 +125,7 @@ cannot read the state, scans the release as before.
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
-| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
+| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
@@ -135,6 +135,7 @@ cannot read the state, scans the release as before.
 | `pypi_release` | `package`, `version` | `version` of the package is on PyPI |
 | `dev_discuss_post` | `title_starts_with` (a prefix or a list of them, or one of those per release type), `carries_dates` (optional) | a post whose title starts with one of the prefixes exists in the Release Announcements category of dev-discuss (below) |
 | `version_bumped` | `repo`, `branch`, `path` | the version in `path` on `branch` (e.g. `version.txt` on `main`) is past the release's minor, e.g. 2.17.0a0 for 2.16.0 |
+| `release_pipeline` | `workflow`, `outcome` | the release workflow `workflow` reported `outcome` as successful (below) |
 
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
@@ -274,6 +275,14 @@ flagged once the pytorch release branch exists (the step that checks the `{branc
 pytorch is done); its collector stops writing at the same moment, so after the cut the last
 status stands, without the red.
 
+`release_pipeline` steps have no collector: the workflow reports them itself, with
+`tools/analytics/release_pipeline_report.py` and source `release_pipeline`, and a
+later run's report replaces an earlier one. The torch run of `release-stage-pypi.yml`
+that is not a dry run reports `staged` (step 3.6: the staging step succeeded) and
+`validated` (step 3.7: `release/pypi/check_staged_metadata.py` passed: every staged
+wheel declares the same metadata and none is over 850 MB, against PyPI's 1 GB limit for
+torch). A failure is reported as blocked, with the check's summary as the evidence.
+
 `triton_release_branch` and `pypi_release` are checked by `tools/analytics/triton_scan.py`, the
 `triton-scan` job of GitHub Analytics Daily, for every release in flight, from `versions.triton`
 of its release file (a release without it leaves both steps to do and the job warns). The
@@ -304,8 +313,9 @@ proposed rows without ClickHouse credentials.
 `index_listing` is collected by `tools/analytics/index_listing_scan.py` in GitHub Analytics
 Daily for configured releases with open milestones, including those that have shipped.
 Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
-or at the GA tag once it exists. This collector covers torch wheels, libtorch archives
-and the pytorch/pytorch Docker images. It records individual artifacts in
+or at the GA tag once it exists. This collector covers torch wheels, libtorch archives,
+RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Docker images.
+It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
 The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
@@ -314,10 +324,12 @@ installation-selector URLs and planned extraction builds. The selector generator
 test URLs for the current candidate. Release-channel exclusions come from
 `release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
-default for the current candidate/stable release). Docker Hub expectations use the release
-rows of test-infra's Docker promotion matrix and the promotion workflow's CPU exclusion,
-independently of libtorch. The matrix must target the release's minor line; otherwise the
-check leaves prior observations unchanged until the promotion policy is updated.
+default for the current candidate/stable release). RC Docker expectations use the test
+rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
+Container Registry package. Docker Hub expectations use the release rows and the promotion
+workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
+configured candidate or stable version; otherwise the check leaves prior observations
+unchanged until the publishing policy is updated.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are

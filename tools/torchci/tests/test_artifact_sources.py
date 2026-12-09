@@ -1,3 +1,4 @@
+import json
 import sys
 from email.message import Message
 from pathlib import Path
@@ -16,6 +17,7 @@ from analytics.artifact_sources import (  # noqa: E402
     download_libtorch,
     download_wheels,
     file_metadata,
+    ghcr_docker_files,
     pypi_cuda,
     read_url,
     wheel_accelerator,
@@ -235,3 +237,58 @@ class TestDownloadIndex(TestCase):
             None,
         )
         self.assertEqual(wheel_accelerator(linux, "cu132"), "cu132")
+
+
+class TestGhcrDockerTags(TestCase):
+    def test_reads_all_pages_with_the_registry_token(self):
+        tags_url = "https://ghcr.io/v2/pytorch/pytorch-test/tags/list?n=100"
+        second = tags_url + "&last=2.16.0-cuda13.2-cudnn9-runtime"
+        cuda_tag = "2.16.0-cuda13.2-cudnn9-runtime"
+        cpu_tag = "2.16.0-runtime"
+        manifests = {
+            f"https://ghcr.io/v2/pytorch/pytorch-test/manifests/{cuda_tag}": {
+                "manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]
+            },
+            f"https://ghcr.io/v2/pytorch/pytorch-test/manifests/{cpu_tag}": {
+                "manifests": [{"platform": {"os": "linux", "architecture": "arm64"}}]
+            },
+        }
+        calls = []
+
+        def read(url, method="GET", headers=None):
+            calls.append((url, method, headers))
+            if url.startswith("https://ghcr.io/token?"):
+                return 200, {}, b'{"token": "registry-token"}'
+            if url == tags_url:
+                return (
+                    200,
+                    {"link": f'<{second}>; rel="next"'},
+                    b'{"tags": ["2.16.0-cuda13.2-cudnn9-runtime", "2.16.1-runtime"]}',
+                )
+            if url == second:
+                return 200, {}, b'{"tags": ["2.16.0-runtime"]}'
+            return 200, {}, json.dumps(manifests[url]).encode()
+
+        files = ghcr_docker_files("2.16.0", read)
+
+        self.assertEqual(
+            [(file.filename, file.arch) for file in files],
+            [(cuda_tag, "x86_64"), (cpu_tag, "aarch64")],
+        )
+        self.assertEqual(calls[1][2], {"Authorization": "Bearer registry-token"})
+        self.assertEqual(calls[2][2]["Authorization"], "Bearer registry-token")
+        self.assertEqual(calls[3][2]["Authorization"], "Bearer registry-token")
+        self.assertEqual(calls[4][2]["Authorization"], "Bearer registry-token")
+
+    def test_rejects_a_foreign_pagination_url(self):
+        def read(url, method="GET", headers=None):
+            if url.startswith("https://ghcr.io/token?"):
+                return 200, {}, b'{"token": "registry-token"}'
+            return (
+                200,
+                {"link": '<https://example.test/tags>; rel="next"'},
+                b'{"tags": []}',
+            )
+
+        with self.assertRaisesRegex(ValueError, "invalid GHCR pagination URL"):
+            ghcr_docker_files("2.16.0", read)

@@ -7,10 +7,11 @@ import { useDrill } from "components/tests/cost/drill/useDrill";
 import OwnerBarsPanel from "components/tests/cost/owners/OwnerBarsPanel";
 import PageFacts from "components/tests/cost/PageFacts";
 import RatesControl from "components/tests/cost/rates/RatesControl";
+import RatesError from "components/tests/cost/rates/RatesError";
 import RateStrip from "components/tests/cost/rates/RateStrip";
-import ScopeKeys from "components/tests/cost/ScopeKeys";
 import TrendsPanel from "components/tests/cost/trends/TrendsPanel";
 import WorkflowsCard from "components/tests/cost/WorkflowsCard";
+import WorkflowsSelect from "components/tests/cost/WorkflowsSelect";
 import HubTabs from "components/tests/HubTabs";
 import LoadError from "components/tests/LoadError";
 import PageColumn from "components/tests/PageColumn";
@@ -41,6 +42,7 @@ import { makePricer, readRatesFiles } from "lib/tests/cost/ratePeriods";
 import {
   computeView,
   isScope,
+  joinNames,
   knownChoices,
   prepareRunnerHours,
   scopeName,
@@ -78,13 +80,15 @@ function datesOf(answer: RunnerHours): string {
 
 // Where a repository's test-job runner-hours go: the hub's row (HubTabs),
 // which is the page's title, with the workflow scope and the rates file at
-// its right end, then the headline facts, the coverage banner of what share
-// of org CI the page covers, the owner bars (B's runner-hours by owner and
-// machine, foldable, their keys setting A and B), then Trends: the A/B
-// picker over owner- or machine-stacked bars, with the drill-down (trail,
-// head, table) inside it, every part following the trail. The workflows card
-// comes last, folded, from the 7-day answer, which also lends machine hues;
-// the trend never waits for it.
+// its right end (WorkflowsSelect, RatesControl) and any rates files that
+// could not be read in an alert under it, then the headline facts as a band
+// of figures with their window noted under it, the coverage banner of what
+// share of org CI the page covers, the owner bars (B's runner-hours by
+// owner and machine, foldable, their keys setting A and B), then Trends: the
+// A/B picker over owner- or machine-stacked bars, with the drill-down
+// (trail, head, table) inside it, every part following the trail. The
+// workflows card comes last, folded, from the 7-day answer, which also lends
+// machine hues; the trend never waits for it.
 //
 // Every choice lives in the URL through useCostUrl, the page's one writer,
 // but the owner bars' fold (the browser's storage); the rates file stays in
@@ -263,25 +267,27 @@ export default function Page() {
       ? null
       : prepared && view && view.scope.size > 0
       ? scopeName(prepared, view)
-      : workflows.join(", ");
+      : joinNames(workflows);
   const preset = (answer?.workflow_presets ?? []).find(
     (p) => workflows.length > 0 && isScope(workflows, p.workflows)
   );
 
   // The hub's row is the page's title; its choices are the two that apply to
-  // everything the page shows.
+  // everything the page shows. The presets wait for the 7-day answer, and
+  // are null once it fails, when the workflows card is not drawn either.
   const row = (
     <HubTabs repo={repo} current="cost">
-      <ScopeKeys
-        presets={answer?.workflow_presets ?? []}
+      <WorkflowsSelect
+        presets={
+          answer?.workflow_presets ??
+          (request.error === undefined ? undefined : null)
+        }
         scope={workflows}
-        scopeLabel={workflowScope ?? "all workflows"}
+        customLabel={workflowScope ?? ""}
         onScopeChange={setWorkflows}
-        showCustom
       />
       <RatesControl
         rates={rates}
-        error={ratesError}
         dragging={dragging}
         exampleLabels={(labels ?? []).slice(0, 2)}
         onFiles={takeRates}
@@ -289,25 +295,27 @@ export default function Page() {
           setRates(null);
           setRatesError(null);
         }}
-        onDismissError={() => setRatesError(null)}
       />
     </HubTabs>
   );
   return (
     <PageColumn>
       {row}
+      {ratesError !== null && (
+        <RatesError
+          rates={rates}
+          error={ratesError}
+          onDismiss={() => setRatesError(null)}
+        />
+      )}
       <Stack spacing={1.5}>
         <PageFacts
           trend={factsTrend}
-          scope={preset?.label ?? workflowScope ?? "all workflows"}
-          scopeDetail={
-            preset === undefined && workflows.length > 3
-              ? workflows.join(", ")
-              : undefined
-          }
+          loading={trend.error === undefined}
           unit={unit}
           pricer={pricer}
           runnerHours={answer}
+          signalsLoading={request.error === undefined}
         />
         <CoverageBanner
           repo={repo}
