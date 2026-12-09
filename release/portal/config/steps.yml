@@ -424,9 +424,9 @@ steps:
     name: Milestone issues validated against the final RC
     tier: M
     owner: release-manager
-    rc_scoped: true
-    depends_on: ["3.4"]
-    check: {type: manual_link, what_to_check: "Closed milestone issues are confirmed fixed by a comment on each", link: "{validation_issue_url}"}
+    depends_on: ["2.7", "3.4"]
+    # in progress while the validation issue is open, done once it is closed
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
   - id: "3.6"
     phase: 3
     name: PyPI binaries prepared and staged

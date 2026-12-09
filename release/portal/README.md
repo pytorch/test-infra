@@ -150,7 +150,10 @@ tracker and validation links from.
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
 `release-notes-review`). Step 2.18 is done once the issue exists. Step 3.8 is in progress
-while it is open and done once it is closed.
+while it is open and done once it is closed. The validation issue (`{validation_issue}`,
+e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: step 2.7
+is done once it exists, and step 3.5 is in progress while it is open and done once it is
+closed.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
