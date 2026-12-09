@@ -1,5 +1,6 @@
 import { Box, Stack, Typography } from "@mui/material";
 import { GridColDef, GridSortModel } from "@mui/x-data-grid";
+import { CaptionLine } from "components/tests/Caption";
 import ColumnTitle from "components/tests/ColumnTitle";
 import HeaderFilter from "components/tests/HeaderFilter";
 import Health from "components/tests/Health";
@@ -30,7 +31,7 @@ import {
   NameFilterValues,
   noFacetValues,
 } from "lib/tests/facets";
-import { COLUMN_WIDTHS, PILL_HEIGHT } from "lib/tests/layout";
+import { COLUMN_WIDTHS } from "lib/tests/layout";
 import { ListContext, testPagePath, testRunsHref } from "lib/tests/links";
 import {
   DEFAULT_TESTS_SORT,
@@ -322,17 +323,9 @@ export default function TestsTable({
       <Box>
         {/* The caption's line, the table's own: "Updated" at its right
             end, on its bottom edge, just above the table's corner. */}
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "flex-end",
-            justifyContent: "flex-end",
-            minHeight: PILL_HEIGHT,
-            mb: 1.5,
-          }}
-        >
+        <CaptionLine mb={1.5}>
           <Updated refreshedAt={listing.refreshedAt} />
-        </Box>
+        </CaptionLine>
         <HubDataGrid
           blockFields={["health"]}
           mutedFields={["last_run_at"]}

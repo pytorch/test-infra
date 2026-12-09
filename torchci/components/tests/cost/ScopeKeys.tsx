@@ -3,20 +3,17 @@ import KeyButton from "components/tests/cost/KeyButton";
 import type { WorkflowPreset } from "lib/api/tests/cost/types";
 import { isScope } from "lib/tests/cost/runnerHours";
 
-// The workflow scope keys: every workflow, each preset, and the custom scope
-// ticked in the workflows card, shown only while it is in force.
+// The workflows card's scope keys: every workflow and each preset, the one
+// in force filled. A custom scope, the workflows ticked in the card, fills
+// none; the hub's row says it (WorkflowsSelect).
 export default function ScopeKeys({
   presets,
   scope,
-  scopeLabel,
   onScopeChange,
-  showCustom,
 }: {
   presets: WorkflowPreset[];
   scope: readonly string[];
-  scopeLabel: string;
   onScopeChange: (_workflows: string[]) => void;
-  showCustom: boolean;
 }) {
   const preset = presets.find((p) => isScope(scope, p.workflows));
   return (
@@ -38,15 +35,6 @@ export default function ScopeKeys({
           {p.label}
         </KeyButton>
       ))}
-      {showCustom && scope.length > 0 && preset === undefined && (
-        <KeyButton
-          title="Workflows ticked below"
-          active
-          onClick={() => undefined}
-        >
-          Custom: {scopeLabel}
-        </KeyButton>
-      )}
     </Box>
   );
 }

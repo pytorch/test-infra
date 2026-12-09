@@ -780,20 +780,15 @@ describe("the headline facts with a scope", () => {
   const all = trendOf([], 1000);
   const scoped = trendOf(SORTED, 600);
 
-  test("hours: the scope's own cells, named by the scope", () => {
+  test("hours: the scope's own cells (the row's Workflows select names the scope)", () => {
     expect(pageFacts(scoped, "hours", null).perDay.value).toBe(600);
     expect(pageFacts(scoped, "hours", null).perCommit.value).toBeCloseTo(1.2);
     expect(pageFacts(all, "hours", null).perDay.value).toBe(1000);
     const html = renderToStaticMarkup(
-      <PageFacts
-        trend={scoped}
-        scope="PR Critical Path"
-        unit="hours"
-        pricer={null}
-      />
+      <PageFacts trend={scoped} loading={false} unit="hours" pricer={null} />
     );
     expect(words(html)).toContain(
-      "Across PR Critical Path Annualized 219K runner-hours a year Per day 600 runner-hours"
+      "Annualized 219K runner-hours a year Per day 600 runner-hours a day"
     );
   });
 
