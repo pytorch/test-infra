@@ -1,4 +1,4 @@
-import type { CommitJob, CommitJobs } from "lib/api/tests/commit/jobs/types";
+import type { CommitJobs } from "lib/api/tests/commit/jobs/types";
 import type { CommitRunListPage } from "lib/api/tests/commit/types";
 import type { JobDetail } from "lib/api/tests/job/types";
 import {
@@ -24,7 +24,6 @@ export function useCommitTimeline(
 ): {
   // undefined until the jobs arrive, or after they fail.
   timeline: Timeline | undefined;
-  jobs: CommitJob[] | undefined;
   // The jobs' failure, else the tests': with a timeline, the tests'.
   error: unknown;
   retry: () => void;
@@ -49,7 +48,6 @@ export function useCommitTimeline(
   );
   return {
     timeline,
-    jobs: jobs.data?.jobs,
     error: jobs.error ?? tests.error,
     retry: () => {
       if (jobs.error !== undefined) void jobs.retry();

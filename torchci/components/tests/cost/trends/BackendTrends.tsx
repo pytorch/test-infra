@@ -3,19 +3,21 @@ import BackendHistogram from "components/tests/BackendHistogram";
 import CostFrame from "components/tests/cost/CostFrame";
 import LoadError from "components/tests/LoadError";
 import { costBackendsUrl } from "lib/api/tests/cost/contracts";
-import type { BackendCost } from "lib/tests/cost/backend";
+import type { BackendCost, BackendRepo } from "lib/tests/cost/backend";
 import { useApiResource } from "lib/tests/useApiResource";
 import { useState } from "react";
 
 export default function BackendTrends({
+  repo,
   workflows,
   scope,
 }: {
+  repo: BackendRepo;
   workflows: string[];
   scope: string;
 }) {
   const [open, setOpen] = useState(false);
-  const url = open ? costBackendsUrl(workflows) : null;
+  const url = open ? costBackendsUrl(repo, workflows) : null;
   const { data, isLoading, error, retry } = useApiResource<BackendCost>(url);
   return (
     <CostFrame
@@ -37,14 +39,17 @@ export default function BackendTrends({
         />
       )}
       {data &&
-        (data.limited || data.groups.length === 0 ? (
+        (data.groups.length === 0 ? (
           <Typography role="status">
-            {data.limited
-              ? "Too many jobs to show complete totals."
-              : "No completed jobs reported for this scope."}
+            No completed jobs reported for this scope.
           </Typography>
         ) : (
-          <BackendHistogram key={url} groups={data.groups} days={data.days} />
+          <BackendHistogram
+            key={url}
+            repo={repo}
+            groups={data.groups}
+            days={data.days}
+          />
         ))}
     </CostFrame>
   );

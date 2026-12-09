@@ -32,7 +32,7 @@ import {
 } from "lib/api/tests/cost/contracts";
 import type { CostTrend, RunnerHours } from "lib/api/tests/cost/types";
 import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
-import { EXECUTORCH_REPO } from "lib/tests/cost/backend";
+import { hasBackendBreakdown } from "lib/tests/cost/backend";
 import {
   costApiUrl,
   costChoices,
@@ -342,12 +342,6 @@ export default function Page() {
         trail={drill.trail}
         onTrailChange={drill.focus}
       />
-      {repo === EXECUTORCH_REPO && (
-        <BackendTrends
-          workflows={workflows}
-          scope={workflowScope ?? "all workflows"}
-        />
-      )}
       <TrendsPanel
         answer={trend.trend}
         context={ctx}
@@ -398,6 +392,13 @@ export default function Page() {
           dates={datesOf(answer)}
           onScopeChange={setWorkflows}
           defaultOpen={false}
+        />
+      )}
+      {hasBackendBreakdown(repo) && (
+        <BackendTrends
+          repo={repo}
+          workflows={workflows}
+          scope={workflowScope ?? "all workflows"}
         />
       )}
     </PageColumn>

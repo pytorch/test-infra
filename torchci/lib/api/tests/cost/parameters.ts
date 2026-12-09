@@ -23,7 +23,7 @@ import {
   exactValues,
   PARAMETER_DEFINITIONS as TEST_PARAMETERS,
 } from "lib/api/tests/parameters";
-import { EXECUTORCH_REPO } from "lib/tests/cost/backend";
+import { BACKEND_REPOS } from "lib/tests/cost/backend";
 import { z } from "zod/v4";
 
 // The endpoint takes the repository and the window: its answer holds every
@@ -102,8 +102,8 @@ export const COST_BACKEND_PARAMETER_DEFINITIONS = {
   repo: {
     encoding: "single",
     schema: z
-      .literal(EXECUTORCH_REPO)
-      .describe("Repository; only pytorch/executorch is supported."),
+      .enum(BACKEND_REPOS)
+      .describe("Repository with backend attribution enabled."),
   },
   workflow: COST_TREND_PARAMETER_DEFINITIONS.workflow,
 } as const satisfies Record<string, ParameterDefinition>;

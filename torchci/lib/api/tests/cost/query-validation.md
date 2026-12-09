@@ -272,12 +272,17 @@ run-to-run noise, so the form that mirrors test_cost_mv stays.
 
 ### ExecuTorch backend trend
 
-`BACKEND_JOBS_SQL` uses the coverage job eligibility rules and filters to
-ExecuTorch before picking the latest row per job. A local ClickHouse fixture
-with 500,000 jobs and duplicate/skip/UTC boundary cases was explained and run
-six times per variant, alternating order: all 3,425 rows matched the same
-query with the repository filter after the pick. These are fixture checks,
-not production timing or plan validation.
+The seven-day backend query applies the coverage job eligibility rules,
+then aggregates all eligible jobs in ClickHouse. Only the drill-down list
+is capped, at eight jobs per day/backend. Unfiltered views skip workflow
+metadata; filtered views use the latest retained path for candidate run IDs.
+
+Local ClickHouse `EXPLAIN indexes = 1` and six alternating trials per scope
+compared with a full-row read followed by exact application-side aggregation.
+All counts, milliseconds and top-eight job IDs matched (60,016 jobs across
+14 buckets unfiltered; 60,006 across six with `workflow=pull`). Fixture
+checks include ambiguous names, metadata dedup, old workflow runs, and UTC
+boundaries. Production timing, scan size, and coverage parity are unverified.
 
 ### The cases gate
 

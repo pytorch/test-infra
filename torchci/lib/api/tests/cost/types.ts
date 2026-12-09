@@ -11,11 +11,6 @@ export const CostBackendsSchema = z
     days: z
       .array(z.iso.date())
       .describe("All UTC days requested, including days without job data."),
-    limited: z
-      .boolean()
-      .describe(
-        "The window exceeded the job limit; no partial totals are returned."
-      ),
     groups: z
       .array(
         z.object({

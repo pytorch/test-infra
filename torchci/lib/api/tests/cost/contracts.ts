@@ -7,7 +7,7 @@ import type {
   RunnerHoursRow,
 } from "lib/api/tests/cost/types";
 import type { EnvironmentRecord, EnvVarsRecord } from "lib/api/tests/types";
-import { EXECUTORCH_REPO } from "lib/tests/cost/backend";
+import type { BackendRepo } from "lib/tests/cost/backend";
 import type { CostUnit, PreparedHours } from "lib/tests/cost/runnerHours";
 import type { ReactNode } from "react";
 
@@ -494,8 +494,10 @@ export const costCoverageUrl = (
     ],
     workflows
   );
-export const costBackendsUrl = (workflows: readonly string[]) =>
-  apiUrl("/backends", [["repo", EXECUTORCH_REPO]], workflows);
+export const costBackendsUrl = (
+  repo: BackendRepo,
+  workflows: readonly string[]
+) => apiUrl("/backends", [["repo", repo]], workflows);
 
 export const costCoverageJobsUrl = (repo: string, range: DayRange) =>
   apiUrl("/coverage/jobs", [
