@@ -1,9 +1,10 @@
 -- noqa: disable=CP05,LT01
--- A temporary copy of ci.runs days before its 14-day TTL drops them, so the
--- planned test-cost backfill can still read them. runs_archive has the same
--- columns, codecs, sort key and daily partitions as runs (000001), with no TTL
--- and no by_job projection. Drop the view, then the table, once the backfill
--- has read these days.
+-- A copy of ci.runs days from before its 14-day TTL drops them, so the planned
+-- test-cost backfill, and anything else that needs per-test history, can
+-- still read them. runs_archive has the same columns, codecs, sort key and
+-- daily partitions as runs (000001), with no TTL and no by_job projection.
+-- Dropping the view stops the copies; the table can be kept or dropped on its
+-- own.
 --
 -- Once a day at 10:00 UTC, a quiet hour, the view copies the two days runs
 -- will drop next (today - 13 and today - 12), so each day is copied twice
