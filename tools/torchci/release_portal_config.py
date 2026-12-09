@@ -126,7 +126,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
 # release is over, and "created" must stay done)
 ISSUE_EXPECT = ("open", "closed", "exists")
 REF_KINDS = ("branch", "tag")
-INDEXES = ("download.pytorch.org", "pypi", "dockerhub")
+INDEXES = ("download.pytorch.org", "pypi", "dockerhub", "ghcr")
 CHANNELS = ("test", "release")
 PACKAGE_TYPES = ("wheel", "libtorch", "docker")
 
