@@ -20,6 +20,7 @@ import {
   testCountsOf,
   usualStatuses,
 } from "lib/tests/commitPage";
+import { EXECUTORCH_REPO } from "lib/tests/cost/backend";
 import type { Token } from "lib/tests/environment";
 import {
   facetChoice,
@@ -47,8 +48,15 @@ import {
 import { useCommitSummary } from "lib/tests/useCommitSummary";
 import { startRunsListing, useRunsListing } from "lib/tests/useRunsListing";
 import { useTestsOptions } from "lib/tests/useTestsOptions";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+const CommitBackendHistogram = dynamic(() =>
+  import("components/tests/BackendHistogram").then(
+    (module) => module.CommitBackendHistogram
+  )
+);
 
 // One commit of one repository: its header from GET
 // /api/tests/commit/{sha}/summary; a timeline of its jobs from GET
@@ -116,6 +124,7 @@ export default function Page() {
   const ready = repository !== undefined && sha !== undefined && !notFound;
   const {
     timeline,
+    jobs,
     error: timelineError,
     retry: retryTimeline,
   } = useCommitTimeline(ready ? repository : undefined, sha);
@@ -429,6 +438,9 @@ export default function Page() {
             The runs of this commit are older than HUD keeps: the runs table
             holds the last 14 days.
           </Alert>
+        )}
+        {repository === EXECUTORCH_REPO && !notFound && jobs && (
+          <CommitBackendHistogram key={sha} jobs={jobs} />
         )}
         {!notFound && !expired && (
           <CommitTimeline

@@ -1,6 +1,5 @@
 import { addDays, todayUtc } from "lib/api/tests/cost/contracts";
 import type { CostBackendParams } from "lib/api/tests/cost/parameters";
-import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
 import { CI_WORKLOAD_HEAVY } from "lib/api/tests/database";
 import {
   WORKFLOW_JOB_ORDER_SQL,
@@ -8,24 +7,20 @@ import {
 } from "lib/api/tests/test/runs/workflow-query";
 import { queryClickhouse } from "lib/clickhouse";
 import {
-  BACKEND_DRILL_LIMIT,
   type BackendCost,
-  type BackendGroup,
-  byRunnerTime,
-  classifyBackend,
+  groupBackendJobs,
+  workflowKey,
 } from "lib/tests/cost/backend";
 
 export const BACKEND_JOB_LIMIT = 50_000;
 
-// Same runner occupancy and eligibility as coverage/jobs. Do not join test
-// reports: their presence is not needed to account for time on a CI runner.
+// Same runner occupancy and eligibility as coverage/jobs; no test-report join.
 export const BACKEND_JOBS_SQL = `
 SELECT toString(id) AS job_id, toString(run_id) AS workflow_run_id,
   name, toString(toDate(started_at, 'UTC')) AS day,
-  arrayStringConcat(arraySort(labels), ',') AS label,
   dateDiff('millisecond', started_at, completed_at) AS runner_ms
 FROM (
-  SELECT id, run_id, name, labels, status, conclusion, runner_name,
+  SELECT id, run_id, name, status, conclusion, runner_name,
     created_at, started_at, completed_at
   FROM default.workflow_job
   WHERE id IN (
@@ -59,92 +54,58 @@ type JobRow = {
   workflow_run_id: string;
   name: string;
   day: string;
-  label: string;
   runner_ms: number | string;
 };
 
-export function groupBackendJobs(
-  rows: JobRow[],
-  paths: ReadonlyMap<string, string>,
-  workflows: readonly string[]
-): BackendGroup[] {
-  const scope = new Set(workflows);
-  const groups = new Map<
-    string,
-    { group: BackendGroup; labels: Map<string, number> }
-  >();
-  for (const row of rows) {
-    const workflow = (paths.get(row.workflow_run_id) ?? "")
-      .split("@", 1)[0]
-      .replace(/^.*\/|[.]ya?ml$/gi, "")
-      .toLowerCase();
-    if (scope.size > 0 && !scope.has(workflow)) continue;
-    const backend = classifyBackend(row.name, workflow);
-    const key = `${row.day}:${backend}`;
-    const { group, labels } = groups.get(key) ?? {
-      group: { day: row.day, backend, labels: [], count: 0, jobs: [] },
-      labels: new Map<string, number>(),
-    };
-    groups.set(key, { group, labels });
-    const runner_ms = Number(row.runner_ms);
-    group.count++;
-    labels.set(row.label, (labels.get(row.label) ?? 0) + runner_ms);
-    const last = group.jobs.at(-1);
-    const job = {
-      id: row.job_id,
-      run_id: row.workflow_run_id,
-      name: row.name,
-      workflow,
-      runner_ms,
-    };
-    if (
-      group.jobs.length < BACKEND_DRILL_LIMIT ||
-      (last && byRunnerTime(job, last) < 0)
-    ) {
-      group.jobs.push(job);
-      group.jobs.sort(byRunnerTime);
-      if (group.jobs.length > BACKEND_DRILL_LIMIT) group.jobs.pop();
-    }
-  }
-  return [...groups.values()].map(({ group, labels }) => ({
-    ...group,
-    labels: [...labels],
-  }));
-}
-
-export async function getCostBackends(
-  params: CostBackendParams
-): Promise<BackendCost> {
+export async function getCostBackends({
+  repo,
+  workflow,
+}: CostBackendParams): Promise<BackendCost> {
   const until = todayUtc();
-  const size = COST_WINDOW_DAYS[params.window];
-  const from = addDays(until, -size);
-  const days = Array.from({ length: size }, (_, i) => addDays(from, i));
+  const from = addDays(until, -7);
+  const days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
   const jobs: JobRow[] = await queryClickhouse(
     BACKEND_JOBS_SQL,
-    { from, until, repo: params.repo },
+    { from, until, repo },
     "tests_cost_backend_jobs",
     false,
     CI_WORKLOAD_HEAVY
   );
-  // Never chart a truncated window: it would silently understate usage.
+  // Never chart a truncated window, even when only some workflows were requested.
   if (jobs.length > BACKEND_JOB_LIMIT)
     return { days, groups: [], limited: true };
 
-  const ids = [...new Set(jobs.map((row) => row.workflow_run_id))];
+  const scope = new Set(workflow ?? []);
   const paths = new Map<string, string>();
-  // Limit parameter size and look up only the workflow runs we actually need.
-  for (let i = 0; i < ids.length; i += 500) {
-    const rows: { workflow_run_id: string; path: string }[] =
-      await queryClickhouse(
-        BACKEND_WORKFLOWS_SQL,
-        { ids: ids.slice(i, i + 500) },
-        "tests_cost_backend_workflows"
-      );
-    for (const row of rows) paths.set(row.workflow_run_id, row.path);
+  // Attribution uses job names. Read workflow paths only for explicit scopes.
+  if (scope.size > 0) {
+    const ids = [
+      ...new Set(jobs.map(({ workflow_run_id }) => workflow_run_id)),
+    ];
+    for (let i = 0; i < ids.length; i += 500) {
+      const rows: { workflow_run_id: string; path: string }[] =
+        await queryClickhouse(
+          BACKEND_WORKFLOWS_SQL,
+          { ids: ids.slice(i, i + 500) },
+          "tests_cost_backend_workflows"
+        );
+      for (const row of rows)
+        paths.set(row.workflow_run_id, workflowKey(row.path));
+    }
   }
-  return {
-    days,
-    groups: groupBackendJobs(jobs, paths, params.workflow ?? []),
-    limited: false,
-  };
+  const groups = groupBackendJobs(
+    jobs
+      .filter(
+        (row) =>
+          scope.size === 0 || scope.has(paths.get(row.workflow_run_id) ?? "")
+      )
+      .map((row) => ({
+        id: row.job_id,
+        run_id: row.workflow_run_id,
+        name: row.name,
+        day: row.day,
+        runner_ms: Number(row.runner_ms),
+      }))
+  );
+  return { days, groups, limited: false };
 }

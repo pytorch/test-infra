@@ -211,7 +211,7 @@ export const costApiOpenApi: ApiResource = {
         tags: ["tests"],
         summary: "ExecuTorch CI runner-hours by backend and day",
         description:
-          "Counts completed ExecuTorch jobs on a runner, including builds and jobs without test reports, over the last 1, 3 or 7 whole UTC days. Attributes each job once using its name and workflow file, never its hardware. Groups hold full time by runner label and a bounded list of the longest jobs. A heavy query: the database may refuse it (429).",
+          "Completed ExecuTorch jobs on a runner, including builds and jobs without test reports, over the last seven whole UTC days. Attributes each job once using its job name. Workflow filters match known workflow files. Returns all eligible time per group and the longest jobs. A heavy query: the database may refuse it (429).",
         parameters: costBackendQueryParameters(),
         responses: {
           "200": jsonResponse(

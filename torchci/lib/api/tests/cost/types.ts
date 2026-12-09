@@ -20,12 +20,11 @@ export const CostBackendsSchema = z
       .array(
         z.object({
           day: z.iso.date(),
-          backend: z.enum([...BACKEND_NAMES, "Unclassified"]),
-          labels: z
-            .array(z.tuple([z.string(), z.number().positive()]))
-            .describe(
-              "[runner labels, runner milliseconds] across all jobs in the group."
-            ),
+          backend: z.enum(BACKEND_NAMES),
+          runner_ms: z
+            .number()
+            .positive()
+            .describe("All runner milliseconds in the group."),
           count: z
             .number()
             .int()
@@ -37,12 +36,11 @@ export const CostBackendsSchema = z
                 id: z.string(),
                 run_id: z.string(),
                 name: z.string(),
-                workflow: z.string(),
                 runner_ms: z.number().positive(),
               })
             )
             .describe(
-              "The longest jobs in this group for drill-down, at most 15."
+              "The longest jobs in this group for drill-down, at most 8."
             ),
         })
       )
@@ -51,7 +49,7 @@ export const CostBackendsSchema = z
       ),
   })
   .describe(
-    "ExecuTorch's completed CI runner time, attributed to backends using job and workflow names."
+    "ExecuTorch's completed CI runner time, attributed to backends using job names."
   );
 
 // Where a row's machine came from: its jobs' test reports, their runner

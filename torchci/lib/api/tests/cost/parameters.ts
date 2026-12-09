@@ -105,7 +105,6 @@ export const COST_BACKEND_PARAMETER_DEFINITIONS = {
       .literal(EXECUTORCH_REPO)
       .describe("Repository; only pytorch/executorch is supported."),
   },
-  window: COST_PARAMETER_DEFINITIONS.window,
   workflow: COST_TREND_PARAMETER_DEFINITIONS.workflow,
 } as const satisfies Record<string, ParameterDefinition>;
 
