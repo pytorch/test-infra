@@ -14,7 +14,6 @@ Uses auditwheel for wheel manipulation and will output wheels in your current di
 """
 
 import argparse
-import hashlib
 import os
 import shutil
 import sys
@@ -26,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from requires_dist import requires_dist, uniform_requires_dist  # noqa: E402
 
 
-def process_wheel(whl_file, output_dir=None, platform_reqs=None, record=None):
+def process_wheel(whl_file, output_dir=None, platform_reqs=None):
     # Check if auditwheel is installed
     try:
         from auditwheel.wheeltools import InWheelCtx
@@ -158,12 +157,6 @@ def process_wheel(whl_file, output_dir=None, platform_reqs=None, record=None):
         else:
             raise RuntimeError(f"Could not find created wheel at {tmp_whl}")
 
-        if record is not None and platform_reqs is not None:
-            # One line per wheel; the caller checks that every wheel has the same hash
-            digest = hashlib.sha256("\n".join(requires_dist(metadata)).encode())
-            with open(record, "a", encoding="utf-8") as f:
-                f.write(f"{digest.hexdigest()} {new_wheel_filename}\n")
-
 
 def main():
     parser = argparse.ArgumentParser(
@@ -179,11 +172,6 @@ def main():
         "--requires-dist-file",
         default=None,
         help="Platform requirements, one per line, that replace the wheel's own",
-    )
-    parser.add_argument(
-        "--requires-dist-record",
-        default=None,
-        help="File to append '<hash of Requires-Dist> <wheel>' to",
     )
 
     args = parser.parse_args()
@@ -202,9 +190,7 @@ def main():
             failed = True
             continue
         try:
-            process_wheel(
-                whl_file, output_dir, platform_reqs, args.requires_dist_record
-            )
+            process_wheel(whl_file, output_dir, platform_reqs)
         except Exception as e:
             print(f"Error processing {whl_file}: {e}")
             failed = True

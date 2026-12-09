@@ -4,13 +4,18 @@
 Check that the torch wheels staged for PyPI declare the same metadata, and compare
 them with the previous minor release on PyPI.
 
-upload_pypi_to_staging.sh records each wheel it stages with --record: the wheel's
-METADATA and its size go to a directory. The check then:
+uv, Poetry and PDM apply one wheel's metadata to every wheel of a version, so every
+staged wheel must declare the same Version, Requires-Python, Python classifiers and
+Requires-Dist. Requirement names are canonicalized, and a requirement declared twice
+is compared once.
 
-- fails unless every wheel declares the same Version, Requires-Python, Python
-  classifiers and Requires-Dist (uv, Poetry and PDM apply one wheel's metadata to
-  every wheel of a version). A requirement declared twice is compared once.
-- writes that metadata and the wheel sizes to the job summary
+upload_pypi_to_staging.sh records each wheel with --record before uploading it: the
+wheel's METADATA and size go to a directory, and the record fails if the wheel's
+Version is not --version or its metadata differs from the first wheel recorded, so
+the wheel is not uploaded. The check, run once every platform is staged, then:
+
+- fails if the recorded wheels do not all agree, or a --platform has no wheel
+- writes the metadata and the wheel sizes to the job summary
 - compares the number and names of the staged files with the previous minor
   release's on PyPI
 - compares the wheels of one Python (3.11 by default) with the same Python's wheels
@@ -19,8 +24,8 @@ METADATA and its size go to a directory. The check then:
 The comparisons with the previous release are for review and do not fail.
 
 Usage:
-$ python check_staged_metadata.py --record <wheel> --dir <dir>
-$ python check_staged_metadata.py --dir <dir> --version 2.16.0
+$ python check_staged_metadata.py --record <wheel> --dir <dir> --version 2.16.0
+$ python check_staged_metadata.py --dir <dir> --version 2.16.0 --platform win_amd64
 """
 
 import argparse
@@ -37,23 +42,58 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from requires_dist import requires_dist  # noqa: E402
+
 PYPI_JSON = "https://pypi.org/pypi/{package}/{version}json"
 SIZES = "sizes.txt"
 
 
-def record(wheel: str, directory: str) -> None:
+def record(wheel: str, directory: str, version: str) -> int:
+    """Keep the wheel's METADATA and size; non-zero if its Version is not version or
+    its metadata differs from the first wheel recorded"""
     os.makedirs(directory, exist_ok=True)
     name = os.path.basename(wheel)
+    sizes_file = os.path.join(directory, SIZES)
+    first = None
+    if os.path.exists(sizes_file):
+        with open(sizes_file, encoding="utf-8") as f:
+            first = f.readline().split()[0]
     with zipfile.ZipFile(wheel) as zf:
-        (metadata,) = [
+        (metadata_name,) = [
             n
             for n in zf.namelist()
             if n.count("/") == 1 and n.endswith(".dist-info/METADATA")
         ]
-        with open(os.path.join(directory, f"{name}.METADATA"), "wb") as f:
-            f.write(zf.read(metadata))
-    with open(os.path.join(directory, SIZES), "a", encoding="utf-8") as f:
+        metadata = zf.read(metadata_name)
+    with open(os.path.join(directory, f"{name}.METADATA"), "wb") as f:
+        f.write(metadata)
+    with open(sizes_file, "a", encoding="utf-8") as f:
         f.write(f"{name} {os.path.getsize(wheel)}\n")
+
+    fields = parse_metadata(metadata.decode())
+    errors = []
+    if fields["version"] != version:
+        errors.append(f"{name} declares Version {fields['version']}, not {version}")
+    if first is not None:
+        with open(os.path.join(directory, f"{first}.METADATA"), encoding="utf-8") as f:
+            reference = parse_metadata(f.read())
+        differences = describe_differences(reference, fields)
+        if differences:
+            errors.append(
+                f"{name} does not declare the same metadata as {first}:\n  "
+                + "\n  ".join(differences)
+            )
+    for error in errors:
+        print(f"Error: {error}")
+    return 1 if errors else 0
+
+
+def normalize(requirement: str) -> str:
+    """nvidia_nccl_cu12>=2 and nvidia-nccl-cu12 >= 2 are the same requirement"""
+    parsed = Requirement(requirement)
+    parsed.name = canonicalize_name(parsed.name)
+    return str(parsed)
 
 
 def parse_metadata(text: str) -> Dict:
@@ -73,8 +113,7 @@ def parse_metadata(text: str) -> Dict:
             "Programming Language :: Python ::"
         ):
             fields["classifiers"].append(value)
-        elif key == "Requires-Dist":
-            fields["requires_dist"].append(str(Requirement(value)))
+    fields["requires_dist"] = [normalize(r) for r in requires_dist(text)]
     return fields
 
 
@@ -137,6 +176,25 @@ def diff_requires_dist(previous: List[str], staged: List[str]) -> List[str]:
             lines.append(f"+ {' | '.join(new[name])}")
         elif old[name] != new[name]:
             lines.append(f"~ {' | '.join(old[name])}  ->  {' | '.join(new[name])}")
+    return lines
+
+
+def describe_differences(reference: Dict, fields: Dict) -> List[str]:
+    """The compared fields of fields that differ from reference's, Version aside"""
+    lines = []
+    if fields["requires_python"] != reference["requires_python"]:
+        lines.append(
+            f"Requires-Python: {reference['requires_python']} -> {fields['requires_python']}"
+        )
+    old, new = set(reference["classifiers"]), set(fields["classifiers"])
+    lines += [f"Classifier + {c}" for c in sorted(new - old)]
+    lines += [f"Classifier - {c}" for c in sorted(old - new)]
+    lines += [
+        f"Requires-Dist {line}"
+        for line in diff_requires_dist(
+            reference["requires_dist"], fields["requires_dist"]
+        )
+    ]
     return lines
 
 
@@ -217,19 +275,23 @@ def compare_with_previous(
             old_metadata["requires_dist"], staged[wheel]["requires_dist"]
         )
     lines += ["", "Requires-Dist changes (`+` added, `-` removed, `~` changed):", ""]
-    if diffs and len({tuple(d) for d in diffs.values()}) == 1:
-        diffs = {"all platforms": next(iter(diffs.values()))}
+    if len(diffs) > 1 and len({tuple(d) for d in diffs.values()}) == 1:
+        diffs = {", ".join(diffs): next(iter(diffs.values()))}
     for platform, diff in diffs.items():
         lines += [f"{platform}:", "```", *(diff or ["no change"]), "```"]
     return lines
 
 
-def check(directory: str, package: str, version: str, python: str) -> int:
-    sizes = {}
-    with open(os.path.join(directory, SIZES), encoding="utf-8") as f:
-        for line in f:
-            name, size = line.split()
-            sizes[name] = int(size)
+def check(
+    directory: str, package: str, version: str, python: str, platforms: List[str]
+) -> int:
+    sizes: Dict[str, int] = {}
+    sizes_file = os.path.join(directory, SIZES)
+    if os.path.exists(sizes_file):
+        with open(sizes_file, encoding="utf-8") as f:
+            for line in f:
+                name, size = line.split()
+                sizes[name] = int(size)
     staged = {}
     for wheel in sorted(sizes):
         with open(os.path.join(directory, f"{wheel}.METADATA"), encoding="utf-8") as f:
@@ -238,7 +300,19 @@ def check(directory: str, package: str, version: str, python: str) -> int:
     groups: Dict[Tuple, List[str]] = {}
     for wheel, fields in staged.items():
         groups.setdefault(comparable(fields), []).append(wheel)
-    consistent = len(groups) == 1 and next(iter(groups))[0] == version
+    problems = []
+    if not staged:
+        problems.append(f"No wheels were recorded in {directory}")
+    if len(groups) > 1:
+        problems.append("The wheels do not all declare the same metadata")
+    versions = sorted({key[0] for key in groups if key[0] != version})
+    if versions:
+        problems.append(f"Version {', '.join(versions)} declared instead of {version}")
+    staged_platforms = {platform_of(wheel) for wheel in staged}
+    missing = [p for p in platforms if p not in staged_platforms]
+    if missing:
+        problems.append(f"No wheel staged for {', '.join(missing)}")
+    consistent = not problems
 
     summary = [
         f"## {package} {version} staged for PyPI",
@@ -246,14 +320,16 @@ def check(directory: str, package: str, version: str, python: str) -> int:
         f"{len(staged)} wheels, metadata "
         + ("consistent :white_check_mark:" if consistent else "**NOT consistent** :x:"),
         "",
+        *(f"- {problem}" for problem in problems),
+        *([""] if problems else []),
     ]
     for (
         wheel_version,
         requires_python,
         classifiers,
-        requires_dist,
+        declared,
     ), wheels in groups.items():
-        if not consistent:
+        if len(groups) > 1:
             summary += ["", f"Declared by: {', '.join(wheels)}", ""]
         summary += [
             f"Version: {wheel_version}",
@@ -265,7 +341,7 @@ def check(directory: str, package: str, version: str, python: str) -> int:
             ),
             "Requires-Dist:",
             "```",
-            *requires_dist,
+            *declared,
             "```",
         ]
     for wheel, fields in staged.items():
@@ -281,7 +357,8 @@ def check(directory: str, package: str, version: str, python: str) -> int:
     summary += [f"| {wheel} | {_mb(size)} |" for wheel, size in sorted(sizes.items())]
     summary.append("")
     try:
-        summary += compare_with_previous(package, version, staged, sizes, python)
+        if staged:
+            summary += compare_with_previous(package, version, staged, sizes, python)
     except Exception as e:  # PyPI being unreachable must not fail staging
         summary.append(f"Could not compare with the previous release: {e}")
 
@@ -296,9 +373,18 @@ def check(directory: str, package: str, version: str, python: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dir", required=True, help="Directory of the recorded wheels")
-    parser.add_argument("--record", help="Record this staged wheel and exit")
+    parser.add_argument(
+        "--record", help="Record this wheel before it is uploaded, and exit"
+    )
     parser.add_argument("--package", default="torch")
-    parser.add_argument("--version", help="Version staged, e.g. 2.16.0")
+    parser.add_argument("--version", required=True, help="Version staged, e.g. 2.16.0")
+    parser.add_argument(
+        "--platform",
+        action="append",
+        default=[],
+        help="Platform that must have a wheel, without the glibc or macOS version, "
+        "e.g. manylinux_x86_64 or macosx_arm64. Repeat for each platform.",
+    )
     parser.add_argument(
         "--compare-python",
         default="3.11",
@@ -306,11 +392,10 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.record:
-        record(args.record, args.dir)
-        return
-    if not args.version:
-        parser.error("--version is required to check")
-    sys.exit(check(args.dir, args.package, args.version, args.compare_python))
+        sys.exit(record(args.record, args.dir, args.version))
+    sys.exit(
+        check(args.dir, args.package, args.version, args.compare_python, args.platform)
+    )
 
 
 if __name__ == "__main__":

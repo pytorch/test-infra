@@ -58,7 +58,7 @@ jobs:
             MACOS_ARM64="macosx_.*_arm64"
 
             # Install requirements
-            pip install awscli==1.32.18 auditwheel==6.4.2
+            pip install awscli==1.32.18 auditwheel==6.4.2 packaging==24.2
 
             pwd
             upload_pypi_to_staging() {
@@ -141,10 +141,12 @@ jobs:
               PLATFORM="win_amd64"              VERSION_SUFFIX="${CPU_VERSION_SUFFIX}"                      upload_pypi_to_staging ${PACKAGE} "${!version}"
             fi
 
-      # Every staged torch wheel must declare the same metadata; the summary shows
-      # it, and compares the Python 3.11 wheels with the previous minor release
+      # Every staged torch wheel must declare the same metadata (a wheel that does
+      # not stops staging before it is uploaded); the summary shows it, and compares
+      # the Python 3.11 wheels with the previous minor release. Also after a failed
+      # staging, to show what was staged.
       - name: Check the staged torch metadata
-        if: ${{ inputs.package == 'torch' }}
+        if: ${{ !cancelled() && inputs.package == 'torch' }}
         shell: bash
         run: |
             set -euo pipefail
@@ -153,6 +155,10 @@ jobs:
               --dir "${RUNNER_TEMP}/staged-metadata" \
               --package torch \
               --version "${PYTORCH_VERSION}" \
+              --platform manylinux_x86_64 \
+              --platform manylinux_aarch64 \
+              --platform win_amd64 \
+              --platform macosx_arm64 \
               --compare-python 3.11
 
       # always(): staging fans out over several platforms, so a mid-run failure
