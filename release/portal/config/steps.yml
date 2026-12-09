@@ -363,6 +363,14 @@ steps:
     tier: K
     owner: release-manager
     check: {type: release_tracker_cherry_picks, repo: pytorch/pytorch, issue: "{tracker_issue}", branch: "{branch}", max_outstanding: 0}
+  - id: "2.17"
+    phase: 2
+    name: RC Docker images are available in GitHub Container Registry
+    tier: A
+    owner: release-manager
+    rc_scoped: true
+    depends_on: ["2.3"]
+    check: {type: index_listing, index: ghcr, channel: test, package_types: [docker]}
 
   # ---------------------------------------------------------------- 3. Final release candidate
   - id: "3.1"

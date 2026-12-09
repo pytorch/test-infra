@@ -267,6 +267,51 @@ def docker_expectations(release: str) -> List[ExpectedArtifact]:
     return expected
 
 
+def ghcr_docker_expectations(release: str) -> List[ExpectedArtifact]:
+    """Use the RC Docker matrix for the public pytorch-test GHCR package."""
+    candidate = install_matrix.CURRENT_CANDIDATE_VERSION
+    if release != candidate:
+        raise ValueError(f"GHCR RC Docker matrix is for {candidate}, not {release}")
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts/generate_docker_release_matrix.py"
+    )
+    rows = json.loads(
+        subprocess.check_output(
+            [sys.executable, str(script), "--channel", "test"], text=True
+        )
+    )["include"]
+    expected = []
+    prefix = f"ghcr.io/pytorch/pytorch-test:{candidate}-"
+    architectures = {"amd64": "x86_64", "arm64": "aarch64"}
+    package_url = (
+        "https://github.com/orgs/pytorch/packages/container/package/pytorch-test"
+    )
+    for row in rows:
+        if not row["docker"].startswith(prefix):
+            raise ValueError(f"unexpected GHCR RC Docker tag: {row['docker']}")
+        os_name, architecture = row["platform"].split("/", 1)
+        if os_name != "linux" or architecture not in architectures:
+            raise ValueError(f"unsupported GHCR platform: {row['platform']}")
+        name = f"{release}-{row['docker'][len(prefix) :]}"
+        key = docker_key(
+            PublishedFile(
+                name,
+                package_url,
+                None,
+                None,
+                os_name,
+                architectures[architecture],
+            ),
+            release,
+            source="ghcr",
+        )
+        if key is None:
+            raise ValueError(f"unrecognized GHCR Docker tag {name}")
+        expected.append(ExpectedArtifact(key, package_url))
+    return expected
+
+
 def promotion_exclusions(release: str) -> List[str]:
     """Use the same release_package_vars function as the promotion workflow."""
     script = Path(__file__).resolve().parents[2] / "release/release_versions.sh"

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 from analytics.artifact_listing import (
@@ -27,12 +27,16 @@ def read_url(
     method: str = "GET",
     opener: Callable[..., Any] = urlopen,
     pause: Callable[[float], None] = time.sleep,
+    headers: Optional[Dict[str, str]] = None,
 ) -> HttpResult:
     """404 is conclusive absence; access errors and exhausted retries are errors."""
+    request_headers = {"User-Agent": "pytorch-test-infra-release-portal"}
+    if headers:
+        request_headers.update(headers)
     request = Request(
         url,
         method=method,
-        headers={"User-Agent": "pytorch-test-infra-release-portal"},
+        headers=request_headers,
     )
     for attempt in range(4):
         try:
@@ -201,6 +205,93 @@ def download_libtorch(
 
 def docker_files(release: str) -> List[PublishedFile]:
     return list_docker_tags(release, read_json)
+
+
+def _ghcr_next_page(link: Optional[str], current: str) -> Optional[str]:
+    if not link:
+        return None
+    match = re.search(r'<([^>]+)>\s*;\s*rel="?next"?', link)
+    if match is None:
+        return None
+    return urljoin(current, match.group(1))
+
+
+def ghcr_docker_files(
+    release: str,
+    read: Callable[..., HttpResult] = read_url,
+) -> List[PublishedFile]:
+    """List exact-release candidate tags from the public GHCR package."""
+    package = "pytorch-test"
+    repository = f"pytorch/{package}"
+    token_url = "https://ghcr.io/token?" + urlencode(
+        {"service": "ghcr.io", "scope": f"repository:{repository}:pull"}
+    )
+    status, _, body = read(token_url)
+    if status != 200:
+        raise ValueError(f"inconclusive HTTP {status} for GHCR token")
+    payload = json.loads(body)
+    token = payload.get("token") or payload.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ValueError("GHCR token response did not include a bearer token")
+
+    path = f"/v2/{repository}/tags/list"
+    url: Optional[str] = f"https://ghcr.io{path}?n=100"
+    visited = set()
+    files = []
+    package_url = (
+        f"https://github.com/orgs/pytorch/packages/container/package/{package}"
+    )
+    while url:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "ghcr.io"
+            or parsed.path != path
+            or url in visited
+        ):
+            raise ValueError("invalid GHCR pagination URL")
+        visited.add(url)
+        auth = {"Authorization": f"Bearer {token}"}
+        status, headers, body = read(url, headers=auth)
+        if status == 404:
+            return []
+        if status != 200:
+            raise ValueError(f"inconclusive HTTP {status} for {url}")
+        payload = json.loads(body)
+        tags = payload.get("tags")
+        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+            raise ValueError("GHCR tags response did not include a tag list")
+        for tag in tags:
+            if not tag.startswith(f"{release}-"):
+                continue
+            manifest_url = f"https://ghcr.io/v2/{repository}/manifests/{quote(tag)}"
+            status, _, manifest_body = read(
+                manifest_url,
+                headers={
+                    **auth,
+                    "Accept": "application/vnd.oci.image.index.v1+json, "
+                    "application/vnd.docker.distribution.manifest.list.v2+json",
+                },
+            )
+            if status != 200:
+                raise ValueError(f"inconclusive HTTP {status} for {manifest_url}")
+            manifest = json.loads(manifest_body)
+            platforms = manifest.get("manifests")
+            if not isinstance(platforms, list):
+                raise ValueError(f"GHCR manifest list missing for {tag}")
+            for item in platforms:
+                platform = item.get("platform") if isinstance(item, dict) else None
+                if not isinstance(platform, dict):
+                    continue
+                architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(
+                    platform.get("architecture", "")
+                )
+                if platform.get("os") == "linux" and architecture:
+                    files.append(
+                        PublishedFile(tag, package_url, None, None, "linux", architecture)
+                    )
+        url = _ghcr_next_page(headers.get("link"), url)
+    return files
 
 
 def wheel_accelerator(file: PublishedFile, pypi_cuda: str = "cpu") -> str:

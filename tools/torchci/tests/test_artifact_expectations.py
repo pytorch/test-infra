@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from analytics.artifact_expectations import (  # noqa: E402
     docker_expectations,
+    ghcr_docker_expectations,
     libtorch_expectations,
     promotion_exclusions,
     pypi_expectations,
@@ -236,3 +237,35 @@ class TestDockerHubExpectations(TestCase):
         with patch.object(install_matrix, "CURRENT_STABLE_VERSION", "2.15.0"):
             with self.assertRaisesRegex(ValueError, "for 2.15.0, not 2.16.0"):
                 docker_expectations("2.16.0")
+
+
+class TestGhcrDockerExpectations(TestCase):
+    def test_uses_rc_rows_and_keeps_the_cpu_image(self):
+        rows = [
+            {
+                "docker": "ghcr.io/pytorch/pytorch-test:2.16.0-cuda13.2-cudnn9-runtime",
+                "platform": "linux/amd64",
+            },
+            {
+                "docker": "ghcr.io/pytorch/pytorch-test:2.16.0-runtime",
+                "platform": "linux/arm64",
+            },
+        ]
+        with patch.object(install_matrix, "CURRENT_CANDIDATE_VERSION", "2.16.0"), patch(
+            "analytics.artifact_expectations.subprocess.check_output",
+            return_value=json.dumps({"include": rows}),
+        ):
+            expected = ghcr_docker_expectations("2.16.0")
+        self.assertEqual(
+            {
+                (artifact.key.accelerator, artifact.key.variant, artifact.key.arch)
+                for artifact in expected
+            },
+            {("cu132", "cudnn9-runtime", "x86_64"), ("cpu", "runtime", "aarch64")},
+        )
+        self.assertTrue(all(artifact.key.source == "ghcr" for artifact in expected))
+
+    def test_other_version_cannot_inherit_the_current_rc_matrix(self):
+        with patch.object(install_matrix, "CURRENT_CANDIDATE_VERSION", "2.16.0"):
+            with self.assertRaisesRegex(ValueError, "for 2.16.0, not 2.16.1"):
+                ghcr_docker_expectations("2.16.1")

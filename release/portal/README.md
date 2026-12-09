@@ -125,7 +125,7 @@ cannot read the state, scans the release as before.
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
-| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
+| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
@@ -304,8 +304,9 @@ proposed rows without ClickHouse credentials.
 `index_listing` is collected by `tools/analytics/index_listing_scan.py` in GitHub Analytics
 Daily for configured releases with open milestones, including those that have shipped.
 Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
-or at the GA tag once it exists. This collector covers torch wheels, libtorch archives
-and the pytorch/pytorch Docker images. It records individual artifacts in
+or at the GA tag once it exists. This collector covers torch wheels, libtorch archives,
+RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Docker images.
+It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
 The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
@@ -314,10 +315,12 @@ installation-selector URLs and planned extraction builds. The selector generator
 test URLs for the current candidate. Release-channel exclusions come from
 `release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
-default for the current candidate/stable release). Docker Hub expectations use the release
-rows of test-infra's Docker promotion matrix and the promotion workflow's CPU exclusion,
-independently of libtorch. The matrix must target the release's minor line; otherwise the
-check leaves prior observations unchanged until the promotion policy is updated.
+default for the current candidate/stable release). RC Docker expectations use the test
+rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
+Container Registry package. Docker Hub expectations use the release rows and the promotion
+workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
+configured candidate or stable version; otherwise the check leaves prior observations
+unchanged until the publishing policy is updated.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are
