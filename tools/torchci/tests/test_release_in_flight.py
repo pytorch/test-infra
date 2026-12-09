@@ -1507,7 +1507,7 @@ class GithubStepRows(TestCase):
             "2.16.0",
             self.CONFIG,
             lambda repo, ref, kind: (repo, ref, kind) in refs,
-            lambda issue: issues.get(issue),
+            lambda issue, repo: issues.get(issue),
             lambda repo, branch, path: version,
             list(rcs),
             "0" * 40,
@@ -1568,6 +1568,61 @@ class GithubStepRows(TestCase):
         self.assertEqual(
             rows["1.6"]["evidence_text"], "#207155 [v.2.16.0] Release Tracker is closed"
         )
+
+    def test_the_release_notes_issue_is_read_from_the_steps_repo(self):
+        # 2.18 is done once the review issue exists; 3.8 once it is closed
+        notes = "meta-pytorch/torch-release-notes"
+        config = {
+            "branch": "release/2.16",
+            "steps": [
+                _check_step(
+                    step_id,
+                    "github_issue_state",
+                    repo=notes,
+                    issue="{release_notes_issue}",
+                    expect=expect,
+                )
+                for step_id, expect in (("2.18", "exists"), ("3.8", "closed"))
+            ],
+        }
+        issue = {
+            "number": 481,
+            "title": "[2.16.0] Release notes review",
+            "url": f"https://github.com/{notes}/issues/481",
+            "state": "open",
+        }
+        asked = []
+
+        def rows(found):
+            return {
+                row["step_id"]: row
+                for row in github_step_rows(
+                    "2.16.0",
+                    config,
+                    lambda repo, ref, kind: False,
+                    lambda number, repo: (asked.append((number, repo)), found)[1],
+                    lambda repo, branch, path: None,
+                    [],
+                    "0" * 40,
+                    "1-1",
+                    "https://github.com/pytorch/test-infra/actions/runs/1",
+                    datetime(2026, 12, 9, tzinfo=timezone.utc),
+                )
+            }
+
+        none = rows(None)
+        self.assertEqual([none[s]["status"] for s in ("2.18", "3.8")], ["todo"] * 2)
+        self.assertEqual(
+            none["3.8"]["evidence_text"], "no release notes issue found yet"
+        )
+        self.assertEqual(asked[0], ("{release_notes_issue}", notes))
+        open_ = rows(issue)
+        self.assertEqual(
+            [open_[s]["status"] for s in ("2.18", "3.8")], ["done", "in_progress"]
+        )
+        self.assertEqual(open_["3.8"]["evidence_url"], issue["url"])
+        closed = rows(dict(issue, state="closed"))
+        self.assertEqual([closed[s]["status"] for s in ("2.18", "3.8")], ["done"] * 2)
 
     def test_an_open_tracker_is_not_closed_yet(self):
         row = self.rows(refs=self.CUT)["5.1"]

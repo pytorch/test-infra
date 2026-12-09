@@ -13,8 +13,8 @@ Run from tools/:
     python3 -m torchci.release_portal_config --release 2.16.0 --print   # resolved JSON
     python3 -m torchci.release_portal_config --release 2.16.0 --discover  # find its GitHub objects
 
-The milestone, tracker issue and validation issue of a release are not written in its
-file: the rules under `discovery` in steps.yml find them (see discover_links).
+The milestone, tracker issue, validation issue and release notes issue of a release are
+not written in its file: the rules under `discovery` in steps.yml find them (see discover_links).
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ TEMPLATE_VARIABLES = (
     "rc",
     "tracker_issue",
     "validation_issue",
+    "release_notes_issue",
     "milestone",
     "tracker_issue_url",
     "validation_issue_url",
@@ -155,7 +156,8 @@ STEP_FIELDS = {
 REQUIRED_STEP_FIELDS = ("id", "phase", "name", "tier", "owner", "check")
 RUNBOOK_KEYS = ("script", "skill", "url")
 
-DISCOVERY_KINDS = ("milestone", "tracker_issue", "validation_issue")
+ISSUE_KINDS = ("tracker_issue", "validation_issue", "release_notes_issue")
+DISCOVERY_KINDS = ("milestone", *ISSUE_KINDS)
 LINK_KEYS = DISCOVERY_KINDS
 DISCOVERY_VARIABLES = ("version", "minor")
 
@@ -595,9 +597,15 @@ def _discovery_errors(name: str, discovery: Any) -> List[str]:
             if kind == "milestone"
             else {"repo", "query", "title_regex"}
         )
-        if set(rule) != required:
-            errors.append(f"{where} must have exactly {sorted(required)}")
+        optional = set() if kind == "milestone" else {"match_body"}
+        if not required <= set(rule) <= required | optional:
+            errors.append(
+                f"{where} must have {sorted(required)}"
+                + (f" and may have {sorted(optional)}" if optional else "")
+            )
             continue
+        if not isinstance(rule.get("match_body", False), bool):
+            errors.append(f"{where}: match_body must be true or false")
         if not (isinstance(rule["repo"], str) and "/" in rule["repo"]):
             errors.append(f"{where}: repo must be owner/name")
         patterns = rule["title"] if kind == "milestone" else rule["title_regex"]
@@ -911,14 +919,17 @@ def match_issue(
     version: str,
     release_type: str,
 ) -> Optional[Dict[str, Any]]:
-    """The newest issue (highest number) whose title matches the rule, or None."""
+    """The newest issue (highest number) whose title matches the rule, or None. With
+    match_body, an issue whose body matches counts when no title does: a body can name
+    other releases (the notes of 2.16.1 mention 2.16.0), so the title is preferred."""
     regex = re.compile(_fill(_rule_pattern(rule, release_type), version, escape=True))
-    matches = [
-        i
-        for i in issues
-        if "pull_request" not in i and regex.search(i.get("title", ""))
-    ]
-    return max(matches, key=lambda i: i["number"]) if matches else None
+    issues = [i for i in issues if "pull_request" not in i]
+    fields = ("title", "body") if rule.get("match_body") else ("title",)
+    for field in fields:
+        matches = [i for i in issues if regex.search(i.get(field) or "")]
+        if matches:
+            return max(matches, key=lambda i: i["number"])
+    return None
 
 
 def _get(url: str) -> Any:
@@ -958,10 +969,10 @@ def _link(found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 def discover_issue_links(
     resolved: Dict[str, Any], search=search_issues
 ) -> Dict[str, Any]:
-    """The tracker and validation issue links for a resolved release."""
+    """The issue links (tracker, validation, release notes) for a resolved release."""
     version, release_type = resolved["release"], resolved["type"]
     found: Dict[str, Any] = {}
-    for kind in ("tracker_issue", "validation_issue"):
+    for kind in ISSUE_KINDS:
         link = resolved["links"][kind]
         if link is None:
             rule = resolved["discovery"][kind]
@@ -977,7 +988,7 @@ def discover_issue_links(
 def discover_links(
     resolved: Dict[str, Any], milestones=fetch_milestones, search=search_issues
 ) -> Dict[str, Any]:
-    """The milestone, tracker issue and validation issue of a resolved release.
+    """The milestone and the issues (ISSUE_KINDS) of a resolved release.
 
     A link set in the release file is used as is. The others are found by the rules in
     resolved["discovery"]; one that finds nothing is None. `milestones` and `search`

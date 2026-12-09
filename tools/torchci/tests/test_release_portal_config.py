@@ -34,6 +34,12 @@ DISCOVERY = {
             "patch": "^Release {version} validations",
         },
     },
+    "release_notes_issue": {
+        "repo": "meta-pytorch/torch-release-notes",
+        "query": "label:release-notes-review",
+        "title_regex": r"(?<![\d.]){version}(?!\.?\d)",
+        "match_body": True,
+    },
 }
 
 
@@ -75,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 50)
+        self.assertEqual(len(resolved["steps"]), 51)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -714,7 +720,7 @@ class TestResolve(TestCase):
         resolved = resolve(_shared(), _release())
         self.assertEqual(
             resolved["links"],
-            {"milestone": None, "tracker_issue": None, "validation_issue": None},
+            dict.fromkeys(cfg.DISCOVERY_KINDS),
         )
         self.assertEqual(resolved["discovery"], DISCOVERY)
         resolved = resolve(_shared(), _release(links={"tracker_issue": 123}))
@@ -956,7 +962,7 @@ class TestDiscovery(TestCase):
         )
         self.assertEqual(found["tracker_issue"]["number"], 199813)
         self.assertEqual(found["validation_issue"]["number"], 201644)
-        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(seen), 3)
 
     def test_issue_discovery_preserves_a_numeric_or_url_override(self):
         for link in (199813, "https://github.com/pytorch/pytorch/issues/199813"):
@@ -1032,17 +1038,85 @@ class TestDiscovery(TestCase):
 
     def test_a_link_set_in_the_release_file_is_not_searched_for(self):
         found, seen = self.discover(
-            "2.15.0", milestone="m", tracker_issue=1, validation_issue=2
+            "2.15.0",
+            milestone="m",
+            tracker_issue=1,
+            validation_issue=2,
+            release_notes_issue=3,
         )
         self.assertEqual(
-            (found["milestone"], found["tracker_issue"], found["validation_issue"]),
-            ("m", 1, 2),
+            [found[k] for k in cfg.DISCOVERY_KINDS],
+            ["m", 1, 2, 3],
         )
         self.assertEqual(seen, [])
 
     def test_the_searches_use_the_rules_queries(self):
         _, seen = self.discover("2.15.0")
-        self.assertEqual(seen, ["label:x", "in:title validations"])
+        self.assertEqual(
+            seen, ["label:x", "in:title validations", "label:release-notes-review"]
+        )
+
+    def test_the_release_notes_issue_is_found_by_title_before_body(self):
+        rule = DISCOVERY["release_notes_issue"]
+
+        def issue(number, title, body=""):
+            return {"number": number, "title": title, "body": body, "html_url": "u"}
+
+        issues = [
+            issue(481, "[2.16.0] Release notes review", "The notes for PyTorch 2.16.0"),
+            issue(490, "[2.16.1] Release notes review", "Fixes since 2.16.0"),
+            issue(470, "Release notes review", "The notes for PyTorch 2.15.0"),
+        ]
+        # 490 is newer and its body names 2.16.0, but 481 has it in the title
+        self.assertEqual(
+            cfg.match_issue(issues, rule, "2.16.0", "minor")["number"], 481
+        )
+        self.assertEqual(
+            cfg.match_issue(issues, rule, "2.16.1", "patch")["number"], 490
+        )
+        # no title names 2.15.0: the body does
+        self.assertEqual(
+            cfg.match_issue(issues, rule, "2.15.0", "minor")["number"], 470
+        )
+        # a longer version is not a match
+        for title in ("[12.16.0] notes", "[2.16.0.1] notes", "[2.16.01] notes"):
+            self.assertIsNone(
+                cfg.match_issue([issue(1, title)], rule, "2.16.0", "minor"), title
+            )
+        self.assertEqual(
+            cfg.match_issue([issue(1, "Notes for 2.16.0.")], rule, "2.16.0", "minor")[
+                "number"
+            ],
+            1,
+        )
+
+    def test_without_match_body_the_body_is_not_searched(self):
+        rule = DISCOVERY["tracker_issue"]
+        issues = [
+            {
+                "number": 1,
+                "title": "Tracker",
+                "body": "[v2.16.0] Release Tracker",
+                "html_url": "u",
+            }
+        ]
+        self.assertIsNone(cfg.match_issue(issues, rule, "2.16.0", "minor"))
+
+    def test_match_body_must_be_a_boolean_and_only_on_issue_rules(self):
+        shared = _shared()
+        shared["discovery"]["release_notes_issue"]["match_body"] = "yes"
+        self.assertIn(
+            "steps.yml: discovery.release_notes_issue: match_body must be true or false",
+            cfg.validate_shared(shared),
+        )
+        shared = _shared()
+        shared["discovery"]["milestone"]["match_body"] = True
+        self.assertTrue(
+            any(
+                "discovery.milestone must have" in e
+                for e in cfg.validate_shared(shared)
+            )
+        )
 
 
 if __name__ == "__main__":
