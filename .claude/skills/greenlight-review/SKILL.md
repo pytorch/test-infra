@@ -219,9 +219,9 @@ item says what decides it, and a path it mentions only says where that happens.
   and any other file whose purpose is to assign code owners or route review requests.
   Carrying an `# Owner(s):` header does not make a file one of these. The header itself
   falls under this item, instead of text consumed as configuration: adding, changing, or
-  removing one in an existing file is a stop; the header of a file the diff adds is not a
-  stop under either item. Who owns code is a human's call, whether or not an ownership
-  rule gates a merge, and even when the edit is generated or mirrors its sibling entries.
+  removing one is a stop; the header of a test file the diff adds is not a stop under
+  either item. Who owns code is a human's call, whether or not an ownership rule gates a
+  merge, and even when the edit is generated or mirrors its sibling entries.
 - Re-landing a reverted change: the PR, or a commit it applies again, was reverted from
   main (as its comments or description show), and the description does not say what
   broke and what in the diff fixes it, as you confirm by reading the diff.
