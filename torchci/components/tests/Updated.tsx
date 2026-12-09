@@ -1,4 +1,5 @@
-import { Box, Skeleton, Tooltip, Typography } from "@mui/material";
+import { Box, Skeleton } from "@mui/material";
+import { CaptionText } from "components/tests/Caption";
 import { useTimeAgo } from "components/tests/TimeAgo";
 
 // How often the health table is rebuilt, as REFRESH EVERY 15 MINUTE in
@@ -8,10 +9,10 @@ const REFRESHED_EVERY = "15 minutes";
 // label's row is the same width before and after the label arrives.
 const UPDATED_WIDTH = "17.5ch";
 
-// When the table's data was last refreshed, as the table's caption: "Updated
-// 5 mins ago" in the secondary color, at the right end of the caption's line
-// above the table's top-right corner, with the exact time and the refresh
-// cadence on hover. A skeleton as wide as the label holds its place until
+// When the table's data was last refreshed, as the table's caption
+// (CaptionText): "Updated 5 mins ago" in the secondary color, at the right
+// end of the caption's line above the table's top-right corner, with the
+// exact time and the refresh cadence on hover. A skeleton as wide as the label holds its place until
 // the first page, so the table does not move when the label appears.
 export default function Updated({
   refreshedAt,
@@ -25,7 +26,7 @@ export default function Updated({
   const time = useTimeAgo(refreshedAt);
   return (
     <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
-      <Tooltip
+      <CaptionText
         title={
           time === undefined
             ? ""
@@ -35,26 +36,14 @@ export default function Updated({
                   : `\nThe data is refreshed every ${cadence}.`
               }`
         }
-        enterDelay={600}
-        placement="bottom-end"
-        slotProps={{ tooltip: { sx: { whiteSpace: "pre-line" } } }}
+        nowrap
       >
-        <Typography
-          variant="body2"
-          component="p"
-          sx={{
-            color: "text.secondary",
-            whiteSpace: "nowrap",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {time === undefined ? (
-            <Skeleton variant="text" sx={{ width: UPDATED_WIDTH }} />
-          ) : (
-            <>Updated {time.ago}</>
-          )}
-        </Typography>
-      </Tooltip>
+        {time === undefined ? (
+          <Skeleton variant="text" sx={{ width: UPDATED_WIDTH }} />
+        ) : (
+          <>Updated {time.ago}</>
+        )}
+      </CaptionText>
     </Box>
   );
 }

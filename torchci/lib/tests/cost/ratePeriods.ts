@@ -536,20 +536,26 @@ export function cadenceOf(
   return set.periods.every(month) ? "monthly" : null;
 }
 
-// The control's chip: "rates.json · 4 weekly periods · Oct 19 – Nov 15 ·
-// generated Nov 19"; "rates.json · one set for every day". short keeps the
-// file and its periods, for the hub's row (the rest goes in its tooltip).
-export function ratesChip(set: RatesSet, short = false): string {
-  if (set.legacy) return `${set.file} · one set for every day`;
+// What a set holds, as the chip says it after the file's name: "4 weekly
+// periods"; a legacy set's "one set for every day". The hub's row sets it
+// muted after the name (RatesControl).
+export function ratesHeld(set: RatesSet): string {
+  if (set.legacy) return "one set for every day";
   const n = set.periods.length;
   const cadence = cadenceOf(set);
+  return `${n} ${cadence === null ? "" : `${cadence} `}period${
+    n === 1 ? "" : "s"
+  }`;
+}
+
+// The control's chip: "rates.json · 4 weekly periods · Oct 19 – Nov 15 ·
+// generated Nov 19"; "rates.json · one set for every day". short keeps the
+// file and what it holds (ratesHeld).
+export function ratesChip(set: RatesSet, short = false): string {
+  const parts = [set.file, ratesHeld(set)];
+  if (set.legacy || short) return parts.join(" · ");
   const first = set.periods[0];
-  const last = set.periods[n - 1];
-  const parts = [
-    set.file,
-    `${n} ${cadence === null ? "" : `${cadence} `}period${n === 1 ? "" : "s"}`,
-  ];
-  if (short) return parts.join(" · ");
+  const last = set.periods[set.periods.length - 1];
   parts.push(daySpanLabel(first.validFrom!, last.validThrough!));
   if (set.generatedAt !== null) {
     parts.push(`generated ${dayLabel(set.generatedAt.slice(0, 10))}`);

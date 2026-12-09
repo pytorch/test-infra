@@ -601,12 +601,10 @@ export interface RateStripProps extends StripGeometry {
 }
 export interface RatesControlProps {
   rates: RatesSet | null;
-  error: string | null;
-  dragging: boolean;
+  dragging: boolean; // files are dragged over the page, which owns the drop
   exampleLabels: string[];
   onFiles(files: File[]): void;
   onClear(): void;
-  onDismissError(): void;
 }
 export interface TrendsPanelProps {
   answer: CostTrend | undefined;

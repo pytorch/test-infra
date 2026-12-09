@@ -1,8 +1,8 @@
-// The rate strip, the rates control and the format popover, from the FAKE weekly
-// fixtures beside this file: where segments sit on the bars' day axis, what
-// they say, and the words each component renders (SSR; no jsdom here).
+// The rate strip and the format popover, from the FAKE weekly fixtures
+// beside this file: where segments sit on the bars' day axis, what they say,
+// and the words each component renders (SSR; no jsdom here). The rates
+// control itself is ratesControl.test.tsx.
 
-import RatesControl from "components/tests/cost/rates/RatesControl";
 import RatesFormatPeriods, {
   formatExamples,
 } from "components/tests/cost/rates/RatesFormatPeriods";
@@ -22,7 +22,6 @@ import {
   parseRatesFiles,
   periodTotals,
 } from "lib/tests/cost/ratePeriods";
-import { RATES_FILE_URL } from "lib/tests/cost/rates";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -204,102 +203,7 @@ describe("the rate strip", () => {
   });
 });
 
-describe("the rates control", () => {
-  const props = {
-    rates: null,
-    error: null,
-    dragging: false,
-    exampleLabels: [LABEL],
-    onFiles: noop,
-    onClear: noop,
-    onDismissError: noop,
-  };
-  const weekly = parseRatesFiles([WEEKLY, META]);
-
-  test("asks for files, names a loaded set, and says what went wrong inline", () => {
-    const empty = renderToStaticMarkup(<RatesControl {...props} />);
-    expect(words(empty)).toBe("Download rates Add rates… Format");
-    expect(empty).toMatch(/<input[^>]*multiple/);
-    expect(empty).toMatch(/accept="application\/json,.json"/);
-    // The download is a plain link out; HUD never fetches the file.
-    const link = empty.match(/<a [^>]*>/)?.[0] ?? "";
-    expect(link).toContain(`href="${RATES_FILE_URL}"`);
-    expect(link).toContain('target="_blank"');
-    expect(link).toContain('rel="noopener noreferrer"');
-    const loaded = renderToStaticMarkup(
-      <RatesControl {...props} rates={weekly} />
-    );
-    expect(words(loaded)).toBe(
-      "Download rates rates_FAKE_weekly.json · 4 weekly periods Format"
-    );
-    expect(loaded).toContain('aria-label="Clear the rates"');
-    expect(
-      words(renderToStaticMarkup(<RatesControl {...props} dragging />))
-    ).toBe("Download rates Drop rates files to load Format");
-    expect(
-      words(renderToStaticMarkup(<RatesControl {...props} error="Bad." />))
-    ).toContain("Couldn't read the rates files. Bad. Dismiss");
-    expect(
-      words(
-        renderToStaticMarkup(
-          <RatesControl {...props} rates={weekly} error="Bad." />
-        )
-      )
-    ).toContain("Kept rates_FAKE_weekly.json. Bad. Dismiss");
-  });
-
-  test("one line of one height: the download and the rates joined in a pill, Format a text button beside it", () => {
-    // An element's own emotion rule.
-    const rule = (html: string, tag: RegExp) => {
-      const cls =
-        html
-          .match(tag)?.[0]
-          .match(/css-[\w-]+/g)
-          ?.pop() ?? "";
-      return html.match(new RegExp(`\\.${cls}\\{([^}]*)\\}`))?.[1] ?? "";
-    };
-    for (const state of [{}, { rates: weekly }, { dragging: true }] as Partial<
-      typeof props
-    >[]) {
-      const html = renderToStaticMarkup(<RatesControl {...props} {...state} />);
-      // The pill holds both, up to the Format button.
-      const pillWords = words(
-        html
-          .split('role="group" aria-label="Rates file"')[1]
-          .split('aria-label="Rates file format"')[0]
-          .replace(/^[^>]*>/, "")
-          .replace(/<button [^>]*$/, "")
-      );
-      expect(pillWords).toBe(
-        state.dragging
-          ? "Download rates Drop rates files to load"
-          : state.rates
-          ? "Download rates rates_FAKE_weekly.json · 4 weekly periods"
-          : "Download rates Add rates…"
-      );
-      const pill = rule(html, /<div [^>]*role="group"[^>]*>/);
-      expect(pill).toContain("height:26px;");
-      expect(pill).toContain("border-radius:999px;");
-      const format = rule(
-        html,
-        /<button [^>]*aria-label="Rates file format"[^>]*>/
-      );
-      expect(format).toContain("height:26px;");
-      expect(format).not.toContain("underline");
-      // No gap in the column: the empty error line adds no height.
-      const column = rule(html, /<div [^>]*>/);
-      expect(column).toContain("flex-direction:column;");
-      expect(column).not.toMatch(/gap/);
-    }
-  });
-
-  test("nothing opens by itself: no format, tour or tip in the first render", () => {
-    const text = words(renderToStaticMarkup(<RatesControl {...props} />));
-    expect(text).not.toMatch(
-      /rate sets by period|Download the internal|stay in this tab/
-    );
-  });
-
+describe("the format popover", () => {
   test("the format's examples are a pair of files the page reads", () => {
     const { rates, meta } = formatExamples([LABEL, "linux.foo"]);
     const set = parseRatesFiles([
