@@ -284,7 +284,11 @@ class TestGhcrDockerTags(TestCase):
         def read(url, method="GET", headers=None):
             if url.startswith("https://ghcr.io/token?"):
                 return 200, {}, b'{"token": "registry-token"}'
-            return 200, {"link": '<https://example.test/tags>; rel="next"'}, b'{"tags": []}'
+            return (
+                200,
+                {"link": '<https://example.test/tags>; rel="next"'},
+                b'{"tags": []}',
+            )
 
         with self.assertRaisesRegex(ValueError, "invalid GHCR pagination URL"):
             ghcr_docker_files("2.16.0", read)
