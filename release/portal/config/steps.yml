@@ -411,14 +411,16 @@ steps:
     owner: release-manager
     depends_on: ["3.4"]
     runbook: {script: release/pypi/promote_pypi_to_staging.sh}
-    check: {type: manual_link, what_to_check: "PyPI binaries are staged for promotion", link: "https://github.com/pytorch/test-infra/blob/main/release/README.md"}
+    # Reported by the torch run of release-stage-pypi.yml that is not a dry run
+    check: {type: release_pipeline, workflow: release-stage-pypi.yml, outcome: staged}
   - id: "3.7"
     phase: 3
     name: Staged PyPI binaries are valid and within the size limit
     tier: M
     owner: release-manager
     depends_on: ["3.6"]
-    check: {type: manual_link, what_to_check: "Generated packages are correct and no package is over the PyPI size limit", link: "https://github.com/pytorch/test-infra/blob/main/release/README.md"}
+    # Same run: check_staged_metadata.py (same metadata on every wheel, none over 850 MB)
+    check: {type: release_pipeline, workflow: release-stage-pypi.yml, outcome: validated}
   - id: "3.8"
     phase: 3
     name: Release notes ready

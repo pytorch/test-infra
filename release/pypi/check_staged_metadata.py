@@ -11,11 +11,14 @@ is compared once.
 
 upload_pypi_to_staging.sh records each wheel with --record before uploading it: the
 wheel's METADATA and size go to a directory, and the record fails if the wheel's
-Version is not --version or its metadata differs from the first wheel recorded, so
-the wheel is not uploaded. The check, run once every platform is staged, then:
+Version is not --version, its metadata differs from the first wheel recorded, or it
+is over --max-mb (PyPI's limit for torch is 1 GB; 850 MB leaves a margin), so the
+wheel is not uploaded. The check, run once every platform is staged, then:
 
-- fails if the recorded wheels do not all agree, or a --platform has no wheel
-- writes the metadata and the wheel sizes to the job summary
+- fails if the recorded wheels do not all agree, one is over --max-mb, or a
+  --platform has no wheel
+- writes the metadata and the wheel sizes to the job summary, and with --result
+  the outcome as JSON for the release portal (release_pipeline_report.py)
 - compares the number and names of the staged files with the previous minor
   release's on PyPI
 - compares the wheels of one Python (3.11 by default) with the same Python's wheels
@@ -45,13 +48,15 @@ from packaging.version import Version
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from requires_dist import requires_dist  # noqa: E402
 
+
 PYPI_JSON = "https://pypi.org/pypi/{package}/{version}json"
 SIZES = "sizes.txt"
+MAX_MB = 850
 
 
-def record(wheel: str, directory: str, version: str) -> int:
-    """Keep the wheel's METADATA and size; non-zero if its Version is not version or
-    its metadata differs from the first wheel recorded"""
+def record(wheel: str, directory: str, version: str, max_mb: float) -> int:
+    """Keep the wheel's METADATA and size; non-zero if its Version is not version, its
+    metadata differs from the first wheel recorded or it is over max_mb"""
     os.makedirs(directory, exist_ok=True)
     name = os.path.basename(wheel)
     sizes_file = os.path.join(directory, SIZES)
@@ -75,6 +80,9 @@ def record(wheel: str, directory: str, version: str) -> int:
     errors = []
     if fields["version"] != version:
         errors.append(f"{name} declares Version {fields['version']}, not {version}")
+    size = os.path.getsize(wheel)
+    if size > max_mb * MB:
+        errors.append(f"{name} is {_mb(size)} MB, over the {max_mb:g} MB limit")
     if first is not None:
         with open(os.path.join(directory, f"{first}.METADATA"), encoding="utf-8") as f:
             reference = parse_metadata(f.read())
@@ -221,8 +229,12 @@ def compare_file_names(
     return lines
 
 
+# PyPI's file size limit is in decimal units (1 GB = 10**9 bytes)
+MB = 10**6
+
+
 def _mb(size: int) -> str:
-    return f"{size / 2**20:.1f}"
+    return f"{size / MB:.1f}"
 
 
 def _fetch(url: str) -> bytes:
@@ -283,7 +295,13 @@ def compare_with_previous(
 
 
 def check(
-    directory: str, package: str, version: str, python: str, platforms: List[str]
+    directory: str,
+    package: str,
+    version: str,
+    python: str,
+    platforms: List[str],
+    max_mb: float,
+    result: Optional[str] = None,
 ) -> int:
     sizes: Dict[str, int] = {}
     sizes_file = os.path.join(directory, SIZES)
@@ -312,13 +330,44 @@ def check(
     missing = [p for p in platforms if p not in staged_platforms]
     if missing:
         problems.append(f"No wheel staged for {', '.join(missing)}")
-    consistent = not problems
+    oversized = sorted(w for w, size in sizes.items() if size > max_mb * MB)
+    if oversized:
+        problems.append(
+            f"Over the {max_mb:g} MB limit: "
+            + ", ".join(f"{w} ({_mb(sizes[w])} MB)" for w in oversized)
+        )
+    valid = not problems
+    largest = max(sizes, key=lambda w: sizes[w]) if sizes else None
+    headline = f"{len(staged)} wheels, " + (
+        f"metadata consistent, largest {_mb(sizes[largest])} MB (limit {max_mb:g} MB)"
+        if valid
+        else "; ".join(problems)
+    )
+    if result:
+        with open(result, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "valid": valid,
+                    "summary": headline,
+                    "wheels": len(staged),
+                    "problems": problems,
+                    "largest": largest,
+                    "largest_mb": float(_mb(sizes[largest])) if largest else None,
+                    "max_mb": max_mb,
+                },
+                f,
+            )
 
     summary = [
         f"## {package} {version} staged for PyPI",
         "",
-        f"{len(staged)} wheels, metadata "
-        + ("consistent :white_check_mark:" if consistent else "**NOT consistent** :x:"),
+        f"{len(staged)} wheels: "
+        + (
+            f"valid :white_check_mark: (metadata consistent, every wheel under "
+            f"{max_mb:g} MB)"
+            if valid
+            else "**NOT valid** :x:"
+        ),
         "",
         *(f"- {problem}" for problem in problems),
         *([""] if problems else []),
@@ -367,7 +416,7 @@ def check(
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(text)
-    return 0 if consistent else 1
+    return 0 if valid else 1
 
 
 def main() -> None:
@@ -386,15 +435,32 @@ def main() -> None:
         "e.g. manylinux_x86_64 or macosx_arm64. Repeat for each platform.",
     )
     parser.add_argument(
+        "--max-mb",
+        type=float,
+        default=MAX_MB,
+        help="Largest wheel allowed, in MB (10**6 bytes)",
+    )
+    parser.add_argument(
+        "--result", help="Write the outcome of the check as JSON to this file"
+    )
+    parser.add_argument(
         "--compare-python",
         default="3.11",
         help="Python whose wheels are compared with the previous minor release",
     )
     args = parser.parse_args()
     if args.record:
-        sys.exit(record(args.record, args.dir, args.version))
+        sys.exit(record(args.record, args.dir, args.version, args.max_mb))
     sys.exit(
-        check(args.dir, args.package, args.version, args.compare_python, args.platform)
+        check(
+            args.dir,
+            args.package,
+            args.version,
+            args.compare_python,
+            args.platform,
+            args.max_mb,
+            args.result,
+        )
     )
 
 

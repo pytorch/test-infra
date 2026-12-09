@@ -42,6 +42,7 @@ jobs:
           role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_stage_wheels
           aws-region: us-east-1
       - name: Stage torchao binaries for release
+        id: stage
         shell: bash
         env:
           PACKAGE: ${{ inputs.package || 'torchvision' }}
@@ -146,6 +147,7 @@ jobs:
       # the Python 3.11 wheels with the previous minor release. Also after a failed
       # staging, to show what was staged.
       - name: Check the staged torch metadata
+        id: check
         if: ${{ !cancelled() && inputs.package == 'torch' }}
         shell: bash
         run: |
@@ -153,6 +155,7 @@ jobs:
             source ./release/release_versions.sh
             python release/pypi/check_staged_metadata.py \
               --dir "${RUNNER_TEMP}/staged-metadata" \
+              --result "${RUNNER_TEMP}/staged-check.json" \
               --package torch \
               --version "${PYTORCH_VERSION}" \
               --platform manylinux_x86_64 \
@@ -160,6 +163,37 @@ jobs:
               --platform win_amd64 \
               --platform macosx_arm64 \
               --compare-python 3.11
+
+      # Steps 3.6 (staged) and 3.7 (valid, within the size limit) of the release portal.
+      # Only a torch run that is not a dry run reports; reporting must not fail staging.
+      - name: Report to the release portal
+        if: ${{ !cancelled() && inputs.package == 'torch' && inputs.dryrun == 'disabled' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          STAGED: ${{ steps.stage.outcome }}
+          VALIDATED: ${{ steps.check.outcome }}
+          CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+          CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+          CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+        run: |
+            set -euo pipefail
+            source ./release/release_versions.sh
+            python -c "import yaml" 2>/dev/null || pip install PyYAML==6.0.3
+            staged_text="torch ${PYTORCH_VERSION} to s3://pytorch-backup/torch-${PYTORCH_VERSION}-pypi-staging/: ${STAGED}"
+            validated_text="check_staged_metadata.py: ${VALIDATED}"
+            result="${RUNNER_TEMP}/staged-check.json"
+            if [[ -f "${result}" ]]; then
+              validated_text="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["summary"])' "${result}")"
+            fi
+            python tools/analytics/release_pipeline_report.py \
+              --release "${PYTORCH_VERSION}" \
+              --workflow release-stage-pypi.yml \
+              --outcome "staged=${STAGED}" \
+              --outcome "validated=${VALIDATED}" \
+              --evidence "staged=${staged_text}" \
+              --evidence "validated=${validated_text}" \
+              --write-to-clickhouse
 
       # always(): staging fans out over several platforms, so a mid-run failure
       # still leaves a partial set in the staging bucket worth listing.

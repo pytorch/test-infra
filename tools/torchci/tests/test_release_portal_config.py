@@ -500,6 +500,22 @@ class TestChecks(TestCase):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])
 
+    def test_the_release_pipeline_check(self):
+        good = {
+            "type": "release_pipeline",
+            "workflow": "release-stage-pypi.yml",
+            "outcome": "staged",
+        }
+        self.assertEqual(self.errors(good), [])
+        for bad in (
+            {k: v for k, v in good.items() if k != "outcome"},
+            {**good, "outcome": ""},
+            {**good, "workflow": "no-such-workflow.yml"},
+            {**good, "ref": "main"},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
     def test_the_dev_discuss_post_check(self):
         for good in (
             {"type": "dev_discuss_post", "title_starts_with": "PyTorch {minor} RC1"},
