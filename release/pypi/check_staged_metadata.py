@@ -11,9 +11,12 @@ METADATA and its size go to a directory. The check then:
   classifiers and Requires-Dist (uv, Poetry and PDM apply one wheel's metadata to
   every wheel of a version). A requirement declared twice is compared once.
 - writes that metadata and the wheel sizes to the job summary
+- compares the number and names of the staged files with the previous minor
+  release's on PyPI
 - compares the wheels of one Python (3.11 by default) with the same Python's wheels
   of the newest release of the previous minor version on PyPI: Requires-Dist
-  changes and size. This is for review and does not fail.
+  changes and size.
+The comparisons with the previous release are for review and do not fail.
 
 Usage:
 $ python check_staged_metadata.py --record <wheel> --dir <dir>
@@ -137,6 +140,29 @@ def diff_requires_dist(previous: List[str], staged: List[str]) -> List[str]:
     return lines
 
 
+def compare_file_names(
+    staged: List[str], previous_files: List[str], version: str, previous: str
+) -> List[str]:
+    """The staged file names against the previous release's on PyPI, with the
+    previous version replaced by the staged one, so only real differences show"""
+    renamed = {f.replace(f"-{previous}-", f"-{version}-"): f for f in previous_files}
+    only_staged = sorted(set(staged) - renamed.keys())
+    only_previous = sorted(renamed[f] for f in renamed.keys() - set(staged))
+    lines = [
+        f"### Files compared with {previous} on PyPI",
+        "",
+        f"{len(staged)} files staged, {len(previous_files)} in {previous}",
+        "",
+    ]
+    if not only_staged and not only_previous:
+        lines.append("Same file names, apart from the version")
+    if only_staged:
+        lines += [f"Only staged for {version}:", "```", *only_staged, "```"]
+    if only_previous:
+        lines += [f"Only in {previous}:", "```", *only_previous, "```"]
+    return lines
+
+
 def _mb(size: int) -> str:
     return f"{size / 2**20:.1f}"
 
@@ -165,8 +191,10 @@ def compare_with_previous(
             _fetch(PYPI_JSON.format(package=package, version=f"{previous}/"))
         )["urls"]
     }
+    lines = compare_file_names(sorted(sizes), sorted(files), version, previous)
     tag = python_tag(python)
-    lines = [
+    lines += [
+        "",
         f"### Compared with {package} {previous} on PyPI (Python {python})",
         "",
         f"| platform | {previous} MB | {version} MB | change |",
