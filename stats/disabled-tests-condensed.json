@@ -1443,5 +1443,12 @@
     [
       "inductor"
     ]
+  ],
+  "test_vjpvjp_linalg_householder_product_cuda_float32 (__main__.TestOperatorsDeviceCUDA)": [
+    "208681",
+    "https://github.com/pytorch/pytorch/issues/208681",
+    [
+      "rocm"
+    ]
   ]
 }
