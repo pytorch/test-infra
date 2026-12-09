@@ -142,9 +142,15 @@ validator, and a row here.
 
 `github_ref_exists`, `github_issue_state` and `version_bumped` are collected by
 `record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
-scan. A `github_issue_state` step whose `issue` is `{tracker_issue}` or
-`{validation_issue}` finds the issue by the `discovery` rules below; its evidence links to
-the issue, which is also where HUD takes the release's tracker and validation links from.
+scan. A `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`
+or `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
+`repo`; its evidence links to the issue, which is also where HUD takes the release's
+tracker and validation links from.
+
+The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
+(`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
+`release-notes-review`). Step 2.18 is done once the issue exists. Step 3.8 is in progress
+while it is open and done once it is closed.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -421,8 +427,8 @@ matrix. A value is a URL, or `{test, release}` for one that moves when the relea
 ### Template variables
 
 Check parameters can use `{version}`, `{minor}`, `{branch}`, `{rc}`, `{tracker_issue}`,
-`{validation_issue}`, `{milestone}`, `{tracker_issue_url}` and `{validation_issue_url}`.
-The last four come from the release file. `{triton_version}` is `versions.triton`. Any other
+`{validation_issue}`, `{release_notes_issue}`, `{milestone}`, `{tracker_issue_url}` and
+`{validation_issue_url}`. The last six come from the release file or discovery. `{triton_version}` is `versions.triton`. Any other
 `{name}` is an error.
 
 ## releases/&lt;version&gt;.yml
@@ -437,7 +443,7 @@ add: []                      # complete steps for this release only
 # Optional, only to override what is derived or discovered:
 # type: minor                # derived: X.Y.0 is minor, X.Y.Z is patch
 # branch: release/2.16       # derived: release/X.Y
-# links: {milestone: "2.16.0", tracker_issue: 123456, validation_issue: 123457}
+# links: {milestone: "2.16.0", tracker_issue: 123456, validation_issue: 123457, release_notes_issue: 481}
 ```
 
 The resolved config applies the file to `steps.yml` in this order: `remove`, then
@@ -454,6 +460,7 @@ A release file does not name the release's GitHub objects. The `discovery` block
 | Milestone | the milestone in `pytorch/pytorch` titled exactly with the version, e.g. `2.16.0` |
 | Tracker issue | an issue with the `release tracker` label titled `[v2.16.0] Release Tracker` (a dot after the `v` is accepted) |
 | Validation issue | for a minor release, `Release 2.16 validations ...` or `Release 2.16.0 validations ...`; for a patch release, `Release 2.15.1 validations ...` |
+| Release notes issue | an issue in `meta-pytorch/torch-release-notes` with the `release-notes-review` label whose title names the version, e.g. `[2.16.0] Release notes review`; if no title does, one whose description does (`match_body`). The version must not be part of a longer one |
 
 The collector finds them for its own checks, and HUD finds them again when it draws a
 release, from the same rules. If several issues match, the newest wins. If none matches, the link is empty and the steps

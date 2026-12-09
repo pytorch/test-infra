@@ -2198,7 +2198,7 @@ def github_step_rows(
     release: str,
     config: Dict[str, Any],
     ref_exists: Callable[[str, str, str], bool],
-    issue_for: Callable[[str], Optional[Dict[str, Any]]],
+    issue_for: Callable[[str, str], Optional[Dict[str, Any]]],
     version_on: Callable[[str, str, str], Optional[str]],
     rcs: List[str],
     config_sha: str,
@@ -2209,8 +2209,8 @@ def github_step_rows(
     """
     The misc.release_event rows of one scan of the release's github_ref_exists,
     github_issue_state and version_bumped steps. The GitHub lookups are parameters:
-    ref_exists(repo, ref, kind), issue_for(placeholder or number) -> {number, title, url,
-    state} or None, version_on(repo, branch, path) -> the file's first line or None.
+    ref_exists(repo, ref, kind), issue_for(placeholder or number, repo) -> {number, title,
+    url, state} or None, version_on(repo, branch, path) -> the file's first line or None.
     rcs are the release candidates observed for the release, in numeric order.
     """
     branch = config["branch"]
@@ -2252,7 +2252,7 @@ def github_step_rows(
                         page = "branches/all" if kind == "branch" else "tags"
                         url = f"https://github.com/{missing[0]}/{page}"
             elif ctype == "github_issue_state":
-                issue = issue_for(str(check["issue"]))
+                issue = issue_for(str(check["issue"]), check["repo"])
                 expect = check["expect"]
                 if issue is None:
                     status = "todo"
