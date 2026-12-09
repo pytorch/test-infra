@@ -120,6 +120,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "optional": {"carries_dates"},
     },
     "version_bumped": {"required": {"repo", "branch", "path"}, "optional": set()},
+    "release_pipeline": {"required": {"workflow", "outcome"}, "optional": set()},
 }
 # "exists": the issue was created, whatever its state now (a tracker is closed when the
 # release is over, and "created" must stay done)
@@ -359,6 +360,22 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 errors.append(
                     f"{where}: check pypi_release `{key}` must be a non-empty string"
                 )
+    elif ctype == "release_pipeline":
+        for key in ("workflow", "outcome"):
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check release_pipeline `{key}` must be a non-empty string"
+                )
+        workflow = check.get("workflow")
+        if (
+            isinstance(workflow, str)
+            and workflow
+            and not (REPO_ROOT / ".github" / "workflows" / workflow).is_file()
+        ):
+            errors.append(
+                f"{where}: check release_pipeline `workflow` {workflow!r} is not in "
+                ".github/workflows"
+            )
     elif ctype in ("milestone_outstanding_items", "release_tracker_cherry_picks"):
         repo = check.get("repo")
         if "repo" in check and not (isinstance(repo, str) and "/" in repo):
