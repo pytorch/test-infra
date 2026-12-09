@@ -247,14 +247,10 @@ class TestGhcrDockerTags(TestCase):
         cpu_tag = "2.16.0-runtime"
         manifests = {
             f"https://ghcr.io/v2/pytorch/pytorch-test/manifests/{cuda_tag}": {
-                "manifests": [
-                    {"platform": {"os": "linux", "architecture": "amd64"}}
-                ]
+                "manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]
             },
             f"https://ghcr.io/v2/pytorch/pytorch-test/manifests/{cpu_tag}": {
-                "manifests": [
-                    {"platform": {"os": "linux", "architecture": "arm64"}}
-                ]
+                "manifests": [{"platform": {"os": "linux", "architecture": "arm64"}}]
             },
         }
         calls = []

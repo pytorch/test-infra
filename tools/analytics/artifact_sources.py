@@ -288,7 +288,9 @@ def ghcr_docker_files(
                 )
                 if platform.get("os") == "linux" and architecture:
                     files.append(
-                        PublishedFile(tag, package_url, None, None, "linux", architecture)
+                        PublishedFile(
+                            tag, package_url, None, None, "linux", architecture
+                        )
                     )
         url = _ghcr_next_page(headers.get("link"), url)
     return files
