@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import gzip
+import json
 import logging
-from datetime import datetime, timedelta
+import random
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
+from greenlight import repo_config
 from greenlight.constants import FINGERPRINT_QUIET
+from greenlight.guards import IterationTimeout
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
-from greenlight.scan_memory import FingerprintCache, ScanMemory
+from greenlight.scan_memory import DrainPass, FingerprintCache, ScanMemory, _Entry, _Key
+
+_EPOCH_NAIVE = datetime(1970, 1, 1)
 
 _STARTED = datetime(2026, 10, 13, 12, 0, 0)
 
@@ -262,3 +270,262 @@ def test_a_drain_pass_remembers_a_clean_pr_only_once_its_updated_at_is_quiet():
     assert not current.is_clean(1, quiet + timedelta(seconds=1))
     assert not current.is_clean(2, young)
     assert not current.is_clean(3, None)
+
+
+_MICRO = datetime(2026, 10, 13, 11, 54, 3, 987654)
+_DIGEST_A = "d" * 64
+_DIGEST_B = "e" * 64
+
+
+def _entry(updated_at: datetime, head_sha: str, digest: str, result: tuple[str, str] | ReviewSkip) -> _Entry:
+    return _Entry(_Key(updated_at, head_sha, digest), result)
+
+
+def _full() -> ScanMemory:
+    """A memory with every field set: hash and skip results, two digests, a drain mid-pass, settings."""
+    memory = ScanMemory()
+    memory.mark_full_tick(_MICRO)
+    memory._fingerprints = {
+        7: _entry(_MICRO, "headsha7", _DIGEST_A, ("headsha7", "a" * 64)),
+        8: _entry(_MICRO - timedelta(days=400), "headsha8", _DIGEST_B, ("otherhead", "b" * 64)),
+        9: _entry(datetime(1969, 12, 31, 23, 59, 59, 1), "h9", _DIGEST_A, ReviewSkip(CHANGES_REQUESTED, "by Zoë ✓")),
+    }
+    memory.off_since(_MICRO + timedelta(microseconds=1))
+    current = memory.start_drain_pass("runs unfinished: ünïcode", recorded=frozenset({3, 1, 2}))
+    current.visited.update({(0, 3), (1, 10), (1, 2)})
+    current.clean.update({10: _MICRO, 11: datetime(2026, 1, 1)})
+    current.checked, current.dismissed, current.failures = 5, 2, 1
+    memory.complete_drain(1)
+    memory.last_settings = repo_config.Settings(
+        "pytorch/vision",
+        "unreadable",
+        repo_config.RepoEntry("pytorch/vision", "greenlight", "gate", "write_permission", "shadow", "maintain"),
+        served=False,
+        problem="config unreadable — 503",
+    )
+    memory.last_settings_etag = 'W/"etag-ü"'
+    memory.last_settings_raw = b"mode: off\n\xff\x00\xfe"
+    return memory
+
+
+def _round_trip(memory: ScanMemory) -> ScanMemory:
+    return ScanMemory.from_bytes(memory.to_bytes())
+
+
+def test_a_cold_memory_round_trips_cold():
+    decoded = _round_trip(ScanMemory())
+
+    assert vars(decoded) == vars(ScanMemory())
+    assert not decoded.has_drain()
+
+
+def test_a_memory_with_every_field_set_round_trips_exactly():
+    original = _full()
+
+    decoded = _round_trip(original)
+
+    assert vars(decoded) == vars(original)
+    assert decoded.drain_pass() is not original.drain_pass()
+    assert all(isinstance(e.result, tuple | ReviewSkip) for e in decoded._fingerprints.values())
+    times = [decoded._last_full_tick_started, decoded._off_since, *decoded.drain_pass().clean.values()]  # type: ignore[union-attr]
+    times += [e.key.updated_at for e in decoded._fingerprints.values()]
+    assert all(t is not None and t.tzinfo is None for t in times)
+    assert decoded._fingerprints[7].key.updated_at.microsecond == 987654
+
+
+def test_a_decoded_memory_keeps_deciding_as_the_original():
+    original = _cached()
+    original.mark_full_tick(_STARTED)
+
+    decoded = _round_trip(original)
+
+    assert not decoded.full_tick_due(_STARTED + timedelta(minutes=14))
+    assert _tick(decoded).lookup(1) == _RESULT
+    assert decoded.drain_completed_by() is None
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        None,
+        repo_config.Settings("acme/widgets", "absent", None, served=False),
+        repo_config.Settings("pytorch/pytorch", "valid", repo_config.BUILTIN_PYTORCH, served=True),
+        repo_config.Settings("acme/widgets", "invalid", None, served=False, problem="invalid config, refused: x"),
+    ],
+)
+def test_settings_round_trip_with_or_without_an_entry(settings):
+    memory = ScanMemory()
+    memory.last_settings = settings
+
+    assert _round_trip(memory).last_settings == settings
+
+
+def test_a_drain_pass_with_no_blocker_and_nothing_visited_round_trips():
+    memory = ScanMemory()
+    memory.start_drain_pass(None)
+    memory.start_drain_pass(None)
+
+    decoded = _round_trip(memory)
+
+    assert vars(decoded) == vars(memory)
+    assert decoded.drain_pass() == DrainPass(2, None)
+
+
+def test_random_memories_round_trip_exactly():
+    rng = random.Random(878)  # noqa: S311 -- seeded test data, not secrets
+    for _ in range(50):
+        memory = ScanMemory()
+        if rng.random() < 0.5:
+            memory.mark_full_tick(_EPOCH_NAIVE + timedelta(microseconds=rng.randrange(-(10**15), 10**17)))
+        for number in rng.sample(range(1, 200000), rng.randrange(0, 40)):
+            head = f"{rng.getrandbits(160):040x}"
+            result: tuple[str, str] | ReviewSkip = (
+                ReviewSkip(rng.choice(["human_approved", CHANGES_REQUESTED]), f"by user{rng.randrange(9)} ✓")
+                if rng.random() < 0.3
+                else (head if rng.random() < 0.8 else "x", f"{rng.getrandbits(256):064x}")
+            )
+            when = _EPOCH_NAIVE + timedelta(microseconds=rng.randrange(10**17))
+            memory._fingerprints[number] = _entry(when, head, rng.choice([_DIGEST_A, _DIGEST_B, "f"]), result)
+        if rng.random() < 0.5:
+            current = memory.start_drain_pass(
+                rng.choice([None, "blocked"]), recorded=frozenset(rng.sample(range(99), 5))
+            )
+            current.visited.update((rng.randrange(2), rng.randrange(99)) for _ in range(rng.randrange(9)))
+            current.clean.update((rng.randrange(99), _MICRO + timedelta(seconds=rng.random())) for _ in range(3))
+        memory.last_settings_raw = rng.randbytes(rng.randrange(0, 50)) if rng.random() < 0.5 else None
+
+        assert vars(_round_trip(memory)) == vars(memory)
+
+
+def test_each_distinct_approvers_digest_is_stored_once():
+    memory = ScanMemory()
+    memory._fingerprints = {
+        n: _entry(_MICRO, f"h{n}", _DIGEST_A if n % 2 else _DIGEST_B, (f"h{n}", "a" * 64)) for n in range(100)
+    }
+
+    form = json.loads(gzip.decompress(memory.to_bytes()))
+
+    assert form["digests"] == [_DIGEST_B, _DIGEST_A]
+    assert all(row[5] is None for row in form["fingerprints"])
+    assert memory.to_bytes() == memory.to_bytes()
+
+
+def test_three_thousand_realistic_entries_fit_well_inside_one_dynamodb_item():
+    rng = random.Random(3000)  # noqa: S311 -- seeded test data, not secrets
+    memory = ScanMemory()
+    for index in range(3000):
+        head = f"{rng.getrandbits(160):040x}"
+        when = datetime(2026, 12, 9) - timedelta(seconds=rng.randrange(86400 * 30))
+        memory._fingerprints[140000 + index * 7] = _entry(when, head, _DIGEST_A, (head, f"{rng.getrandbits(256):064x}"))
+
+    encoded = memory.to_bytes()
+
+    assert len(encoded) < 240_000
+    assert vars(ScanMemory.from_bytes(encoded)) == vars(memory)
+
+
+def test_to_bytes_refuses_an_aware_datetime():
+    memory = ScanMemory()
+    memory.mark_full_tick(datetime(2026, 1, 1, tzinfo=UTC))
+
+    with pytest.raises(TypeError):
+        memory.to_bytes()
+
+
+def _blob(form: object) -> bytes:
+    return gzip.compress(json.dumps(form).encode())
+
+
+def _good_form() -> dict[str, Any]:
+    form: dict[str, Any] = json.loads(gzip.decompress(_full().to_bytes()))
+    return form
+
+
+def _with(path: tuple[object, ...], value: object) -> bytes:
+    form = _good_form()
+    target: Any = form
+    for step in path[:-1]:
+        target = target[step]
+    target[path[-1]] = value
+    return _blob(form)
+
+
+def _without(key: str) -> bytes:
+    form = _good_form()
+    del form[key]
+    return _blob(form)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"not gzip", id="not-gzip"),
+        pytest.param(_full().to_bytes()[:-9], id="truncated-gzip"),
+        pytest.param(gzip.compress(b"{not json"), id="not-json"),
+        pytest.param(gzip.compress(b"\xff\xfe"), id="not-utf8"),
+        pytest.param(_blob([1, 2]), id="not-an-object"),
+        pytest.param(_with(("version",), 2), id="unknown-version"),
+        pytest.param(_with(("version",), True), id="bool-version"),
+        pytest.param(_with(("version",), 1.0), id="float-version"),
+        pytest.param(_without("version"), id="no-version"),
+        pytest.param(_without("fingerprints"), id="missing-key"),
+        pytest.param(_with(("last_full_tick_started",), "2026-10-13T12:00:00"), id="string-time"),
+        pytest.param(_with(("last_full_tick_started",), 10**30), id="time-overflow"),
+        pytest.param(_with(("drain_passes",), True), id="bool-int"),
+        pytest.param(_with(("digests",), "abc"), id="digests-not-array"),
+        pytest.param(_with(("digests", 0), 5), id="digest-not-string"),
+        pytest.param(_with(("fingerprints", 0), [1, 2, 3]), id="short-row"),
+        pytest.param(_with(("fingerprints", 0, 3), 9), id="digest-index-out-of-range"),
+        pytest.param(_with(("fingerprints", 0, 4), "x"), id="unknown-result-kind"),
+        pytest.param(_with(("fingerprints", 0, 6), None), id="null-eval-hash"),
+        pytest.param(_with(("drain_pass", "visited", 0), [1]), id="visited-not-a-pair"),
+        pytest.param(_with(("drain_pass", "clean"), {"10": 1}), id="clean-not-array"),
+        pytest.param(_with(("drain_pass", "recorded", 0), "1"), id="recorded-not-int"),
+        pytest.param(_with(("last_settings", "kind"), "weird"), id="unknown-settings-kind"),
+        pytest.param(_with(("last_settings", "entry", "mode"), "turbo"), id="unknown-mode"),
+        pytest.param(_with(("last_settings", "served"), 1), id="served-not-bool"),
+        pytest.param(_with(("last_settings_raw",), "!!not base64!!"), id="bad-base64"),
+        pytest.param(_with(("last_settings_etag",), 3), id="etag-not-string"),
+    ],
+)
+def test_a_blob_it_cannot_read_starts_cold_with_a_warning(data, caplog):
+    with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
+        decoded = ScanMemory.from_bytes(data)
+
+    assert vars(decoded) == vars(ScanMemory())
+    (record,) = [r for r in caplog.records if r.name == "greenlight.scan_memory"]
+    assert record.levelno == logging.WARNING
+    assert "starting cold" in record.getMessage()
+    assert record.exc_info is not None
+
+
+def test_the_good_form_used_for_corruption_cases_decodes():
+    assert vars(ScanMemory.from_bytes(_blob(_good_form()))) == vars(_full())
+
+
+def test_an_iteration_timeout_while_reading_propagates(monkeypatch):
+    def timeout(_data: bytes) -> bytes:
+        raise IterationTimeout("iteration exceeded")
+
+    monkeypatch.setattr(gzip, "decompress", timeout)
+
+    with pytest.raises(IterationTimeout):
+        ScanMemory.from_bytes(b"anything")
+
+
+def test_has_drain_holds_while_any_drain_state_is_held():
+    assert not ScanMemory().has_drain()
+
+    seen_off = ScanMemory()
+    seen_off.off_since(_STARTED)
+    passing = ScanMemory()
+    passing.start_drain_pass(None)
+    completed = ScanMemory()
+    completed.complete_drain(1)
+
+    assert seen_off.has_drain()
+    assert passing.has_drain()
+    assert completed.has_drain()
+    seen_off.clear_drain()
+    assert not seen_off.has_drain()
