@@ -7,8 +7,13 @@ import { fetcher } from "lib/GeneralUtils";
 import useSWR from "swr";
 
 // Shared with QueuedJobsByMachineTypeTable so the summary and the job list it
-// drills into always cover the same repos. repo = "" means every repo in org.
-export const QUEUED_JOBS_SCOPE = { org: "pytorch", repo: "" };
+// drills into always cover the same repos. repo = "" means every repo in the
+// listed orgs. Keep in sync with scripts/updateQueueTimes.mjs, which snapshots
+// the same scope into the queue times history.
+export const QUEUED_JOBS_SCOPE = {
+  orgs: ["pytorch", "meta-pytorch"],
+  repo: "",
+};
 
 export default function QueuedJobsTable({
   machineTypeFilter,
@@ -17,8 +22,8 @@ export default function QueuedJobsTable({
   machineTypeFilter: string | null;
   onClearFilter: () => void;
 }) {
-  // Every repo in the pytorch org, not only pytorch/pytorch (the query's
-  // default, kept for out-of-repo callers of the public endpoint).
+  // Every repo in the pytorch and meta-pytorch orgs, not only pytorch/pytorch
+  // (the query's default, kept for out-of-repo callers of the public endpoint).
   const url = `/api/clickhouse/queued_jobs?parameters=${encodeURIComponent(
     JSON.stringify(QUEUED_JOBS_SCOPE)
   )}`;
@@ -70,10 +75,10 @@ export default function QueuedJobsTable({
           field: "repo",
           headerName: "Repo",
           flex: 1,
+          // Drop the owner only for pytorch repos so meta-pytorch ones stay
+          // distinguishable, e.g. "vision" vs "meta-pytorch/monarch".
           valueFormatter: (value: string) =>
-            value?.startsWith(`${QUEUED_JOBS_SCOPE.org}/`)
-              ? value.substring(QUEUED_JOBS_SCOPE.org.length + 1)
-              : value,
+            value?.startsWith("pytorch/") ? value.substring(8) : value,
         },
         {
           field: "source",
