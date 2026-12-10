@@ -200,7 +200,7 @@ describe("the committed config", () => {
       type: "minor",
       branch: "release/2.99",
     });
-    expect(config.steps).toHaveLength(51);
+    expect(config.steps).toHaveLength(52);
   });
 });
 

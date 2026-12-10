@@ -233,7 +233,7 @@ describe("GET /api/releases/{version}/config", () => {
       type: "patch",
       branch: "release/2.15",
     });
-    expect(body.steps).toHaveLength(36);
+    expect(body.steps).toHaveLength(37);
   });
 
   test("a release with a file of its own has a config before any state exists", async () => {
