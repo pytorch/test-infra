@@ -424,9 +424,7 @@ class TestRows(TestCase):
             check,
         )
         self.assertEqual(rows[0]["status"], "todo")
-        self.assertEqual(
-            observed, [("https://example.test/catalogue", "stable")]
-        )
+        self.assertEqual(observed, [("https://example.test/catalogue", "stable")])
 
     def test_override_dependency_must_be_done(self):
         config = deepcopy(CONFIG)

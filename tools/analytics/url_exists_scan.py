@@ -326,9 +326,7 @@ def step_rows(
                     if not required_exists:
                         exists = False
                         evidence_url = required_url
-                        evidence = (
-                            f"{evidence}; required URL {required_url}: {required_evidence}"
-                        )
+                        evidence = f"{evidence}; required URL {required_url}: {required_evidence}"
                         break
                 else:
                     if resolved_required_urls:
