@@ -1038,14 +1038,6 @@
       "rocm"
     ]
   ],
-  "test_mxfp8_nvfp4_scaled_grouped_mm_2d_2d_G_1_M_2048_N_8192_K_16640_format_mxfp8_use_out_True_mps (__main__.TestFP8MatmulDeviceMPS)": [
-    "207840",
-    "https://github.com/pytorch/pytorch/issues/207840",
-    [
-      "mac",
-      "macos"
-    ]
-  ],
   "test_nested_compile_in_backend_preserves_user_objects_cuda (__main__.TestStreamsCUDA)": [
     "201135",
     "https://github.com/pytorch/pytorch/issues/201135",
