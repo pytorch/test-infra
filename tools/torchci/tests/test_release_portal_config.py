@@ -289,13 +289,13 @@ class TestApplicability(TestCase):
         for window in (
             {"opens": "branch_cut", "closes": "ga"},
             {"opens": "branch_cut"},
+            {"opens": "ga"},
             {"closes": "ga"},
         ):
             with self.subTest(window=window):
                 self.assertEqual(self.errors(window=window), [])
         for window in (
             {},
-            {"opens": "ga"},
             {"closes": "branch_cut"},
             {"after": "ga"},
             "ga",

@@ -17,7 +17,8 @@
 #           has no branch cut, so those steps list `types: [minor]`; a step that does not
 #           apply is left out of the resolved config, and dependencies on it are dropped.
 #   window  when the step is live, by what can be observed: it opens when the release
-#           branch exists (`branch_cut`) and closes when the release tag exists (`ga`).
+#           branch exists (`branch_cut`) or the release is published (`ga`), and closes
+#           when the release tag exists (`ga`).
 #           Before it opens the step is to do and its check is not run; after it closes
 #           the step is done and its check is not run.
 #
@@ -521,8 +522,17 @@ steps:
     tier: M
     owner: docs-team
     due: {anchor: ga, offset_days: 0}
-    # Versioned docs exist before GA; their availability does not prove publication.
-    check: {type: manual_link, what_to_check: "The docs team confirms GA docs are published and the stable documentation points to this release", link: "https://docs.pytorch.org/docs/stable/"}
+    depends_on: ["4.5"]
+    window: {opens: ga}
+    # Versioned docs exist before GA; the preferred stable entry is the publication signal.
+    check:
+      type: url_exists
+      url: "https://docs.pytorch.org/docs/pytorch-versions.json"
+      contains: |-
+        "name": "v{version} (stable)",
+            "version": "{minor}",
+            "url": "https://docs.pytorch.org/docs/{minor}/",
+            "preferred": true
   - id: "4.7"
     phase: 4
     name: Announcement posted on dev-discuss

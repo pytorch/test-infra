@@ -306,10 +306,11 @@ timeout or server error writes no row, preserving the prior state. Informational
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
 
-Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
-that GA docs are published and the stable documentation points to the release. A versioned
-docs page can answer 200 before GA, so its availability does not establish publication.
-Patch releases share the minor's docs URL and do not include this step.
+Step 4.6 applies only to minor releases. From GA onward, `url_exists` checks the published
+`pytorch-versions.json` catalogue: the release's minor version must be the preferred stable
+documentation entry. A versioned docs page can answer 200 before GA, so its availability does
+not establish publication. Patch releases share the minor's docs URL and do not include this
+step.
 
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.

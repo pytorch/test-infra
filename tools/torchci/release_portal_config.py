@@ -131,7 +131,7 @@ INDEXES = ("download.pytorch.org", "pypi", "dockerhub", "ghcr")
 CHANNELS = ("test", "release")
 PACKAGE_TYPES = ("wheel", "libtorch", "docker")
 
-WINDOW_OPENS = ("branch_cut",)
+WINDOW_OPENS = ("branch_cut", "ga")
 WINDOW_CLOSES = ("ga",)
 
 STEP_FIELDS = {
