@@ -42,6 +42,18 @@ TORCH_ONLY_DESIRED_CUDA = {
     "release": ["cu135", "rocm10.1", "rocm10.2"],
 }
 
+# Linux validation of these CUDA versions installs torch, then in a second pip command
+# torchvision from the index of the CUDA version given here, instead of validating
+# torch alone. torchvision only needs the same CUDA major version as torch
+# (torchvision/extension.py), so the cu134 torchvision 0.29.2 works with torch cu135.
+# Scripts that install torch alone drop everything from " && ". Not used for the
+# getting started matrix.
+TORCHVISION_FALLBACK_DESIRED_CUDA = {
+    "nightly": {},
+    "test": {"cu135": "cu134"},
+    "release": {"cu135": "cu134"},
+}
+
 # Python versions with no torch wheels on PyPI. The release channel normally
 # validates via a bare `pip3 install torch`, which resolves against PyPI; for
 # these it must use --index-url download.pytorch.org instead. Empty while every
@@ -432,6 +444,16 @@ def get_wheel_install_command(
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_WHL
     else:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_WHL
+
+    torchvision_cuda = TORCHVISION_FALLBACK_DESIRED_CUDA[channel].get(desired_cuda)
+    if os == LINUX and torchvision_cuda and not getting_started:
+        torch_url = get_base_download_url_for_repo(
+            "whl", channel, gpu_arch_type, desired_cuda
+        )
+        torchvision_url = get_base_download_url_for_repo(
+            "whl", channel, gpu_arch_type, torchvision_cuda
+        )
+        return f"{WHL_INSTALL_BASE} torch --index-url {torch_url} && {WHL_INSTALL_BASE} torchvision --index-url {torchvision_url}"  # noqa: E501
 
     if desired_cuda in TORCH_ONLY_DESIRED_CUDA[channel]:
         PACKAGES_TO_INSTALL = "torch"

@@ -2,6 +2,9 @@ _INSTALL_TORCH_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null &
 source "${_INSTALL_TORCH_DIR}/uv_env.sh"
 install_uv
 create_uv_venv "${ENV_NAME}" "${MATRIX_PYTHON_VERSION}"
+# Drop the second pip command that installs torchvision from another index
+# (TORCHVISION_FALLBACK_DESIRED_CUDA in generate_binary_build_matrix.py).
+export MATRIX_INSTALLATION="${MATRIX_INSTALLATION%% && *}"
 export MATRIX_INSTALLATION="${MATRIX_INSTALLATION/torchvision}"
 export MATRIX_INSTALLATION="${MATRIX_INSTALLATION/torchaudio}"
 # if RELESE version is passed as parameter - install speific version
