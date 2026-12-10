@@ -13,10 +13,13 @@
 --- query neither filters nor reorders on it, and the metrics page does not
 --- either by default; it only annotates the row.
 ---
---- Scope: the org param plus an optional repo param (repository name, '' = every repo in org except pytorch-canary).
---- The defaults (pytorch / pytorch) keep the original pytorch/pytorch-only
---- behaviour for callers that pass no parameters, e.g. tools/torchci/queue_alert.py; the
---- metrics page passes repo = '' to cover the whole pytorch org.
+--- Scope: the orgs param (GitHub org logins) plus an optional repo param (repository
+--- name, '' = every repo in those orgs except pytorch-canary). The defaults
+--- (['pytorch'] / pytorch) keep the original pytorch/pytorch-only behaviour for
+--- callers that pass no parameters, e.g. tools/torchci/queue_alert.py; the metrics
+--- page passes orgs = ['pytorch', 'meta-pytorch'] and repo = '' to cover every repo
+--- in both orgs. A caller still sending the old `org` param has it ignored and gets
+--- the ['pytorch'] default, which is what every such caller asked for.
 WITH possible_queued_jobs AS (
     SELECT
         id,
@@ -133,7 +136,7 @@ ec2_queued_jobs AS (
     WHERE
         job.id IN (SELECT id FROM possible_queued_jobs)
         AND workflow.id IN (SELECT run_id FROM possible_queued_jobs)
-        AND workflow.repository.'owner'.'login' = {org: String}
+        AND workflow.repository.'owner'.'login' IN {orgs: Array(String)}
         AND (
             --- pytorch-canary is for testing CI changes, so it is left out of
             --- the org-wide view
@@ -206,7 +209,7 @@ arc_queued_jobs AS (
     WHERE
         job.id IN (SELECT id FROM possible_queued_jobs)
         AND workflow.id IN (SELECT run_id FROM possible_queued_jobs)
-        AND workflow.repository.'owner'.'login' = {org: String}
+        AND workflow.repository.'owner'.'login' IN {orgs: Array(String)}
         AND (
             --- pytorch-canary is for testing CI changes, so it is left out of
             --- the org-wide view

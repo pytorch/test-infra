@@ -336,7 +336,10 @@ def get_jobs_interval(
             INNER JOIN default.workflow_run AS workflow ON workflow.id = job.run_id
         WHERE
             -- Must match the queued_jobs_by_label scope in torchci/scripts/updateQueueTimes.mjs
-            job.dynamoKey LIKE 'pytorch/%'
+            (
+                job.dynamoKey LIKE 'pytorch/%'
+                OR job.dynamoKey LIKE 'meta-pytorch/%'
+            )
             AND job.dynamoKey NOT LIKE 'pytorch/pytorch-canary/%'
             -- GitHub-hosted runner: 'GitHub Actions' group, or a larger runner named <label>-<id>
             AND NOT (
