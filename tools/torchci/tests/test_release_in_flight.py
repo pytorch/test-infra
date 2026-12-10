@@ -22,6 +22,7 @@ from analytics.github_analyze import (  # noqa: E402
     gh_release_candidates,
     github_step_rows,
     GitRepo,
+    issue_checklist_step_rows,
     milestone_issue_statuses,
     milestone_pr_step_rows,
     milestone_step_rows,
@@ -436,6 +437,38 @@ class MilestoneStepRows(TestCase):
         self.assertEqual(
             row["evidence_text"], "No outstanding items in milestone 2.15.0"
         )
+
+
+class IssueChecklistStepRows(TestCase):
+    ISSUE = {
+        "number": 208911,
+        "url": "https://github.com/pytorch/pytorch/issues/208911",
+    }
+    STEP = {"id": "2.8", "check": {"repo": "pytorch/pytorch", "max_unchecked": 0}}
+
+    def rows(self, issue, body):
+        observed = datetime(2026, 12, 10)
+        return issue_checklist_step_rows(
+            "2.16.0", [self.STEP], issue, body, "0" * 40, "1", "", observed
+        )
+
+    def test_unchecked_boxes_keep_the_step_in_progress(self):
+        body = "## CPU\n- [ ] fix one #1\n  * [x] fix two\n- [X] fix three\n"
+        body += "text - [ ] not a task item\n"
+        (row,) = self.rows(self.ISSUE, body)
+        self.assertEqual(row["status"], "in_progress")
+        self.assertEqual(row["evidence_text"], "1 of 3 items unchecked in #208911")
+        self.assertEqual(row["evidence_url"], self.ISSUE["url"])
+        self.assertEqual(json.loads(row["details"])["unchecked"], ["fix one #1"])
+
+    def test_all_boxes_checked_is_done(self):
+        (row,) = self.rows(self.ISSUE, "- [x] a\n- [x] b\n")
+        self.assertEqual(row["status"], "done")
+
+    def test_no_issue_yet_is_todo(self):
+        (row,) = self.rows(None, "")
+        self.assertEqual(row["status"], "todo")
+        self.assertEqual(row["evidence_text"], "no issue found yet")
 
 
 class TrackerCherryPickStepRows(TestCase):

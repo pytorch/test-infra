@@ -119,6 +119,7 @@ cannot read the state, scans the release as before.
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
+| `issue_checklist` | `repo`, `issue`, `max_unchecked` | the issue has at most `max_unchecked` unchecked task-list checkboxes (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
@@ -140,7 +141,7 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_issue_state` and `version_bumped` are collected by
+`github_ref_exists`, `github_issue_state`, `version_bumped` and `issue_checklist` are collected by
 `record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
 scan. A `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`
 or `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
@@ -172,6 +173,11 @@ the evidence as `wrong_branch`; a link that does not identify a pull request is 
 `unresolved`. Neither is silently treated as complete. The collector records the tracker
 comment, its category and trunk-PR link when present, so the board can show the
 outstanding requests separately from milestone items.
+
+`issue_checklist` counts the `- [ ]` and `- [x]` task-list items in the issue body. Step 2.8
+uses it on the validation issue: it is in progress while an item is unchecked and done once
+every item is checked. The evidence shows the count, for example "31 of 39 items unchecked
+in #208911", and the details list the unchecked items.
 
 A pick often names its issue only in the PR body, which the squashed commit on the release
 branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the

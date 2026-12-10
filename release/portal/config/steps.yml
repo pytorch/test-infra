@@ -300,6 +300,14 @@ steps:
     owner: release-manager
     depends_on: ["2.1"]
     check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: exists}
+  - id: "2.8"
+    phase: 2
+    name: No open items in the validation issue
+    tier: M
+    owner: release-manager
+    depends_on: ["2.7"]
+    # in progress while a checkbox of the validation issue is unchecked
+    check: {type: issue_checklist, repo: pytorch/pytorch, issue: "{validation_issue}", max_unchecked: 0}
   - id: "2.9"
     phase: 2
     name: No open feature or release-blocking issues in the milestone
