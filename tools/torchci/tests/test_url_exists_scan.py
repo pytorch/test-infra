@@ -1,3 +1,4 @@
+import json
 import sys
 from copy import deepcopy
 from datetime import date
@@ -192,6 +193,7 @@ class TestRows(TestCase):
                     '    "url": "https://docs.pytorch.org/docs/2.16/",\n'
                     '    "preferred": true',
                 ),
+                ("https://docs.pytorch.org/docs/2.16/index.html", None),
                 (START, RELEASE),
             ],
         )
@@ -331,6 +333,64 @@ class TestRows(TestCase):
         )
         self.assertEqual(rows[0]["status"], "done")
         self.assertEqual(calls, [(DOCS, None)])
+
+    def test_required_urls_must_exist(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [
+            {
+                "id": "4.6",
+                "check": {
+                    "type": "url_exists",
+                    "url": "https://example.test/catalogue",
+                    "contains": "stable",
+                    "required_urls": ["https://example.test/{minor}/index.html"],
+                },
+            }
+        ]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            if url.endswith("index.html"):
+                return False, "HTTP 404"
+            return True, "HTTP 200; page contains stable"
+
+        rows = step_rows(
+            RELEASE,
+            config,
+            [],
+            False,
+            None,
+            False,
+            None,
+            {},
+            date(2026, 11, 30),
+            check,
+        )
+        self.assertEqual(rows[0]["status"], "todo")
+        self.assertEqual(
+            rows[0]["evidence_url"], "https://example.test/2.16/index.html"
+        )
+        self.assertEqual(
+            observed,
+            [
+                ("https://example.test/catalogue", "stable"),
+                ("https://example.test/2.16/index.html", None),
+            ],
+        )
+        self.assertEqual(
+            json.loads(rows[0]["details"])["http_checks"],
+            [
+                {
+                    "url": "https://example.test/catalogue",
+                    "evidence": "HTTP 200; page contains stable",
+                },
+                {
+                    "url": "https://example.test/2.16/index.html",
+                    "evidence": "HTTP 404",
+                },
+            ],
+        )
 
     def test_override_dependency_must_be_done(self):
         config = deepcopy(CONFIG)

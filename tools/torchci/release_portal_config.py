@@ -62,7 +62,10 @@ _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # nothing else is allowed. A check type without parameters has empty sets.
 CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "manual_link": {"required": {"what_to_check", "link"}, "optional": set()},
-    "url_exists": {"required": {"url"}, "optional": {"contains"}},
+    "url_exists": {
+        "required": {"url"},
+        "optional": {"contains", "required_urls"},
+    },
     "github_issue_state": {
         "required": {"repo", "issue", "expect"},
         "optional": set(),
@@ -258,6 +261,15 @@ def _check_errors(where: str, check: Any) -> List[str]:
         ):
             errors.append(
                 f"{where}: check url_exists `contains` must be a non-empty string"
+            )
+        required_urls = check.get("required_urls")
+        if "required_urls" in check and (
+            not isinstance(required_urls, list)
+            or not required_urls
+            or not all(isinstance(url, str) and url for url in required_urls)
+        ):
+            errors.append(
+                f"{where}: check url_exists `required_urls` must be a non-empty list of URLs"
             )
     elif ctype == "github_issue_state":
         one_of("expect", ISSUE_EXPECT)

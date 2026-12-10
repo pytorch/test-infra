@@ -533,6 +533,8 @@ steps:
             "version": "{minor}",
             "url": "https://docs.pytorch.org/docs/{minor}/",
             "preferred": true
+      required_urls:
+        - "https://docs.pytorch.org/docs/{minor}/index.html"
   - id: "4.7"
     phase: 4
     name: Announcement posted on dev-discuss
