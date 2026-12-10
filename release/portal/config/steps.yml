@@ -271,7 +271,7 @@ steps:
     check: {type: rc_binaries, repo: pytorch/pytorch}
   - id: "2.4"
     phase: 2
-    name: RC artifacts are on download.pytorch.org
+    name: All RC artifacts are available on download.pytorch.org/whl/test
     tier: A
     owner: release-manager
     rc_scoped: true
@@ -302,12 +302,12 @@ steps:
     check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: exists}
   - id: "2.8"
     phase: 2
-    name: Run manual tests
+    name: No open items in the validation issue
     tier: M
     owner: release-manager
-    rc_scoped: true
-    depends_on: ["2.4"]
-    check: {type: manual_link, what_to_check: "The manual validation list on the validation issue is complete for this RC", link: "{validation_issue_url}"}
+    depends_on: ["2.7"]
+    # in progress while a checkbox of the validation issue is unchecked
+    check: {type: issue_checklist, repo: pytorch/pytorch, issue: "{validation_issue}", max_unchecked: 0}
   - id: "2.9"
     phase: 2
     name: No open feature or release-blocking issues in the milestone
@@ -378,7 +378,8 @@ steps:
     tier: A
     owner: release-manager
     rc_scoped: true
-    depends_on: ["2.3"]
+    # docker-release.yml builds these on the RC tag push, not the binary workflows
+    depends_on: ["2.1"]
     check: {type: index_listing, index: ghcr, channel: test, package_types: [docker]}
   - id: "2.18"
     phase: 2
@@ -425,8 +426,8 @@ steps:
     tier: M
     owner: release-manager
     depends_on: ["2.7", "3.4"]
-    # in progress while the validation issue is open, done once it is closed
-    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
+    # in progress while a checkbox of the validation issue is unchecked
+    check: {type: issue_checklist, repo: pytorch/pytorch, issue: "{validation_issue}", max_unchecked: 0}
   - id: "3.6"
     phase: 3
     name: PyPI binaries prepared and staged
@@ -554,6 +555,14 @@ steps:
     owner: release-manager
     due: {anchor: ga, offset_days: 1}
     check: {type: url_exists, url: "https://pytorch.org/get-started/locally/", contains: "{version}"}
+  - id: "4.10"
+    phase: 4
+    name: Validation issue closed
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["3.5"]
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

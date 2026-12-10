@@ -81,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 51)
+        self.assertEqual(len(resolved["steps"]), 52)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -646,6 +646,21 @@ class TestChecks(TestCase):
             ),
             [],
         )
+        checklist = {
+            "type": "issue_checklist",
+            "repo": "a/b",
+            "issue": "{validation_issue}",
+            "max_unchecked": 0,
+        }
+        self.assertEqual(self.errors(checklist), [])
+        for bad in (
+            {**checklist, "issue": ""},
+            {**checklist, "repo": "not-a-repo"},
+            {**checklist, "max_unchecked": -1},
+            {**checklist, "max_unchecked": True},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
         # the old name is gone
         self.assertTrue(
             any(

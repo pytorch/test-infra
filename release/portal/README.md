@@ -119,6 +119,7 @@ cannot read the state, scans the release as before.
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
+| `issue_checklist` | `repo`, `issue`, `max_unchecked` | the issue has at most `max_unchecked` unchecked task-list checkboxes (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
@@ -140,7 +141,7 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_issue_state` and `version_bumped` are collected by
+`github_ref_exists`, `github_issue_state`, `version_bumped` and `issue_checklist` are collected by
 `record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
 scan. A `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`
 or `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
@@ -152,8 +153,9 @@ The release notes are tracked by the review issue in meta-pytorch/torch-release-
 `release-notes-review`). Step 2.18 is done once the issue exists. Step 3.8 is in progress
 while it is open and done once it is closed. The validation issue (`{validation_issue}`,
 e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: step 2.7
-is done once it exists, and step 3.5 is in progress while it is open and done once it is
-closed.
+is done once it exists, steps 2.8 and 3.5 count its unchecked items (`issue_checklist`,
+below), and step 4.10 is in progress while it is open and done once it is closed on
+release day.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -172,6 +174,12 @@ the evidence as `wrong_branch`; a link that does not identify a pull request is 
 `unresolved`. Neither is silently treated as complete. The collector records the tracker
 comment, its category and trunk-PR link when present, so the board can show the
 outstanding requests separately from milestone items.
+
+`issue_checklist` counts the `- [ ]` and `- [x]` task-list items in the issue body. Steps 2.8
+(during the RCs) and 3.5 (against the final RC) use it on the validation issue: each is in
+progress while an item is unchecked and done once every item is checked. The evidence shows
+whether the issue is open and the count, for example "#208911 is open: 31 of 39 items
+unchecked", and the details list the unchecked items.
 
 A pick often names its issue only in the PR body, which the squashed commit on the release
 branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the
@@ -373,9 +381,12 @@ RC attribution requires every generated binary workflow in the pinned checkout t
 successfully for the latest RC tag and commit. Those workflows contain the wheel/libtorch
 build, test and upload stages. Docker does not gate the download.pytorch.org check. This
 follows the [RC attribution contract in #9592](https://github.com/pytorch/test-infra/issues/9592#issuecomment-7312164802).
+The binary workflows do not gate the GitHub Container Registry check (2.17) either:
+`docker-release.yml` builds the RC images on the RC tag push, so 2.17 depends on the RC
+tag (2.1) and is collected even while the binary workflows are still running.
 Test-channel filenames are reused between RCs, so a completed failed build can leave files
 from an earlier RC. Failed, cancelled, missing or running binary workflows leave the RC
-unattributed and write no artifact or step observations. The command exits nonzero and
+unattributed and write no download.pytorch.org artifact or step observations. The command exits nonzero and
 reports the reasons in error annotations and a job summary, linking to the unsuccessful
 workflow runs. Run discovery reads all pages and uses the latest run of each binary workflow.
 Upload timestamps remain metadata and do not gate attribution. The event records workflow
