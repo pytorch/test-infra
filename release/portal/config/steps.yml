@@ -508,7 +508,7 @@ steps:
     check: {type: index_listing, index: dockerhub, channel: release, package_types: [docker]}
   - id: "4.5"
     phase: 4
-    name: Release tag and GitHub release created
+    name: Release tag created
     tier: M
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
@@ -546,6 +546,14 @@ steps:
     owner: release-manager
     due: {anchor: ga, offset_days: 1}
     check: {type: url_exists, url: "https://pytorch.org/get-started/locally/", contains: "{version}"}
+  - id: "4.10"
+    phase: 4
+    name: GitHub release notes published
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.5"]
+    check: {type: url_exists, url: "https://github.com/pytorch/pytorch/releases/tag/v{version}"}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

@@ -16,9 +16,12 @@ from torchci.release_portal_config import discover_links, load_resolved  # noqa:
 RELEASE = "2.16.0"
 DOCS = "https://docs.pytorch.org/docs/2.16/"
 START = "https://pytorch.org/get-started/locally/"
+RELEASE_NOTES = "https://github.com/pytorch/pytorch/releases/tag/v2.16.0"
 CONFIG = load_resolved(RELEASE)
 CONFIG["steps"] = [
-    step for step in CONFIG["steps"] if step["id"] in {"2.1", "2.12", "4.6", "4.9"}
+    step
+    for step in CONFIG["steps"]
+    if step["id"] in {"2.1", "2.12", "4.5", "4.6", "4.9", "4.10"}
 ]
 # Step 2.12 is a docs_build check; keep an informational RC-scoped url_exists step in its place.
 CONFIG["steps"][1] = {
@@ -170,12 +173,44 @@ class TestRows(TestCase):
     def test_ga_publication_gates_post_release_steps(self):
         rows, observed = self.rows(["rc3"], True, date(2026, 12, 17))
         self.assertEqual((rows, observed), ([], []))
-        rows, observed = self.rows(["rc3"], True, date(2026, 12, 18))
+        rows, observed = self.rows(
+            ["rc3"],
+            True,
+            date(2026, 12, 18),
+            states={("4.5", ""): "done", ("4.10", ""): "done"},
+        )
         self.assertEqual(
             [(row["step_id"], row["status"]) for row in rows],
             [("4.9", "done")],
         )
         self.assertEqual(observed, [(START, RELEASE)])
+
+    def test_github_release_notes_are_checked_after_the_tag(self):
+        rows, observed = self.rows(
+            ["rc3"],
+            True,
+            date(2026, 12, 17),
+            states={("4.5", ""): "done"},
+        )
+        self.assertEqual(
+            [(row["step_id"], row["status"]) for row in rows],
+            [("4.10", "done")],
+        )
+        self.assertEqual(observed, [(RELEASE_NOTES, None)])
+
+    def test_missing_github_release_notes_remain_todo(self):
+        rows, observed = self.rows(
+            ["rc3"],
+            True,
+            date(2026, 12, 17),
+            result=(False, "HTTP 404"),
+            states={("4.5", ""): "done"},
+        )
+        self.assertEqual(
+            [(row["step_id"], row["status"]) for row in rows],
+            [("4.10", "todo")],
+        )
+        self.assertEqual(observed, [(RELEASE_NOTES, None)])
 
     def test_late_actual_ga_delays_get_started(self):
         rows, observed = self.rows(
@@ -184,7 +219,13 @@ class TestRows(TestCase):
         self.assertEqual((rows, observed), ([], []))
 
     def test_early_actual_ga_uses_publication_date(self):
-        rows, _ = self.rows([], True, date(2026, 12, 16), ga_date=date(2026, 12, 15))
+        rows, _ = self.rows(
+            [],
+            True,
+            date(2026, 12, 16),
+            states={("4.5", ""): "done", ("4.10", ""): "done"},
+            ga_date=date(2026, 12, 15),
+        )
         self.assertEqual([row["step_id"] for row in rows], ["4.9"])
 
     def test_done_state_prevents_rechecking(self):
@@ -264,7 +305,9 @@ class TestRows(TestCase):
 
     def test_override_dependency_must_be_done(self):
         config = deepcopy(CONFIG)
-        config["steps"][3]["depends_on"] = ["4.6"]
+        next(step for step in config["steps"] if step["id"] == "4.9")["depends_on"] = [
+            "4.6"
+        ]
         check = lambda _url, _contains: (True, "HTTP 200")
         rows = step_rows(
             RELEASE,

@@ -306,6 +306,10 @@ timeout or server error writes no row, preserving the prior state. Informational
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
 
+Step 4.10 confirms that the public GitHub release page is available after the release tag
+exists. This is distinct from the release-notes review issue: the issue tracks review by
+the release-notes team, while the page proves the notes are published for users.
+
 Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
 that GA docs are published and the stable documentation points to the release. A versioned
 docs page can answer 200 before GA, so its availability does not establish publication.
