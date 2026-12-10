@@ -322,7 +322,8 @@ class GenerateBuildMatrixTest(TestCase):
 
     def test_accelerators_without_torchvision_install_torch_alone(self):
         # 2.16 ships no new torchvision: the test channel's CUDA 13.5, ROCm 10.1 and
-        # ROCm 10.2 validate torch alone, and every other accelerator keeps torchvision.
+        # ROCm 10.2 validate torch alone, except Linux CUDA 13.5, which takes
+        # torchvision from cu134. Every other accelerator keeps torchvision.
         self.assertEqual(
             TORCH_ONLY_DESIRED_CUDA["test"], ["cu135", "rocm10.1", "rocm10.2"]
         )
@@ -345,7 +346,12 @@ class GenerateBuildMatrixTest(TestCase):
             for entry in out["include"]:
                 seen.add(entry["desired_cuda"])
                 command = entry["installation"]
-                if entry["desired_cuda"] in ("cu135", "rocm10.1", "rocm10.2"):
+                if operating_system == "linux" and entry["desired_cuda"] == "cu135":
+                    self.assertEqual(
+                        command,
+                        "pip3 install torch --index-url https://download.pytorch.org/whl/test/cu135 && pip3 install torchvision --index-url https://download.pytorch.org/whl/test/cu134",  # noqa: B950
+                    )
+                elif entry["desired_cuda"] in ("cu135", "rocm10.1", "rocm10.2"):
                     self.assertNotIn("torchvision", command)
                     self.assertIn("pip3 install torch --index-url", command)
                 else:

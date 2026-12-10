@@ -33,8 +33,10 @@ build_installation_command() {
         installation=${installation/"--index-url"/"--extra-index-url"}
     fi
 
-    # torch-only option: remove torchvision
+    # torch-only option: remove torchvision, and the second pip command that
+    # installs it from another index (TORCHVISION_FALLBACK_DESIRED_CUDA)
     if [[ ${TORCH_ONLY:-} == 'true' ]]; then
+        installation=${installation%% && *}
         installation=${installation/" torchvision"/""}
     fi
 
