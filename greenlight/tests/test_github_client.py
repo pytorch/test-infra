@@ -8,6 +8,7 @@ from urllib3.util.retry import Retry
 from greenlight import github_client
 from greenlight.constants import EVAL_HASH_RE
 from greenlight.pr_hash import HumanEvent, PRFingerprint, compute_pr_hash
+from greenlight.quota import RateLimitActiveError
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
 
 
@@ -303,6 +304,12 @@ def test_is_rate_limit_error_false_for_retry_error():
     # A urllib3-exhausted retry surfaces as requests RetryError, not a GithubException, so it is not
     # classified as a rate limit.
     assert github_client.is_rate_limit_error(RetryError("too many retries")) is False
+
+
+def test_is_rate_limit_error_true_for_rate_limit_active_error():
+    # The shared quota latch refuses a request before it is sent; every scan module must stop on that
+    # refusal exactly as on a rate limit GitHub returned.
+    assert github_client.is_rate_limit_error(RateLimitActiveError(1_000_000.0)) is True
 
 
 def test_is_rate_limit_error_false_for_plain_value_error():
