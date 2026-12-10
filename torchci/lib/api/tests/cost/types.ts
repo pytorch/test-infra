@@ -198,6 +198,16 @@ const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const INDEX = z.number().int().min(0);
 // Runner-hours, never negative.
 const HOURS = z.number().min(0);
+const ACTIVE_PRS = z
+  .array(z.number().int().min(0))
+  .describe(
+    "Each day's active pull requests, in days' order: the repository's distinct pull requests with a workflow run, or a re-run's attempt, started that day (UTC) on a pull_request or pull_request_review event or a ciflow/ push, skipped and action_required attempts left out, whatever the workflows asked for; 0 for a day without any. Cost per active PR divides the runner-hours of PR-triggered jobs (triggers pull_request and ciflow) by them."
+  );
+const PR_UNCLASSIFIED = z
+  .array(DAY)
+  .describe(
+    "The days whose latest computation has no PR-trigger split, ascending, a subset of days: every non-main row is trigger other and none pull_request or ciflow, over all of the repository's workflows, so their PR runner-hours read 0 for want of data, not of pull requests. Per active PR leaves them out."
+  );
 
 export const TrendDailySchema = z
   .object({
@@ -217,10 +227,12 @@ export const TrendDailySchema = z
       .describe(
         "Each day's pushes to main, in days' order: distinct head commits pushed to main or master, by their day. Cost per commit divides push:main runner-hours by them."
       ),
+    active_prs: ACTIVE_PRS,
+    pr_unclassified: PR_UNCLASSIFIED,
     cells: z
-      .array(z.tuple([INDEX, INDEX, HOURS, HOURS]))
+      .array(z.tuple([INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[day, label, runner_hours, main_runner_hours]: an index into days, an index into the answer's labels, that day's runner-hours on the label, and those of pushes to main (trigger push:main)."
+        "[day, label, runner_hours, main_runner_hours, pr_runner_hours]: an index into days, an index into the answer's labels, that day's runner-hours on the label, those of pushes to main (trigger push:main), and those of PR-triggered jobs (triggers pull_request and ciflow)."
       ),
   })
   .describe(
@@ -256,9 +268,9 @@ export const CostTrendSchema = z
         "Runner labels as the jobs asked for them, sorted and comma-separated, most runner-hours first: what a rates file prices."
       ),
     cells: z
-      .array(z.tuple([INDEX, INDEX, INDEX, HOURS, HOURS]))
+      .array(z.tuple([INDEX, INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[period, owner, label, runner_hours, main_runner_hours]: indexes into periods, owners and labels, the cell's runner-hours, and those of pushes to main (trigger push:main), part of them. Cells without hours are left out."
+        "[period, owner, label, runner_hours, main_runner_hours, pr_runner_hours]: indexes into periods, owners and labels, the cell's runner-hours, and those of pushes to main (trigger push:main) and of PR-triggered jobs (triggers pull_request and ciflow), parts of them. Cells without hours are left out."
       ),
     daily: TrendDailySchema,
     query_duration_ms: z
@@ -335,8 +347,12 @@ export const ScopeSideSchema = z
       .describe(
         "The side's days still filling: last computed less than 27 hours after they began, so they read low by up to a few percent."
       ),
+    active_prs: ACTIVE_PRS,
+    pr_unclassified: PR_UNCLASSIFIED,
   })
-  .describe("One side's days, pushes to main and days still filling.");
+  .describe(
+    "One side's days, pushes to main, days still filling, active pull requests and days without a PR-trigger split."
+  );
 
 export const ScopePieceSchema = z
   .object({
@@ -391,7 +407,9 @@ export const CostScopeSchema = z
       .describe("What a piece is, as asked: week or day."),
     sides: z
       .tuple([ScopeSideSchema, ScopeSideSchema])
-      .describe("A's and B's days with data, pushes and days still filling."),
+      .describe(
+        "A's and B's days with data, pushes, days still filling, active pull requests and days without a PR-trigger split."
+      ),
     pieces: z
       .array(ScopePieceSchema)
       .describe("The pieces cells are in, by side and first day."),
@@ -409,9 +427,9 @@ export const CostScopeSchema = z
         "Runner labels as the jobs asked for them, sorted and comma-separated, most runner-hours first: what a rates file prices."
       ),
     cells: z
-      .array(z.tuple([SIDE_INDEX, INDEX, INDEX, INDEX, HOURS, HOURS]))
+      .array(z.tuple([SIDE_INDEX, INDEX, INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[side, piece, child, label, runner_hours, main_runner_hours]: 0 for A or 1 for B, indexes into pieces, children and labels, the runner-hours, and those of pushes to main, part of them. A side's cells sum to the scope's hours on its days."
+        "[side, piece, child, label, runner_hours, main_runner_hours, pr_runner_hours]: 0 for A or 1 for B, indexes into pieces, children and labels, the runner-hours, and those of pushes to main and of PR-triggered jobs (triggers pull_request and ciflow), parts of them. A side's cells sum to the scope's hours on its days."
       ),
     tests: z
       .array(z.tuple([SIDE_INDEX, INDEX, HOURS, HOURS]))
@@ -442,6 +460,8 @@ export const CostSeriesSchema = z
       .array(z.number().int().min(0))
       .describe("Each day's pushes to main, in days' order."),
     filling: z.array(DAY).describe("The days still filling."),
+    active_prs: ACTIVE_PRS,
+    pr_unclassified: PR_UNCLASSIFIED,
     children: z
       .array(z.string())
       .describe(
@@ -458,9 +478,9 @@ export const CostSeriesSchema = z
         "Runner labels as the jobs asked for them, most runner-hours first."
       ),
     cells: z
-      .array(z.tuple([INDEX, INDEX, INDEX, HOURS, HOURS]))
+      .array(z.tuple([INDEX, INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[day, child, label, runner_hours, main_runner_hours]: indexes into days, children and labels, the runner-hours and those of pushes to main."
+        "[day, child, label, runner_hours, main_runner_hours, pr_runner_hours]: indexes into days, children and labels, the runner-hours and those of pushes to main and of PR-triggered jobs (triggers pull_request and ciflow)."
       ),
     query_duration_ms: z
       .number()

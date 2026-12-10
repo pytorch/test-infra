@@ -79,6 +79,7 @@ export interface HeadModel {
   share: number | null; // B of the scope ÷ B of its parent
   root: boolean;
   pushes: { a: number | null; b: number | null } | null; // pushes to main a day (root)
+  activePrs: { a: number | null; b: number | null } | null; // active PRs a day with a PR split (root)
   sentence: Phrase[] | null;
   chips: string[];
   stale: boolean;
@@ -358,6 +359,7 @@ export function useDrill(
           row?.b != null && source?.total.b ? row.b / source.total.b : null,
         root: false,
         pushes: null,
+        activePrs: null,
         sentence: null,
         chips: [],
         stale: source === undefined || source === null,
@@ -393,6 +395,13 @@ export function useDrill(
           ? {
               a: d[0].days > 0 ? d[0].pushes / d[0].days : null,
               b: d[1].days > 0 ? d[1].pushes / d[1].days : null,
+            }
+          : null,
+      activePrs:
+        trail.length === 0 && d
+          ? {
+              a: d[0].prDays > 0 ? d[0].activePrs / d[0].prDays : null,
+              b: d[1].prDays > 0 ? d[1].activePrs / d[1].prDays : null,
             }
           : null,
       sentence:

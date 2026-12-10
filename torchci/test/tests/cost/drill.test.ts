@@ -1,9 +1,9 @@
 // The drill-down's pure model (lib/tests/cost/drill.ts) over /scope and
 // /cases answers captured from a local dev server on 2026-11-19 (A = Nov
 // 5–11, B = Nov 12–18): trail edits and validity, rows, cuts, scales, the
-// change sentence, per commit and $ with a stub Pricer and the FAKE weekly
-// rates, each side's total, the test level, and what a row opened in place
-// lists.
+// change sentence, per commit, per active PR and $ with a stub Pricer and
+// the FAKE weekly rates, each side's total, the test level, and what a row
+// opened in place lists.
 
 import type {
   CostCases,
@@ -44,6 +44,10 @@ import {
   filterCases,
   flipPills,
   halfScale,
+  HIDE_PER_COMMIT,
+  HIDE_PER_DAY,
+  HIDE_PER_PR,
+  hideFloor,
   labelRows,
   laneGroups,
   laneRows,
@@ -55,6 +59,7 @@ import {
   ownedShareOfTrend,
   pageFacts,
   PCT_CAP,
+  perWord,
   type Phrase,
   recentDays,
   rowByKey,
@@ -166,7 +171,15 @@ describe("validTrail", () => {
   const empty = (s: CostScope, side: 0 | 1): CostScope => ({
     ...s,
     sides: s.sides.map((x, i) =>
-      i === side ? { days: [], pushes: [], filling: [] } : x
+      i === side
+        ? {
+            days: [],
+            pushes: [],
+            filling: [],
+            active_prs: [],
+            pr_unclassified: [],
+          }
+        : x
     ) as CostScope["sides"],
   });
 
@@ -198,7 +211,7 @@ describe("validTrail", () => {
       ...root,
       children: [...root.children, "retired_owner"],
       info: [...root.info, {}],
-      cells: [...root.cells, [0, 0, root.children.length, 0, 7, 1]],
+      cells: [...root.cells, [0, 0, root.children.length, 0, 7, 1, 0]],
     };
     expect(
       validTrail([{ dim: "o", value: "retired_owner" }], [onlyA])
@@ -290,7 +303,7 @@ describe("rows", () => {
     );
     const offMain: CostScope = {
       ...owner,
-      cells: owner.cells.map((c) => [c[0], c[1], c[2], c[3], c[4], 0]),
+      cells: owner.cells.map((c) => [c[0], c[1], c[2], c[3], c[4], 0, 0]),
     };
     const v = levelView(offMain, { ...hours, per: "commit" });
     expect(v.rows[0].notOnMain).toBe(true);
@@ -300,7 +313,16 @@ describe("rows", () => {
   test("a side with no days reads no data, never 0 or new", () => {
     const noA: CostScope = {
       ...owner,
-      sides: [{ days: [], pushes: [], filling: [] }, owner.sides[1]],
+      sides: [
+        {
+          days: [],
+          pushes: [],
+          filling: [],
+          active_prs: [],
+          pr_unclassified: [],
+        },
+        owner.sides[1],
+      ],
       cells: owner.cells.filter(([s]) => s === 1),
     };
     const v = levelView(noA, hours);
@@ -552,11 +574,19 @@ describe("$ (stub Pricer)", () => {
     b: { from: "2026-11-12", to: "2026-11-18" },
     piece: "week",
     sides: [
-      { days: ["2026-11-05", "2026-11-06"], pushes: [10, 10], filling: [] },
+      {
+        days: ["2026-11-05", "2026-11-06"],
+        pushes: [10, 10],
+        filling: [],
+        active_prs: [],
+        pr_unclassified: [],
+      },
       {
         days: ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17"],
         pushes: [10, 30, 20, 40],
         filling: [],
+        active_prs: [],
+        pr_unclassified: [],
       },
     ],
     pieces: [
@@ -568,10 +598,10 @@ describe("$ (stub Pricer)", () => {
     info: [{}],
     labels: ["lf-l-x86iavx512-16-128", "linux.unpriced"],
     cells: [
-      [0, 0, 0, 0, 40, 8],
-      [1, 1, 0, 0, 60, 12],
-      [1, 2, 0, 0, 100, 20],
-      [1, 1, 0, 1, 10, 0],
+      [0, 0, 0, 0, 40, 8, 0],
+      [1, 1, 0, 0, 60, 12, 0],
+      [1, 2, 0, 0, 100, 20, 0],
+      [1, 1, 0, 1, 10, 0, 0],
     ],
     tests: [],
     query_duration_ms: 1,
@@ -608,7 +638,16 @@ describe("$ (stub Pricer)", () => {
     const noA = levelView(
       {
         ...tiny,
-        sides: [{ days: [], pushes: [], filling: [] }, tiny.sides[1]],
+        sides: [
+          {
+            days: [],
+            pushes: [],
+            filling: [],
+            active_prs: [],
+            pr_unclassified: [],
+          },
+          tiny.sides[1],
+        ],
       },
       { unit: "usd", per: "day", pricer }
     );
@@ -685,7 +724,16 @@ describe("$ (stub Pricer)", () => {
     const noA = levelView(
       {
         ...tiny,
-        sides: [{ days: [], pushes: [], filling: [] }, tiny.sides[1]],
+        sides: [
+          {
+            days: [],
+            pushes: [],
+            filling: [],
+            active_prs: [],
+            pr_unclassified: [],
+          },
+          tiny.sides[1],
+        ],
       },
       hours
     );
@@ -701,9 +749,15 @@ describe("$ (stub Pricer)", () => {
       ...tiny,
       sides: [
         tiny.sides[0],
-        { days: ["2026-11-12"], pushes: [10], filling: [] },
+        {
+          days: ["2026-11-12"],
+          pushes: [10],
+          filling: [],
+          active_prs: [],
+          pr_unclassified: [],
+        },
       ],
-      cells: [tiny.cells[0], [1, 1, 0, 0, 15, 3]],
+      cells: [tiny.cells[0], [1, 1, 0, 0, 15, 3, 0]],
     };
     for (const unit of ["usd", "hours"] as const) {
       const v = levelView(one, { unit, per: "day", pricer: stubPricer() });
@@ -821,8 +875,20 @@ describe("totals with the FAKE weekly rates", () => {
       b: { from: "2026-11-08", to: "2026-11-14" },
       piece: "week",
       sides: [
-        { days: span("2026-11-02", 6), pushes: Array(6).fill(10), filling: [] },
-        { days: span("2026-11-08", 7), pushes: Array(7).fill(10), filling: [] },
+        {
+          days: span("2026-11-02", 6),
+          pushes: Array(6).fill(10),
+          filling: [],
+          active_prs: [],
+          pr_unclassified: [],
+        },
+        {
+          days: span("2026-11-08", 7),
+          pushes: Array(7).fill(10),
+          filling: [],
+          active_prs: [],
+          pr_unclassified: [],
+        },
       ],
       pieces: [
         { side: 0, from: "2026-11-02", to: "2026-11-07" },
@@ -833,9 +899,9 @@ describe("totals with the FAKE weekly rates", () => {
       info: [{}],
       labels: [label],
       cells: [
-        [0, 0, 0, 0, 60, 6],
-        [1, 1, 0, 0, 10, 1],
-        [1, 2, 0, 0, 600, 60],
+        [0, 0, 0, 0, 60, 6, 0],
+        [1, 1, 0, 0, 10, 1, 0],
+        [1, 2, 0, 0, 600, 60, 0],
       ],
       tests: [],
       query_duration_ms: 1,
@@ -909,10 +975,11 @@ describe("totals with the FAKE weekly rates", () => {
                 0,
                 h.reduce((t, x) => t + x),
                 0,
+                0,
               ]
             )
           : hours.flatMap((h, side) =>
-              h.map((x, i): Cell => [side, side * 7 + i, 0, 0, x, 0])
+              h.map((x, i): Cell => [side, side * 7 + i, 0, 0, x, 0, 0])
             );
       return {
         repo: "pytorch/pytorch",
@@ -923,8 +990,20 @@ describe("totals with the FAKE weekly rates", () => {
         b: { from: bDays[0], to: bDays[6] },
         piece: span,
         sides: [
-          { days: aDays, pushes: aDays.map(() => 10), filling: [] },
-          { days: bDays, pushes: bDays.map(() => 10), filling: [] },
+          {
+            days: aDays,
+            pushes: aDays.map(() => 10),
+            filling: [],
+            active_prs: [],
+            pr_unclassified: [],
+          },
+          {
+            days: bDays,
+            pushes: bDays.map(() => 10),
+            filling: [],
+            active_prs: [],
+            pr_unclassified: [],
+          },
         ],
         pieces,
         children: ["inductor"],
@@ -1003,8 +1082,20 @@ describe("per bar of the rollup (Total)", () => {
     b: { from: b[0], to: b[b.length - 1] },
     piece: "week",
     sides: [
-      { days: a, pushes: a.map(() => 10), filling: [] },
-      { days: b, pushes: b.map(() => 10), filling: [] },
+      {
+        days: a,
+        pushes: a.map(() => 10),
+        filling: [],
+        active_prs: [],
+        pr_unclassified: [],
+      },
+      {
+        days: b,
+        pushes: b.map(() => 10),
+        filling: [],
+        active_prs: [],
+        pr_unclassified: [],
+      },
     ],
     pieces: [
       { side: 0, from: a[0], to: a[a.length - 1] },
@@ -1014,8 +1105,8 @@ describe("per bar of the rollup (Total)", () => {
     info: [{}],
     labels: ["lf-l-x86iavx512-16-128"],
     cells: [
-      [0, 0, 0, 0, h * a.length, h * a.length * 0.1],
-      [1, 1, 0, 0, h * b.length, h * b.length * 0.1],
+      [0, 0, 0, 0, h * a.length, h * a.length * 0.1, 0],
+      [1, 1, 0, 0, h * b.length, h * b.length * 0.1, 0],
     ],
     tests: [],
     query_duration_ms: 1,
@@ -1099,11 +1190,19 @@ describe("per bar of the rollup (Total)", () => {
     const tiny: CostScope = {
       ...flat(["2026-11-05", "2026-11-06"], span("2026-11-12", 2), 0),
       sides: [
-        { days: ["2026-11-05", "2026-11-06"], pushes: [10, 10], filling: [] },
+        {
+          days: ["2026-11-05", "2026-11-06"],
+          pushes: [10, 10],
+          filling: [],
+          active_prs: [],
+          pr_unclassified: [],
+        },
         {
           days: ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17"],
           pushes: [10, 30, 20, 40],
           filling: [],
+          active_prs: [],
+          pr_unclassified: [],
         },
       ],
       pieces: [
@@ -1112,9 +1211,9 @@ describe("per bar of the rollup (Total)", () => {
         { side: 1, from: "2026-11-16", to: "2026-11-18" },
       ],
       cells: [
-        [0, 0, 0, 0, 40, 8],
-        [1, 1, 0, 0, 60, 12],
-        [1, 2, 0, 0, 100, 20],
+        [0, 0, 0, 0, 40, 8, 0],
+        [1, 1, 0, 0, 60, 12, 0],
+        [1, 2, 0, 0, 100, 20, 0],
       ],
     };
     const pricer = stubPricer({ gap: ["2026-11-16", "2026-11-22"] });
@@ -1460,23 +1559,25 @@ describe("page facts: the headline numbers", () => {
         ...days.flatMap(
           (d) =>
             [
-              [at(d), 0, 0, 30, 0],
-              [at(d), 1, 0, 10, 0],
+              [at(d), 0, 0, 30, 0, 0],
+              [at(d), 1, 0, 10, 0, 0],
             ] as CostTrend["cells"]
         ),
-        [6, 1, 0, 1000, 0],
-        [35, 1, 0, 1000, 0],
+        [6, 1, 0, 1000, 0, 0],
+        [35, 1, 0, 1000, 0, 0],
       ],
       daily: {
         start: "2026-01-01",
         days,
         filling: opts.filling === false ? [] : ["2026-11-19"],
         pushes: days.map(() => opts.pushes ?? 10),
+        active_prs: [],
+        pr_unclassified: [],
         cells: days.flatMap(
           (d, i) =>
             [
-              [i, 0, 10 + at(d), 2],
-              [i, 1, 1, 0],
+              [i, 0, 10 + at(d), 2, 0],
+              [i, 1, 1, 0, 0],
             ] as CostTrend["daily"]["cells"]
         ),
       },
@@ -1632,15 +1733,17 @@ describe("page facts: the headline numbers", () => {
       owners: ["inductor", "unattributed:no_owner"],
       labels: ["x"],
       cells: [
-        [2, 0, 0, 30, 0], // Nov 12
-        [8, 1, 0, 10, 0], // Nov 18
-        [0, 0, 0, 100, 0], // Nov 10, before the range
+        [2, 0, 0, 30, 0, 0], // Nov 12
+        [8, 1, 0, 10, 0, 0], // Nov 18
+        [0, 0, 0, 100, 0, 0], // Nov 10, before the range
       ],
       daily: {
         start: "2026-01-01",
         days: [],
         filling: [],
         pushes: [],
+        active_prs: [],
+        pr_unclassified: [],
         cells: [],
       },
       query_duration_ms: 1,
@@ -1654,5 +1757,254 @@ describe("page facts: the headline numbers", () => {
     expect(ownedShareOfTrend(trend, { ...range, to: "2026-11-19" })).toBeNull();
     expect(ownedShareOfTrend({ ...trend, rollup: "week" }, range)).toBeNull();
     expect(ownedShareOfTrend({ ...trend, cells: [] }, range)).toBeNull();
+  });
+});
+
+describe("per active PR", () => {
+  // Hand-checkable: A = Nov 5–7 (Nov 5 without a PR split), B = Nov 12–13,
+  // day pieces; inductor runs on PRs, dynamo never does.
+  const prTiny: CostScope = {
+    repo: "pytorch/pytorch",
+    workflows: [],
+    trail: [],
+    by: "o",
+    a: { from: "2026-11-05", to: "2026-11-07" },
+    b: { from: "2026-11-12", to: "2026-11-13" },
+    piece: "day",
+    sides: [
+      {
+        days: ["2026-11-05", "2026-11-06", "2026-11-07"],
+        pushes: [10, 10, 10],
+        filling: [],
+        active_prs: [10, 20, 30],
+        pr_unclassified: ["2026-11-05"],
+      },
+      {
+        days: ["2026-11-12", "2026-11-13"],
+        pushes: [10, 10],
+        filling: [],
+        active_prs: [25, 15],
+        pr_unclassified: [],
+      },
+    ],
+    pieces: [
+      { side: 0, from: "2026-11-05", to: "2026-11-05" },
+      { side: 0, from: "2026-11-06", to: "2026-11-06" },
+      { side: 0, from: "2026-11-07", to: "2026-11-07" },
+      { side: 1, from: "2026-11-12", to: "2026-11-12" },
+      { side: 1, from: "2026-11-13", to: "2026-11-13" },
+    ],
+    children: ["inductor", "dynamo"],
+    info: [{}, {}],
+    labels: ["lf-l-x86iavx512-16-128"],
+    cells: [
+      [0, 0, 0, 0, 30, 5, 0],
+      [0, 1, 0, 0, 40, 10, 20],
+      [0, 2, 0, 0, 50, 10, 30],
+      [0, 1, 1, 0, 10, 5, 0],
+      [1, 3, 0, 0, 60, 10, 40],
+      [1, 4, 0, 0, 40, 10, 20],
+      [1, 3, 1, 0, 8, 4, 0],
+    ],
+    tests: [],
+    query_duration_ms: 1,
+  };
+  const pr = { unit: "hours" as const, per: "pr" as const, pricer: null };
+
+  test("divides PR hours by the active PRs of the days with a PR split", () => {
+    const v = levelView(prTiny, pr);
+    // A: Nov 6–7, 50 h over 50 active PRs; B: 60 h over 40.
+    expect(v.figures.divisors[0]).toMatchObject({ prDays: 2, activePrs: 50 });
+    expect(v.figures.divisors[1]).toMatchObject({ prDays: 2, activePrs: 40 });
+    near(v.total.a, 1);
+    near(v.total.b, 1.5);
+    const ind = rowByKey(v, "inductor")!;
+    near(ind.a, 1);
+    near(ind.b, 1.5);
+    expect(ind.notOnPr).toBe(false);
+    // The other per stays per day; totals whatever the per.
+    near(ind.other.a, 120 / 3);
+    near(ind.other.b, 50);
+    expect(ind.totals.a.value).toBe(120);
+  });
+
+  test("a row without PR hours on either side reads not on PRs, hidden under the floor", () => {
+    const v = levelView(prTiny, pr);
+    const dyn = rowByKey(v, "dynamo")!;
+    expect(dyn).toMatchObject({ a: 0, b: 0, notOnPr: true, hidden: true });
+    // Per day it shows, as before.
+    expect(rowByKey(levelView(prTiny, hours), "dynamo")!.hidden).toBe(false);
+    expect(hideFloor("pr")).toBe(HIDE_PER_PR);
+    expect(hideFloor("commit")).toBe(HIDE_PER_COMMIT);
+    expect(hideFloor("day")).toBe(HIDE_PER_DAY);
+  });
+
+  test("a side with no day with a PR split reads no PR data, never 0", () => {
+    const none: CostScope = {
+      ...prTiny,
+      sides: [
+        prTiny.sides[0],
+        { ...prTiny.sides[1], pr_unclassified: prTiny.sides[1].days },
+      ],
+      cells: prTiny.cells.map((c) => (c[0] === 1 ? [...c.slice(0, 6), 0] : c)),
+    } as CostScope;
+    const v = levelView(none, pr);
+    expect(v.total.b).toBeNull();
+    expect(v.total.blankB).toBe("no PR data");
+    expect(v.total.delta).toBeNull();
+    // Not "not on PRs": B has no split to say so.
+    expect(rowByKey(v, "inductor")!.notOnPr).toBe(false);
+    expect(sideChips(v)).toEqual([
+      "A: 2 of 3 days have PR split",
+      "B has no PR split",
+    ]);
+    // Per day and per commit don't mention the split.
+    expect(sideChips(levelView(none, hours))).toEqual([]);
+    for (const unit of ["usd", "hours"] as const) {
+      const u = levelView(none, { unit, per: "pr", pricer: stubPricer() });
+      expect(u.total.blankB).toBe("no PR data");
+    }
+  });
+
+  test("zero active PRs on days with a split reads –, never NaN", () => {
+    const zero: CostScope = {
+      ...prTiny,
+      sides: [{ ...prTiny.sides[0], active_prs: [0, 0, 0] }, prTiny.sides[1]],
+    };
+    const v = levelView(zero, pr);
+    expect(v.total.a).toBeNull();
+    expect(v.total.blankA).toBe("–");
+    near(v.total.b, 1.5);
+  });
+
+  test("in $: the priced days with a split only, numerator and divisor", () => {
+    const pricer = stubPricer({ gap: ["2026-11-13", "2026-11-13"] });
+    const v = levelView(prTiny, { unit: "usd", per: "pr", pricer });
+    expect(v.figures.divisors[1]).toMatchObject({
+      pricedPrDays: 1,
+      pricedActivePrs: 25,
+    });
+    // A: $2 × 50 h over 50; B: Nov 12's $80 over its 25.
+    near(v.total.a, 2);
+    near(v.total.b, 3.2);
+    const gapAll = levelView(prTiny, {
+      unit: "usd",
+      per: "pr",
+      pricer: stubPricer({ gap: ["2026-11-12", "2026-11-13"] }),
+    });
+    expect(gapAll.total.b).toBeNull();
+    expect(gapAll.total.blankB).toBe("no rates");
+  });
+
+  test("an answer from before the PR split reads no PR data; per day and per commit as before", () => {
+    const old = {
+      ...prTiny,
+      sides: prTiny.sides.map(({ days, pushes, filling }) => ({
+        days,
+        pushes,
+        filling,
+      })),
+      cells: prTiny.cells.map((c) => c.slice(0, 6)),
+    } as unknown as CostScope;
+    const v = levelView(old, pr);
+    expect([v.total.a, v.total.b]).toEqual([null, null]);
+    expect([v.total.blankA, v.total.blankB]).toEqual([
+      "no PR data",
+      "no PR data",
+    ]);
+    for (const per of ["day", "commit"] as const) {
+      const now = levelView(prTiny, { ...hours, per });
+      const then = levelView(old, { ...hours, per });
+      expect(then.rows.map((r) => [r.a, r.b, r.hidden])).toEqual(
+        now.rows.map((r) => [r.a, r.b, r.hidden])
+      );
+    }
+  });
+
+  test("a side without a figure judges a row by its hours a day, never hiding every row", () => {
+    const old = {
+      ...prTiny,
+      sides: prTiny.sides.map(({ days, pushes, filling }) => ({
+        days,
+        pushes,
+        filling,
+      })),
+      cells: prTiny.cells.map((c) => c.slice(0, 6)),
+    } as unknown as CostScope;
+    const v = levelView(old, pr);
+    for (const key of ["inductor", "dynamo"]) {
+      expect(rowByKey(v, key)).toMatchObject({
+        a: null,
+        b: null,
+        blankA: "no PR data",
+        blankB: "no PR data",
+        hidden: false,
+      });
+    }
+    // Under the per day floor on both sides it stays hidden.
+    const tiny = {
+      ...old,
+      cells: old.cells.map((c) =>
+        c[2] === 1 ? [...c.slice(0, 4), 0.01, 0] : c
+      ),
+    } as CostScope;
+    expect(rowByKey(levelView(tiny, pr), "dynamo")!.hidden).toBe(true);
+    // B without a split shows dynamo, under the floor on A per active PR.
+    const bNone: CostScope = {
+      ...prTiny,
+      sides: [
+        prTiny.sides[0],
+        { ...prTiny.sides[1], pr_unclassified: prTiny.sides[1].days },
+      ],
+    };
+    expect(rowByKey(levelView(bNone, pr), "dynamo")).toMatchObject({
+      a: 0,
+      b: null,
+      blankB: "no PR data",
+      notOnPr: false,
+      hidden: false,
+    });
+    // Zero active PRs on A's days with a split: judged by A's hours a day.
+    const zero: CostScope = {
+      ...prTiny,
+      sides: [
+        { ...prTiny.sides[0], active_prs: [0, 0, 0] },
+        { ...prTiny.sides[1], active_prs: [0, 0] },
+      ],
+    };
+    const z = levelView(zero, pr);
+    expect(z.rows.map((r) => [r.key, r.blankA, r.blankB, r.hidden])).toEqual([
+      ["inductor", "–", "–", false],
+      ["dynamo", "–", "–", false],
+    ]);
+  });
+
+  test("the live root: children sum to the total over the same active PRs", () => {
+    const v = levelView(root, pr);
+    const prA = root.cells
+      .filter(([s]) => s === 0)
+      .reduce((t, c) => t + c[6], 0);
+    near(v.total.a, prA / root.sides[0].active_prs.reduce((t, p) => t + p));
+    const sumB = v.rows.reduce((t, r) => t + (r.b ?? 0), 0);
+    near(sumB, v.total.b ?? 0, 6);
+    expect(sideChips(v)).toEqual([]);
+  });
+
+  test("words and sentence say per active PR", () => {
+    expect(perWord("pr", "week")).toBe("per active PR");
+    expect(unitWords("usd", "pr")).toBe("$ per active PR");
+    const v = levelView(prTiny, pr);
+    const s = text(
+      changeSentence({
+        name: "All owners",
+        scope: v.total,
+        children: v.rows,
+        unit: "hours",
+        per: "pr",
+        aHasDays: true,
+      })
+    );
+    expect(s).toContain("rose 0.5 h per active PR (+50%) from A to B.");
+    expect(s).toContain("inductor");
   });
 });

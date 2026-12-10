@@ -21,8 +21,9 @@ export interface ScopeHeadProps {
 
 // The A/B summary that follows the trail: the scope's title in
 // its ancestors, fact pills (B per bar of the rollup with its change, A, both
-// totals, per day in Week and Month, the other per, pushes to main at the root
-// or the share of the parent, test time at a file), the data chips, and the
+// totals, per day in Week and Month, the other per, pushes to main (and per
+// active PR, active PRs) at the root or the share of the parent, test time at
+// a file), the data chips, and the
 // change sentence. The page's own facts (a year, owners,
 // the PR signals) sit under its title, being neither A/B nor the scope's. A
 // previewed sibling draws here with a dashed outline.
@@ -46,10 +47,12 @@ export default function ScopeHead({ drill }: ScopeHeadProps) {
       ? (side === "A" ? row?.blankA : row?.blankB) ?? "no data"
       : `${approx ? "≈" : ""}${amount(unit, x)}`;
   const otherPer = per === "day" ? "commit" : "day";
-  // "B per day", "B a week", "B a month", "B per commit".
+  // "B per day", "B a week", "B a month", "B per commit", "B per active PR".
   const perText =
     per === "commit"
       ? "per commit"
+      : per === "pr"
+      ? "per active PR"
       : rollup === "day"
       ? "per day"
       : `a ${rollup}`;
@@ -175,6 +178,13 @@ export default function ScopeHead({ drill }: ScopeHeadProps) {
           <FactPill label="Pushes to main">
             {head.pushes.a === null ? "–" : head.pushes.a.toFixed(0)} →{" "}
             {head.pushes.b === null ? "–" : head.pushes.b.toFixed(0)} a day
+          </FactPill>
+        )}
+        {head.root && per === "pr" && head.activePrs && (
+          <FactPill label="Active PRs">
+            {head.activePrs.a === null ? "–" : head.activePrs.a.toFixed(0)} →{" "}
+            {head.activePrs.b === null ? "–" : head.activePrs.b.toFixed(0)} a
+            day
           </FactPill>
         )}
         {!head.root && (
