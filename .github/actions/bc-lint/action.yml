@@ -30,6 +30,9 @@ runs:
       uses: actions/checkout@v4
       with:
         repository: pytorch/test-infra
+        # An explicit ref skips the default-branch REST lookup, which fails when
+        # the repo's shared GITHUB_TOKEN rate limit is exhausted.
+        ref: main
         path: _test-infra
 
     - name: Checkout ${{ inputs.repo }}
