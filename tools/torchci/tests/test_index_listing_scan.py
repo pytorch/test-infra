@@ -490,7 +490,7 @@ class TestRcEvidence(TestCase):
                 writer.assert_not_called()
                 self.assertIn("::error::", output.getvalue())
                 self.assertIn(
-                    "no RC artifact or step observations were written",
+                    "no observations were written for those steps",
                     summary.read_text(),
                 )
                 if reason == "missing":
@@ -757,6 +757,49 @@ class TestCollectionLifetime(TestCase):
 
 
 class TestCommand(TestCase):
+    def test_ghcr_step_is_collected_without_binary_workflow_evidence(self):
+        ghcr_step = {
+            "id": "2.17",
+            "check": {
+                "type": "index_listing",
+                "index": "ghcr",
+                "channel": "test",
+                "package_types": ["docker"],
+            },
+        }
+        image = ArtifactKey(
+            "docker", "pytorch", "cu135", "", "linux", "x86_64", "ghcr", "runtime"
+        )
+        expected = [ExpectedArtifact(image, URL)]
+        collector = Mock(
+            return_value=(expected, [ListedArtifact(image, URL, None, None)], [])
+        )
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=TARGET),
+            load_build_matrix=Mock(return_value=object()),
+            load_resolved=Mock(return_value={"steps": [STEP, ghcr_step]}),
+            previous_release=Mock(return_value=None),
+            rc_workflow_evidence=Mock(
+                return_value=(None, ["No successful binary workflow evidence"])
+            ),
+            collect_step=collector,
+            write_step_summary=Mock(),
+        ), patch.object(
+            scan.subprocess, "check_output", return_value=TARGET["sha"]
+        ), redirect_stdout(io.StringIO()) as output:
+            result = scan.main(["--release", RELEASE, "--pytorch-path", "/unused"])
+        self.assertEqual(result, 1)
+        self.assertEqual([c.args[1]["id"] for c in collector.call_args_list], ["2.17"])
+        events = [
+            json.loads(line)["rows"][0]
+            for line in output.getvalue().splitlines()
+            if line.startswith('{"table": "misc.release_event"')
+        ]
+        self.assertEqual(
+            [(e["step_id"], e["status"]) for e in events], [("2.17", "done")]
+        )
+
     def test_no_workflow_evidence_fails_the_job_and_writes_a_skipped_summary(self):
         writer = Mock()
         with TemporaryDirectory() as directory:
@@ -781,7 +824,7 @@ class TestCommand(TestCase):
             self.assertIn("::error::", output.getvalue())
             self.assertIn("Artifact collection skipped", summary.read_text())
             self.assertIn(
-                "no RC artifact or step observations were written", summary.read_text()
+                "no observations were written for those steps", summary.read_text()
             )
             writer.assert_not_called()
 

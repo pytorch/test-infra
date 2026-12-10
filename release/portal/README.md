@@ -373,9 +373,12 @@ RC attribution requires every generated binary workflow in the pinned checkout t
 successfully for the latest RC tag and commit. Those workflows contain the wheel/libtorch
 build, test and upload stages. Docker does not gate the download.pytorch.org check. This
 follows the [RC attribution contract in #9592](https://github.com/pytorch/test-infra/issues/9592#issuecomment-7312164802).
+The binary workflows do not gate the GitHub Container Registry check (2.17) either:
+`docker-release.yml` builds the RC images on the RC tag push, so 2.17 depends on the RC
+tag (2.1) and is collected even while the binary workflows are still running.
 Test-channel filenames are reused between RCs, so a completed failed build can leave files
 from an earlier RC. Failed, cancelled, missing or running binary workflows leave the RC
-unattributed and write no artifact or step observations. The command exits nonzero and
+unattributed and write no download.pytorch.org artifact or step observations. The command exits nonzero and
 reports the reasons in error annotations and a job summary, linking to the unsuccessful
 workflow runs. Run discovery reads all pages and uses the latest run of each binary workflow.
 Upload timestamps remain metadata and do not gate attribution. The event records workflow
