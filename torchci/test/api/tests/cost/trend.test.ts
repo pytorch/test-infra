@@ -259,7 +259,7 @@ describe("compactTrend", () => {
     });
   });
 
-  test("a day whose rows of every workflow hold other and no pull_request trigger has no PR-trigger split; one with PR rows, or with neither, has", () => {
+  test("a day whose rows of every workflow hold other and no pull_request or ciflow trigger has no PR-trigger split; one with PR rows, or with neither, has", () => {
     const out = compactTrend(
       periods,
       [],

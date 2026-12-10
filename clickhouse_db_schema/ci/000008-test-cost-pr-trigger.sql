@@ -1,18 +1,20 @@
 -- noqa: disable=CP05,LT01
--- Adds the trigger 'pull_request' to test_cost (000004) and test_cost_mv
--- (000005); every other column, window and rule stays 000005's. trigger,
--- from the jobs' run (default.workflow_run):
+-- Adds the triggers 'pull_request' and 'ciflow' to test_cost (000004) and
+-- test_cost_mv (000005); every other column, window and rule stays 000005's.
+-- trigger, from the jobs' run (default.workflow_run):
 -- - 'push:main': event = 'push' AND head_branch IN ('main', 'master');
--- - 'pull_request': event IN ('pull_request', 'pull_request_review'), or
---   event = 'push' AND head_branch starts with 'ciflow/' (the tags a pull
---   request's ciflow labels push, ciflow/<label>/<number>);
+-- - 'pull_request': event IN ('pull_request', 'pull_request_review'), a pull
+--   request's own runs;
+-- - 'ciflow': event = 'push' AND head_branch starts with 'ciflow/' (the tags
+--   a pull request's ciflow labels push, ciflow/<label>/<number>); kept apart
+--   from 'pull_request' because some workflows run under both;
 -- - 'other': everything else: schedule, workflow_dispatch,
 --   pull_request_target, pushes to release/*, viable/strict, nightly and
 --   other branches, and jobs whose run is missing from workflow_run.
--- Days computed before this file keep 'other' for their pull request jobs
--- until recomputed. Widening the Enum8 only adds a value: no part is
--- rewritten, the stored values keep their numbers, and it can be repeated.
-ALTER TABLE test_cost MODIFY COLUMN trigger Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3);
+-- Days computed before this file keep 'other' for their pull request and
+-- ciflow jobs until recomputed. Widening the Enum8 only adds values: no part
+-- is rewritten, the stored values keep their numbers, and it can be repeated.
+ALTER TABLE test_cost MODIFY COLUMN trigger Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3, 'ciflow' = 4);
 
 ALTER TABLE test_cost_mv MODIFY QUERY
 WITH
@@ -33,12 +35,12 @@ WITH
             -- mirror the rule in reference.trigger and the toy TRIGGERS table):
             -- push:main for a push to main or master, which runs without
             -- target determination; pull_request for a pull request's own
-            -- runs and its ciflow/<label>/<number> tag pushes; other for
-            -- everything else.
+            -- runs; ciflow for its ciflow/<label>/<number> tag pushes; other
+            -- for everything else.
             multiIf(
                 w.event = 'push' AND w.head_branch IN ('main', 'master'), 'push:main',
-                w.event IN ('pull_request', 'pull_request_review')
-                    OR (w.event = 'push' AND startsWith(w.head_branch, 'ciflow/')), 'pull_request',
+                w.event IN ('pull_request', 'pull_request_review'), 'pull_request',
+                w.event = 'push' AND startsWith(w.head_branch, 'ciflow/'), 'ciflow',
                 'other') AS trigger,
             match(j.name, '(?:^|/ )test \\(') AS is_test_job,
             toUnixTimestamp64Milli(toDateTime64(j.started_at, 3)) AS job_start,
@@ -185,7 +187,7 @@ SELECT
     g.test_module AS test_module,
     g.environments_id AS environments_id,
     g.runner_labels AS runner_labels,
-    CAST(g.trigger AS Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3)) AS trigger,
+    CAST(g.trigger AS Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3, 'ciflow' = 4)) AS trigger,
     multiIf(notEmpty(owner_module.owners), owner_module.owners, notEmpty(owner_file.owners), owner_file.owners, [])
         AS owners,
     -- Whole milliseconds, as ci.* keeps time; the shares round once per row.

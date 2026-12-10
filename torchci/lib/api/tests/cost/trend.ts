@@ -39,7 +39,8 @@ interface DailyRow {
   pr_runner_hours: number;
   // 1 while the day's jobs may still be finishing (trendDailyQuery).
   filling?: number | boolean;
-  // The group's rows with trigger pull_request and other (PR_SPLIT_ROWS).
+  // The group's rows with trigger pull_request or ciflow, and with other
+  // (PR_SPLIT_ROWS).
   pr_rows: number | string;
   other_rows: number | string;
 }
@@ -119,7 +120,7 @@ function ranked(hours: Map<string, number>): string[] {
 // Every day of the daily rows is a day with data, those of 0 h included;
 // filling lists those still being filled, pushes each one's pushes to main,
 // active_prs its active PRs, pr_unclassified those whose rows of every
-// workflow hold other and no pull_request trigger.
+// workflow hold other and no pull_request or ciflow trigger.
 export function compactTrend(
   periods: string[],
   rows: TrendRow[],

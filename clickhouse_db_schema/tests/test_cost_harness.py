@@ -1,5 +1,5 @@
 """Run test_cost_mv's query (its latest version, the MODIFY QUERY of
-ci/000007-test-cost-pr-trigger.sql) on literal inputs, so tests can check its
+ci/000008-test-cost-pr-trigger.sql) on literal inputs, so tests can check its
 occupancy and test-time-ratio arithmetic.
 
 The committed view SQL is read as is; its sources are swapped for literal
@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Sequence
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE.parent
 # The file holding test_cost_mv's current query, after its MODIFY QUERY header.
-VIEW_SQL = SCHEMA / "ci" / "000007-test-cost-pr-trigger.sql"
+VIEW_SQL = SCHEMA / "ci" / "000008-test-cost-pr-trigger.sql"
 VIEW_HEADER = "\nALTER TABLE test_cost_mv MODIFY QUERY\n"
 TABLE_SQL = SCHEMA / "ci" / "000004-test-cost-table.sql"
 sys.path.insert(0, str(SCHEMA))

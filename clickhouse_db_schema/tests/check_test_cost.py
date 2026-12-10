@@ -13,11 +13,9 @@ through its by_job projection.
 
 Days before ci.runs' retention floor (RETENTION_FLOOR) have lost their runs:
 the checks that need them (5 and 6) report those days as INFO, and checks 3
-and 9 hold them to a lower bound, the wall time of their test jobs; check 3
-also compares each such day's total with the first copy the backfill took of
-it from the checked table into BACKUP, when there is one (never for an
-@file.sql stand-in). Check 9 compares a day by 000007's three triggers when
-its latest computation has pull_request rows, else by 000005's two (TWO_WAY).
+and 9 hold them to a lower bound, the wall time of their test jobs. Check 9
+compares a day by 000008's four triggers when its latest computation has
+pull_request or ciflow rows, else by 000005's two (TWO_WAY).
 
 --table also takes "@file.sql": a SELECT used in place of the table, e.g. the
 view's query for one day, to try the checks before the table exists. --sample N
@@ -40,15 +38,16 @@ BOUNDS = "max_threads = 8, max_memory_usage = 8000000000, max_execution_time = 1
 REL = 1e-9  # relative tolerance for float sums of the same seconds
 ROUNDING = 0.0005  # seconds: each stored row rounds to the millisecond
 TEST_JOB = r"'(?:^|/ )test \\('"  # cost API's test job pattern, as the view uses it
-# Check 9: the table's trigger against each job's run (000007's rule).
+# Check 9: the table's trigger against each job's run (000008's rule).
 TABLE_GROUP = "trigger"
 RUN_GROUP = """multiIf(
                 w.event = 'push' AND w.head_branch IN ('main', 'master'), 'push:main',
-                w.event IN ('pull_request', 'pull_request_review')
-                    OR (w.event = 'push' AND startsWith(w.head_branch, 'ciflow/')), 'pull_request',
+                w.event IN ('pull_request', 'pull_request_review'), 'pull_request',
+                w.event = 'push' AND startsWith(w.head_branch, 'ciflow/'), 'ciflow',
                 'other')"""
-# 000005's rule, for days computed before 000007: pull request runs were other.
-TWO_WAY = {"pull_request": "other"}
+# 000005's rule, for days computed before 000008: pull request and ciflow runs
+# were other.
+TWO_WAY = {"pull_request": "other", "ciflow": "other"}
 # The first day ci.runs holds in full: the day after its oldest run, and no
 # earlier than 12 days ago, 2 days inside its 14-day TTL, since TTL merges
 # drop a day's parts at different times.
@@ -56,16 +55,15 @@ RETENTION_FLOOR = (
     "SELECT toString(greatest(toDate(min(started_at)) + 1, "
     "toDate(now('UTC') - INTERVAL 12 DAY))) AS floor FROM ci.runs"
 )
-# The backfill's copy of each (repo, day)'s computation before it rewrote it.
-BACKUP = "fortesting.test_cost_backfill_backup"
-NO_SUCH_TABLE = (60, 81)  # ClickHouse's UNKNOWN_TABLE and UNKNOWN_DATABASE
 
 
 def classified_days(by_trigger: List[dict]) -> Set[str]:
-    """Days whose latest computation has pull_request rows: computed by
-    000007's rule. A day without them was computed by 000005's, or had no
-    pull request jobs, which both rules count the same."""
-    return {r["d"] for r in by_trigger if r["trigger_group"] == "pull_request"}
+    """Days whose latest computation has pull_request or ciflow rows: computed
+    by 000008's rule. A day without them was computed by 000005's, or had no
+    pull request or ciflow jobs, which both rules count the same."""
+    return {
+        r["d"] for r in by_trigger if r["trigger_group"] in ("pull_request", "ciflow")
+    }
 
 
 def regrouped(source: List[dict], classified: Set[str]) -> List[dict]:
@@ -101,11 +99,9 @@ class Checker:
         self.sample = f" AND cityHash64(id) % {args.sample} = 0" if args.sample else ""
         self.http = migrate.Http("default")
         self.failed = 0
-        # Days before ci.runs' retention floor, and BACKUP's total occupancy
-        # (s) and rows per such day; set by run().
+        # ci.runs' retention floor and the checked days before it; set by run().
         self.floor: Optional[str] = None
         self.expired: Set[str] = set()
-        self.backup: Dict[str, Tuple[float, int]] = {}
         columns = migrate.rows_of(
             self.http, f"DESCRIBE TABLE {self.table} FORMAT JSONEachRow"
         )
@@ -159,31 +155,6 @@ class Checker:
         """Sets floor and the checked days before it."""
         self.floor = self.rows(RETENTION_FLOOR)[0]["floor"]
         self.expired = {str(d) for d in self.days() if str(d) < self.floor}
-
-    def backup_sums(self) -> None:
-        """Sets backup: BACKUP's total occupancy and rows per expired day, from
-        the day's earliest copy taken from the checked table (the computation
-        the first backfill replaced; every backfill keeps the total); none
-        when BACKUP does not exist."""
-        source = f"source_table = {migrate.literal(self.table)}"
-        try:
-            rows = self.rows(f"""
-SELECT toString(x.day) AS d, sum(x.occupancy_runner_milliseconds) / 1000 AS occupancy, count() AS rows
-FROM {BACKUP} AS x
-INNER JOIN (
-    SELECT repo, day, min(backed_up_at) AS b FROM {BACKUP} WHERE {source} AND {self.where()} GROUP BY repo, day
-) AS f ON f.repo = x.repo AND f.day = x.day AND f.b = x.backed_up_at
-WHERE x.{source} AND {self.where("x.")}
-GROUP BY x.day""")
-        except migrate.Failed as error:
-            if error.code in NO_SUCH_TABLE:
-                return
-            raise
-        self.backup = {
-            r["d"]: (float(r["occupancy"]), int(r["rows"]))
-            for r in rows
-            if r["d"] in self.expired
-        }
 
     def retained(self) -> Set[str]:
         """The checked days ci.runs still holds."""
@@ -419,7 +390,6 @@ ORDER BY day, workflow_path, trigger_group""")
             (
                 f"{d}: table {t:.3f} s vs test jobs {tests_by_day.get(d, 0.0):.3f} s, a lower "
                 "bound (past ci.runs retention)"
-                + (f", backup {self.backup[d][0]:.3f} s" if d in self.backup else "")
                 if d in self.expired
                 else f"{d}: table {t:.3f} s vs jobs {s:.3f} s"
             )
@@ -430,12 +400,6 @@ ORDER BY day, workflow_path, trigger_group""")
             for d, (t, s) in by_day.items()
             if (
                 not self.at_least(t, tests_by_day.get(d, 0.0), rows_by_day.get(d, 0))
-                or (
-                    d in self.backup
-                    and not self.close(
-                        t, self.backup[d][0], rows_by_day.get(d, 0) + self.backup[d][1]
-                    )
-                )
                 if d in self.expired
                 else not self.close(t, s, rows_by_day.get(d, 0))
             )
@@ -675,7 +639,7 @@ FROM (
         two_way = sorted({d for d, _ in keys} - classified)
         if two_way:
             text += (
-                " | by 000005's push:main and other (no pull_request rows): "
+                " | by 000005's push:main and other (no pull_request or ciflow rows): "
                 + ", ".join(two_way)
             )
         if self.expired:
@@ -687,8 +651,6 @@ FROM (
         for name, check in checks:
             self.guard(name, check)
         self.guard("ci.runs retention", self.retention_floor)
-        if self.expired and not self.standin:
-            self.guard("backup totals", self.backup_sums)
         by_trigger = self.guard("table sums", self.table_sums)
         source_by_trigger = self.guard(
             "workflow_job and ci.runs sums", self.source_sums

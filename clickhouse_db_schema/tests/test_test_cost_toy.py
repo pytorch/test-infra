@@ -1,4 +1,4 @@
-"""Toy scenarios for test_cost_mv (its query in ci/000007-test-cost-pr-trigger.sql).
+"""Toy scenarios for test_cost_mv (its query in ci/000008-test-cost-pr-trigger.sql).
 
 Each test is a timeline small enough to check with pencil and paper; its
 docstring shows the timeline and the arithmetic, and the test asserts the
@@ -884,7 +884,7 @@ class Jobs(ToyCase):
 
 
 # The trigger the view records for a run's (event, branch); event None is a run
-# missing from workflow_run. 000007's rule, mirrored by reference.trigger: the
+# missing from workflow_run. 000008's rule, mirrored by reference.trigger: the
 # one table to change with that mapping.
 TRIGGERS = [
     ("push", "main", "push:main"),
@@ -896,8 +896,8 @@ TRIGGERS = [
     ("pull_request", "my-feature", "pull_request"),
     ("pull_request_review", "my-feature", "pull_request"),
     # A ciflow label pushes the tag ciflow/<label>/<PR number>.
-    ("push", "ciflow/trunk/123", "pull_request"),
-    ("push", "ciflow/inductor/123", "pull_request"),
+    ("push", "ciflow/trunk/123", "ciflow"),
+    ("push", "ciflow/inductor/123", "ciflow"),
     # Runs with the base repository's permissions; it runs no tests.
     ("pull_request_target", "my-feature", "other"),
     ("schedule", "nightly", "other"),
@@ -937,9 +937,9 @@ class Triggers(ToyCase):
 
     def test_trigger_enum_matches_the_table(self):
         """The view casts trigger to test_cost.trigger's Enum8, as health_mv
-        does for ran_on: the one 000007 gives the column, which holds exactly
+        does for ran_on: the one 000008 gives the column, which holds exactly
         the triggers TRIGGERS records and keeps 000004's values at their
-        numbers, so rows written before 000007 read back unchanged."""
+        numbers, so rows written before 000008 read back unchanged."""
         enum = r"Enum8\([^)]*\)"
         view_sql = VIEW_SQL.read_text()
         table = re.search(

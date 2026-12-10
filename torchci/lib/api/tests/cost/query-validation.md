@@ -393,8 +393,8 @@ the rollup holds 90+ days.
 
 ## Active PRs and PR-triggered hours
 
-Cost per active PR divides the runner-hours of trigger `pull_request` (`PR_MS`) by each
-day's active pull requests (`activePrsQuery` in `activePrs.ts`), read from
+Cost per active PR divides the runner-hours of triggers `pull_request` and `ciflow`
+(`PR_MS`, `PR_TRIGGERS`) by each day's active pull requests (`activePrsQuery` in `activePrs.ts`), read from
 `default.workflow_run` as its own query beside the others of `/trend`, `/scope` and
 `/series`, so an answer waits for the slowest query, not their sum. Measured 2026-12-08
 on production ClickHouse 26.6.1 through the read-only database user (the old analyzer),
@@ -470,6 +470,8 @@ computation's rows by trigger:
 | `scopeQuery` root by=o, with `pr_runner_hours` (7v7) | 14   | 0.79 s      | 121 MB      |
 | `scopeDaysQuery`, with `pr_unclassified` (7v7)       | 14   | 1.11 s      | 90 MB       |
 
-While the table's trigger is still `Enum8('push:main' = 1, 'other' = 2)`, every
-comparison with `'pull_request'` is false without error: the PR hours read 0 and every
-day is in `pr_unclassified`, as it should be until the days are recomputed.
+While the table's trigger lacks `'pull_request'` or `'ciflow'`, a comparison with the
+missing value is false without error, inside `IN` too (`trigger IN ('pull_request',
+'ciflow')` returns 0 rows, checked on the 2-value `Enum8('push:main' = 1, 'other' = 2)`
+and on a 3-value one without `'ciflow'`): before the table holds them, the PR hours read
+0 and every day is in `pr_unclassified`, as it should be until the days are recomputed.

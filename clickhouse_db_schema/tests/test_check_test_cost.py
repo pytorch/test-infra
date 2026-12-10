@@ -4,8 +4,8 @@ retention.
 The rule helpers run without ClickHouse. CheckerOnTestTables runs the whole
 checker against the CLICKHOUSE_E2E_* server (see test_test_cost_migration.py),
 on the ci migrations applied to fresh databases and test_cost_mv refreshed over
-a few jobs; its queries' ci.*, default.* and fortesting.* names are renamed to
-those databases. Skipped unless CLICKHOUSE_E2E_HOST is set.
+a few jobs; its queries' ci.* and default.* names are renamed to those
+databases. Skipped unless CLICKHOUSE_E2E_HOST is set.
 """
 
 import argparse
@@ -13,9 +13,7 @@ import contextlib
 import io
 import os
 import re
-import sys
 import unittest
-from pathlib import Path
 from typing import Dict, List
 from unittest import mock
 
@@ -33,10 +31,6 @@ from test_test_cost_migration import (
 )
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-import backfill_test_cost  # noqa: E402
-
-
 def source_row(d: str, group: str, wall: float) -> dict:
     return {
         "d": d,
@@ -47,22 +41,28 @@ def source_row(d: str, group: str, wall: float) -> dict:
 
 
 class TriggerRule(unittest.TestCase):
-    def test_classified_days_have_pull_request_rows(self):
+    def test_classified_days_have_pull_request_or_ciflow_rows(self):
         rows = [
             {"d": "2026-11-01", "trigger_group": "other"},
             {"d": "2026-11-01", "trigger_group": "push:main"},
             {"d": "2026-11-02", "trigger_group": "pull_request"},
             {"d": "2026-11-02", "trigger_group": "other"},
+            {"d": "2026-11-03", "trigger_group": "ciflow"},
+            {"d": "2026-11-03", "trigger_group": "push:main"},
         ]
-        self.assertEqual(check_test_cost.classified_days(rows), {"2026-11-02"})
+        self.assertEqual(
+            check_test_cost.classified_days(rows), {"2026-11-02", "2026-11-03"}
+        )
         self.assertEqual(check_test_cost.classified_days([]), set())
 
-    def test_unclassified_days_fold_pull_request_into_other(self):
+    def test_unclassified_days_fold_pull_request_and_ciflow_into_other(self):
         source = [
             source_row("2026-11-01", "pull_request", 10),
+            source_row("2026-11-01", "ciflow", 3),
             source_row("2026-11-01", "other", 5),
             source_row("2026-11-01", "push:main", 7),
             source_row("2026-11-02", "pull_request", 10),
+            source_row("2026-11-02", "ciflow", 3),
             source_row("2026-11-02", "other", 5),
         ]
         got = check_test_cost.regrouped(source, {"2026-11-02"})
@@ -71,19 +71,23 @@ class TriggerRule(unittest.TestCase):
             [
                 ("2026-11-01", "other"),
                 ("2026-11-01", "other"),
+                ("2026-11-01", "other"),
                 ("2026-11-01", "push:main"),
                 ("2026-11-02", "pull_request"),
+                ("2026-11-02", "ciflow"),
                 ("2026-11-02", "other"),
             ],
         )
         self.assertEqual(source[0]["trigger_group"], "pull_request")
+        self.assertEqual(source[1]["trigger_group"], "ciflow")
         folded = check_test_cost.Checker.fold(got, ("d", "trigger_group"))
         self.assertEqual(
             {(r["d"], r["trigger_group"]): r["test_job_wall"] for r in folded},
             {
-                ("2026-11-01", "other"): 15.0,
+                ("2026-11-01", "other"): 18.0,
                 ("2026-11-01", "push:main"): 7.0,
                 ("2026-11-02", "pull_request"): 10.0,
+                ("2026-11-02", "ciflow"): 3.0,
                 ("2026-11-02", "other"): 5.0,
             },
         )
@@ -112,10 +116,12 @@ class RenamingChecker(check_test_cost.Checker):
 CLASSIFIED = [
     (21, "pull", "pull_request", "my-feature", 1, "pull_request"),
     (22, "trunk", "push", "main", 2, "push:main"),
+    (23, "trunk", "push", "ciflow/trunk/456", 3, "ciflow"),
+    (24, "periodic", "schedule", "main", 4, "other"),
 ]
 UNCLASSIFIED = [
     (31, "pull", "pull_request", "my-feature", 1, "pull_request"),
-    (32, "trunk", "push", "ciflow/trunk/123", 2, "pull_request"),
+    (32, "trunk", "push", "ciflow/trunk/123", 2, "ciflow"),
     (33, "periodic", "schedule", "main", 1, "other"),
 ]
 EXPIRED = [
@@ -131,13 +137,12 @@ COLUMNS = (
 
 
 class CheckerOnTestTables(E2ECase):
-    """Days: today - 2 as the view computes it (pull_request rows); today - 1
+    """Days: today - 2 as the view computes it (all four triggers); today - 1
     recomputed by 000005's two triggers; today - 20, past ci.runs retention,
-    jobs without runs and rows written by hand, with a backup copy."""
+    jobs without runs and rows written by hand."""
 
     def setUp(self):
         super().setUp()
-        self.backup = self.create("test_cost_e2e_fortesting")
         apply(self.db, ci_migrations(self.database, self.sources))
         sources = server(self.sources)
         insert_jobs(sources, CLASSIFIED, "today() - 2")
@@ -157,7 +162,8 @@ class CheckerOnTestTables(E2ECase):
         )
         self.db.run("SYSTEM REFRESH VIEW test_cost_mv")
         self.db.run("SYSTEM WAIT VIEW test_cost_mv")
-        # today - 1's computation as 000005 wrote it: pull_request is other.
+        # today - 1's computation as 000005 wrote it: pull_request and ciflow
+        # are other.
         self.db.run(
             f"INSERT INTO test_cost ({COLUMNS}) SELECT day, repo, workflow_path, "
             "test_file, test_module, environments_id, runner_labels, "
@@ -169,48 +175,25 @@ class CheckerOnTestTables(E2ECase):
             "GROUP BY day, repo, workflow_path, test_file, test_module, "
             "environments_id, runner_labels, t"
         )
-        self.renames = {
-            "ci": self.database,
-            "default": self.sources,
-            "fortesting": self.backup,
-        }
+        self.renames = {"ci": self.database, "default": self.sources}
 
-    def expired_rows(
-        self, table: str, pull_request_s: int, push_main_s: int, copy: str = ""
-    ) -> None:
+    def expired_rows(self, table: str, pull_request_s: int, push_main_s: int) -> None:
         """today - 20's rows, one computation newer than the last one written:
         test jobs' wall time is 3600 s per trigger. A VALUES row evaluates
-        now64() on its own, so the computation's time is fetched once. copy,
-        "<backed_up_at>, <source_table>" as SQL, writes them as a backup copy."""
+        now64() on its own, so the computation's time is fetched once."""
         (now,) = rows_of(self.db, "SELECT toString(now64(3, 'UTC')) AS t")
-        columns = COLUMNS + (", backed_up_at, source_table" if copy else "")
         server(self.database).run(
-            f"INSERT INTO {table} ({columns}) VALUES "
+            f"INSERT INTO {table} ({COLUMNS}) VALUES "
             + ", ".join(
                 f"(today() - 20, '{REPO}', '.github/workflows/{workflow}.yml', "
                 f"'test_nn.py', '', 1, ['linux.2xlarge'], '{trigger}', ['nn'], "
-                f"1000, 0, 1000, {ms}, {ms}, toDateTime64('{now['t']}', 3, 'UTC')"
-                + (f", {copy})" if copy else ")")
+                f"1000, 0, 1000, {ms}, {ms}, toDateTime64('{now['t']}', 3, 'UTC'))"
                 for workflow, trigger, ms in (
                     ("pull", "pull_request", pull_request_s * 1000),
                     ("trunk", "push:main", push_main_s * 1000),
                 )
             )
         )
-
-    def backup_table(self) -> str:
-        """The backfill's backup table, made by its own statement."""
-        sql = backfill_test_cost.BACKUP_TABLE.format(
-            target=f"{self.database}.test_cost",
-            target_name="'fortesting.test_cost'",
-            at="toDateTime64('2026-01-01 00:00:00', 3, 'UTC')",
-        )
-        server(self.database).run(re.sub(r"\bfortesting\.", f"{self.backup}.", sql))
-        return f"{self.backup}.test_cost_backfill_backup"
-
-    def copy(self, at: str, source: str = "") -> str:
-        """A copy's backed_up_at and source_table, the checked table by default."""
-        return f"toDateTime64('{at}', 3, 'UTC'), '{source or self.database + '.test_cost'}'"
 
     def run_checks(self, days: str) -> Dict[str, List[str]]:
         """The checker's lines by check name, and its exit code under 'exit'."""
@@ -248,26 +231,23 @@ class CheckerOnTestTables(E2ECase):
         ):
             self.assertEqual(self.status(lines, name), ["PASS"], lines.get(name))
         (triggers,) = lines["9 triggers"]
-        self.assertIn(
-            f"{self.day(-2)} pull_request: table 1.0 h vs jobs 1.0 h", triggers
-        )
+        for trigger, hours in (
+            ("pull_request", 1),
+            ("push:main", 2),
+            ("ciflow", 3),
+            ("other", 4),
+        ):
+            self.assertIn(
+                f"{self.day(-2)} {trigger}: table {hours}.0 h vs jobs {hours}.0 h",
+                triggers,
+            )
         self.assertIn(f"{self.day(-1)} other: table 4.0 h vs jobs 4.0 h", triggers)
-        self.assertIn(f"no pull_request rows): {self.day(-1)}", triggers)
+        self.assertNotIn(f"{self.day(-1)} ciflow", triggers)
+        self.assertIn(f"no pull_request or ciflow rows): {self.day(-1)}", triggers)
         self.assertNotIn("retention", triggers)
 
-    def test_expired_days_are_lower_bounds_and_match_their_backup(self):
+    def test_expired_days_are_lower_bounds(self):
         self.expired_rows(f"{self.database}.test_cost", 3600, 4200)
-        backup_table = self.backup_table()
-        # The first copy of the checked table is the reference; a later copy
-        # and a copy of another table (the sandbox's) are not.
-        self.expired_rows(
-            backup_table,
-            1000,
-            1000,
-            self.copy("2026-12-01 00:00:00", "fortesting.test_cost"),
-        )
-        self.expired_rows(backup_table, 3000, 4800, self.copy("2026-12-02 00:00:00"))
-        self.expired_rows(backup_table, 3600, 3600, self.copy("2026-12-03 00:00:00"))
         day = self.day(-20)
         lines = self.run_checks(day)
         self.assertEqual(lines["exit"], ["0"], lines)
@@ -277,18 +257,9 @@ class CheckerOnTestTables(E2ECase):
         (totals,) = lines["3 totals match workflow_job"]
         self.assertTrue(totals.startswith("PASS"), totals)
         self.assertIn(f"{day}: table 7800.000 s vs test jobs 7200.000 s", totals)
-        self.assertIn("backup 7800.000 s", totals)
         (triggers,) = lines["9 triggers"]
         self.assertTrue(triggers.startswith("PASS"), triggers)
         self.assertIn(f"{day} push:main: table 1.2 h vs test jobs 1.0 h", triggers)
-
-        # A first copy whose total differs fails check 3.
-        server(self.database).run(f"TRUNCATE TABLE {backup_table}")
-        self.expired_rows(backup_table, 3600, 3600, self.copy("2026-12-02 00:00:00"))
-        self.expired_rows(backup_table, 3000, 4800, self.copy("2026-12-03 00:00:00"))
-        lines = self.run_checks(day)
-        self.assertEqual(self.status(lines, "3 totals match workflow_job"), ["FAIL"])
-        self.assertEqual(lines["exit"], ["1"])
 
     def test_expired_day_below_its_test_jobs_fails(self):
         self.expired_rows(f"{self.database}.test_cost", 3000, 4200)

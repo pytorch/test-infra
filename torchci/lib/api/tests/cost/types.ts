@@ -201,12 +201,12 @@ const HOURS = z.number().min(0);
 const ACTIVE_PRS = z
   .array(z.number().int().min(0))
   .describe(
-    "Each day's active pull requests, in days' order: the repository's distinct pull requests with a workflow run, or a re-run's attempt, started that day (UTC) on a pull_request or pull_request_review event or a ciflow/ push, skipped and action_required attempts left out, whatever the workflows asked for; 0 for a day without any. Cost per active PR divides the runner-hours of PR-triggered jobs (trigger pull_request) by them."
+    "Each day's active pull requests, in days' order: the repository's distinct pull requests with a workflow run, or a re-run's attempt, started that day (UTC) on a pull_request or pull_request_review event or a ciflow/ push, skipped and action_required attempts left out, whatever the workflows asked for; 0 for a day without any. Cost per active PR divides the runner-hours of PR-triggered jobs (triggers pull_request and ciflow) by them."
   );
 const PR_UNCLASSIFIED = z
   .array(DAY)
   .describe(
-    "The days whose latest computation has no PR-trigger split, ascending, a subset of days: every non-main row is trigger other and none pull_request, over all of the repository's workflows, so their PR runner-hours read 0 for want of data, not of pull requests. Per active PR leaves them out."
+    "The days whose latest computation has no PR-trigger split, ascending, a subset of days: every non-main row is trigger other and none pull_request or ciflow, over all of the repository's workflows, so their PR runner-hours read 0 for want of data, not of pull requests. Per active PR leaves them out."
   );
 
 export const TrendDailySchema = z
@@ -232,7 +232,7 @@ export const TrendDailySchema = z
     cells: z
       .array(z.tuple([INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[day, label, runner_hours, main_runner_hours, pr_runner_hours]: an index into days, an index into the answer's labels, that day's runner-hours on the label, those of pushes to main (trigger push:main), and those of PR-triggered jobs (trigger pull_request)."
+        "[day, label, runner_hours, main_runner_hours, pr_runner_hours]: an index into days, an index into the answer's labels, that day's runner-hours on the label, those of pushes to main (trigger push:main), and those of PR-triggered jobs (triggers pull_request and ciflow)."
       ),
   })
   .describe(
@@ -270,7 +270,7 @@ export const CostTrendSchema = z
     cells: z
       .array(z.tuple([INDEX, INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[period, owner, label, runner_hours, main_runner_hours, pr_runner_hours]: indexes into periods, owners and labels, the cell's runner-hours, and those of pushes to main (trigger push:main) and of PR-triggered jobs (trigger pull_request), parts of them. Cells without hours are left out."
+        "[period, owner, label, runner_hours, main_runner_hours, pr_runner_hours]: indexes into periods, owners and labels, the cell's runner-hours, and those of pushes to main (trigger push:main) and of PR-triggered jobs (triggers pull_request and ciflow), parts of them. Cells without hours are left out."
       ),
     daily: TrendDailySchema,
     query_duration_ms: z
@@ -429,7 +429,7 @@ export const CostScopeSchema = z
     cells: z
       .array(z.tuple([SIDE_INDEX, INDEX, INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[side, piece, child, label, runner_hours, main_runner_hours, pr_runner_hours]: 0 for A or 1 for B, indexes into pieces, children and labels, the runner-hours, and those of pushes to main and of PR-triggered jobs (trigger pull_request), parts of them. A side's cells sum to the scope's hours on its days."
+        "[side, piece, child, label, runner_hours, main_runner_hours, pr_runner_hours]: 0 for A or 1 for B, indexes into pieces, children and labels, the runner-hours, and those of pushes to main and of PR-triggered jobs (triggers pull_request and ciflow), parts of them. A side's cells sum to the scope's hours on its days."
       ),
     tests: z
       .array(z.tuple([SIDE_INDEX, INDEX, HOURS, HOURS]))
@@ -480,7 +480,7 @@ export const CostSeriesSchema = z
     cells: z
       .array(z.tuple([INDEX, INDEX, INDEX, HOURS, HOURS, HOURS]))
       .describe(
-        "[day, child, label, runner_hours, main_runner_hours, pr_runner_hours]: indexes into days, children and labels, the runner-hours and those of pushes to main and of PR-triggered jobs (trigger pull_request)."
+        "[day, child, label, runner_hours, main_runner_hours, pr_runner_hours]: indexes into days, children and labels, the runner-hours and those of pushes to main and of PR-triggered jobs (triggers pull_request and ciflow)."
       ),
     query_duration_ms: z
       .number()

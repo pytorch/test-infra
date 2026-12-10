@@ -3,8 +3,8 @@
 The toy and realistic tests run the view's SELECT on literal tables; this
 applies the files themselves, 000001 to the last, through migrate.py's own
 reading, splitting and apply (migrate.migrations, migrate.cmd_apply), and
-checks what only a real apply shows: 000007's Enum8 widening and MODIFY QUERY
-run on the objects 000004 and 000005 created, 000007 can run again, rows
+checks what only a real apply shows: 000008's Enum8 widening and MODIFY QUERY
+run on the objects 000004 and 000005 created, 000008 can run again, rows
 written before it read back unchanged, and a refresh of test_cost_mv appends
 rows with every trigger.
 
@@ -50,7 +50,7 @@ from test_cost_harness import migrate, SCHEMA
 HOST = os.environ.get("CLICKHOUSE_E2E_HOST", "")
 FOLDER = SCHEMA / "ci"
 VIEW = "test_cost_mv"
-TRIGGER_TYPE = "Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3)"
+TRIGGER_TYPE = "Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3, 'ciflow' = 4)"
 SERVICE_WIDE = re.compile(
     r"^(CREATE (OR REPLACE )?(RESOURCE|WORKLOAD|SETTINGS PROFILE)"
     r"|ALTER (SETTINGS PROFILE|WORKLOAD))\b",
@@ -88,7 +88,7 @@ REPO = "pytorch/pytorch"
 # (job id, workflow file, event, head branch, wall hours, trigger the view records)
 JOBS = [
     (1, "pull", "pull_request", "my-feature", 1, "pull_request"),
-    (2, "trunk", "push", "ciflow/trunk/123", 2, "pull_request"),
+    (2, "trunk", "push", "ciflow/trunk/123", 2, "ciflow"),
     (3, "trunk", "push", "main", 4, "push:main"),
     (4, "periodic", "schedule", "main", 8, "other"),
 ]
@@ -260,14 +260,14 @@ class TestCostMigration(E2ECase):
             "FROM test_cost WHERE day < today() - 3 ORDER BY ALL",
         )
 
-    def test_000007_widens_the_trigger_and_the_view_writes_it(self):
+    def test_000008_widens_the_trigger_and_the_view_writes_it(self):
         files = ci_migrations(self.database, self.sources)
-        self.assertEqual(files[-1].name, "000007-test-cost-pr-trigger.sql")
-        before = [m for m in files if m.version < 7]
+        self.assertEqual(files[-1].name, "000008-test-cost-pr-trigger.sql")
+        before = [m for m in files if m.version < 8]
         apply(self.db, before)
         self.assertEqual(self.trigger_type(), "Enum8('push:main' = 1, 'other' = 2)")
 
-        # Rows 000004's table holds before 000007, out of the view's window.
+        # Rows 000004's table holds before 000008, out of the view's window.
         self.db.run(
             "INSERT INTO test_cost (day, repo, workflow_path, test_file, test_module, "
             "environments_id, runner_labels, trigger, owners, executed_test_milliseconds, "
@@ -284,13 +284,13 @@ class TestCostMigration(E2ECase):
         )
 
         printed = apply(self.db, files)
-        self.assertIn("== 000007-test-cost-pr-trigger.sql", printed)
+        self.assertIn("== 000008-test-cost-pr-trigger.sql", printed)
         self.assertNotIn("== 000006", printed)
         self.assertEqual(self.trigger_type(), TRIGGER_TYPE)
         self.assertEqual(self.stored(), old)
 
         # migrate.py re-executes a file from its first statement after a failed
-        # run, so every statement of 000007 must be repeatable.
+        # run, so every statement of 000008 must be repeatable.
         for sql in files[-1].statements:
             migrate.run_statement(self.db, files[-1], sql)
         self.assertEqual(self.trigger_type(), TRIGGER_TYPE)
@@ -304,6 +304,7 @@ class TestCostMigration(E2ECase):
         )
         view = view["as_select"]
         self.assertIn("pull_request", view)
+        self.assertIn("ciflow", view)
         self.assertIn(self.sources, view)
 
         insert_jobs(server(self.sources), JOBS, "today()")
@@ -331,7 +332,9 @@ class TestCostMigration(E2ECase):
             self.assertEqual(int(r["test_ratio"]), int(r["occupancy"]))
             self.assertEqual(int(r["held"]), int(r["occupancy"]) // 2)
             self.assertEqual((r["test_file"], r["owners"]), ("test_nn.py", ["nn"]))
-        self.assertEqual({r["t"] for r in got}, {"push:main", "other", "pull_request"})
+        self.assertEqual(
+            {r["t"] for r in got}, {"push:main", "other", "pull_request", "ciflow"}
+        )
         self.assertEqual(self.stored(), old)
 
 

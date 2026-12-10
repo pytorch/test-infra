@@ -147,13 +147,15 @@ describe("the scope SQL", () => {
     );
   });
 
-  test("a day has no PR-trigger split when its latest computation, over every workflow, holds other rows and no pull_request rows", () => {
+  test("a day has no PR-trigger split when its latest computation, over every workflow, holds other rows and no pull_request or ciflow rows", () => {
     for (const grain of ["sides", "days"] as const) {
       const days = scopeDaysQuery(grain).replace(/\s+/g, " ");
       expect(days).toContain(
         "argMax(pr_rows, computed_at) = 0 AND argMax(other_rows, computed_at) > 0 AS pr_unclassified"
       );
-      expect(days).toContain("countIf(trigger = 'pull_request') AS pr_rows");
+      expect(days).toContain(
+        "countIf(trigger IN ('pull_request', 'ciflow')) AS pr_rows"
+      );
       expect(days).toContain("countIf(trigger = 'other') AS other_rows");
       // One row per computation, so argMax picks the latest one's counts.
       expect(days).toContain("GROUP BY day, computed_at");
@@ -167,7 +169,7 @@ describe("the scope SQL", () => {
       scopeQuery("days", PAIR, "f"),
     ]) {
       expect(sql).toContain(
-        "sumIf(occupancy_runner_milliseconds, trigger = 'pull_request') AS pr_ms"
+        "sumIf(occupancy_runner_milliseconds, trigger IN ('pull_request', 'ciflow')) AS pr_ms"
       );
       expect(sql).toContain("AS pr_runner_hours");
     }

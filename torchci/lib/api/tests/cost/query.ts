@@ -5,9 +5,10 @@ import { catalogLabelSql } from "lib/api/tests/options/options";
 // The rollup that holds test jobs' runner time by day, workflow, test file,
 // environment, runner labels and trigger, both attributions computed per job
 // (clickhouse_db_schema/ci/000004-test-cost-table.sql; the triggers
-// push:main, pull_request and other are 000007-test-cost-pr-trigger.sql's).
-// Every query here sums the triggers together, pushes to main and
-// PR-triggered jobs also apart where it counts them.
+// push:main, pull_request, ciflow and other are
+// 000008-test-cost-pr-trigger.sql's). Every query here sums the triggers
+// together, pushes to main and PR-triggered jobs also apart where it counts
+// them.
 export const TEST_COST = `${CI_DATABASE}.test_cost`;
 
 // A test environment's machine, named as the tests page names its device:
@@ -214,16 +215,21 @@ export const FILLING_HOURS = 27;
 // commit divides by the pushes.
 export const MAIN_MS = `sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms`;
 
+// The rows of PR-triggered jobs: pull_request for a pull request's own runs
+// (pull_request and pull_request_review events), ciflow for pushes of its
+// ciflow/<label>/<number> tags. Before the rollup's trigger holds them, IN is
+// false on every row, so PR hours read 0.
+export const PR_TRIGGERS = "trigger IN ('pull_request', 'ciflow')";
+
 // The runner time of PR-triggered jobs among a group's rows: what cost per
-// active PR divides by the active PRs. Before the rollup's trigger holds
-// pull_request, the comparison is false on every row, so it reads 0.
-export const PR_MS = `sumIf(occupancy_runner_milliseconds, trigger = 'pull_request') AS pr_ms`;
+// active PR divides by the active PRs.
+export const PR_MS = `sumIf(occupancy_runner_milliseconds, ${PR_TRIGGERS}) AS pr_ms`;
 
 // Rows of a day's latest computation that split PR-triggered jobs out
 // (pr_rows) and those that leave them in other (other_rows): a day with
 // other rows and no PR rows has no PR-trigger split, so its PR runner-hours
 // are unknown rather than 0.
-export const PR_SPLIT_ROWS = `countIf(trigger = 'pull_request') AS pr_rows,
+export const PR_SPLIT_ROWS = `countIf(${PR_TRIGGERS}) AS pr_rows,
   countIf(trigger = 'other') AS other_rows`;
 
 // A workflow by its file, as the runner-hours name it: pull for
@@ -258,12 +264,13 @@ const PERIOD_START: Record<TrendRollup, string> = {
 
 // The trend's runner-hours by period, owner and runner label, all of them,
 // those of pushes to main (the trigger push:main), for cost per commit, and
-// those of PR-triggered jobs (pull_request), for cost per active PR:
-// summed by period, test file and label first, so the owners join and split
-// a row per file and label rather than per environment and workflow, which
-// over a year is about a tenth of the work, then split evenly among each
-// file's owners (ci.owners, read now) as the runner-hours are, or the bucket
-// of hours no owner is given. Rounded to 0.0001 h, a third of a second.
+// those of PR-triggered jobs (pull_request and ciflow), for cost per active
+// PR: summed by period, test file and label first, so the owners join and
+// split a row per file and label rather than per environment and workflow,
+// which over a year is about a tenth of the work, then split evenly among
+// each file's owners (ci.owners, read now) as the runner-hours are, or the
+// bucket of hours no owner is given. Rounded to 0.0001 h, a third of a
+// second.
 export function trendQuery(rollup: TrendRollup): string {
   return `
 WITH
@@ -311,7 +318,7 @@ SELECT toString(day) AS day_utc,
   round(sumIf(occupancy_runner_milliseconds,
     ${IN_SCOPE} AND trigger = 'push:main') / 3600000, 4) AS main_runner_hours,
   round(sumIf(occupancy_runner_milliseconds,
-    ${IN_SCOPE} AND trigger = 'pull_request') / 3600000, 4) AS pr_runner_hours,
+    ${IN_SCOPE} AND ${PR_TRIGGERS}) / 3600000, 4) AS pr_runner_hours,
   ${PR_SPLIT_ROWS},
   max(computed_at) < addHours(toDateTime(min(day), 'UTC'), ${FILLING_HOURS}) AS filling
 FROM ${TEST_COST}

@@ -1691,7 +1691,7 @@ query.
   bar counts as a whole one), per commit (push:main runner-hours over the
   pushes to main) or per active PR (`per=pr`): the runner-hours of
   PR-triggered jobs (`pull_request` and `pull_request_review` events and
-  `ciflow/` pushes, trigger `pull_request` in `ci.test_cost`) over active
+  `ciflow/` pushes, triggers `pull_request` and `ciflow` in `ci.test_cost`) over active
   PR-days, each UTC day's active PRs summed over the days counted, so a week
   or A and B read Σ PR hours ÷ Σ daily active PRs and a rollup switch never
   changes a side. A day's active PRs are the repository's distinct pull

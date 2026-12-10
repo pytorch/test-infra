@@ -1,7 +1,7 @@
 // How the trend's queries read ci.test_cost: each day as last computed, by
 // the runner labels a rates file prices, an owner's share split evenly,
-// pushes to main by their day, PR-triggered hours as the trigger
-// pull_request; and the example trend beside the cost page's
+// pushes to main by their day, PR-triggered hours as the triggers
+// pull_request and ciflow; and the example trend beside the cost page's
 // tests is what the endpoint makes of its rows, so the page's tests read a
 // real answer.
 
@@ -31,13 +31,13 @@ describe("how the trend reads the rows", () => {
     }
   });
 
-  test("runner-hours as milliseconds over 3,600,000, rounded to 0.0001 h; those of pushes to main as the trigger push:main, of PRs as pull_request", () => {
+  test("runner-hours as milliseconds over 3,600,000, rounded to 0.0001 h; those of pushes to main as the trigger push:main, of PRs as pull_request and ciflow", () => {
     for (const sql of [trendSql, daily]) {
       expect(sql).toMatch(/round\(sum[\s\S]*?\/ 3600000, 4\) AS runner_hours/);
       expect(sql).toContain("AS main_runner_hours");
       expect(sql).toContain("trigger = 'push:main'");
       expect(sql).toContain("AS pr_runner_hours");
-      expect(sql).toContain("trigger = 'pull_request'");
+      expect(sql).toContain("trigger IN ('pull_request', 'ciflow')");
       // No hours are summed by the trigger other: it only marks the days
       // without a PR-trigger split.
       expect(sql).not.toMatch(/sumIf\([^)]*trigger = 'other'/);

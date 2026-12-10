@@ -2,12 +2,12 @@
 // (clickhouse_db_schema/ci/000004-test-cost-table.sql): every query reads
 // that table through CI_DATABASE, only columns its DDL defines, each day as
 // last computed, and sums every trigger together, setting the push:main part
-// aside for cost per commit and the pull_request part for cost per active PR
-// (the trigger 000007-test-cost-pr-trigger.sql adds); the pushes to main
-// come from default.push, the active PRs from default.workflow_run. Whether
-// the SQL returns the right rows is measured against
-// the database in query-validation.md; these keep the text from drifting
-// from the table it was measured on.
+// aside for cost per commit and the pull_request and ciflow parts for cost
+// per active PR (the triggers 000008-test-cost-pr-trigger.sql adds); the
+// pushes to main come from default.push, the active PRs from
+// default.workflow_run. Whether the SQL returns the right rows is measured
+// against the database in query-validation.md; these keep the text from
+// drifting from the table it was measured on.
 
 import { readFileSync } from "fs";
 import { activePrsQuery } from "lib/api/tests/cost/activePrs";
@@ -21,6 +21,7 @@ import { ownersDaysQuery, ownersQuery } from "lib/api/tests/cost/owners";
 import {
   coverageQuery,
   FILLING_HOURS,
+  PR_TRIGGERS,
   runnerHoursQuery,
   TEST_COST,
   trendDailyQuery,
@@ -39,11 +40,11 @@ const DDL = readFileSync(
   ),
   "utf8"
 );
-// The migration that adds the trigger pull_request to the table.
+// The migration that adds the triggers pull_request and ciflow to the table.
 const PR_TRIGGER_DDL = readFileSync(
   join(
     __dirname,
-    "../../../../../clickhouse_db_schema/ci/000007-test-cost-pr-trigger.sql"
+    "../../../../../clickhouse_db_schema/ci/000008-test-cost-pr-trigger.sql"
   ),
   "utf8"
 );
@@ -195,21 +196,39 @@ describe("each day as last computed", () => {
 });
 
 describe("the triggers", () => {
-  test("the queries' triggers are the table's once the migration widens it: push:main, other and pull_request", () => {
-    expect(PR_TRIGGER_DDL).toContain(
-      "MODIFY COLUMN trigger Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3)"
+  test("the queries' triggers are the table's once the migration widens it: push:main, other, pull_request and ciflow", () => {
+    const widened = PR_TRIGGER_DDL.match(
+      /MODIFY COLUMN trigger Enum8\(([^)]*)\)/
     );
+    expect(widened?.[0]).toBe(
+      "MODIFY COLUMN trigger Enum8('push:main' = 1, 'other' = 2, 'pull_request' = 3, 'ciflow' = 4)"
+    );
+    const values = Array.from(
+      widened![1].matchAll(/'([^']*)' = \d+/g),
+      (m) => m[1]
+    );
+    const compared = new Set<string>();
     for (const [name, sql] of Object.entries(READERS)) {
-      for (const [, value] of sql.matchAll(/trigger = '([^']*)'/g)) {
-        expect([name, ["push:main", "other", "pull_request"]]).toEqual([
-          name,
-          expect.arrayContaining([value]),
-        ]);
+      const found = [
+        ...Array.from(sql.matchAll(/trigger = '([^']*)'/g), (m) => m[1]),
+        ...Array.from(sql.matchAll(/trigger IN \(([^)]*)\)/g), (m) =>
+          Array.from(m[1].matchAll(/'([^']*)'/g), (v) => v[1])
+        ).flat(),
+      ];
+      for (const value of found) {
+        compared.add(value);
+        expect([name, values]).toEqual([name, expect.arrayContaining([value])]);
       }
     }
+    expect(Array.from(compared).sort()).toEqual([
+      "ciflow",
+      "other",
+      "pull_request",
+      "push:main",
+    ]);
   });
 
-  test("sum together in every query; the trend sets push:main's and pull_request's parts aside", () => {
+  test("sum together in every query; the trend sets push:main's part and the PR triggers' (pull_request and ciflow) aside", () => {
     // No query groups or filters rows by trigger: each sums every row of a
     // key, every trigger alike, into its runner-hours.
     for (const [name, sql] of Object.entries(READERS)) {
@@ -225,10 +244,11 @@ describe("the triggers", () => {
       expect(sql).toContain("AS main_runner_hours");
     }
     expect(trendDailyQuery()).toContain("AND trigger = 'push:main'");
-    // The part of PR-triggered jobs, for cost per active PR, in every
-    // query that sets push:main's aside.
+    // The part of PR-triggered jobs, both triggers, for cost per active PR,
+    // in every query that sets push:main's aside.
+    expect(PR_TRIGGERS).toBe("trigger IN ('pull_request', 'ciflow')");
     const prPart =
-      "sumIf(occupancy_runner_milliseconds, trigger = 'pull_request') AS pr_ms";
+      "sumIf(occupancy_runner_milliseconds, trigger IN ('pull_request', 'ciflow')) AS pr_ms";
     for (const sql of [
       ...TREND_ROLLUPS.map(trendQuery),
       READERS["scope root"],
@@ -237,7 +257,13 @@ describe("the triggers", () => {
       expect(sql).toContain(prPart);
       expect(sql).toContain("AS pr_runner_hours");
     }
-    expect(trendDailyQuery()).toContain("AND trigger = 'pull_request'");
+    expect(trendDailyQuery()).toContain(
+      "AND trigger IN ('pull_request', 'ciflow')) / 3600000, 4) AS pr_runner_hours"
+    );
+    for (const sql of Object.values(READERS)) {
+      expect(sql).not.toContain("trigger = 'pull_request'");
+      expect(sql).not.toContain("trigger = 'ciflow'");
+    }
     for (const sql of [runnerHoursQuery(), coverageQuery()]) {
       expect(sql).not.toMatch(/\btrigger\b/);
     }
@@ -247,7 +273,9 @@ describe("the triggers", () => {
     const daily = trendDailyQuery();
     // The counts sit outside the scope's sumIf, so rows of every workflow
     // count; the daily rows read only the latest computation.
-    expect(daily).toContain("countIf(trigger = 'pull_request') AS pr_rows");
+    expect(daily).toContain(
+      "countIf(trigger IN ('pull_request', 'ciflow')) AS pr_rows"
+    );
     expect(daily).toContain("countIf(trigger = 'other') AS other_rows");
     expect(daily).not.toMatch(/countIf\([^)]*workflows/);
     for (const sql of [READERS.scopeDays, READERS.seriesDays]) {
@@ -356,7 +384,7 @@ describe("the active PRs", () => {
         "toDate(argMax(run_started_at, _inserted_at)) AS day"
       );
       expect(sql).toContain("concl NOT IN ('action_required', 'skipped')");
-      // The events the rollup counts as PR-triggered (000007).
+      // The events the rollup counts as PR-triggered (000008).
       expect(sql.replace(/\s+/g, " ")).toContain(
         "(event IN ('pull_request', 'pull_request_review') OR (event = 'push' AND startsWith(head_branch, 'ciflow/')))"
       );

@@ -924,8 +924,8 @@ runner-hours go, as one small fact table by owner, workflow, machine and
 machine source (about 1,500 rows a day), which the cost page sums for any
 scope itself. It counts runner time only, no queue, and reads the rollup
 `ci.test_cost` (`clickhouse_db_schema/ci/000004` and `000005` hold its table
-and the view that fills it, `000007` the trigger `pull_request` beside
-`push:main` and `other`; `test/api/tests/cost/query.test.ts` keeps the SQL on
+and the view that fills it, `000008` the triggers `pull_request` and
+`ciflow` beside `push:main` and `other`; `test/api/tests/cost/query.test.ts` keeps the SQL on
 its columns). Its SQL is in
 `lib/api/tests/cost/query.ts`; measurements and checks against
 `workflow_job` and HUD's cost analysis are in
