@@ -176,12 +176,25 @@ class TestRows(TestCase):
             ["rc3"],
             True,
             date(2026, 12, 18),
+            states={("4.5", ""): "done"},
         )
         self.assertEqual(
             [(row["step_id"], row["status"]) for row in rows],
-            [("4.9", "done")],
+            [("4.6", "done"), ("4.9", "done")],
         )
-        self.assertEqual(observed, [(START, RELEASE)])
+        self.assertEqual(
+            observed,
+            [
+                (
+                    "https://docs.pytorch.org/docs/pytorch-versions.json",
+                    '"name": "v2.16.0 (stable)",\n'
+                    '    "version": "2.16",\n'
+                    '    "url": "https://docs.pytorch.org/docs/2.16/",\n'
+                    '    "preferred": true',
+                ),
+                (START, RELEASE),
+            ],
+        )
 
     def test_late_actual_ga_delays_get_started(self):
         rows, observed = self.rows(
@@ -194,6 +207,7 @@ class TestRows(TestCase):
             [],
             True,
             date(2026, 12, 16),
+            states={("4.5", ""): "done", ("4.6", ""): "done"},
             ga_date=date(2026, 12, 15),
         )
         self.assertEqual([row["step_id"] for row in rows], ["4.9"])
@@ -272,6 +286,51 @@ class TestRows(TestCase):
         )
         self.assertEqual(rows[0]["status"], "done")
         self.assertEqual(calls, [DOCS])
+
+    def test_ga_window_waits_for_release_publication(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [
+            {
+                "id": "4.6",
+                "window": {"opens": "ga"},
+                "check": {"type": "url_exists", "url": DOCS},
+            }
+        ]
+        calls = []
+
+        def check(url, contains):
+            calls.append((url, contains))
+            return True, "HTTP 200"
+
+        self.assertEqual(
+            step_rows(
+                RELEASE,
+                config,
+                [],
+                True,
+                date(2026, 12, 17),
+                False,
+                RELEASE,
+                {},
+                date(2026, 12, 16),
+                check,
+            ),
+            [],
+        )
+        rows = step_rows(
+            RELEASE,
+            config,
+            [],
+            True,
+            date(2026, 12, 17),
+            False,
+            RELEASE,
+            {},
+            date(2026, 12, 17),
+            check,
+        )
+        self.assertEqual(rows[0]["status"], "done")
+        self.assertEqual(calls, [(DOCS, None)])
 
     def test_override_dependency_must_be_done(self):
         config = deepcopy(CONFIG)
@@ -563,25 +622,25 @@ class TestRows(TestCase):
         )
         self.assertEqual(rows[0]["status"], "done")
 
-    def test_minor_docs_remain_manual_even_when_urls_answer_200_after_ga(self):
+    def test_minor_docs_stable_check_waits_for_ga(self):
         for release in ("2.15.0", "2.16.0"):
             with self.subTest(release=release):
                 config = load_resolved(release)
                 config["steps"] = [
                     step for step in config["steps"] if step["id"] == "4.6"
                 ]
-                self.assertEqual(config["steps"][0]["check"]["type"], "manual_link")
+                self.assertEqual(config["steps"][0]["check"]["type"], "url_exists")
                 observed = []
                 rows = step_rows(
                     release,
                     config,
                     [],
-                    True,
+                    False,
                     date(2026, 12, 17),
                     True,
                     release,
                     {},
-                    date(2026, 12, 18),
+                    date(2026, 12, 16),
                     lambda url, _contains: (observed.append(url) or True, "HTTP 200"),
                 )
                 self.assertEqual((rows, observed), ([], []))

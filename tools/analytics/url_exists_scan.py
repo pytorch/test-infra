@@ -230,6 +230,10 @@ def step_rows(
         window = step.get("window") or {}
         if window.get("opens") == "branch_cut" and not branch_cut:
             continue
+        if window.get("opens") == "ga" and (
+            not ga or ga_date is None or today < ga_date
+        ):
+            continue
         if window.get("closes") == "ga" and ga:
             continue
         if step.get("rc_scoped") and ga:
