@@ -1,10 +1,8 @@
 -- noqa: disable=CP05,LT01
 -- ci.runs days kept past its 14-day TTL, for the planned test-cost backfill.
--- Same columns, codecs, sort key and daily partitions as runs (000001), with a
--- 90-day TTL and no by_job projection. Fully expired parts are dropped, not
--- rewritten; extend with ALTER TABLE ... MODIFY TTL, which only recalculates
--- TTL info.
--- Any ALTER of runs needs the same ALTER here.
+-- Same columns, codecs, sort key and daily partitions as runs (000001), with
+-- no TTL and no by_job projection. Column changes to runs need the same
+-- change here.
 CREATE TABLE runs_archive
 (
     id                     UUID CODEC(NONE),
@@ -26,9 +24,7 @@ ENGINE = ReplacingMergeTree
 PARTITION BY toDate(started_at)
 PRIMARY KEY (tests_id, environments_id, env_vars_id, started_at)
 ORDER BY (tests_id, environments_id, env_vars_id, started_at, github_workflow_job_id, rerun_number)
-TTL toDateTime(started_at) + INTERVAL 90 DAY
-SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1,
-    materialize_ttl_recalculate_only = 1;
+SETTINGS index_granularity = 8192;
 
 -- Daily at 10:00 UTC, copies the day from 11 days ago. Days stop changing
 -- after a day, and runs starts expiring one at day + 14 00:00 UTC, so a failed
