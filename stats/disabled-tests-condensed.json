@@ -1357,6 +1357,13 @@
       "linux"
     ]
   ],
+  "test_split_reduction_with_int64_size_xpu (__main__.GPUTests)": [
+    "209043",
+    "https://github.com/pytorch/pytorch/issues/209043",
+    [
+      "xpu"
+    ]
+  ],
   "test_svd_lowrank_cuda_complex128 (__main__.TestLinalgDeviceCUDA)": [
     "205424",
     "https://github.com/pytorch/pytorch/issues/205424",
