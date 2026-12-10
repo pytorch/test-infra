@@ -150,7 +150,10 @@ tracker and validation links from.
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
 `release-notes-review`). Step 2.18 is done once the issue exists. Step 3.8 is in progress
-while it is open and done once it is closed.
+while it is open and done once it is closed. The validation issue (`{validation_issue}`,
+e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: step 2.7
+is done once it exists, and step 3.5 is in progress while it is open and done once it is
+closed.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -288,6 +291,15 @@ that is not a dry run reports `staged` (step 3.6: the staging step succeeded) an
 `validated` (step 3.7: `release/pypi/check_staged_metadata.py` passed: every staged
 wheel declares the same metadata and none is over 850 MB, against PyPI's 1 GB limit for
 torch). A failure is reported as blocked, with the check's summary as the evidence.
+
+Steps 3.6 and 3.7 are scoped to the RC (`rc_scoped`): the run reports them for the newest
+`v{version}-rcN` tag of pytorch/pytorch, the RC whose binaries are in the test channel
+(`--rc` overrides it). Once a newer RC tag is out (the daily collector records the RC tags),
+the board shows both steps in progress again, with the earlier RC's state as the evidence
+(`rc3 (done): ...; not yet for rc4`), until a staging run reports the new RC; with
+`blocks_in_phase` they are blocking in the final RC phase until then. A row written before the step was scoped, without an RC,
+counts for the RC that was out when it was written. Other `rc_scoped` steps are checked
+by collectors for every RC, so a new RC starts them at to do.
 
 `triton_release_branch` and `pypi_release` are checked by `tools/analytics/triton_scan.py`, the
 `triton-scan` job of GitHub Analytics Daily, for every release in flight, from `versions.triton`
