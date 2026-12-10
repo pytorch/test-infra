@@ -312,28 +312,29 @@ def step_rows(
             checks = [{"url": url, "evidence": evidence}]
             evidence_url = url
             required_check_transient = False
-            for required_url in resolved_required_urls:
-                required_exists, required_evidence = check_url(required_url, None)
-                if required_exists is None:
-                    print(
-                        f"::warning::{release} step {step['id']}: {required_evidence}; "
-                        "leaving prior state unchanged"
-                    )
-                    required_check_transient = True
-                    break
-                checks.append({"url": required_url, "evidence": required_evidence})
-                if not required_exists:
-                    exists = False
-                    evidence_url = required_url
-                    evidence = (
-                        f"{evidence}; required URL {required_url}: {required_evidence}"
-                    )
-                    break
-            else:
-                if resolved_required_urls:
-                    evidence = "; ".join(
-                        f"{check['url']}: {check['evidence']}" for check in checks
-                    )
+            if exists:
+                for required_url in resolved_required_urls:
+                    required_exists, required_evidence = check_url(required_url, None)
+                    if required_exists is None:
+                        print(
+                            f"::warning::{release} step {step['id']}: {required_evidence}; "
+                            "leaving prior state unchanged"
+                        )
+                        required_check_transient = True
+                        break
+                    checks.append({"url": required_url, "evidence": required_evidence})
+                    if not required_exists:
+                        exists = False
+                        evidence_url = required_url
+                        evidence = (
+                            f"{evidence}; required URL {required_url}: {required_evidence}"
+                        )
+                        break
+                else:
+                    if resolved_required_urls:
+                        evidence = "; ".join(
+                            f"{check['url']}: {check['evidence']}" for check in checks
+                        )
             if required_check_transient:
                 continue
             rows.append(

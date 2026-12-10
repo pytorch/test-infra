@@ -392,6 +392,42 @@ class TestRows(TestCase):
             ],
         )
 
+    def test_primary_failure_does_not_probe_required_urls(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [
+            {
+                "id": "4.6",
+                "check": {
+                    "type": "url_exists",
+                    "url": "https://example.test/catalogue",
+                    "contains": "stable",
+                    "required_urls": ["https://example.test/{minor}/index.html"],
+                },
+            }
+        ]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return False, "HTTP 200; page does not contain stable"
+
+        rows = step_rows(
+            RELEASE,
+            config,
+            [],
+            False,
+            None,
+            False,
+            None,
+            {},
+            date(2026, 11, 30),
+            check,
+        )
+        self.assertEqual(rows[0]["status"], "todo")
+        self.assertEqual(
+            observed, [("https://example.test/catalogue", "stable")]
+        )
+
     def test_override_dependency_must_be_done(self):
         config = deepcopy(CONFIG)
         next(step for step in config["steps"] if step["id"] == "4.9")["depends_on"] = [
