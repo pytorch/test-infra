@@ -42,5 +42,18 @@ function handler(event) {
         }
     }
 
+    // Redirect pretrained model downloads (torchvision weights and others) to R2,
+    // like the libtorch .zip files. Everything under s3://pytorch/models/ is mirrored
+    // to download-r2.pytorch.org under the same path.
+    if (uri.startsWith('/models/') && !uri.endsWith('/')) {
+        return {
+            statusCode: 301,
+            statusDescription: 'new download.pytorch.org mirror',
+            headers: {
+                'location': { value: 'https://download-r2.pytorch.org' + uri }
+            }
+        };
+    }
+
     return request;
 }
