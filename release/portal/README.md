@@ -153,8 +153,9 @@ The release notes are tracked by the review issue in meta-pytorch/torch-release-
 `release-notes-review`). Step 2.18 is done once the issue exists. Step 3.8 is in progress
 while it is open and done once it is closed. The validation issue (`{validation_issue}`,
 e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: step 2.7
-is done once it exists, and step 3.5 is in progress while it is open and done once it is
-closed.
+is done once it exists, steps 2.8 and 3.5 count its unchecked items (`issue_checklist`,
+below), and step 4.10 is in progress while it is open and done once it is closed on
+release day.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -174,10 +175,11 @@ the evidence as `wrong_branch`; a link that does not identify a pull request is 
 comment, its category and trunk-PR link when present, so the board can show the
 outstanding requests separately from milestone items.
 
-`issue_checklist` counts the `- [ ]` and `- [x]` task-list items in the issue body. Step 2.8
-uses it on the validation issue: it is in progress while an item is unchecked and done once
-every item is checked. The evidence shows the count, for example "31 of 39 items unchecked
-in #208911", and the details list the unchecked items.
+`issue_checklist` counts the `- [ ]` and `- [x]` task-list items in the issue body. Steps 2.8
+(during the RCs) and 3.5 (against the final RC) use it on the validation issue: each is in
+progress while an item is unchecked and done once every item is checked. The evidence shows
+whether the issue is open and the count, for example "#208911 is open: 31 of 39 items
+unchecked", and the details list the unchecked items.
 
 A pick often names its issue only in the PR body, which the squashed commit on the release
 branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the

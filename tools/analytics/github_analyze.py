@@ -2192,8 +2192,8 @@ def issue_checklist_step_rows(
         boxes = CHECKBOX.findall(body)
         unchecked = [text for mark, text in boxes if mark == " "]
         details = {"issue": issue, "unchecked": unchecked, "total": len(boxes)}
-        counts = f"{len(unchecked)} of {len(boxes)}"
-        evidence = f"{counts} items unchecked in #{issue['number']}"
+        counts = f"{len(unchecked)} of {len(boxes)} items unchecked"
+        evidence = f"#{issue['number']} is {issue['state']}: {counts}"
         url = issue["url"]
     return [
         {
@@ -2548,7 +2548,11 @@ def record_github_steps(
         )
     for (repo_name, issue), grouped_steps in checklist_groups.items():
         data = issue_data(issue, repo_name)
-        found = data and {"number": data["number"], "url": data["html_url"]}
+        found = data and {
+            "number": data["number"],
+            "url": data["html_url"],
+            "state": data["state"],
+        }
         rows += issue_checklist_step_rows(
             release,
             grouped_steps,

@@ -443,6 +443,7 @@ class IssueChecklistStepRows(TestCase):
     ISSUE = {
         "number": 208911,
         "url": "https://github.com/pytorch/pytorch/issues/208911",
+        "state": "open",
     }
     STEP = {"id": "2.8", "check": {"repo": "pytorch/pytorch", "max_unchecked": 0}}
 
@@ -457,7 +458,8 @@ class IssueChecklistStepRows(TestCase):
         body += "text - [ ] not a task item\n"
         (row,) = self.rows(self.ISSUE, body)
         self.assertEqual(row["status"], "in_progress")
-        self.assertEqual(row["evidence_text"], "1 of 3 items unchecked in #208911")
+        evidence = "#208911 is open: 1 of 3 items unchecked"
+        self.assertEqual(row["evidence_text"], evidence)
         self.assertEqual(row["evidence_url"], self.ISSUE["url"])
         self.assertEqual(json.loads(row["details"])["unchecked"], ["fix one #1"])
 

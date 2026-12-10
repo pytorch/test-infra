@@ -426,8 +426,8 @@ steps:
     tier: M
     owner: release-manager
     depends_on: ["2.7", "3.4"]
-    # in progress while the validation issue is open, done once it is closed
-    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
+    # in progress while a checkbox of the validation issue is unchecked
+    check: {type: issue_checklist, repo: pytorch/pytorch, issue: "{validation_issue}", max_unchecked: 0}
   - id: "3.6"
     phase: 3
     name: PyPI binaries prepared and staged
@@ -555,6 +555,14 @@ steps:
     owner: release-manager
     due: {anchor: ga, offset_days: 1}
     check: {type: url_exists, url: "https://pytorch.org/get-started/locally/", contains: "{version}"}
+  - id: "4.10"
+    phase: 4
+    name: Validation issue closed
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["3.5"]
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"
