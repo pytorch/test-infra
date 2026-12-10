@@ -39,17 +39,20 @@ trap 'rm -rf ${tmp_dir} ${output_tmp_dir}' EXIT
 pushd "${output_tmp_dir}"
 
 prep_args=(--output-dir .)
-# The Linux and Windows torch wheels on PyPI declare the same Requires-Dist: the Linux
-# CUDA wheels drop the Windows CUDA requirements (the PyPI Windows wheel is a CPU
-# build) and the Windows wheel gets the Linux ones,
+# The torch wheels on PyPI all declare the same Requires-Dist: the Linux CUDA wheels
+# drop the Windows CUDA requirements (the PyPI Windows wheel is a CPU build), and the
+# Windows and macOS wheels get the Linux ones,
 # PYTORCH_EXTRA_INSTALL_REQUIREMENTS[CUDA_STABLE]["linux"] and triton, read from the
-# release branch (see requires_dist.py). macOS wheels have no version suffix and are
-# staged as they are. check_staged_metadata.py --record checks that they all agree.
-if [[ "${PACKAGE_NAME}" == "torch" && -n "${VERSION_SUFFIX}" ]]; then
+# release branch (see requires_dist.py). macOS wheels have no version suffix, so
+# they are the only ones that go through prep_binary_for_pypi.py without one.
+# check_staged_metadata.py --record checks that they all agree.
+prep_binary="${VERSION_SUFFIX}"
+if [[ "${PACKAGE_NAME}" == "torch" ]]; then
+    prep_binary="yes"
     python -c "import packaging.requirements" 2>/dev/null || pip install packaging==24.2
     requires_dist_file="${tmp_dir}/requires-dist.txt"
     python "${DIR}/requires_dist.py" --branch "release/${PACKAGE_VERSION%.*}" > "${requires_dist_file}"
-    echo "Platform requirements for the Linux and Windows torch wheels:"
+    echo "Platform requirements for the torch wheels:"
     cat "${requires_dist_file}"
     prep_args+=(--requires-dist-file "${requires_dist_file}")
 fi
@@ -72,7 +75,7 @@ for pkg in ${pkgs_to_promote}; do
     )
 
 
-    if [[ -n "${VERSION_SUFFIX}" ]]; then
+    if [[ -n "${prep_binary}" ]]; then
         OUTPUT_DIR="${output_tmp_dir}" python "${DIR}/prep_binary_for_pypi.py" "${orig_pkg}" "${prep_args[@]}"
     else
         mv "${orig_pkg}" "${output_tmp_dir}/"
