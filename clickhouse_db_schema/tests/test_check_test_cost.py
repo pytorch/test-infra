@@ -177,13 +177,13 @@ class CheckerOnTestTables(E2ECase):
         )
         self.renames = {"ci": self.database, "default": self.sources}
 
-    def expired_rows(self, table: str, pull_request_s: int, push_main_s: int) -> None:
+    def expired_rows(self, pull_request_s: int, push_main_s: int) -> None:
         """today - 20's rows, one computation newer than the last one written:
         test jobs' wall time is 3600 s per trigger. A VALUES row evaluates
         now64() on its own, so the computation's time is fetched once."""
         (now,) = rows_of(self.db, "SELECT toString(now64(3, 'UTC')) AS t")
-        server(self.database).run(
-            f"INSERT INTO {table} ({COLUMNS}) VALUES "
+        self.db.run(
+            f"INSERT INTO test_cost ({COLUMNS}) VALUES "
             + ", ".join(
                 f"(today() - 20, '{REPO}', '.github/workflows/{workflow}.yml', "
                 f"'test_nn.py', '', 1, ['linux.2xlarge'], '{trigger}', ['nn'], "
@@ -247,7 +247,7 @@ class CheckerOnTestTables(E2ECase):
         self.assertNotIn("retention", triggers)
 
     def test_expired_days_are_lower_bounds(self):
-        self.expired_rows(f"{self.database}.test_cost", 3600, 4200)
+        self.expired_rows(3600, 4200)
         day = self.day(-20)
         lines = self.run_checks(day)
         self.assertEqual(lines["exit"], ["0"], lines)
@@ -262,7 +262,7 @@ class CheckerOnTestTables(E2ECase):
         self.assertIn(f"{day} push:main: table 1.2 h vs test jobs 1.0 h", triggers)
 
     def test_expired_day_below_its_test_jobs_fails(self):
-        self.expired_rows(f"{self.database}.test_cost", 3000, 4200)
+        self.expired_rows(3000, 4200)
         lines = self.run_checks(self.day(-20))
         self.assertEqual(self.status(lines, "9 triggers"), ["FAIL"], lines)
         self.assertEqual(

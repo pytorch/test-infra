@@ -41,7 +41,7 @@ import os
 import re
 import unittest
 import uuid
-from typing import Dict, List, Sequence
+from typing import Dict, List
 from unittest import mock
 
 from test_cost_harness import migrate, SCHEMA
@@ -120,13 +120,11 @@ def renamed(sql: str, database: str, sources: str) -> str:
     return re.sub(r"\bdefault\.(\w+)", rf"{sources}.\1", sql)
 
 
-def ci_migrations(
-    database: str, sources: str, keep_views: Sequence[str] = (VIEW,)
-) -> List[migrate.Migration]:
+def ci_migrations(database: str, sources: str) -> List[migrate.Migration]:
     """The ci folder's migrations as migrate.py reads them, less the
-    refreshable views not in keep_views (health_mv by default) with their
-    ALTERs, and less the service-wide statements, their reads renamed (see the
-    module doc)."""
+    refreshable views other than test_cost_mv (health_mv) with their ALTERs,
+    and less the service-wide statements, their reads renamed (see the module
+    doc)."""
     skipped = set()
     out = []
     for migration in migrate.migrations(FOLDER):
@@ -139,7 +137,7 @@ def ci_migrations(
                 re.IGNORECASE,
             )
             altered = re.match(r"ALTER TABLE (\w+) ", flat, re.IGNORECASE)
-            if view and view.group(1) not in keep_views:
+            if view and view.group(1) != VIEW:
                 skipped.add(view.group(1))
             elif (altered and altered.group(1) in skipped) or SERVICE_WIDE.match(flat):
                 pass

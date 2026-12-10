@@ -61,9 +61,7 @@ def classified_days(by_trigger: List[dict]) -> Set[str]:
     """Days whose latest computation has pull_request or ciflow rows: computed
     by 000008's rule. A day without them was computed by 000005's, or had no
     pull request or ciflow jobs, which both rules count the same."""
-    return {
-        r["d"] for r in by_trigger if r["trigger_group"] in ("pull_request", "ciflow")
-    }
+    return {r["d"] for r in by_trigger if r["trigger_group"] in TWO_WAY}
 
 
 def regrouped(source: List[dict], classified: Set[str]) -> List[dict]:
