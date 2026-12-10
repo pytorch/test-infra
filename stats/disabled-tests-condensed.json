@@ -36,13 +36,6 @@
       "rocm"
     ]
   ],
-  "test_an_accepted_producer_with_an_assert_is_not_benchmarked_later (__main__.MultiTemplateFusionDecisionGpuTest)": [
-    "204913",
-    "https://github.com/pytorch/pytorch/issues/204913",
-    [
-      "xpu"
-    ]
-  ],
   "test_aoti_debug_printer_codegen_cuda (__main__.AOTInductorTestDualWrapper)": [
     "189322",
     "https://github.com/pytorch/pytorch/issues/189322",
