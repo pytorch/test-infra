@@ -67,7 +67,7 @@ Every problem is logged and reported by the scan.
   release, and an older release never serves a file it does not fully understand.
 - **unreadable**: any read failure but a 404 or a rate limit (a GitHub 5xx, a network error or
   timeout, a 403). The scan then serves the settings of the repo's last read that was not
-  unreadable, kept in the process's memory for the repo, so a failed read neither stops a repo nor
+  unreadable, kept in the repo's scan memory, so a failed read neither stops a repo nor
   turns an `off` or `shadow` one `active`; the scan still fails after its work. With nothing kept (a
   cold start, a `--pr` recheck), `pytorch/pytorch` is served under the built-in entry, so a config
   failure never stops it, and any other repo gets no work.
@@ -113,6 +113,25 @@ Always from the repo's default branch through the contents API, never from a PR 
   failure, a missing token included, `pytorch/pytorch` falls back to its built-in entry, served,
   and any other repo's marker is shadow.
 
+## Which repos the scheduled scan serves
+
+The `greenlight-scan` Lambda serves every repo it discovers, all through the same planner/worker
+path (`lambda_handler.py`); no repo has its own path or priority. Discovery (`discovery.py`) lists
+the GitHub App installation's repos, skips private, archived and disabled ones, and reads each
+one's config as above, keeping the repos it gives work to: a valid file (served or safety-only), an
+invalid one (so its scan fails, and is reported, every tick), `pytorch/pytorch` with no file (its
+built-in entry), and a repo it kept before whose read is now unreadable. Its answer is cached for
+`PYTORCH_GREENLIGHT_DISCOVERY_TTL_SECONDS` (600 s), so a new or removed file takes effect within
+that time; a mode change in a discovered repo still acts on the next tick, since the repo's own
+scan reads its file every tick (conditionally on the last ETag, which costs no quota when
+unchanged).
+
+Each tick the planner invokes one worker per discovered repo that holds no live lease, at most
+`PYTORCH_GREENLIGHT_MAX_WORKERS` (8) at once, least recently started first, so every repo is reached
+however many there are. A worker takes its repo's lease for longer than the function timeout, so
+one repo never has two scans at once, and its failure or slowness touches no other repo. A rate
+limit any worker hits stops every repo's GitHub requests until it resets.
+
 ## Modes
 
 - **active**: the scan reviews eligible PRs and the verdict carries authority.
@@ -145,8 +164,8 @@ The drain logs `drain complete` only after a whole pass that found no live appro
 PR, and started once no `greenlight-pr-review.yml` run created before the scan first saw the repo
 off was still queued, waiting, pending, requested or in progress. Runs do not say which repo they
 review, so every older unfinished run counts. Until then each tick logs
-`pass N, checked K, dismissed M, not complete: <why>`. A cold start (a new Lambda environment)
-moves the off time later, which only delays completion. Once the drain is complete no new pass
+`pass N, checked K, dismissed M, not complete: <why>`. A cold start (no usable scan memory: none
+saved, unreadable, or saved over an hour ago) moves the off time later, which only delays completion. Once the drain is complete no new pass
 starts while the repo stays off: each later tick logs that it is complete and reads nothing.
 
 To stop serving a non-primary repo: set its `mode` to `off`, wait for `drain complete` in the
@@ -156,7 +175,8 @@ instead: removing the file returns `pytorch/pytorch` to the built-in active entr
 
 ## Caches and the TTL trade-off
 
-The scan keeps, between scans in one process (a warm Lambda or a `--loop` daemon), each repo's
+The scan keeps, between scans (in the `greenlight-scan` Lambda's DynamoDB state table, or in one
+`--loop` daemon's process), each repo's
 eligibility source, one cache per repo, `eligibility` and `minimum_role`, kept for
 `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS` (600 s). A transient failure (a GitHub 5xx, a network
 error or timeout) serves the last eligibility snapshot for at most three TTLs; a broken or missing
@@ -180,6 +200,10 @@ cohort keeps an approval already given until it is dismissed by hand.
   its error aggregation.
 - `drain.py`: the `off` drain; `scan_memory.py` keeps its progress between ticks.
 - `snapshot_cache.py`: the TTL cache each repo's eligibility source is read through.
+- `lambda_handler.py`: the scheduled planner and the per-repo worker; `discovery.py` finds the
+  configured repos; `scan_store.py` keeps the leases, the rate-limit latch, the discovery answer and
+  each repo's scan memory and eligibility snapshot in DynamoDB; `quota.py` gates every GitHub
+  request on the shared rate-limit latch.
 - `writers.py`: `write_permission` eligibility: the holders of the repo's minimum role as one rule
   for the scan, and one author's role for the verdict.
 - `author_eligibility.py`: the verdict's live eligibility check (`has_eligible_author`), from either
