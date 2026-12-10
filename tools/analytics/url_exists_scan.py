@@ -297,6 +297,11 @@ def step_rows(
                     f"missing template values {missing}; leaving prior state unchanged"
                 )
                 continue
+            resolved_required_urls = [
+                required_url
+                for required_url in required_urls
+                if required_url is not None
+            ]
             exists, evidence = check_url(url, contains)
             if exists is None:
                 print(
@@ -307,7 +312,7 @@ def step_rows(
             checks = [{"url": url, "evidence": evidence}]
             evidence_url = url
             required_check_transient = False
-            for required_url in required_urls:
+            for required_url in resolved_required_urls:
                 required_exists, required_evidence = check_url(required_url, None)
                 if required_exists is None:
                     print(
@@ -320,10 +325,12 @@ def step_rows(
                 if not required_exists:
                     exists = False
                     evidence_url = required_url
-                    evidence = f"{evidence}; required URL {required_url}: {required_evidence}"
+                    evidence = (
+                        f"{evidence}; required URL {required_url}: {required_evidence}"
+                    )
                     break
             else:
-                if required_urls:
+                if resolved_required_urls:
                     evidence = "; ".join(
                         f"{check['url']}: {check['evidence']}" for check in checks
                     )
