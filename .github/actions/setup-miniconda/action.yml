@@ -86,7 +86,7 @@ runs:
               exit 1
               ;;
           esac
-          MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-py312_${MINICONDA_VERSION}-${MINICONDA_ARCH}.sh"
+          MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-py311_${MINICONDA_VERSION}-${MINICONDA_ARCH}.sh"
           curl -fsSL "${MINICONDA_URL}" -o "${MINICONDA_INSTALL_PATH}/miniconda.sh"
           bash "${MINICONDA_INSTALL_PATH}/miniconda.sh" -b -u -p "${MINICONDA_INSTALL_PATH}"
           rm -rf "${MINICONDA_INSTALL_PATH}/miniconda.sh"
