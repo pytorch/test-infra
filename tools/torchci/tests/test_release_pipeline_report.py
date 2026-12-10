@@ -51,12 +51,12 @@ class TestReportRows(TestCase):
             self.assertEqual(row["observed_at"], "2026-12-09 12:00:00.000")
             json.loads(row["details"])
 
-    def test_only_the_rc_scoped_step_3_7_is_reported_for_the_rc(self):
+    def test_steps_3_6_and_3_7_are_reported_for_the_rc(self):
         by_step = {
             r["step_id"]: r["rc"]
             for r in rows({"staged": "success", "validated": "success"})
         }
-        self.assertEqual(by_step, {"3.6": "", "3.7": "rc3"})
+        self.assertEqual(by_step, {"3.6": "rc3", "3.7": "rc3"})
 
     def test_a_skipped_step_is_blocked_and_an_unreported_outcome_writes_nothing(self):
         (row,) = rows({"validated": "skipped"})

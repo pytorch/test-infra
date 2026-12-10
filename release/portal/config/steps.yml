@@ -432,6 +432,10 @@ steps:
     name: PyPI binaries prepared and staged
     tier: S
     owner: release-manager
+    # Reported for the newest RC tag: a newer RC puts it back in progress, and blocking
+    # in the final RC phase, until the RC is staged
+    rc_scoped: true
+    blocks_in_phase: true
     depends_on: ["3.4"]
     runbook: {script: release/pypi/promote_pypi_to_staging.sh}
     # Reported by the torch run of release-stage-pypi.yml that is not a dry run

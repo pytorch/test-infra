@@ -196,7 +196,7 @@ class TestValidateShared(TestCase):
         steps = {s["id"]: s for s in resolved["steps"]}
         self.assertEqual(
             sorted(s["id"] for s in steps.values() if s.get("blocks_in_phase")),
-            ["3.1", "3.3", "3.7"],
+            ["3.1", "3.3", "3.6", "3.7"],
         )
 
     def test_the_cancelled_post_step_is_for_patch_releases_only(self):
