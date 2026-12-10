@@ -4,8 +4,9 @@
 A step whose check is `release_pipeline` is not observed by a collector: the workflow
 named in the check reports it, with source 'release_pipeline'. Each --outcome NAME=RESULT
 sets the steps whose check has that `outcome` to done (RESULT is success) or blocked
-(anything else, e.g. failure or skipped). Run without --write-to-clickhouse to print the
-rows.
+(anything else, e.g. failure or skipped). A step scoped to the RC (`rc_scoped`) is
+reported for the newest v{release}-rcN tag of pytorch/pytorch, the RC whose binaries are in
+the test channel, or for --rc. Run without --write-to-clickhouse to print the rows.
 
 $ python3 release_pipeline_report.py --release 2.16.0 --workflow release-stage-pypi.yml \\
     --outcome staged=success --outcome validated=failure \\
@@ -23,7 +24,11 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from github_analyze import insert_clickhouse_rows, workflow_run_info  # noqa: E402
+from github_analyze import (  # noqa: E402
+    gh_release_candidates,
+    insert_clickhouse_rows,
+    workflow_run_info,
+)
 from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E402
 
 
@@ -40,6 +45,10 @@ def _pairs(values: List[str], flag: str) -> Dict[str, str]:
     return pairs
 
 
+def _scoped(config: Dict[str, Any], step_id: str) -> bool:
+    return any(s["id"] == step_id and s.get("rc_scoped") for s in config["steps"])
+
+
 def report_rows(
     config: Dict[str, Any],
     workflow: str,
@@ -48,10 +57,11 @@ def report_rows(
     run_id: str,
     run_url: str,
     observed_at: datetime,
+    rc: str = "",
 ) -> List[Dict[str, Any]]:
     """One row per step of the release whose release_pipeline check names workflow and
-    one of outcomes. Unknown outcomes are an error, so a renamed outcome cannot leave
-    a step silently unreported."""
+    one of outcomes, for rc if the step is rc_scoped. Unknown outcomes are an error, so
+    a renamed outcome cannot leave a step silently unreported."""
     steps = [
         s
         for s in config["steps"]
@@ -75,7 +85,7 @@ def report_rows(
             {
                 "release": config["release"],
                 "step_id": step["id"],
-                "rc": "",
+                "rc": rc if step.get("rc_scoped") else "",
                 "status": "done" if done else "blocked",
                 "blocking": 0 if done else 1,
                 "evidence_text": text,
@@ -116,6 +126,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="evidence line shown on the board for an outcome; repeatable",
     )
     parser.add_argument(
+        "--rc",
+        help="RC the run was for, e.g. rc4 (default: the newest v{release}-rcN tag)",
+    )
+    parser.add_argument(
         "--write-to-clickhouse",
         action="store_true",
         help="append the rows to misc.release_event",
@@ -124,18 +138,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not (RELEASES_DIR / f"{args.release}.yml").exists():
         print(f"::warning::{args.release} is not a configured release; not reported")
         return 0
+    config = load_resolved(args.release)
+    rc = args.rc
+    if rc is None and any(
+        s.get("rc_scoped")
+        for s in config["steps"]
+        if s["check"]["type"] == CHECK_TYPE and s["check"]["workflow"] == args.workflow
+    ):
+        rcs = gh_release_candidates("pytorch/pytorch", args.release)
+        if not rcs:
+            print(
+                f"::warning::no v{args.release}-rcN tag; RC-scoped steps not reported"
+            )
+        rc = rcs[-1] if rcs else None
     run_id, run_url = workflow_run_info()
     rows = report_rows(
-        load_resolved(args.release),
+        config,
         args.workflow,
         _pairs(args.outcome, "--outcome"),
         _pairs(args.evidence, "--evidence"),
         run_id,
         run_url,
         datetime.now(timezone.utc),
+        rc or "",
     )
+    # an RC-scoped step whose RC is unknown would be recorded for no RC: leave it out
+    rows = [r for r in rows if r["rc"] or not _scoped(config, r["step_id"])]
     for row in rows:
-        print(f"{row['step_id']}: {row['status']} - {row['evidence_text']}")
+        rc_text = f" ({row['rc']})" if row["rc"] else ""
+        print(f"{row['step_id']}{rc_text}: {row['status']} - {row['evidence_text']}")
     if args.write_to_clickhouse and rows:
         insert_clickhouse_rows("misc.release_event", rows)
         print(f"Inserted {len(rows)} rows into misc.release_event")

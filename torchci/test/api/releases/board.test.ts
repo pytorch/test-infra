@@ -660,6 +660,142 @@ describe("steps that block in their phase", () => {
   });
 });
 
+describe("a step its workflow reports for an RC", () => {
+  const shared = {
+    ...SHARED,
+    phases: [
+      SHARED.phases[0],
+      { ...SHARED.phases[1], starts: "final_rc" as const },
+    ],
+    steps: [
+      ...SHARED.steps,
+      step({
+        id: "2.3",
+        tier: "M",
+        rc_scoped: true,
+        blocks_in_phase: true,
+        check: {
+          type: "release_pipeline",
+          workflow: "release-stage-pypi.yml",
+          outcome: "validated",
+        },
+      }),
+    ],
+  };
+  const config = resolveRelease(
+    shared,
+    {
+      release: "2.16.0",
+      dates: {
+        branch_cut: "2026-11-30",
+        final_rc: "2026-12-07",
+        ga: "2026-12-17",
+      },
+    },
+    "2.16.0"
+  );
+  const during = new Date("2026-12-10T14:00:00Z");
+  // the RC tag step, as the collector records it every day for every RC
+  const tag = (rc: string, first: string) =>
+    row({
+      step_id: "2.1",
+      rc,
+      status: "done",
+      first_checked: first,
+      last_checked: "2026-12-10 12:00:00.000",
+    });
+  const validated = row({
+    step_id: "2.3",
+    rc: "rc3",
+    status: "done",
+    evidence_text: "28 wheels, metadata consistent",
+    evidence_url: "https://run/1",
+    last_checked: "2026-12-09 18:12:43.000",
+  });
+
+  test("is done for the RC it was reported for", () => {
+    const board = buildBoard(
+      config,
+      [tag("rc3", "2026-12-08 02:00:00.000"), validated],
+      during
+    );
+    expect(stepsOf(board)["2.3"]).toMatchObject({
+      rc: "rc3",
+      status: "done",
+      blocking: false,
+    });
+  });
+
+  test("is in progress and blocking again once a newer RC is out", () => {
+    const board = buildBoard(
+      config,
+      [
+        tag("rc3", "2026-12-08 02:00:00.000"),
+        tag("rc4", "2026-12-10 02:00:00.000"),
+        validated,
+      ],
+      during
+    );
+    expect(board.current_rc).toBe("rc4");
+    expect(stepsOf(board)["2.3"]).toMatchObject({
+      rc: "rc4",
+      status: "in_progress",
+      blocking: true,
+      evidence: {
+        text: "rc3 (done): 28 wheels, metadata consistent; not yet for rc4",
+        url: "https://run/1",
+      },
+    });
+    expect(board.stats.blocking).toBe(1);
+  });
+
+  test("is done again once the newer RC is reported", () => {
+    const board = buildBoard(
+      config,
+      [
+        tag("rc3", "2026-12-08 02:00:00.000"),
+        tag("rc4", "2026-12-10 02:00:00.000"),
+        validated,
+        row({ step_id: "2.3", rc: "rc4", status: "done" }),
+      ],
+      during
+    );
+    expect(stepsOf(board)["2.3"]).toMatchObject({
+      rc: "rc4",
+      status: "done",
+      blocking: false,
+    });
+  });
+
+  test("a row written before it was scoped counts for the RC out at the time", () => {
+    const unscoped = { ...validated, rc: "" };
+    const rc3 = buildBoard(
+      config,
+      [tag("rc3", "2026-12-08 02:00:00.000"), unscoped],
+      during
+    );
+    expect(stepsOf(rc3)["2.3"]).toMatchObject({
+      rc: "rc3",
+      status: "done",
+      blocking: false,
+    });
+    const rc4 = buildBoard(
+      config,
+      [
+        tag("rc3", "2026-12-08 02:00:00.000"),
+        tag("rc4", "2026-12-10 02:00:00.000"),
+        unscoped,
+      ],
+      during
+    );
+    expect(stepsOf(rc4)["2.3"]).toMatchObject({
+      rc: "rc4",
+      status: "in_progress",
+      blocking: true,
+    });
+  });
+});
+
 describe("buildIndex", () => {
   const patch = resolveRelease(SHARED, { release: "2.15.1" }, "2.15.1");
   const older = resolveRelease(SHARED, null, "2.15.0");

@@ -15,6 +15,8 @@ export interface StepStateRow {
   evidence_url: string;
   // ClickHouse's DateTime64 text, UTC: 2026-12-01 22:00:00.000
   last_checked: string;
+  // when the step was first recorded for this RC, same format
+  first_checked?: string;
 }
 
 const STATE_SELECT = `
@@ -26,7 +28,8 @@ SELECT
     argMax(blocking, observed_at) AS blocking,
     argMax(evidence_text, observed_at) AS evidence_text,
     argMax(evidence_url, observed_at) AS evidence_url,
-    toString(max(observed_at)) AS last_checked
+    toString(max(observed_at)) AS last_checked,
+    toString(min(observed_at)) AS first_checked
 FROM ${RELEASE_DATABASE}.release_event`;
 
 export async function queryStepStates(

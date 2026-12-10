@@ -17,9 +17,9 @@ WORKFLOW = "release-stage-pypi.yml"
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
 
 
-def rows(outcomes, evidence=None):
+def rows(outcomes, evidence=None, rc="rc3"):
     return report_rows(
-        CONFIG, WORKFLOW, outcomes, evidence or {}, "7-1", "https://run/7", NOW
+        CONFIG, WORKFLOW, outcomes, evidence or {}, "7-1", "https://run/7", NOW, rc
     )
 
 
@@ -46,10 +46,17 @@ class TestReportRows(TestCase):
         for row in by_step.values():
             self.assertEqual(row["source"], "release_pipeline")
             self.assertEqual(row["check_type"], "release_pipeline")
-            self.assertEqual((row["release"], row["rc"]), ("2.16.0", ""))
+            self.assertEqual(row["release"], "2.16.0")
             self.assertEqual(row["evidence_url"], "https://run/7")
             self.assertEqual(row["observed_at"], "2026-12-09 12:00:00.000")
             json.loads(row["details"])
+
+    def test_only_the_rc_scoped_step_3_7_is_reported_for_the_rc(self):
+        by_step = {
+            r["step_id"]: r["rc"]
+            for r in rows({"staged": "success", "validated": "success"})
+        }
+        self.assertEqual(by_step, {"3.6": "", "3.7": "rc3"})
 
     def test_a_skipped_step_is_blocked_and_an_unreported_outcome_writes_nothing(self):
         (row,) = rows({"validated": "skipped"})

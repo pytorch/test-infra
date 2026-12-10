@@ -441,6 +441,10 @@ steps:
     name: Staged PyPI binaries are valid and within the size limit
     tier: M
     owner: release-manager
+    # Reported for the newest RC tag: a newer RC puts it back in progress, and blocking
+    # in the final RC phase, until a staging run reports that RC
+    rc_scoped: true
+    blocks_in_phase: true
     depends_on: ["3.6"]
     # Same run: check_staged_metadata.py (same metadata on every wheel, none over 850 MB)
     check: {type: release_pipeline, workflow: release-stage-pypi.yml, outcome: validated}
