@@ -84,10 +84,26 @@ class TestUniformRequiresDist(unittest.TestCase):
     def test_windows_gets_the_linux_requirements(self):
         self.assertEqual(uniform_requires_dist(HEAD + EXTRAS, PLATFORM_REQS), EXPECTED)
 
-    def test_linux_and_windows_end_with_the_same_requires_dist(self):
+    def test_macos_with_the_linux_requirements_keeps_them(self):
+        metadata = HEAD + LINUX + TRITON + EXTRAS
+        self.assertEqual(metadata, EXPECTED)
+        self.assertEqual(uniform_requires_dist(metadata, PLATFORM_REQS), EXPECTED)
+
+    def test_macos_drops_the_repeats_of_triton(self):
+        # The 2.16.0 macOS wheels repeat it up to seven times (pytorch/pytorch#208654)
+        metadata = HEAD + LINUX + TRITON * 3 + EXTRAS
+        self.assertEqual(uniform_requires_dist(metadata, PLATFORM_REQS), EXPECTED)
+
+    def test_macos_without_platform_requirements_gets_the_linux_ones(self):
+        # A wheel that declares only its own variant's requirements; same as Windows
+        self.assertEqual(uniform_requires_dist(HEAD + EXTRAS, PLATFORM_REQS), EXPECTED)
+
+    def test_all_platforms_end_with_the_same_requires_dist(self):
         wheels = [
             HEAD + LINUX + WINDOWS + TRITON + EXTRAS,
             HEAD + EXTRAS,
+            HEAD + LINUX + TRITON + EXTRAS,
+            HEAD + LINUX + TRITON * 3 + EXTRAS,
         ]
         results = {
             tuple(requires_dist(uniform_requires_dist(m, PLATFORM_REQS)))
