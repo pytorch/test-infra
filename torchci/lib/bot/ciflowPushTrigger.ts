@@ -19,6 +19,21 @@ function isCIFlowLabel(label: string): boolean {
 }
 
 /**
+ * The repository's `ciflow_push_tags` from .github/pytorch-probot.yml, or null
+ * when it lists none. A repository without the list has opted out of ciflow
+ * tags: the bot must push none, from any handler. A tag at a fork PR's head runs
+ * that PR's own workflow files in push context, with the repository's secrets.
+ */
+async function loadCiflowPushTags(
+  context: Context,
+  tracker: CachedConfigTracker
+): Promise<string[] | null> {
+  const config: any = await tracker.loadConfig(context);
+  const tags = config?.["ciflow_push_tags"];
+  return Array.isArray(tags) && tags.length > 0 ? tags : null;
+}
+
+/**
  * Find an existing pending ciflow comment on the PR (identified by the marker).
  */
 async function findPendingCiflowComment(context: Context, prNum: number) {
@@ -152,9 +167,23 @@ async function rmTag(context: Context, tag: string) {
  */
 async function handleSyncEvent(
   context: Context,
-  payload: Context<"pull_request">["payload"]
+  payload: Context<"pull_request">["payload"],
+  tracker: CachedConfigTracker
 ) {
   context.log.debug("START Processing sync event");
+
+  const ciflowLabels = payload.pull_request.labels
+    .map((l) => l.name)
+    .filter(isCIFlowLabel);
+  if (ciflowLabels.length === 0) {
+    return;
+  }
+  if ((await loadCiflowPushTags(context, tracker)) == null) {
+    context.log.info(
+      "Repository lists no ciflow_push_tags, skipping ciflow tag sync"
+    );
+    return;
+  }
 
   if (!(await canRunWorkflows(context as any))) {
     context.log.info(
@@ -164,16 +193,11 @@ async function handleSyncEvent(
     // Tags simply won't be created until workflows are approved.
     // Refresh the pending comment so it doesn't show a stale "CI has now been
     // triggered" message after a new commit re-gates approval.
-    const ciflowLabels = payload.pull_request.labels
-      .map((l) => l.name)
-      .filter(isCIFlowLabel);
-    if (ciflowLabels.length > 0) {
-      await upsertPendingComment(
-        context,
-        payload.pull_request.number,
-        ciflowLabels
-      );
-    }
+    await upsertPendingComment(
+      context,
+      payload.pull_request.number,
+      ciflowLabels
+    );
     return;
   }
 
@@ -184,10 +208,8 @@ async function handleSyncEvent(
   );
   await Promise.all(promises);
 
-  // If we successfully synced tags, resolve any pending comment
-  if (tags.length > 0) {
-    await resolvePendingComment(context, payload.pull_request.number);
-  }
+  // The tags are synced: resolve any pending comment
+  await resolvePendingComment(context, payload.pull_request.number);
 
   context.log.info("END Processing sync event");
 }
@@ -237,9 +259,7 @@ async function handleLabelEvent(
   if (!isCIFlowLabel(label)) {
     return;
   }
-  const config: any = await tracker.loadConfig(context);
-  const valid_labels: Array<string> =
-    config !== null ? config["ciflow_push_tags"] : null;
+  const valid_labels = await loadCiflowPushTags(context, tracker);
   if (valid_labels == null) {
     return;
   }
@@ -306,7 +326,10 @@ async function handleLabelEvent(
  * "Approve and run"), check if the associated PR has pending ciflow labels and
  * create the tags. Same-repo PRs are handled by the sync handler.
  */
-async function handleWorkflowRunEvent(context: Context<"workflow_run">) {
+async function handleWorkflowRunEvent(
+  context: Context<"workflow_run">,
+  tracker: CachedConfigTracker
+) {
   const payload = context.payload;
 
   // Only care about pull_request workflow runs
@@ -392,6 +415,13 @@ async function handleWorkflowRunEvent(context: Context<"workflow_run">) {
       continue;
     }
 
+    if ((await loadCiflowPushTags(context as any, tracker)) == null) {
+      context.log.info(
+        "Repository lists no ciflow_push_tags, skipping ciflow tag sync"
+      );
+      return;
+    }
+
     const tags = ciflowLabels.map((l: string) => labelToTag(l, prNum));
     const promises = tags.map(
       async (tag: string) => await syncTag(context as any, tag, headSha)
@@ -426,7 +456,7 @@ export default function ciflowPushTrigger(app: Probot) {
         return;
       }
 
-      await handleSyncEvent(context, context.payload);
+      await handleSyncEvent(context, context.payload, tracker);
     }
   );
   app.on("pull_request.closed", async (context) => {
@@ -459,7 +489,7 @@ export default function ciflowPushTrigger(app: Probot) {
         return;
       }
 
-      await handleWorkflowRunEvent(context);
+      await handleWorkflowRunEvent(context, tracker);
     }
   );
 }
