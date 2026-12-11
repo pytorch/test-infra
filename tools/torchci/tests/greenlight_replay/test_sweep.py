@@ -22,7 +22,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 import torchci.greenlight_replay.__main__ as cli
-from replay_fixtures import Fakes, POLICY_MODEL, replay_row, run_replay, SCRATCH_PREFIX
+from replay_fixtures import (
+    Fakes,
+    POLICY_MODEL,
+    replay_row,
+    run_replay,
+    SCRATCH_PREFIX,
+    TRUSTED_POLICY_TEXT,
+)
 from torchci.greenlight_replay import (
     preflight as preflight_module,
     sweep as sweep_module,
@@ -95,6 +102,10 @@ class TestWorkspaceLayout(unittest.TestCase):
             for root in workspace_module.WORKSPACE_ROOTS:
                 with self.subTest(root=root):
                     self.assertTrue((workspace / root).is_dir())
+            self.assertEqual(
+                (workspace / workspace_module.POLICY_SKILL).read_text(encoding="utf-8"),
+                TRUSTED_POLICY_TEXT,
+            )
 
     def test_concurrent_slots_get_separate_workspaces(self):
         fakes = Fakes([replay_row(194000 + n) for n in range(4)])
@@ -113,9 +124,19 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertEqual(pr_number, 194379)
         self.assertEqual(head_sha, f"{194379:040d}")
 
-    def test_a_policy_without_its_skills_never_reaches_the_model(self):
+    def test_a_policy_without_its_skills_reviews_under_pytorch_mains(self):
+        fakes = Fakes([replay_row(194379)], policy_claude=("hooks",))
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
+        self.assertEqual(fakes.reviewed, [194379])
+
+    def test_no_policy_in_either_tree_never_reaches_the_model(self):
         fakes = Fakes(
-            [replay_row(n) for n in (194379, 194772)], policy_claude=("hooks",)
+            [replay_row(n) for n in (194379, 194772)],
+            policy_claude=("hooks",),
+            trusted_policy=False,
         )
         with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
             self.assertEqual(code, cli.EXIT_FAILED)
@@ -130,7 +151,87 @@ class TestWorkspaceLayout(unittest.TestCase):
                 self.assertIn(root, str(caught.exception))
             for root in workspace_module.WORKSPACE_ROOTS:
                 (workspace / root).mkdir(parents=True)
+            with self.assertRaises(workspace_module.WorkspaceLayoutError) as caught:
+                workspace_module.check_workspace(workspace)
+            self.assertIn(workspace_module.POLICY_SKILL, str(caught.exception))
+            skill = workspace / workspace_module.POLICY_SKILL
+            skill.parent.mkdir(parents=True)
+            skill.write_text("policy\n", encoding="utf-8")
             workspace_module.check_workspace(workspace)
+
+
+class TestPolicyStaging(unittest.TestCase):
+    """Which review skill a slot gets. A policy tree that carries its own --
+    a test-infra ref from before the policy moved to pytorch -- keeps it, since
+    that is what that ref's workflow reviewed under. One without gets pytorch
+    main's ``.github/greenlight/SKILL.md``, checked as the live workflow checks
+    it, and never a reviewer with no policy at all."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.policy_root = self.root / "policy"
+        for name in ("skills", "hooks"):
+            (self.policy_root / ".claude" / name).mkdir(parents=True)
+        self.worktree = self.root / "slot" / "pytorch"
+        self.worktree.mkdir(parents=True)
+        self.trusted = self.root / "pytorch-main-skills"
+        self.trusted_policy = self.trusted / workspace_module.TRUSTED_POLICY_SKILL
+        self.trusted_policy.parent.mkdir(parents=True)
+        self.trusted_policy.write_text("main\n", encoding="utf-8")
+
+    def install(self):
+        return workspace_module.install_policy_half(
+            self.policy_root, self.worktree, self.trusted
+        )
+
+    def slot_policy(self):
+        workspace = self.worktree.parent
+        return (workspace / workspace_module.POLICY_SKILL).read_text(encoding="utf-8")
+
+    def assert_refused(self):
+        with self.assertRaises(workspace_module.WorkspaceLayoutError) as caught:
+            self.install()
+        self.assertIn(workspace_module.POLICY_SKILL, str(caught.exception))
+        skill = self.worktree.parent / workspace_module.POLICY_SKILL
+        self.assertFalse(skill.exists() or skill.is_symlink())
+
+    def test_a_policy_tree_with_its_own_skill_keeps_it(self):
+        own = self.policy_root / workspace_module.POLICY_SKILL
+        own.parent.mkdir(parents=True)
+        own.write_text("test-infra\n", encoding="utf-8")
+        self.install()
+        self.assertEqual(self.slot_policy(), "test-infra\n")
+
+    def test_a_policy_tree_without_one_gets_pytorch_mains(self):
+        self.install()
+        self.assertEqual(self.slot_policy(), "main\n")
+
+    def test_a_missing_policy_on_main_is_refused(self):
+        self.trusted_policy.unlink()
+        self.assert_refused()
+
+    def test_a_symlinked_policy_on_main_is_refused(self):
+        real = self.trusted / "elsewhere.md"
+        real.write_text("main\n", encoding="utf-8")
+        self.trusted_policy.unlink()
+        self.trusted_policy.symlink_to(real)
+        self.assert_refused()
+
+    def test_an_empty_policy_on_main_is_refused(self):
+        self.trusted_policy.write_text("", encoding="utf-8")
+        self.assert_refused()
+
+    def test_a_policy_reached_through_a_symlinked_directory_is_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("not main\n", encoding="utf-8")
+        greenlight = self.trusted_policy.parent
+        self.trusted_policy.unlink()
+        greenlight.rmdir()
+        greenlight.symlink_to(outside)
+        self.assert_refused()
 
 
 class TestModelMapping(unittest.TestCase):

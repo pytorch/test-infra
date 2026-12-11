@@ -39,6 +39,7 @@ from torchci.greenlight_replay.runner import BEDROCK_SWITCH, Outcome
 POLICY_MODEL = "global.anthropic.claude-opus-5"
 POLICY_MARKER = "policy-marker"
 SANITIZE_RELPATH = ".claude/hooks/greenlight/sanitize-untrusted-checkout.sh"
+TRUSTED_POLICY_TEXT = "pytorch main's review policy\n"
 SCRATCH_PREFIX = "greenlight-replay-test-"
 VERDICTS = frozenset({"LAND", "NO_LAND"})
 VALID_SCHEMA = '{"type": "object"}'
@@ -143,6 +144,7 @@ class Fakes:
         too_large=False,
         outcomes=None,
         on_review=None,
+        trusted_policy=True,
     ):
         self.rows = [dict(row) for row in rows]
         self.statuses = dict(statuses or {})
@@ -155,6 +157,7 @@ class Fakes:
         self.too_large = too_large
         self.outcomes = dict(outcomes or {})
         self.on_review = on_review
+        self.trusted_policy = trusted_policy
         self.checkpoint = {}
         self.pools = []
         self.materialized = []
@@ -273,6 +276,10 @@ class Fakes:
     def materialize_trusted_skills(self, dest):
         dest = Path(dest)
         (dest / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+        if self.trusted_policy:
+            policy = dest / ".github" / "greenlight" / "SKILL.md"
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(TRUSTED_POLICY_TEXT, encoding="utf-8")
         return dest
 
     def build_inputs(self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol):

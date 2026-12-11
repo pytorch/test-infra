@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from pathlib import Path
 
@@ -10,7 +11,8 @@ from greenlight.verdict import ALLOWED_REASONS
 ROOT = Path(__file__).resolve().parents[2]
 assert (ROOT / ".claude").is_dir()
 
-_SKILL = ROOT / ".claude/skills/greenlight-review/SKILL.md"
+_SKILL_PATH_ENV = "GREENLIGHT_SKILL_PATH"
+_SKILL = Path(os.environ.get(_SKILL_PATH_ENV) or ROOT / ".claude/skills/greenlight-review/SKILL.md")
 _BACKTICKED = re.compile(r"`([a-z0-9_]+)`")
 # A backticked token carrying at least one underscore. Every reason but `clean` is shaped this way
 # and no other backticked word in the prose around them is, so this reads the codes a sentence
@@ -72,9 +74,19 @@ def _block(text: str, offset: int) -> str:
     return "\n".join(kept)
 
 
+def _skill_text() -> str:
+    """The review policy; a missing file fails when GREENLIGHT_SKILL_PATH names it and skips otherwise."""
+    if not os.environ.get(_SKILL_PATH_ENV) and not _SKILL.is_file():
+        pytest.skip(
+            f"no review policy at {_SKILL}; set {_SKILL_PATH_ENV} to a copy of pytorch/pytorch's "
+            ".github/greenlight/SKILL.md"
+        )
+    return _SKILL.read_text()
+
+
 def _skill_reason_sides() -> tuple[set[str], set[str]]:
     """The reason codes the skill's field list offers for a LAND and for a NO_LAND."""
-    text = _SKILL.read_text()
+    text = _skill_text()
     land = _sole_match(_LAND_BULLET, text, _SKILL.name, "line-initial '- LAND:' bullets")
     no_land = _sole_match(_NO_LAND_BULLET, text, _SKILL.name, "line-initial '- NO_LAND:' bullets")
     land_reasons = set(_BACKTICKED.findall(_block(text, land.start())))
@@ -121,7 +133,7 @@ def test_skill_reason_guidance_names_only_known_reasons() -> None:
     # The passage that tells the model how to choose between codes is prose rather than a list, so
     # the sides above do not cover it -- and it is the text the model re-reads while writing the
     # verdict. Containment, not equality: it discusses a few codes, never all of them.
-    text = _SKILL.read_text()
+    text = _skill_text()
     guidance = _sole_match(_GUIDANCE, text, _SKILL.name, "'Choosing a reason' passages")
     named = set(_CODE.findall(_block(text, guidance.start())))
     assert named, "the 'Choosing a reason' guidance names no reason code"

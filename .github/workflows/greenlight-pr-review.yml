@@ -196,8 +196,24 @@ jobs:
           repository: pytorch/pytorch
           ref: main
           path: pytorch-main-skills
-          sparse-checkout: .claude/skills
+          sparse-checkout: |
+            .claude/skills
+            .github/greenlight
           fetch-depth: 1
+
+      - name: Stage the review policy from pytorch main
+        # The reviewer reads its policy at .claude/skills/greenlight-review/SKILL.md, a path
+        # restrict-read.py allows. The file is pytorch main's, so a PR cannot change the policy it
+        # is reviewed under.
+        run: |
+          set -euo pipefail
+          src=pytorch-main-skills/.github/greenlight/SKILL.md
+          expected="$(realpath pytorch-main-skills)/.github/greenlight/SKILL.md"
+          if [[ -L "$src" || ! -f "$src" || ! -s "$src" || "$(realpath "$src")" != "$expected" ]]; then
+            echo "::error::$src on pytorch main is missing, empty, a symlink, or resolves outside the checkout"
+            exit 1
+          fi
+          install -D -m 0644 "$src" .claude/skills/greenlight-review/SKILL.md
 
       - name: Sanitize untrusted pytorch checkout
         # INVARIANT: MUST precede the claude-code-action model step and MUST fail the

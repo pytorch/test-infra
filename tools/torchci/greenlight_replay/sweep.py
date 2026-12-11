@@ -337,7 +337,7 @@ def prepare_workspace(sweep: Sweep, worktree: Path) -> Path:
     workspace = WorktreePool.workspace_of(worktree)
     with sweep.workspace_lock:
         if workspace not in sweep.prepared:
-            install_policy_half(sweep.policy.root, worktree)
+            install_policy_half(sweep.policy.root, worktree, sweep.trusted_skills)
             sweep.prepared.add(workspace)
     return workspace
 

@@ -23,7 +23,11 @@ from torchci.greenlight_replay.hooks import remap
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 RESTRICT_READ = REPO_ROOT / ".claude/hooks/greenlight/restrict-read.py"
-SKILL_MD = REPO_ROOT / ".claude/skills/greenlight-review/SKILL.md"
+SKILL_PATH_ENV = "GREENLIGHT_SKILL_PATH"
+SKILL_MD = Path(
+    os.environ.get(SKILL_PATH_ENV)
+    or REPO_ROOT / ".claude/skills/greenlight-review/SKILL.md"
+)
 REMAP_SCRIPT = Path(remap.__file__).resolve()
 
 # Runs to the first space, markup or punctuation character; a sentence's closing period is
@@ -84,6 +88,16 @@ def named_scratch_paths(text):
         PLACEHOLDER.sub(SAMPLE_PR_NUMBER, found.rstrip("."))
         for found in NAMED_SCRATCH_PATH.findall(text)
     }
+
+
+def read_skill(case: unittest.TestCase) -> str:
+    """The review policy: fails when SKILL_PATH_ENV names a missing file, else skips."""
+    if not os.environ.get(SKILL_PATH_ENV) and not SKILL_MD.is_file():
+        case.skipTest(
+            f"no review policy at {SKILL_MD}; set {SKILL_PATH_ENV} to a copy of "
+            "pytorch/pytorch's .github/greenlight/SKILL.md"
+        )
+    return SKILL_MD.read_text()
 
 
 class TestOutputContract(ScratchTestCase):
@@ -169,7 +183,7 @@ class TestRewrittenPaths(ScratchTestCase):
             )
 
     def test_every_remapped_path_is_one_the_skill_names(self):
-        skill = SKILL_MD.read_text()
+        skill = read_skill(self)
         for basename in remap.REMAPPED_BASENAMES:
             self.assertIn(f"/tmp/{basename}", skill)
         self.assertIn(f"/tmp/{remap.STACK_DIRNAME}/", skill)
@@ -179,7 +193,7 @@ class TestRewrittenPaths(ScratchTestCase):
         # needs, this one that each path the reviewer is told to use has a rule.
         workflow_path = REPO_ROOT / workflow.WORKFLOW_RELPATH
         sources = {
-            "SKILL.md": SKILL_MD.read_text(),
+            "SKILL.md": read_skill(self),
             "the policy prompt": workflow.prompt(
                 workflow.load(workflow_path), workflow_path
             ),

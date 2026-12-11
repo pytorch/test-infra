@@ -7,7 +7,6 @@ on:
       - .github/workflows/greenlight-pr-review.yml
       - greenlight/**
       - .claude/hooks/greenlight/**
-      - .claude/skills/greenlight-review/**
       # Holds the other side of the greenlight_pr_state column contract
       # (test_state_row_schema_sync.py). Its own workflow does not run these tests, so
       # without this path an adapter-only edit ships green and rows stop arriving.
@@ -31,7 +30,6 @@ on:
       - .github/workflows/greenlight-pr-review.yml
       - greenlight/**
       - .claude/hooks/greenlight/**
-      - .claude/skills/greenlight-review/**
       - aws/lambda/clickhouse-replicator-s3/**
       - torchci/lib/greenlight/**
       - torchci/lib/advisor/advisorBadge.ts
@@ -64,5 +62,16 @@ jobs:
         run: just lint
       - name: Type-check
         run: just typecheck
+      - name: Checkout the review policy from pytorch main (sparse)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pytorch/pytorch
+          ref: main
+          path: pytorch-main-policy
+          sparse-checkout: .github/greenlight
+          fetch-depth: 1
+          persist-credentials: false
       - name: Test
+        env:
+          GREENLIGHT_SKILL_PATH: ${{ github.workspace }}/pytorch-main-policy/.github/greenlight/SKILL.md
         run: just test

@@ -3,9 +3,10 @@
 # `.claude/hooks/` and under `torchci/`), so every pattern here is root-anchored to keep
 # one area's owners off the others.
 
-/.claude/hooks/greenlight/          @jeanschmidt @ezyang @drisspg @albanD
-/.claude/skills/greenlight-review/  @jeanschmidt @ezyang @drisspg @albanD
+/.claude/hooks/greenlight/          @jeanschmidt @huydhn @izaitsevfb @jathu
+/.github/workflows/greenlight-*.yml @jeanschmidt @huydhn @izaitsevfb @jathu
+/.github/scripts/greenlight_*.sh    @jeanschmidt @huydhn @izaitsevfb @jathu
 
-/greenlight/                        @jeanschmidt @drisspg @albanD @huydhn @izaitsevfb @jathu
+/greenlight/                        @jeanschmidt @huydhn @izaitsevfb @jathu
 
 /tools/quick_start/                 @albanD @atalman @zxiiro @NicolasHug @georgehong @jeanschmidt @huydhn @izaitsevfb @jathu @scotts
