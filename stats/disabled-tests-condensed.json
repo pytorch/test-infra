@@ -654,6 +654,7 @@
     "204185",
     "https://github.com/pytorch/pytorch/issues/204185",
     [
+      "linux",
       "rocm"
     ]
   ],
@@ -1086,6 +1087,14 @@
     [
       "asan",
       "linux"
+    ]
+  ],
+  "test_non_contiguous_tensors_nn_LinearCrossEntropyLoss_mps_float16 (__main__.TestModuleMPS)": [
+    "209120",
+    "https://github.com/pytorch/pytorch/issues/209120",
+    [
+      "mac",
+      "macos"
     ]
   ],
   "test_noncontiguous_samples_nn_functional_linear_cross_entropy_chunked_none_mps_float32 (__main__.TestCommonMPS)": [
