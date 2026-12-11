@@ -30,9 +30,15 @@ class _FakeHead:
 
 
 @dataclass(frozen=True)
+class _FakeLabel:
+    name: str
+
+
+@dataclass(frozen=True)
 class _FakePR:
     number: int
     head: _FakeHead
+    labels: tuple[_FakeLabel, ...] = ()
 
 
 def _state(number: int, status: str = STATUS_LAND, run_id: int = 0) -> PRState:
@@ -50,6 +56,8 @@ class _Guard:
     dismissals: list[tuple[int, str, str]] = field(default_factory=list)
     emitted: list[tuple[str, int, str, int]] = field(default_factory=list)
     shadow_stamped: list[tuple[int, bool]] = field(default_factory=list)
+    shadow_asked: list[int] = field(default_factory=list)
+    shadow_asked_after_get_pr: list[bool] = field(default_factory=list)
     poked: list[int] = field(default_factory=list)
     events: list[str] = field(default_factory=list)
     cancelled: bool = False
@@ -70,6 +78,7 @@ def _exclude(
     get_pr_errors: Mapping[int, Exception] | None = None,
     shadow: Mapping[int, bool] | None = None,
     repo: str = TARGET_REPO,
+    live_labels: Mapping[int, Sequence[str]] | None = None,
 ) -> _Guard:
     known_labels = {} if known_labels is None else known_labels
     fetched_labels = {} if fetched_labels is None else fetched_labels
@@ -97,7 +106,8 @@ def _exclude(
         error = get_pr_errors.get(number)
         if error is not None:
             raise error
-        return _FakePR(number, _FakeHead(f"headsha{number}"))
+        labels = (live_labels or {}).get(number, known_labels.get(number, fetched_labels.get(number, ())))
+        return _FakePR(number, _FakeHead(f"headsha{number}"), tuple(_FakeLabel(name) for name in labels))
 
     def fake_dismiss(pr, *, bot_login, message):
         result.dismissals.append((pr.number, bot_login, message))
@@ -120,6 +130,8 @@ def _exclude(
         result.events.append(f"poke:{number}")
 
     def fake_shadow_for_pr(number):
+        result.shadow_asked.append(number)
+        result.shadow_asked_after_get_pr.append(number in result.got_pr)
         return shadow.get(number, False)
 
     result.excluded = revert_guard.exclude_reverted(
@@ -474,3 +486,67 @@ def test_every_read_and_the_row_use_the_scanned_repo():
     assert guard.excluded == frozenset({1, 2})
     assert set(guard.repos_read) == {"pytorch/vision"}
     assert [row[0] for row in guard.emitted] == ["pytorch/vision", "pytorch/vision"]
+
+
+def test_a_label_only_exclusion_the_live_pr_does_not_confirm_is_dropped_untouched(caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        guard = _exclude([1, 2], known_labels={1: ("Reverted",), 2: ("Reverted",)}, live_labels={1: ("Merged",)})
+
+    # The listing's labels lagged: PR1 carries no Reverted label live, so it stays a candidate.
+    assert guard.excluded == frozenset({2})
+    assert guard.got_pr == [1, 2]
+    assert [number for number, _bot, _message in guard.dismissals] == [2]
+    assert [number for _repo, number, _head, _run in guard.emitted] == [2]
+    assert guard.poked == [2]
+    assert guard.failed == []
+    assert "PR #1: listed as Reverted but the live PR carries no Reverted label; not excluded" in caplog.text
+
+
+def test_a_label_only_exclusion_is_confirmed_by_a_live_label_in_any_case():
+    guard = _exclude([1], known_labels={1: ("Reverted",)}, live_labels={1: ("REVERTED",)})
+
+    assert guard.excluded == frozenset({1})
+    assert guard.emitted == [(TARGET_REPO, 1, "headsha1", 1)]
+
+
+def test_a_recorded_exclusion_ignores_the_live_labels():
+    guard = _exclude([1], recorded=frozenset({1}), known_labels={1: ("Reverted",)}, live_labels={1: ()})
+
+    assert guard.excluded == frozenset({1})
+    assert guard.dismissals == [(1, _BOT, revert_guard._DISMISS_MESSAGE)]
+    assert guard.emitted == [(TARGET_REPO, 1, "headsha1", 1)]
+
+
+def test_an_unconfirmed_label_only_exclusion_never_asks_for_the_shadow():
+    guard = _exclude([1], known_labels={1: ("Reverted",)}, live_labels={1: ()})
+
+    # The shadow lookup may spend an eligibility read (and fail the scan) on a PR that turns out not
+    # reverted; it is asked only once the live PR confirms the exclusion.
+    assert guard.excluded == frozenset()
+    assert guard.got_pr == [1]
+    assert guard.shadow_asked == []
+    assert guard.failed == []
+
+
+def test_a_confirmed_label_only_exclusion_asks_for_the_shadow_after_the_live_read():
+    guard = _exclude([1], known_labels={1: ("Reverted",)})
+
+    assert guard.excluded == frozenset({1})
+    assert guard.shadow_asked == [1]
+    assert guard.shadow_asked_after_get_pr == [True]
+
+
+def test_a_recorded_exclusion_asks_for_the_shadow():
+    guard = _exclude([1], recorded=frozenset({1}), live_labels={1: ()})
+
+    assert guard.excluded == frozenset({1})
+    assert guard.shadow_asked == [1]
+
+
+def test_a_failed_pr_read_does_not_ask_for_the_shadow():
+    guard = _exclude([1], known_labels={1: ("Reverted",)}, get_pr_errors={1: RuntimeError("get_pr boom")})
+
+    # The PR stays excluded and nothing is written, so no row needs its shadow stamp.
+    assert guard.excluded == frozenset({1})
+    assert guard.shadow_asked == []
+    assert guard.failed == [1]
