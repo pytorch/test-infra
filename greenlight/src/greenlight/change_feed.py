@@ -228,4 +228,6 @@ def _to_open_pr(row: dict[str, Any], repo: str, secondary_ts: datetime | None) -
         updated_at=max(state.naive_utc(stamp) for stamp in stamps) if stamps else None,
         base_accepted=True if row["base_ref"] == TARGET_BRANCH or is_ghstack_head(row["head_ref"]) else None,
         labels=tuple(row["label_names"]),
+        base_ref=row["base_ref"],
+        head_ref=row["head_ref"],
     )
