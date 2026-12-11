@@ -110,8 +110,9 @@ class TestCommittedConfig(TestCase):
                 "due": {"anchor": "ga", "offset_days": 0},
                 "depends_on": ["4.5"],
                 "check": {
-                    "type": "url_exists",
-                    "url": "https://github.com/pytorch/pytorch/releases/tag/v{version}",
+                    "type": "github_release_exists",
+                    "repo": "pytorch/pytorch",
+                    "tag": "v{version}",
                 },
             },
         )

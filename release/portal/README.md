@@ -124,6 +124,7 @@ cannot read the state, scans the release as before.
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
+| `github_release_exists` | `repo`, `tag` | GitHub has a public release for the exact tag |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
@@ -140,12 +141,12 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_issue_state` and `version_bumped` are collected by
-`record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
-scan. A `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`
-or `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
-`repo`; its evidence links to the issue, which is also where HUD takes the release's
-tracker and validation links from.
+`github_ref_exists`, `github_release_exists`, `github_issue_state` and `version_bumped` are
+collected by `record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily
+in-flight scan. A `github_issue_state` step whose `issue` is `{tracker_issue}`,
+`{validation_issue}` or `{release_notes_issue}` finds the issue by the `discovery` rules
+below, in the step's `repo`; its evidence links to the issue, which is also where HUD takes
+the release's tracker and validation links from.
 
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
@@ -306,9 +307,10 @@ timeout or server error writes no row, preserving the prior state. Informational
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
 
-Step 4.10 confirms that the public GitHub release page is available after the release tag
-exists. This is distinct from the release-notes review issue: the issue tracks review by
-the release-notes team, while the page proves the notes are published for users.
+Step 4.10 confirms through the GitHub Releases API that a public GitHub release exists for
+the exact release tag. This is distinct from the release-notes review issue: the issue
+tracks review by the release-notes team, while the release proves the notes are published
+for users. A tag alone does not satisfy this check.
 
 Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
 that GA docs are published and the stable documentation points to the release. A versioned

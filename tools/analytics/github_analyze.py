@@ -1324,7 +1324,11 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 release,
                 load_resolved(release),
                 write,
-                ("github_ref_exists", "github_issue_state"),
+                (
+                    "github_ref_exists",
+                    "github_release_exists",
+                    "github_issue_state",
+                ),
             )
         except Exception as err:
             print(f"::error::{release}: {err!r}")
@@ -2008,18 +2012,21 @@ def record_release_test_pr_steps(
 
 # ---------------------------------------------------------------- GitHub refs, issues, versions
 # The release portal steps whose check is one of these are recorded by
-# record_github_steps: a branch or tag exists (github_ref_exists), the tracker or the
-# validation issue is open or closed (github_issue_state), the version on the default
-# branch is past the release (version_bumped), or the tracker has no outstanding cherry-pick
-# pull requests (release_tracker_cherry_picks).
+# record_github_steps: a branch or tag exists (github_ref_exists), a public GitHub release
+# exists (github_release_exists), the tracker or validation issue is open or closed
+# (github_issue_state), the version on the default branch is past the release
+# (version_bumped), or the tracker has no outstanding cherry-pick requests
+# (release_tracker_cherry_picks).
 GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
+    "github_release_exists",
     "github_issue_state",
     "version_bumped",
     "release_tracker_cherry_picks",
 )
 SIMPLE_GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
+    "github_release_exists",
     "github_issue_state",
     "version_bumped",
 )
@@ -2198,6 +2205,7 @@ def github_step_rows(
     release: str,
     config: Dict[str, Any],
     ref_exists: Callable[[str, str, str], bool],
+    release_for: Callable[[str, str], Optional[Dict[str, Any]]],
     issue_for: Callable[[str, str], Optional[Dict[str, Any]]],
     version_on: Callable[[str, str, str], Optional[str]],
     rcs: List[str],
@@ -2207,11 +2215,11 @@ def github_step_rows(
     observed_at: datetime,
 ) -> List[Dict[str, Any]]:
     """
-    The misc.release_event rows of one scan of the release's github_ref_exists,
-    github_issue_state and version_bumped steps. The GitHub lookups are parameters:
-    ref_exists(repo, ref, kind), issue_for(placeholder or number, repo) -> {number, title,
-    url, state} or None, version_on(repo, branch, path) -> the file's first line or None.
-    rcs are the release candidates observed for the release, in numeric order.
+    The misc.release_event rows of one scan of the release's GitHub-backed simple steps.
+    The GitHub lookups are parameters: ref_exists(repo, ref, kind),
+    release_for(repo, tag) -> release or None, issue_for(placeholder or number, repo) ->
+    {number, title, url, state} or None, version_on(repo, branch, path) -> the file's first
+    line or None. rcs are the release candidates observed for the release, in numeric order.
     """
     branch = config["branch"]
     rows: List[Dict[str, Any]] = []
@@ -2251,6 +2259,19 @@ def github_step_rows(
                         evidence = f"{kind} {ref} is not in {', '.join(missing)} yet"
                         page = "branches/all" if kind == "branch" else "tags"
                         url = f"https://github.com/{missing[0]}/{page}"
+            elif ctype == "github_release_exists":
+                tag = fill_step_template(check["tag"], release, branch, step_rc)
+                published = release_for(check["repo"], tag)
+                details = {"tag": tag}
+                if published is None:
+                    status = "todo"
+                    evidence = f"release {tag} has not been published in {check['repo']} yet"
+                    url = f"https://github.com/{check['repo']}/releases"
+                else:
+                    status = "done"
+                    evidence = f"release {tag} is published in {check['repo']}"
+                    url = published["html_url"]
+                    details["published_at"] = published.get("published_at")
             elif ctype == "github_issue_state":
                 issue = issue_for(str(check["issue"]), check["repo"])
                 expect = check["expect"]
@@ -2322,6 +2343,20 @@ def gh_ref_exists(repo_name: str, ref: str, kind: str) -> bool:
         f"https://api.github.com/repos/{repo_name}/git/ref/{prefix}/{quote(ref, safe='/')}"
     )
     return isinstance(found, dict) and found.get("ref") == f"refs/{prefix}/{ref}"
+
+
+def gh_release_for(repo_name: str, tag: str) -> Optional[Dict[str, Any]]:
+    """The public GitHub release for an exact tag, if one exists."""
+    found = _fetch_or_none(
+        f"https://api.github.com/repos/{repo_name}/releases/tags/{quote(tag, safe='')}"
+    )
+    if (
+        not isinstance(found, dict)
+        or found.get("tag_name") != tag
+        or found.get("draft")
+    ):
+        return None
+    return found
 
 
 def gh_file_first_line(repo_name: str, ref: str, path: str) -> Optional[str]:
@@ -2427,6 +2462,7 @@ def record_github_steps(
             release,
             {**config, "steps": simple_steps},
             gh_ref_exists,
+            gh_release_for,
             issue_for,
             gh_file_first_line,
             rcs,
@@ -2482,7 +2518,9 @@ def record_github_steps(
         insert_clickhouse_rows("misc.release_event", rows)
         print(f"Inserted {len(rows)} rows into misc.release_event")
     write_step_summary(
-        f"{release}: branches, tags, issues and versions", rows, write and bool(rows)
+        f"{release}: branches, tags, releases, issues and versions",
+        rows,
+        write and bool(rows),
     )
 
 
