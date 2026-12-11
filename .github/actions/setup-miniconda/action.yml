@@ -13,7 +13,7 @@ inputs:
     required: false
     type: string
     # https://conda.org/blog/2024-07-23-july-releases to support the default conda-libmamba-solver
-    default: "24.7.1-0"
+    default: "26.10.0-0"
   environment-file:
     description: Environment file to install dependencies from
     required: false
@@ -86,7 +86,7 @@ runs:
               exit 1
               ;;
           esac
-          MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-py39_${MINICONDA_VERSION}-${MINICONDA_ARCH}.sh"
+          MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-py311_${MINICONDA_VERSION}-${MINICONDA_ARCH}.sh"
           curl -fsSL "${MINICONDA_URL}" -o "${MINICONDA_INSTALL_PATH}/miniconda.sh"
           bash "${MINICONDA_INSTALL_PATH}/miniconda.sh" -b -u -p "${MINICONDA_INSTALL_PATH}"
           rm -rf "${MINICONDA_INSTALL_PATH}/miniconda.sh"
