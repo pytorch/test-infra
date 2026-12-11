@@ -33,8 +33,8 @@ VERDICT_STATUSES: frozenset[str] = (TERMINAL_STATUSES | IN_FLIGHT_STATUSES | RET
 # .claude/hooks/greenlight/verdict-schema.json, .claude/hooks/greenlight/validate-on-stop.sh,
 # and pytorch/pytorch's .github/greenlight/SKILL.md (the review policy); agreement is enforced by
 # greenlight/tests/test_reason_enum_sync.py, which reads the policy from GREENLIGHT_SKILL_PATH when set,
-# else .claude/skills/greenlight-review/SKILL.md; pytorch/pytorch's greenlight-config-check runs it against the
-# PR's policy.
+# else .claude/skills/greenlight-review/SKILL.md; the .github/actions/greenlight-config-check action, run by
+# pytorch/pytorch's Lint workflow, runs it against the PR's policy.
 ALLOWED_REASONS: frozenset[str] = frozenset(
     {
         "clean",
