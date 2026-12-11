@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import base64
 import dataclasses
+import hashlib
+import json
 import logging
+import time
 from datetime import datetime
 from typing import Any, NoReturn
 from unittest.mock import Mock
 
 import pytest
 from github import GithubException, RateLimitExceededException, UnknownObjectException
+from github.Requester import Requester
 
 from greenlight import drain, github_client, merge_authz, repo_scan, writers
 from greenlight.constants import REPO_CONFIG_PATH, TARGET_REPO
@@ -19,6 +24,7 @@ from greenlight.scan_memory import ScanMemory
 _VISION = RepoEntry("pytorch/vision", "greenlight", "gate", "merge_rules", "shadow")
 _SNAPSHOT = merge_authz.MergeRulesSnapshot(authorized=frozenset({"alice"}), rules=())
 _TOKEN = "t"
+_CONFIG_URL = f"/repos/pytorch/vision/contents/{REPO_CONFIG_PATH}"
 
 
 def _identity(repo: str, *, private: bool = False, branch: str = "main") -> RepoIdentity:
@@ -29,6 +35,7 @@ class _Content:
     def __init__(self, text: str) -> None:
         self.decoded_content = text.encode()
         self.size = len(self.decoded_content)
+        self.etag = f'"{hashlib.sha256(self.decoded_content).hexdigest()[:16]}"'
 
 
 class _ContentsRepo:
@@ -43,10 +50,46 @@ class _ContentsRepo:
         return self.contents
 
 
+class _ContentsRequester:
+    """``Github.requester`` answering the conditional contents read from ``repo.contents``, as GitHub would."""
+
+    createException = Requester.createException
+
+    def __init__(self, repo: _ContentsRepo) -> None:
+        self.repo = repo
+        self.calls: list[tuple[str, str | None]] = []
+
+    def requestJson(
+        self,
+        verb: str,
+        url: str,
+        parameters: dict[str, Any] | None = None,
+        headers: dict[str, Any] | None = None,
+        *,
+        follow_302_redirect: bool = False,
+    ) -> tuple[int, dict[str, Any], str]:
+        condition = None if headers is None else headers.get("If-None-Match")
+        self.calls.append((url, condition))
+        contents = self.repo.contents
+        if isinstance(contents, BaseException):
+            raise contents
+        assert isinstance(contents, _Content)
+        if condition == contents.etag:
+            return 304, {"etag": contents.etag}, ""
+        entry = {
+            "type": "file",
+            "encoding": "base64",
+            "size": contents.size,
+            "content": base64.b64encode(contents.decoded_content).decode(),
+        }
+        return 200, {"etag": contents.etag}, json.dumps(entry)
+
+
 class _Client:
     def __init__(self, contents: object = None) -> None:
         self.closed = 0
         self.repo = _ContentsRepo(contents)
+        self.requester = _ContentsRequester(self.repo)
         self.names: list[str] = []
 
     def get_repo(self, full_name_or_id: str) -> _ContentsRepo:
@@ -209,7 +252,9 @@ class _Scan:
         self.tokens.append(token)
         return client
 
-    def run(self, make_config: Any, repo: str, *, pr: int | None = None, token: str | None = _TOKEN) -> None:
+    def run(
+        self, make_config: Any, repo: str, *, pr: int | None = None, token: str | None = _TOKEN, **kwargs: Any
+    ) -> None:
         repo_scan.scan_repo(
             make_config(github_token=token),
             repo=repo,
@@ -222,6 +267,7 @@ class _Scan:
             run_review=self.review,
             run_drain=self.drain,
             ref="main",
+            **kwargs,
         )
 
 
@@ -259,9 +305,8 @@ def test_the_config_is_read_fresh_every_scan_from_the_scanned_repo_with_the_scan
     assert scan.review.call_count == 1
     assert scan.drain.call_count == 1
     assert scan.tokens[:1] == [_TOKEN]
-    reads = [client for client in scan.clients if client.repo.paths]
-    assert [client.names[0] for client in reads] == ["pytorch/vision", "pytorch/vision"]
-    assert all(client.repo.paths == [REPO_CONFIG_PATH] for client in reads)
+    reads = [client for client in scan.clients if client.requester.calls]
+    assert [[url for url, _condition in client.requester.calls] for client in reads] == [[_CONFIG_URL]] * 2
 
 
 @pytest.mark.parametrize(
@@ -501,3 +546,229 @@ def test_scan_repo_rejects_invalid_repo_slug_before_touching_github(make_config)
     assert scan.clients == []
     assert scan.memories == {}
     scan.review.assert_not_called()
+
+
+def test_the_config_is_read_on_the_etag_and_bytes_of_the_last_read_which_are_stored_back(make_config):
+    contents = _file()
+    scan = _Scan(contents)
+
+    scan.run(make_config, "pytorch/vision")
+    memory = scan.memories["pytorch/vision"]
+    assert (memory.last_settings_etag, memory.last_settings_raw) == (contents.etag, contents.decoded_content)
+    scan.run(make_config, "pytorch/vision")
+
+    conditions = [call[1] for client in scan.clients for call in client.requester.calls]
+    assert conditions == [None, contents.etag]
+    assert [call.kwargs["entry"] for call in scan.review.call_args_list] == [_VISION, _VISION]
+    assert memory.last_settings is not None
+    assert memory.last_settings.entry == _VISION
+    assert all(client.repo.paths == [] for client in scan.clients)
+
+
+def test_a_changed_file_is_read_whole_and_replaces_the_stored_etag_and_bytes(make_config):
+    scan = _Scan(_file())
+    scan.run(make_config, "pytorch/vision")
+    scan.contents = changed = _file(mode="off")
+
+    scan.run(make_config, "pytorch/vision")
+
+    memory = scan.memories["pytorch/vision"]
+    assert (memory.last_settings_etag, memory.last_settings_raw) == (changed.etag, changed.decoded_content)
+    assert scan.drain.call_count == 1
+
+
+def test_an_unreadable_read_keeps_the_stored_etag_bytes_and_settings(make_config):
+    contents = _file()
+    scan = _Scan(contents)
+    scan.run(make_config, "pytorch/vision")
+    memory = scan.memories["pytorch/vision"]
+    settings = memory.last_settings
+    scan.contents = GithubException(502)
+
+    with pytest.raises(RuntimeError, match="serving the last settings read"):
+        scan.run(make_config, "pytorch/vision")
+
+    assert (memory.last_settings_etag, memory.last_settings_raw) == (contents.etag, contents.decoded_content)
+    assert memory.last_settings is settings
+
+
+def test_an_absent_file_drops_the_stored_etag_and_bytes(make_config):
+    scan = _Scan(_Content("mode: shadow\n"))
+    scan.run(make_config, TARGET_REPO)
+    scan.contents = _MISSING
+
+    scan.run(make_config, TARGET_REPO)
+
+    memory = scan.memories[TARGET_REPO]
+    assert (memory.last_settings_etag, memory.last_settings_raw) == (None, None)
+    assert memory.last_settings is not None
+    assert memory.last_settings.kind == "absent"
+
+
+def test_a_pr_recheck_reads_the_config_unconditionally_with_no_cache(make_config):
+    scan = _Scan(_file())
+
+    scan.run(make_config, "pytorch/vision", pr=5)
+
+    reads = [client for client in scan.clients if client.repo.paths]
+    assert [client.repo.paths for client in reads] == [[REPO_CONFIG_PATH]]
+    assert all(client.requester.calls == [] for client in scan.clients)
+    assert scan.review.call_args.kwargs["entry"] == _VISION
+
+
+def _resolve_through(scan: _Scan) -> Any:
+    return scan.review.call_args.kwargs["resolve_merge_rules"]()
+
+
+def _no_default_client(_token: str) -> NoReturn:
+    raise AssertionError("the default eligibility client was built")
+
+
+@pytest.mark.parametrize("repo", [TARGET_REPO, "pytorch/vision"])
+def test_an_injected_eligibility_builder_builds_every_repos_refresh_client(make_config, monkeypatch, repo):
+    scan = _Scan(_Content("mode: shadow\n") if repo == TARGET_REPO else _file())
+    built: list[str] = []
+    client = _Client()
+
+    def build(token: str) -> Any:
+        built.append(token)
+        return client
+
+    scan.run(make_config, repo, build_eligibility_github=build)
+
+    monkeypatch.setattr(github_client, "build_authz_client", _no_default_client)
+    monkeypatch.setattr(github_client, "build_client", _no_default_client)
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", lambda used, _repo: _SNAPSHOT if used is client else None)
+    assert _resolve_through(scan) is _SNAPSHOT
+    assert built == [_TOKEN]
+    assert client.closed == 1
+
+
+@pytest.mark.parametrize(("repo", "kind"), [(TARGET_REPO, "patient"), ("pytorch/vision", "fast")])
+def test_without_a_builder_the_primary_refreshes_patiently_and_others_fail_fast(make_config, monkeypatch, repo, kind):
+    scan = _Scan(_Content("mode: shadow\n") if repo == TARGET_REPO else _file())
+    built: list[tuple[str, str]] = []
+
+    scan.run(make_config, repo)
+
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: built.append(("patient", token)))
+    monkeypatch.setattr(github_client, "build_client", lambda token: built.append(("fast", token)))
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", lambda _client, _repo: _SNAPSHOT)
+    assert _resolve_through(scan) is _SNAPSHOT
+    assert built == [(kind, _TOKEN)]
+
+
+def test_leaving_a_drain_checkpoints_the_cleared_memory_before_the_review(make_config):
+    scan = _Scan(_file())
+    memory = scan.memories["pytorch/vision"] = ScanMemory()
+    memory.off_since(datetime(2026, 1, 1))
+    events: list[tuple[str, bool]] = []
+    scan.review.side_effect = lambda *_args, **_kwargs: events.append(("review", memory.has_drain()))
+
+    def checkpoint(saved: ScanMemory) -> None:
+        assert saved is memory
+        events.append(("checkpoint", saved.has_drain()))
+
+    scan.run(make_config, "pytorch/vision", on_memory_checkpoint=checkpoint)
+
+    assert events == [("checkpoint", False), ("review", False)]
+
+
+def test_no_checkpoint_without_a_drain_to_clear_while_off_or_on_a_recheck(make_config):
+    checkpoint = Mock()
+    scan = _Scan(_file())
+    scan.run(make_config, "pytorch/vision", on_memory_checkpoint=checkpoint)
+    scan.run(make_config, "pytorch/vision", pr=3, on_memory_checkpoint=checkpoint)
+    scan.contents = _file(mode="off")
+    scan.run(make_config, "pytorch/vision", on_memory_checkpoint=checkpoint)
+
+    checkpoint.assert_not_called()
+    assert scan.review.call_count == 2
+    assert scan.drain.call_count == 1
+
+
+def test_a_failed_checkpoint_stops_the_scan_before_the_review(make_config):
+    scan = _Scan(_file())
+    scan.memories["pytorch/vision"] = memory = ScanMemory()
+    memory.start_drain_pass(None)
+
+    def checkpoint(_memory: ScanMemory) -> NoReturn:
+        raise OSError("table unavailable")
+
+    with pytest.raises(OSError, match="table unavailable"):
+        scan.run(make_config, "pytorch/vision", on_memory_checkpoint=checkpoint)
+
+    scan.review.assert_not_called()
+    assert not memory.has_drain()
+
+
+_SEEDED = merge_authz.MergeRulesSnapshot(authorized=frozenset({"seeded"}), rules=())
+
+
+def _seed(caches: repo_scan.EligibilityCaches, fetched_at: float, **fields: Any) -> None:
+    values: dict[str, Any] = {"repo": "pytorch/vision", "eligibility": "merge_rules", "minimum_role": "write"}
+    values.update(fields)
+    repo_scan.seed_eligibility(caches, snapshot=_SEEDED, fetched_at=fetched_at, ttl_seconds=600.0, **values)
+
+
+def test_a_seeded_snapshot_serves_the_matching_entry_without_a_fetch(make_config, monkeypatch):
+    scan = _Scan(_file())
+    _seed(scan.caches, time.time())
+
+    scan.run(make_config, "pytorch/vision")
+
+    monkeypatch.setattr(github_client, "build_client", _no_default_client)
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", _unexpected_merge_rules_read)
+    assert _resolve_through(scan) is _SEEDED
+    cache = scan.caches[("pytorch/vision", "merge_rules", "write")]
+    assert (cache._ttl_seconds, cache._max_stale_seconds) == (600.0, 1800.0)
+
+
+@pytest.mark.parametrize(
+    ("fields", "age"),
+    [
+        pytest.param({"eligibility": "write_permission"}, 0.0, id="other-eligibility"),
+        pytest.param({"minimum_role": "maintain"}, 0.0, id="other-role"),
+        pytest.param({}, 601.0, id="past-ttl"),
+    ],
+)
+def test_a_seed_under_another_key_or_past_its_ttl_fetches_fresh(make_config, monkeypatch, fields, age):
+    scan = _Scan(_file())
+    _seed(scan.caches, time.time() - age, **fields)
+
+    scan.run(make_config, "pytorch/vision", merge_rules_ttl_seconds=600.0)
+
+    monkeypatch.setattr(github_client, "build_client", lambda _token: _Client())
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", lambda _client, _repo: _SNAPSHOT)
+    assert _resolve_through(scan) is _SNAPSHOT
+
+
+def test_a_seed_keeps_a_snapshot_fetched_later_and_replaces_one_fetched_earlier():
+    caches: repo_scan.EligibilityCaches = {}
+    key: repo_scan.EligibilityKey = ("pytorch/vision", "merge_rules", "write")
+    held = repo_scan.eligibility_cache(caches, _VISION, 600.0)
+    held.seed(_SNAPSHOT, 100.0)
+
+    _seed(caches, 50.0)
+    assert caches[key].state() == (_SNAPSHOT, 100.0)
+    _seed(caches, 100.0)
+    assert caches[key].state() == (_SNAPSHOT, 100.0)
+    _seed(caches, 150.0)
+    assert caches[key].state() == (_SEEDED, 150.0)
+    assert caches[key] is held
+
+
+def test_a_seed_builds_the_resolver_of_its_fields(monkeypatch):
+    caches: repo_scan.EligibilityCaches = {}
+    calls: list[tuple[str, str]] = []
+
+    def resolve(_client: object, repo: str, *, minimum_role: str) -> merge_authz.MergeRulesSnapshot:
+        calls.append((repo, minimum_role))
+        return _SNAPSHOT
+
+    monkeypatch.setattr(writers, "resolve_writers", resolve)
+    _seed(caches, 0.0, eligibility="write_permission", minimum_role="maintain")
+
+    cache = caches[("pytorch/vision", "write_permission", "maintain")]
+    assert cache.snapshot(lambda: _Client()) is _SNAPSHOT  # type: ignore[arg-type,return-value]
+    assert calls == [("pytorch/vision", "maintain")]

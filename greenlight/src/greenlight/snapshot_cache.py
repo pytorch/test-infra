@@ -18,15 +18,20 @@ A failed refresh is judged by its class:
 
 With nothing to serve, the failure propagates. Not thread-safe: it is read from the main thread, and
 the immutable snapshot is what fans out.
+
+``seed`` and ``state`` let a caller carry a snapshot and its fetch time between processes;
+``serialize_merge_rules`` and ``deserialize_merge_rules`` encode a merge-rules snapshot for that.
 """
 
 from __future__ import annotations
 
+import gzip
+import json
 import logging
 import time
 from typing import TYPE_CHECKING
 
-from greenlight import github_client
+from greenlight import github_client, merge_authz
 from greenlight.guards import IterationTimeout
 
 if TYPE_CHECKING:
@@ -84,6 +89,14 @@ class SnapshotCache[C, T]:
         self._cached = (result, self._clock())
         return result
 
+    def seed(self, value: T, fetched_at: float) -> None:
+        """Hold ``value`` as if fetched at ``fetched_at`` (wall-clock seconds); TTL and stale rules apply as usual."""
+        self._cached = (value, fetched_at)
+
+    def state(self) -> tuple[T, float] | None:
+        """The cached snapshot and when it was fetched, or None before the first fetch or seed."""
+        return self._cached
+
     def _serve_stale(self, exc: Exception, cached: tuple[T, float]) -> T:
         age = self._clock() - cached[1]
         if not is_transient(exc) or not 0 <= age < self._max_stale_seconds:
@@ -95,3 +108,63 @@ class SnapshotCache[C, T]:
             exc_info=True,
         )
         return cached[0]
+
+
+MERGE_RULES_FORMAT_VERSION = 1
+
+
+def serialize_merge_rules(snapshot: merge_authz.MergeRulesSnapshot) -> bytes:
+    """``snapshot`` as versioned gzip-compressed JSON: each rule's name, patterns, approvers and validity."""
+    form = {
+        "version": MERGE_RULES_FORMAT_VERSION,
+        "authorized": sorted(snapshot.authorized),
+        "rules": [[rule.name, list(rule.patterns), sorted(rule.approvers), rule.valid] for rule in snapshot.rules],
+    }
+    return gzip.compress(json.dumps(form, separators=(",", ":")).encode(), mtime=0)
+
+
+def _strings(value: object, what: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{what} must be an array of strings")
+    return value
+
+
+def _rule(value: object) -> merge_authz.MergeRule:
+    """A stored rule, its matcher recompiled; an invalid one is rebuilt invalid, never recompiled.
+
+    ``compile_rule`` would turn a rule stored invalid for a non-list ``patterns`` (kept as ``()``) into
+    a valid rule that covers every file.
+    """
+    if not isinstance(value, list) or len(value) != 4:
+        raise ValueError("a merge rule must be an array of 4")
+    name, patterns, approvers, valid = value
+    if not isinstance(name, str) or not isinstance(valid, bool):
+        raise ValueError("a merge rule's name must be a string and its validity a boolean")
+    rule_patterns = tuple(_strings(patterns, "patterns"))
+    rule_approvers = frozenset(_strings(approvers, "approvers"))
+    if not valid:
+        return merge_authz.MergeRule(name, rule_patterns, rule_approvers, covers_all=False)
+    rule = merge_authz.compile_rule(name, rule_patterns, rule_approvers)
+    if not rule.valid:
+        raise ValueError(f"merge rule {name!r} was stored valid but no longer compiles")
+    return rule
+
+
+def deserialize_merge_rules(data: bytes) -> merge_authz.MergeRulesSnapshot:
+    """The snapshot ``serialize_merge_rules`` encoded. Raises ``ValueError`` on corrupt data or another version."""
+    try:
+        form = json.loads(gzip.decompress(data))
+    except IterationTimeout:
+        raise
+    except Exception as exc:
+        raise ValueError(f"not a gzip-compressed JSON merge rules snapshot: {exc}") from exc
+    version = form.get("version") if isinstance(form, dict) else None
+    if type(version) is not int or version != MERGE_RULES_FORMAT_VERSION:
+        raise ValueError(f"unknown merge rules snapshot version {version!r}")
+    authorized = frozenset(_strings(form.get("authorized"), "authorized"))
+    if not authorized:
+        raise ValueError("a merge rules snapshot must name at least one authorized login")
+    rules = form.get("rules")
+    if not isinstance(rules, list):
+        raise ValueError("rules must be an array")
+    return merge_authz.MergeRulesSnapshot(authorized, tuple(_rule(rule) for rule in rules))

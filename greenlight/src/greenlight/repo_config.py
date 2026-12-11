@@ -1,24 +1,20 @@
 """A repo's GreenLight config: ``.github/greenlight/config.yml`` on its own default branch.
 
-``parse_settings`` and ``read_settings`` return a ``Settings`` (absent, valid, invalid, unreadable);
-rate limits and ``IterationTimeout`` re-raise. The primary (``TARGET_REPO``) reads only ``mode``
-(other fields stay pinned to ``BUILTIN_PYTORCH``; mismatches and unknown keys are logged and
-ignored). A non-primary file with unknown keys is safety-only. See REPOS.md.
+``parse_settings`` and ``read_settings`` return a ``Settings`` (absent, valid, invalid, unreadable), and
+``read_settings_cached`` the same outcome by an ETag-conditional read; rate limits and ``IterationTimeout``
+re-raise. The primary (``TARGET_REPO``) reads only ``mode`` (other fields stay pinned to ``BUILTIN_PYTORCH``;
+mismatches and unknown keys are logged and ignored). A non-primary file with unknown keys is safety-only. See REPOS.md.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import errno
+import json
 import logging
 import os
-import reprlib
-import stat
-from collections.abc import Mapping, Sequence
+import urllib.parse
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol, cast, get_args
-
-import yaml
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast, get_args
 
 from greenlight import github_client
 from greenlight.constants import (
@@ -31,8 +27,10 @@ from greenlight.constants import (
     validate_repo,
 )
 from greenlight.guards import IterationTimeout
+from greenlight.repo_config_yaml import InvalidConfig, check_entry, check_stat, cut, decode_answer, load, shown, too_big
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     class _Content(Protocol):
@@ -44,6 +42,23 @@ if TYPE_CHECKING:
 
     class _ContentsRepo(Protocol):
         def get_contents(self, path: str) -> _Content | Sequence[_Content]: ...
+
+    class _Requester(Protocol):
+        def requestJson(
+            self,
+            verb: str,
+            url: str,
+            parameters: dict[str, Any] | None = None,
+            headers: dict[str, Any] | None = None,
+            *,
+            follow_302_redirect: bool = False,
+        ) -> tuple[int, dict[str, Any], str]: ...
+
+        def createException(self, status: int, headers: dict[str, Any], output: dict[str, Any]) -> Exception: ...
+
+    class _RequesterClient(Protocol):
+        @property
+        def requester(self) -> _Requester: ...
 
 
 logger = logging.getLogger(__name__)
@@ -71,55 +86,6 @@ _ENUMS: dict[str, tuple[str, ...]] = {
 }
 _OPTIONAL_FIELDS = frozenset({"minimum_role"})
 _PINNED_FIELDS = ("status_comment", "safety", "eligibility", "minimum_role")
-
-
-class _Invalid(ValueError):
-    """The file cannot be used as a config; the message is the reason."""
-
-
-_REPR = reprlib.Repr(maxstring=60, maxother=60)
-
-
-def _cut(text: str) -> str:
-    return text if len(text) <= _REPR.maxstring else text[: _REPR.maxstring - 3] + "..."
-
-
-def _shown(value: object) -> str:
-    """``value`` for a problem message: a string's repr cut to a bounded length, anything else by type."""
-    return _REPR.repr(value) if isinstance(value, str) else f"a {type(value).__name__}"
-
-
-class _Loader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` with YAML 1.1 bools/merges disabled and anchors, aliases, tags and duplicate keys refused."""
-
-    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
-        event = self.peek_event()  # type: ignore[no-untyped-call]
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise _Invalid("anchors and aliases are not allowed")
-        if getattr(event, "tag", None) is not None:
-            raise _Invalid(f"explicit YAML tags are not allowed (found {_shown(event.tag)})")
-        return super().compose_node(parent, index)
-
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[object, object]:
-        mapping: dict[object, object] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            try:
-                present = key in mapping
-            except TypeError as exc:
-                raise _Invalid(f"unhashable key {_shown(key)}") from exc
-            if present:
-                raise _Invalid(f"duplicate key {_shown(key)}")
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
-
-
-_Loader.yaml_implicit_resolvers = {
-    first: [
-        (tag, regexp) for tag, regexp in resolvers if tag not in {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:merge"}
-    ]
-    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
-}
 
 
 class _ContentsClient(Protocol):
@@ -183,7 +149,7 @@ def _field_problem(field: str, raw: Mapping[object, object]) -> str | None:
     if not isinstance(value, str):
         return f"{field} must be a string, got {type(value).__name__}"
     if value not in allowed:
-        return f"{field} {_shown(value)} is not one of {list(allowed)}"
+        return f"{field} {shown(value)} is not one of {list(allowed)}"
     return None
 
 
@@ -217,28 +183,7 @@ def _entry(repo: str, raw: Mapping[object, object]) -> RepoEntry:
 
 
 def _unknown_keys(raw: Mapping[object, object]) -> list[str]:
-    return sorted(_cut(str(key)) for key in raw if key not in _ENUMS)
-
-
-def _too_big(size: int) -> str:
-    return f"the file is {size} bytes, over the {CONFIG_MAX_BYTES}-byte limit"
-
-
-def _load(text: str | bytes) -> Mapping[object, object]:
-    """The file's top-level mapping; ``_Invalid`` when it cannot be one."""
-    size = len(text.encode() if isinstance(text, str) else text)
-    if size > CONFIG_MAX_BYTES:
-        raise _Invalid(_too_big(size))
-    try:
-        document = yaml.load(text, Loader=_Loader)  # noqa: S506 -- _Loader is a yaml.SafeLoader
-    except (_Invalid, IterationTimeout):
-        raise
-    except Exception as exc:
-        logger.error("cannot parse a %s", REPO_CONFIG_PATH, exc_info=True)
-        raise _Invalid(f"not valid YAML: {type(exc).__name__}: {exc}") from exc
-    if not isinstance(document, dict):
-        raise _Invalid(f"the top level must be a mapping, got {type(document).__name__}")
-    return document
+    return sorted(cut(str(key)) for key in raw if key not in _ENUMS)
 
 
 def _primary_findings(raw: Mapping[object, object]) -> tuple[list[str], list[str]]:
@@ -250,7 +195,7 @@ def _primary_findings(raw: Mapping[object, object]) -> tuple[list[str], list[str
             if field not in _OPTIONAL_FIELDS:
                 ignored.append(f"{field} is missing; it is pinned to {pinned!r}")
         elif raw[field] != pinned:
-            ignored.append(f"{field} {_shown(raw[field])} ignored; it is pinned to {pinned!r}")
+            ignored.append(f"{field} {shown(raw[field])} ignored; it is pinned to {pinned!r}")
     if unknown := _unknown_keys(raw):
         ignored.append(f"unknown key(s) {unknown} ignored")
     mode_problem = _field_problem("mode", raw)
@@ -265,8 +210,8 @@ def _other_findings(repo: str, raw: Mapping[object, object]) -> tuple[list[str],
 def parse_settings(repo: str, text: str | bytes) -> Settings:
     """``repo``'s settings from its file's text. Never raises for bad content."""
     try:
-        raw = _load(text)
-    except _Invalid as exc:
+        raw = load(text)
+    except InvalidConfig as exc:
         return _outcome(repo, "invalid", str(exc))
     if is_primary(repo):
         invalid, ignored = _primary_findings(raw)
@@ -288,18 +233,8 @@ def parse_settings(repo: str, text: str | bytes) -> Settings:
 
 def _read_file(client: _ContentsClient, repo: str) -> bytes:
     contents = client.get_repo(repo).get_contents(REPO_CONFIG_PATH)
-    if isinstance(contents, Sequence):
-        raise _Invalid("it is a directory, not a file")
-    content_type = getattr(contents, "type", "file")
-    if content_type != "file":
-        raise _Invalid(f"it is a {content_type}, not a file")
-    size = getattr(contents, "size", None)
-    if isinstance(size, int) and size > CONFIG_MAX_BYTES:
-        raise _Invalid(_too_big(size))
-    encoding = getattr(contents, "encoding", "base64")
-    if encoding != "base64":
-        raise _Invalid(f"unsupported encoding {encoding!r}, not base64")
-    return contents.decoded_content
+    check_entry(contents)
+    return cast("_Content", contents).decoded_content
 
 
 def _is_not_found(exc: Exception) -> bool:
@@ -313,18 +248,82 @@ def read_settings(client: _ContentsClient, repo: str, *, last: Settings | None =
     validate_repo(repo)
     try:
         data = _read_file(client, repo)
-    except _Invalid as exc:
+    except InvalidConfig as exc:
         return _outcome(repo, "invalid", str(exc))
     except IterationTimeout:
         raise
     except Exception as exc:
-        if github_client.is_rate_limit_error(exc):
-            raise
-        if _is_not_found(exc):
-            return _outcome(repo, "absent")
-        logger.error("cannot read %s of %s", REPO_CONFIG_PATH, repo, exc_info=True)
-        return _outcome(repo, "unreadable", f"{type(exc).__name__}: {exc}", last=last)
+        return _failed_read(repo, exc, last)
     return parse_settings(repo, data)
+
+
+def _failed_read(repo: str, exc: Exception, last: Settings | None) -> Settings:
+    """The absent or unreadable outcome of a read that raised ``exc``; re-raises a rate limit."""
+    if github_client.is_rate_limit_error(exc):
+        raise exc
+    if _is_not_found(exc):
+        return _outcome(repo, "absent")
+    logger.error("cannot read %s of %s", REPO_CONFIG_PATH, repo, exc_info=exc)
+    return _outcome(repo, "unreadable", f"{type(exc).__name__}: {exc}", last=last)
+
+
+class CachedSettings(NamedTuple):
+    """``read_settings_cached``'s outcome and what to pass it next time: the file's ETag and bytes."""
+
+    settings: Settings
+    etag: str | None
+    raw: bytes | None
+
+
+def _parsed_body(output: str | bytes) -> Any:
+    """``output`` parsed as PyGithub's ``requestJsonAndCheck`` parses a body."""
+    if not output:
+        return None
+    text = output.decode() if isinstance(output, bytes) else output
+    try:
+        return json.loads(text)
+    except ValueError:
+        if text.startswith(("{", "[")):
+            raise
+        return {"data": text}
+
+
+def read_settings_cached(
+    client: _RequesterClient,
+    repo: str,
+    *,
+    last: Settings | None = None,
+    cached_etag: str | None = None,
+    cached_raw: bytes | None = None,
+) -> CachedSettings:
+    """``read_settings`` by a conditional GET when both cached values are given: a 304 re-parses ``cached_raw``.
+    An unreadable read keeps the cached values; an absent file or an answer that is no usable file entry drops
+    them; a file read in full, valid or not, is cached so a 304 re-parses it."""
+    validate_repo(repo)
+    cached = (cached_etag, cached_raw) if cached_etag is not None and cached_raw is not None else None
+    url = f"/repos/{repo}/contents/{urllib.parse.quote(REPO_CONFIG_PATH)}"
+    etag: str | None
+    try:
+        status, headers, output = client.requester.requestJson(
+            "GET", url, headers=None if cached is None else {"If-None-Match": cached[0]}, follow_302_redirect=True
+        )
+        if cached is not None and status == 304:
+            etag, raw = cached
+        else:
+            answer = _parsed_body(output)
+            if status >= 400:
+                raise client.requester.createException(status, headers, answer)
+            etag, raw = headers.get("etag"), decode_answer(answer)
+    except InvalidConfig as exc:
+        return CachedSettings(_outcome(repo, "invalid", str(exc)), None, None)
+    except IterationTimeout:
+        raise
+    except Exception as exc:
+        settings = _failed_read(repo, exc, last)
+        if settings.kind == "unreadable":
+            return CachedSettings(settings, cached_etag, cached_raw)
+        return CachedSettings(settings, None, None)
+    return CachedSettings(parse_settings(repo, raw), etag, raw)
 
 
 def fetch_settings(token: str, repo: str) -> Settings:
@@ -362,31 +361,20 @@ def marker_entry(token: str | None, repo: str) -> tuple[RepoEntry, bool]:
     return settings.entry, settings.served
 
 
-def _check_stat(st: os.stat_result, path: Path) -> None:
-    if stat.S_ISLNK(st.st_mode):
-        raise _Invalid("it is a symlink, not a file")
-    if stat.S_ISDIR(st.st_mode):
-        raise IsADirectoryError(errno.EISDIR, "Is a directory", str(path))
-    if not stat.S_ISREG(st.st_mode):
-        raise _Invalid("it is not a regular file")
-    if st.st_size > CONFIG_MAX_BYTES:
-        raise _Invalid(_too_big(st.st_size))
-
-
 def check_file(path: Path, repo: str) -> list[str]:
     """Every problem of the config file at ``path`` for ``repo``; for the primary also what of it is ignored."""
     try:
-        _check_stat(path.lstat(), path)
+        check_stat(path.lstat(), path)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags), "rb") as handle:
-            _check_stat(os.fstat(handle.fileno()), path)
+            check_stat(os.fstat(handle.fileno()), path)
             data = handle.read(CONFIG_MAX_BYTES + 1)
         if len(data) > CONFIG_MAX_BYTES:
-            raise _Invalid(_too_big(len(data)))
-        raw = _load(data)
+            raise InvalidConfig(too_big(len(data)))
+        raw = load(data)
     except OSError as exc:
         return [f"cannot read {path}: {exc}"]
-    except _Invalid as exc:
+    except InvalidConfig as exc:
         return [str(exc)]
     if is_primary(repo):
         invalid, ignored = _primary_findings(raw)

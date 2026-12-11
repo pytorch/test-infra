@@ -1,8 +1,11 @@
 """The per-repo decisions of one scan: its config, the live checks, its eligibility source, its mode.
 
-``scan_repo`` reads the repo's own ``.github/greenlight/config.yml`` fresh every scan
-(``repo_config.read_settings``; an unreadable file serves the settings of the repo's last read in its
-``ScanMemory``, kept for nothing else), checks what GitHub reports for the repo
+``scan_repo`` reads the repo's own ``.github/greenlight/config.yml`` fresh every scan: with a
+``ScanMemory``, conditionally on the ETag of its last read (``repo_config.read_settings_cached``: an
+unchanged file answers 304 and its stored bytes are parsed again), storing the new ETag and bytes back;
+for ``--pr``, with no memory, unconditionally (``repo_config.read_settings``). An unreadable file serves
+the settings of the repo's last read in its ``ScanMemory``, kept for nothing else. It checks what GitHub
+reports for the repo
 (the exact canonical name, public, default branch ``main``: ``accepts_base`` judges bases against
 ``main``, so a repo on another default branch would get no reviews), and then drains it when its mode
 is ``off`` or runs ``review.run`` on it otherwise: whole when served, only its safety work when
@@ -13,12 +16,13 @@ the work they still allow ran.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, assert_never
 
 from greenlight import drain, github_client, merge_authz, review, writers
 from greenlight.constants import REPO_CONFIG_PATH, TARGET_BRANCH, validate_repo
-from greenlight.repo_config import is_primary, read_settings
+from greenlight.repo_config import is_primary, read_settings, read_settings_cached
 from greenlight.scan_memory import ScanMemory
 from greenlight.snapshot_cache import SnapshotCache
 
@@ -30,10 +34,11 @@ if TYPE_CHECKING:
     from greenlight.config import Config
     from greenlight.github_types import IdentityClient
     from greenlight.merge_authz import MergeRulesSnapshot
-    from greenlight.repo_config import Eligibility, MinimumRole, RepoEntry
+    from greenlight.repo_config import Eligibility, MinimumRole, RepoEntry, Settings
     from greenlight.review_finish import BuildClient
 
-    EligibilityCaches = dict[tuple[str, Eligibility, MinimumRole], SnapshotCache[Github, MergeRulesSnapshot]]
+    EligibilityKey = tuple[str, Eligibility, MinimumRole]
+    EligibilityCaches = dict[EligibilityKey, SnapshotCache[Github, MergeRulesSnapshot]]
 
 logger = logging.getLogger(__name__)
 
@@ -72,23 +77,28 @@ def identity_problem(entry: RepoEntry, identity: RepoIdentity) -> str | None:
 
 def eligibility_resolver(entry: RepoEntry) -> Callable[[Github], MergeRulesSnapshot]:
     """The fetch of ``entry``'s eligibility source: its merge rules, or its minimum role's holders as one rule."""
-    match entry.eligibility:
+    return _resolver((entry.repo, entry.eligibility, entry.minimum_role))
+
+
+def _resolver(key: EligibilityKey) -> Callable[[Github], MergeRulesSnapshot]:
+    repo, eligibility, minimum_role = key
+    match eligibility:
         case "write_permission":
 
             def resolve_writers(client: Github) -> MergeRulesSnapshot:
-                return writers.resolve_writers(client, entry.repo, minimum_role=entry.minimum_role)
+                return writers.resolve_writers(client, repo, minimum_role=minimum_role)
 
-            resolve_writers.__name__ = f"{entry.minimum_role}-role writers of {entry.repo}"
+            resolve_writers.__name__ = f"{minimum_role}-role writers of {repo}"
             return resolve_writers
         case "merge_rules":
 
             def resolve(client: Github) -> MergeRulesSnapshot:
-                return merge_authz.resolve_merge_rules(client, entry.repo)
+                return merge_authz.resolve_merge_rules(client, repo)
 
-            resolve.__name__ = f"merge rules of {entry.repo}"
+            resolve.__name__ = f"merge rules of {repo}"
             return resolve
         case _:
-            assert_never(entry.eligibility)
+            assert_never(eligibility)
 
 
 def eligibility_client(entry: RepoEntry, token: str) -> Callable[[], Github]:
@@ -102,16 +112,41 @@ def eligibility_cache(
     caches: EligibilityCaches, entry: RepoEntry, ttl_seconds: float
 ) -> SnapshotCache[Github, MergeRulesSnapshot]:
     """``entry``'s cache in ``caches``, made on first use: TTL ``ttl_seconds``, stale for at most three TTLs."""
-    key = (entry.repo, entry.eligibility, entry.minimum_role)
+    return _cache(caches, (entry.repo, entry.eligibility, entry.minimum_role), ttl_seconds)
+
+
+def _cache(
+    caches: EligibilityCaches, key: EligibilityKey, ttl_seconds: float
+) -> SnapshotCache[Github, MergeRulesSnapshot]:
     cache = caches.get(key)
     if cache is None:
         cache = SnapshotCache(
-            eligibility_resolver(entry),
+            _resolver(key),
             ttl_seconds=ttl_seconds,
             max_stale_seconds=_ELIGIBILITY_MAX_STALE_TTLS * ttl_seconds,
         )
         caches[key] = cache
     return cache
+
+
+def seed_eligibility(
+    caches: EligibilityCaches,
+    *,
+    repo: str,
+    eligibility: Eligibility,
+    minimum_role: MinimumRole,
+    snapshot: MergeRulesSnapshot,
+    fetched_at: float,
+    ttl_seconds: float,
+) -> None:
+    """Hold ``snapshot``, fetched at ``fetched_at``, in the cache ``eligibility_cache`` uses for these fields.
+
+    A cache already holding a snapshot fetched at or after ``fetched_at`` keeps its own.
+    """
+    cache = _cache(caches, (repo, eligibility, minimum_role), ttl_seconds)
+    held = cache.state()
+    if held is None or held[1] < fetched_at:
+        cache.seed(snapshot, fetched_at)
 
 
 def _raise(repo: str, errors: list[str]) -> NoReturn:
@@ -121,6 +156,24 @@ def _raise(repo: str, errors: list[str]) -> NoReturn:
 def _raise_any(repo: str, errors: list[str]) -> None:
     if errors:
         _raise(repo, errors)
+
+
+def _read_settings(client: Github, repo: str, memory: ScanMemory | None) -> Settings:
+    """``repo``'s settings; with ``memory``, read on its cached ETag and bytes. The new ones are stored back,
+    and the settings too unless unreadable."""
+    if memory is None:
+        return read_settings(client, repo)
+    read = read_settings_cached(
+        client,
+        repo,
+        last=memory.last_settings,
+        cached_etag=memory.last_settings_etag,
+        cached_raw=memory.last_settings_raw,
+    )
+    memory.last_settings_etag, memory.last_settings_raw = read.etag, read.raw
+    if read.settings.kind != "unreadable":
+        memory.last_settings = read.settings
+    return read.settings
 
 
 def scan_repo(
@@ -135,11 +188,16 @@ def scan_repo(
     get_identity: Callable[[Github, str], RepoIdentity] = fetch_identity,
     run_review: Callable[..., None] = review.run,
     run_drain: Callable[..., drain.DrainReport] = drain.drain,
+    build_eligibility_github: Callable[[str], Github] | None = None,
+    on_memory_checkpoint: Callable[[ScanMemory], None] | None = None,
     **review_kwargs: Any,
 ) -> None:
     """Scan ``repo`` once as its config says.
 
-    ``memories`` is None for ``--pr``; ``review_kwargs`` go to ``review.run``.
+    ``memories`` is None for ``--pr``; ``review_kwargs`` go to ``review.run``. ``build_eligibility_github``,
+    when given, builds every eligibility refresh's client from the token, the primary's included; without it
+    ``eligibility_client`` picks. ``on_memory_checkpoint`` gets the memory once a drain it held is cleared,
+    before any review: what it raises stops the scan.
     """
     validate_repo(repo)
     token = config.github_token
@@ -148,9 +206,7 @@ def scan_repo(
     memory = None if memories is None else memories.setdefault(repo, ScanMemory())
     client = build_github(token)
     try:
-        settings = read_settings(client, repo, last=None if memory is None else memory.last_settings)
-        if memory is not None and settings.kind != "unreadable":
-            memory.last_settings = settings
+        settings = _read_settings(client, repo, memory)
         if settings.entry is None:
             if settings.problem is None:
                 raise RuntimeError(f"{repo} has no GreenLight config at {REPO_CONFIG_PATH}")
@@ -173,9 +229,15 @@ def scan_repo(
         _raise_any(repo, errors)
         return
     if memory is not None:
+        drained = memory.has_drain()
         memory.clear_drain()
+        if drained and on_memory_checkpoint is not None:
+            on_memory_checkpoint(memory)
     cache = eligibility_cache(eligibility_caches, entry, config.merge_rules_ttl_seconds)
-    build_eligibility_client = eligibility_client(entry, token)
+    if build_eligibility_github is None:
+        build_eligibility_client = eligibility_client(entry, token)
+    else:
+        build_eligibility_client = functools.partial(build_eligibility_github, token)
     run_review(
         config,
         entry=entry,
