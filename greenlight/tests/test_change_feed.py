@@ -297,6 +297,8 @@ def test_prs_map_to_open_prs_sorted_by_number():
             updated_at=datetime(2026, 12, 11, 10, 0, 0),
             base_accepted=True,
             labels=(),
+            base_ref="main",
+            head_ref="feature-7",
         ),
         OpenPR(
             repo=_REPO,
@@ -308,6 +310,8 @@ def test_prs_map_to_open_prs_sorted_by_number():
             updated_at=datetime(2026, 12, 11, 10, 0, 0),
             base_accepted=True,
             labels=("Reverted", "ciflow/trunk"),
+            base_ref="main",
+            head_ref="feature-9",
         ),
     ]
 
@@ -353,6 +357,7 @@ def test_base_accepted_is_known_only_for_main_and_ghstack_heads(base_ref, head_r
 
     assert feed is not None
     assert feed.prs[0].base_accepted is expected
+    assert (feed.prs[0].base_ref, feed.prs[0].head_ref) == (base_ref, head_ref)
 
 
 def test_event_counts_cover_listed_prs_and_default_to_zero():
