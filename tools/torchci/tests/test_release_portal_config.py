@@ -289,13 +289,13 @@ class TestApplicability(TestCase):
         for window in (
             {"opens": "branch_cut", "closes": "ga"},
             {"opens": "branch_cut"},
+            {"opens": "ga"},
             {"closes": "ga"},
         ):
             with self.subTest(window=window):
                 self.assertEqual(self.errors(window=window), [])
         for window in (
             {},
-            {"opens": "ga"},
             {"closes": "branch_cut"},
             {"after": "ga"},
             "ga",
@@ -375,6 +375,22 @@ class TestChecks(TestCase):
         )
         errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
         self.assertTrue(any("non-empty string" in error for error in errors), errors)
+
+    def test_url_exists_required_urls(self):
+        self.assertEqual(
+            self.errors(
+                {
+                    "type": "url_exists",
+                    "url": "https://x",
+                    "required_urls": ["https://x/{minor}/index.html"],
+                }
+            ),
+            [],
+        )
+        errors = self.errors(
+            {"type": "url_exists", "url": "https://x", "required_urls": []}
+        )
+        self.assertTrue(any("non-empty list" in error for error in errors), errors)
 
     def test_enumerated_parameters(self):
         bad = [

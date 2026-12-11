@@ -230,6 +230,10 @@ def step_rows(
         window = step.get("window") or {}
         if window.get("opens") == "branch_cut" and not branch_cut:
             continue
+        if window.get("opens") == "ga" and (
+            not ga or ga_date is None or today < ga_date
+        ):
+            continue
         if window.get("closes") == "ga" and ga:
             continue
         if step.get("rc_scoped") and ga:
@@ -255,7 +259,11 @@ def step_rows(
                 "rc": rc or None,
                 "triton_version": (config.get("versions") or {}).get("triton"),
             }
-            templates = [check["url"], check.get("contains", "")]
+            templates = [
+                check["url"],
+                check.get("contains", ""),
+                *check.get("required_urls", []),
+            ]
             needed = {
                 name for template in templates for name in PLACEHOLDER.findall(template)
             }
@@ -274,19 +282,58 @@ def step_rows(
             contains = (
                 render(check["contains"], values) if "contains" in check else None
             )
-            if url is None or ("contains" in check and contains is None):
+            required_urls = [
+                render(required_url, values)
+                for required_url in check.get("required_urls", [])
+            ]
+            if (
+                url is None
+                or ("contains" in check and contains is None)
+                or any(required_url is None for required_url in required_urls)
+            ):
                 missing = sorted(name for name in needed if values.get(name) is None)
                 print(
                     f"::warning::{release} step {step['id']}: "
                     f"missing template values {missing}; leaving prior state unchanged"
                 )
                 continue
+            resolved_required_urls = [
+                required_url
+                for required_url in required_urls
+                if required_url is not None
+            ]
             exists, evidence = check_url(url, contains)
             if exists is None:
                 print(
                     f"::warning::{release} step {step['id']}: {evidence}; "
                     "leaving prior state unchanged"
                 )
+                continue
+            checks = [{"url": url, "evidence": evidence}]
+            evidence_url = url
+            required_check_transient = False
+            if exists:
+                for required_url in resolved_required_urls:
+                    required_exists, required_evidence = check_url(required_url, None)
+                    if required_exists is None:
+                        print(
+                            f"::warning::{release} step {step['id']}: {required_evidence}; "
+                            "leaving prior state unchanged"
+                        )
+                        required_check_transient = True
+                        break
+                    checks.append({"url": required_url, "evidence": required_evidence})
+                    if not required_exists:
+                        exists = False
+                        evidence_url = required_url
+                        evidence = f"{evidence}; required URL {required_url}: {required_evidence}"
+                        break
+                else:
+                    if resolved_required_urls:
+                        evidence = "; ".join(
+                            f"{check['url']}: {check['evidence']}" for check in checks
+                        )
+            if required_check_transient:
                 continue
             rows.append(
                 {
@@ -296,13 +343,13 @@ def step_rows(
                     "status": "done" if exists else "todo",
                     "blocking": 0,
                     "evidence_text": evidence,
-                    "evidence_url": url,
+                    "evidence_url": evidence_url,
                     "check_type": "url_exists",
                     "source": "collector",
                     "run_id": run_id,
                     "run_url": run_url,
                     "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
-                    "details": json.dumps({"http_check": evidence}),
+                    "details": json.dumps({"http_checks": checks}),
                     "observed_at": observed_at,
                 }
             )

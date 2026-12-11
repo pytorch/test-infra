@@ -115,7 +115,7 @@ cannot read the state, scans the release as before.
 | Type | Parameters | The step is done when |
 | --- | --- | --- |
 | `manual_link` | `what_to_check`, `link` | never observed; the board shows what to check and where |
-| `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
+| `url_exists` | `url`, optional `contains`, `required_urls` | the URL answers 200 and, when set, its body contains the rendered text; every required URL also answers 200 |
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
@@ -319,17 +319,19 @@ while the branch exists without it.
 
 `url_exists` is checked by `tools/analytics/url_exists_scan.py` in the daily workflow for
 every configured release, including releases after GA. It follows redirects and checks for
-HTTP 200; `contains` also requires the rendered text in the response body. The get-started
+HTTP 200; `contains` also requires the rendered text in the response body, and `required_urls`
+must each answer HTTP 200. The get-started
 step starts one calendar day after the GitHub release is published, and stops being checked
 when a newer configured release ships. A previously completed step is not rechecked. A
 timeout or server error writes no row, preserving the prior state. Informational checks
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
 
-Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
-that GA docs are published and the stable documentation points to the release. A versioned
-docs page can answer 200 before GA, so its availability does not establish publication.
-Patch releases share the minor's docs URL and do not include this step.
+Step 4.6 applies only to minor releases. From GA onward, `url_exists` checks both the published
+`pytorch-versions.json` catalogue and the public versioned docs index: the release's minor
+version must be the preferred stable documentation entry, and its `index.html` must answer 200.
+The GA window prevents a pre-GA docs page from establishing publication. Patch releases share
+the minor's docs URL and do not include this step.
 
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
@@ -436,9 +438,11 @@ still run without ClickHouse.
   has no branch cut, so those steps are left out of its resolved config, and any step that
   depended on them stops depending on them.
 - `window: {opens: branch_cut, closes: ga}` limits when a step is live, by what can be
-  observed: `branch_cut` is when the release branch exists, `ga` when the release tag
-  `v<version>` exists. Either may be left out. Before it opens the step is to do and its
-  check is not run; after it closes the step is done and its check is not run.
+  observed: `branch_cut` is when the release branch exists, and `ga` is when the release tag
+  `v<version>` exists. An opening `ga` window also waits for the GitHub release publication
+  date; a closing `ga` window only needs the tag. Either may be left out. Before it opens the
+  step is to do and its check is not run; after it closes the step is done and its check is not
+  run.
 
 ### Resources
 
