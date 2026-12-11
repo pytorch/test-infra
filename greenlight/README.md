@@ -724,8 +724,10 @@ Looking state up by `(repo, pr_number)` and comparing the head SHA is what stops
 approval replaying onto another; a lookup by `eval_hash` alone could not, because the fingerprint
 deliberately omits both repo and PR number.
 
-The fingerprint itself covers only comments authored by the scanned repo's merge-authorized
-set — every `approved_by` login in `.github/merge_rules.yaml`, with team refs expanded to members
+The fingerprint covers the head SHA, the PR description (minus what tools rewrite: ghstack's stack
+list, `ghstack-source-id:` and `Differential Revision:` lines, and pytorchbot's `cc @...` line), so
+an edited description is reviewed again, and only the comments authored by the scanned repo's
+merge-authorized set — every `approved_by` login in `.github/merge_rules.yaml`, with team refs expanded to members
 (see `merge_authz`). `greenlight_preflight.py` mirrors that same flat, lowercased, all-rules union
 when it judges whether a human approval has already put the PR out of greenlight's reach, and it
 must not reuse pytorch's own `trymerge.py` authorization check, which is case-sensitive and scoped
