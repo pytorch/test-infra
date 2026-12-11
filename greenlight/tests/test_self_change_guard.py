@@ -128,6 +128,16 @@ _CASES = {
         True,
     ),
     "unrelated": (_file_diff("torch/foo.py", "torch/foo.py"), False),
+    "space-in-an-unrelated-name": (
+        _file_diff("docs b/.github/greenlight/example.txt", "docs b/.github/greenlight/example.txt"),
+        False,
+    ),
+    "renames-out-of-it-with-a-space": (_rename_diff(".github/greenlight/a b.md", "docs/a b.md"), True),
+    "copies-into-it": (
+        "diff --git a/docs/x.md b/.github/greenlight/x.md\nsimilarity index 100%\n"
+        "copy from docs/x.md\ncopy to .github/greenlight/x.md\n",
+        True,
+    ),
     "shares-the-prefix": (_file_diff(".github/greenlightx/a", ".github/greenlightx/a"), False),
     "greenlight-script": (_file_diff(".github/scripts/greenlight_x.py", ".github/scripts/greenlight_x.py"), False),
     "path-only-in-a-hunk": (
@@ -199,8 +209,10 @@ def test_model_dependent_steps_skip_on_both_deterministic_declines(what: str) ->
     assert _selfcheck_index() < index, _drift(
         f"the {what} step runs before selfcheck, so it cannot read selfcheck's output and runs on a self-change."
     )
-    for clause in (_NOT_TOO_LARGE, _NOT_SELF_CHANGE):
-        assert clause in condition, _drift(
-            f"the {what} step's `if: {condition}` lacks `{clause}`. On a deterministic decline no model runs, so "
-            f"that step either fails the canned path or spends a model run on a PR already declined."
-        )
+    expected = f"{_NOT_TOO_LARGE} && {_NOT_SELF_CHANGE}"
+    if what == "loaded-instructions detector":
+        expected = f"always() && {expected}"
+    assert condition == expected, _drift(
+        f"the {what} step's `if:` is `{condition}`, not `{expected}`. On a deterministic decline no model runs, so "
+        f"that step either fails the canned path or spends a model run on a PR already declined."
+    )

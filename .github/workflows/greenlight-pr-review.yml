@@ -300,11 +300,13 @@ jobs:
           set -euo pipefail
           # .github/greenlight/ holds GreenLight's config and the review policy itself, so a PR
           # touching it is never one the model reviews: decline it deterministically, as the size
-          # gate does, before the policy is staged. A path counts on either side of a rename.
-          # grep exits 1 on no match but 2 on a read error, which must abort rather than disable
-          # the guard; -a keeps a NUL byte from splitting a line.
+          # gate does, before the policy is staged. A path counts on either side of a rename: the
+          # header's old path is anchored right after `diff --git ` (git repeats it as the new path
+          # unless the file moved, and a later ` b/` could sit inside a name with spaces), and a move
+          # in shows as `rename to` or `copy to`. grep exits 1 on no match but 2 on a read error,
+          # which must abort rather than disable the guard; -a keeps a NUL byte from splitting a line.
           status=0
-          grep -a -q -E '^diff --git (.* )?"?[ab]/\.github/greenlight/' /tmp/greenlight-pr.diff || status=$?
+          grep -a -q -E '^(diff --git "?a/|(rename|copy) to "?)\.github/greenlight/' /tmp/greenlight-pr.diff || status=$?
           case "$status" in
             0)
               echo "The diff touches .github/greenlight/; declining automatically."
