@@ -1,11 +1,324 @@
-# GitHub uses the LAST matching pattern for a path, and an unanchored pattern matches at
-# any depth. Several unrelated directories in this repo are also named `greenlight` (under
-# `.claude/hooks/` and under `torchci/`), so every pattern here is root-anchored to keep
-# one area's owners off the others.
+# Code owners for pytorch/test-infra, by component.
+# OWNERS.md in this repo says what each component is and who owns it.
+# GitHub uses the LAST matching line for a path, so broad lines come first.
+# Owners without write access to this repo are left out here (GitHub would ignore
+# them); OWNERS.md names them.
 
-/.claude/hooks/greenlight/          @jeanschmidt @ezyang @drisspg @albanD
-/.claude/skills/greenlight-review/  @jeanschmidt @ezyang @drisspg @albanD
+# Nova workflows: shared actions and reusable workflows (more specific lines below win)
+/.github/actions/                                                @atalman @huydhn @scotts
+/docker/                                                         @atalman @huydhn @scotts
+/tools/scripts/generate_binary_build_matrix.py                   @atalman @huydhn @scotts
+/tools/pkg-helpers/                                              @atalman @huydhn @scotts
+/.github/workflows/linux_job_v2.yml                              @atalman @huydhn @scotts
+/.github/workflows/linux_job_v3.yml                              @atalman @huydhn @scotts
+/.github/workflows/macos_job.yml                                 @atalman @huydhn @scotts
+/.github/workflows/windows_job.yml                               @atalman @huydhn @scotts
+/.github/workflows/mobile_job.yml                                @atalman @huydhn @scotts
+/.github/workflows/build_wheels_*.yml                            @atalman @huydhn @scotts
+/.github/workflows/_binary_upload.yml                            @atalman @huydhn @scotts
+/.github/workflows/_docker-build.yml                             @atalman @huydhn @scotts
+/.github/workflows/generate_binary_build_matrix.yml              @atalman @huydhn @scotts
+/.github/workflows/validate-*.yml                                @atalman @huydhn @scotts
+/.github/workflows/test_*.yml                                    @atalman @huydhn @scotts
+/.github/workflows/test-*.yml                                    @atalman @huydhn @scotts
 
-/greenlight/                        @jeanschmidt @drisspg @albanD @huydhn @izaitsevfb @jathu
+# HUD (the torchci web app). Platform has the same owners as HUD.
+/torchci/                                                        @huydhn @izaitsevfb @atalman
+/tools/hud-cli/                                                  @huydhn @izaitsevfb @atalman
+/.github/workflows/torchci.yml                                   @huydhn @izaitsevfb @atalman
+/.github/workflows/torchci-preview.yml                           @huydhn @izaitsevfb @atalman
 
-/tools/quick_start/                 @albanD @atalman @zxiiro @NicolasHug @georgehong @jeanschmidt @huydhn @izaitsevfb @jathu @scotts
+# HUD: Core views
+/torchci/pages/hud/                                              @georgehong @jathu
+/torchci/pages/api/hud/                                          @georgehong @jathu
+/torchci/components/hud/                                         @georgehong @jathu
+/torchci/pages/*repoOwner*/                                      @georgehong @jathu
+/torchci/pages/api/*repoOwner*/                                  @georgehong @jathu
+/torchci/components/commit/                                      @georgehong @jathu
+/torchci/components/job/                                         @georgehong @jathu
+/torchci/components/additionalTestInfo/                          @georgehong @jathu
+/torchci/pages/failedjobs/                                       @georgehong @jathu
+/torchci/pages/failure.tsx                                       @georgehong @jathu
+/torchci/pages/tts/                                              @georgehong @jathu
+/torchci/pages/reliability/                                      @georgehong @jathu
+/torchci/pages/api/search.ts                                     @georgehong @jathu
+/torchci/pages/api/log_annotation/                               @georgehong @jathu
+/torchci/pages/api/job_annotation/                               @georgehong @jathu
+/torchci/pages/api/artifacts/                                    @georgehong @jathu
+/torchci/components/sevReport/                                   @georgehong @jathu
+/torchci/components/githubIncident/                              @georgehong @jathu
+/torchci/pages/triage/                                           @georgehong @jathu
+/torchci/components/triage/                                      @georgehong @jathu
+/torchci/lib/triage/                                             @georgehong @jathu
+/torchci/pages/api/triage/                                       @georgehong @jathu
+
+# HUD: Test results
+/torchci/pages/tests/                                            @georgehong @jathu
+/torchci/app/api/tests/                                          @georgehong @jathu
+/torchci/lib/api/tests/                                          @georgehong @jathu
+/torchci/pages/flakytest.tsx                                     @georgehong @jathu
+/torchci/pages/disabled.tsx                                      @georgehong @jathu
+/torchci/pages/cuda_test_stats.tsx                               @georgehong @jathu
+/torchci/pages/rocm_test_stats.tsx                               @georgehong @jathu
+/torchci/pages/mac_test_stats.tsx                                @georgehong @jathu
+/torchci/components/tests/                                       @georgehong @jathu
+/torchci/components/testStats/                                   @georgehong @jathu
+/torchci/lib/tests/                                              @georgehong @jathu
+/torchci/pages/api/flaky-tests/                                  @georgehong @jathu
+/tools/torchci/test_insights/                                    @georgehong @jathu
+/.github/workflows/update_test_file_report.yml                   @georgehong @jathu
+
+# HUD: PR status and Dr. CI
+/torchci/pages/api/drci/                                         @izaitsevfb @janeyx99
+/torchci/lib/drciUtils.ts                                        @izaitsevfb @janeyx99
+/torchci/pages/api/pr_status/                                    @izaitsevfb @janeyx99
+/torchci/lib/prStatus.ts                                         @izaitsevfb @janeyx99
+/torchci/lib/prStatusSweep.ts                                    @izaitsevfb @janeyx99
+/torchci/pages/api/pr_notifications/                             @izaitsevfb @janeyx99
+/torchci/lib/prNotifications.ts                                  @izaitsevfb @janeyx99
+/torchci/lib/prNotificationsSlack.ts                             @izaitsevfb @janeyx99
+/torchci/lib/prReview/                                           @izaitsevfb @janeyx99
+/torchci/lib/reviewApproval.ts                                   @izaitsevfb @janeyx99
+/.github/workflows/update-drci-comments.yml                      @izaitsevfb @janeyx99
+/.github/workflows/pr-status-sweep.yml                           @izaitsevfb @janeyx99
+/.github/workflows/pr-notifications-*.yml                        @izaitsevfb @janeyx99
+
+# GitHub bots
+/torchci/lib/bot/                                                @huydhn @atalman @jeanschmidt
+/torchci/lib/flakyBot/                                           @huydhn @atalman @jeanschmidt
+/.github/scripts/disable_flaky_tests.py                          @huydhn @atalman @jeanschmidt
+/.github/workflows/disable-flaky-tests.yml                       @huydhn @atalman @jeanschmidt
+/.github/workflows/update_disabled_tests.yml                     @huydhn @atalman @jeanschmidt
+
+# Autorevert and AI advisor
+/aws/lambda/pytorch-auto-revert/                                 @izaitsevfb @jeanschmidt
+/aws/lambda/pytorch-advisor-coverage/                            @izaitsevfb @jeanschmidt
+/tools/flake-test-fail-autorevert/                               @izaitsevfb @jeanschmidt
+/torchci/lib/advisor/                                            @izaitsevfb @jeanschmidt
+/torchci/lib/autorevert/                                         @izaitsevfb @jeanschmidt
+/torchci/components/autorevert/                                  @izaitsevfb @jeanschmidt
+/torchci/pages/api/autorevert/                                   @izaitsevfb @jeanschmidt
+/torchci/pages/flaky_trunk.tsx                                   @izaitsevfb @jeanschmidt
+/tools/torchci/reverts.py                                        @izaitsevfb @jeanschmidt
+/.github/workflows/revert-tracker.yml                            @izaitsevfb @jeanschmidt
+/.github/workflows/pytorch-auto-revert-tests.yml                 @izaitsevfb @jeanschmidt
+
+# Greenlight
+/greenlight/                                                     @jeanschmidt @huydhn @drisspg @albanD @izaitsevfb @jathu
+/.claude/hooks/greenlight/                                       @jeanschmidt @huydhn @ezyang @drisspg @albanD
+/.claude/skills/greenlight-review/                               @jeanschmidt @huydhn @ezyang @drisspg @albanD
+/torchci/lib/greenlight/                                         @jeanschmidt @huydhn
+/torchci/components/greenlight/                                  @jeanschmidt @huydhn
+/torchci/pages/api/greenlight/                                   @jeanschmidt @huydhn
+/torchci/pages/greenlight_quality.tsx                            @jeanschmidt @huydhn
+/tools/torchci/greenlight_decisions/                             @jeanschmidt @huydhn
+/tools/torchci/greenlight_replay/                                @jeanschmidt @huydhn
+/.github/scripts/greenlight_policy_replay_*.sh                   @jeanschmidt @huydhn
+/.github/workflows/greenlight-*.yml                              @jeanschmidt @huydhn
+
+# CI data pipeline
+/clickhouse_db_schema/                                           @huydhn @georgehong @izaitsevfb
+/aws/lambda/clickhouse-replicator-dynamo/                        @huydhn @georgehong @izaitsevfb
+/aws/lambda/clickhouse-replicator-s3/                            @huydhn @georgehong @izaitsevfb
+/aws/lambda/log-classifier/                                      @huydhn @georgehong @izaitsevfb
+/aws/lambda/keep-going-call-log-classifier/                      @huydhn @georgehong @izaitsevfb
+/aws/lambda/gha-log-uploader/                                    @huydhn @georgehong @izaitsevfb
+/aws/lambda/gha-artifacts/                                       @huydhn @georgehong @izaitsevfb
+/aws/lambda/opensearch-gha-jobs/                                 @huydhn @georgehong @izaitsevfb
+/aws/lambda/oss_ci_job_queue_time/                               @huydhn @georgehong @izaitsevfb
+/aws/lambda/ci-queue-pct/                                        @huydhn @georgehong @izaitsevfb
+/tools/rockset_migration/                                        @huydhn @georgehong @izaitsevfb
+/tools/scripts/backfill_events.py                                @huydhn @georgehong @izaitsevfb
+/torchci/scripts/backfillJobs.mjs                                @huydhn @georgehong @izaitsevfb
+/.github/workflows/clickhouse-replicator-*.yml                   @huydhn @georgehong @izaitsevfb
+/.github/workflows/gha-artifacts-lambda.yml                      @huydhn @georgehong @izaitsevfb
+/.github/workflows/gha-log-uploader-lambda.yml                   @huydhn @georgehong @izaitsevfb
+/.github/workflows/log-classifier-lambda.yml                     @huydhn @georgehong @izaitsevfb
+/.github/workflows/opensearch-gha-jobs-lambda.yml                @huydhn @georgehong @izaitsevfb
+/.github/workflows/backfill-workflow-job.yml                     @huydhn @georgehong @izaitsevfb
+/.github/workflows/update-queue-times.yml                        @huydhn @georgehong @izaitsevfb
+/.github/workflows/update-test-times.yml                         @huydhn @georgehong @izaitsevfb
+/.github/workflows/cancel-queued-jobs.yml                        @huydhn @georgehong @izaitsevfb
+
+# ClickHouse queries
+/torchci/clickhouse_queries/                                     @izaitsevfb @huydhn @atalman
+/torchci/lib/clickhouse.ts                                       @izaitsevfb @huydhn @atalman
+/tools/torchci/clickhouse.py                                     @izaitsevfb @huydhn @atalman
+/tools/torchci/clickhouse_query_perf.py                          @izaitsevfb @huydhn @atalman
+/tools/torchci/tests/test_ch_query.py                            @izaitsevfb @huydhn @atalman
+/.sqlfluff                                                       @izaitsevfb @huydhn @atalman
+/.claude/skills/pytorch-clickhouse/                              @izaitsevfb @huydhn @atalman
+/.github/scripts/run_clickhouse_format.sh                        @izaitsevfb @huydhn @atalman
+
+# Target determination (TD)
+/tools/torchci/td/                                               @jeanschmidt @huydhn @atalman
+/.github/actions/setup-td-scorer/                                @jeanschmidt @huydhn @atalman
+/torchci/pages/target_determinator.tsx                           @jeanschmidt @huydhn @atalman
+/torchci/lib/targetDeterminator*.ts                              @jeanschmidt @huydhn @atalman
+/torchci/components/targetDeterminator/                          @jeanschmidt @huydhn @atalman
+/.github/workflows/td-scorer.yml                                 @jeanschmidt @huydhn @atalman
+/.github/workflows/update_test_file_ratings.yml                  @jeanschmidt @huydhn @atalman
+
+# Benchmarks infra
+/aws/lambda/benchmark-results-uploader/                          @huydhn @atalman
+/aws/lambda/benchmark_regression_summary_report/                 @huydhn @atalman
+/aws/lambda/servicelab-ingestor/                                 @huydhn @atalman
+/.github/actions/upload-benchmark-results/                       @huydhn @atalman
+/.github/actions/gather-benchmark-metadata/                      @huydhn @atalman
+/torchci/components/benchmark/                                   @huydhn @atalman
+/torchci/components/benchmark_v3/                                @huydhn @atalman
+/torchci/components/tritonbench/                                 @huydhn @atalman
+/torchci/pages/benchmark/                                        @huydhn @atalman
+/clickhouse_db_schema/benchmark*                                 @huydhn @atalman
+/.github/workflows/servicelab-ingestor-lambda.yml                @huydhn @atalman
+/.github/workflows/upload_benchmark_results.yml                  @huydhn @atalman
+/.github/workflows/test_upload_benchmark_results.yml             @huydhn @atalman
+/.github/workflows/test_gather_benchmark_info.yml                @huydhn @atalman
+
+# Observability and alerting
+/clickhouse_db_schema/grafana_alerts/                            @jeanschmidt @jathu @atalman
+/tools/torchci/check_alerts.py                                   @jeanschmidt @jathu @atalman
+/tools/torchci/queue_alert.py                                    @jeanschmidt @jathu @atalman
+/tools/torchci/check_live_runners.py                             @jeanschmidt @jathu @atalman
+/aws/cloudfront/grafana-proxy/                                   @jeanschmidt @jathu @atalman
+/tools/analytics/                                                @jeanschmidt @jathu @atalman
+/torchci/pages/metrics.tsx                                       @jeanschmidt @jathu @atalman
+/torchci/pages/metrics/                                          @jeanschmidt @jathu @atalman
+/torchci/pages/kpis.tsx                                          @jeanschmidt @jathu @atalman
+/torchci/pages/kpis/                                             @jeanschmidt @jathu @atalman
+/torchci/pages/queue_time_analysis.tsx                           @jeanschmidt @jathu @atalman
+/torchci/pages/build_time_metrics.tsx                            @jeanschmidt @jathu @atalman
+/torchci/pages/query_execution_metrics.tsx                       @jeanschmidt @jathu @atalman
+/torchci/pages/runners/                                          @jeanschmidt @jathu @atalman
+/torchci/pages/utilization/                                      @jeanschmidt @jathu @atalman
+/torchci/components/metrics/                                     @jeanschmidt @jathu @atalman
+/torchci/components/queueTimeAnalysis/                           @jeanschmidt @jathu @atalman
+/torchci/components/runners/                                     @jeanschmidt @jathu @atalman
+/torchci/components/utilization/                                 @jeanschmidt @jathu @atalman
+/torchci/lib/utilization/                                        @jeanschmidt @jathu @atalman
+/torchci/pages/api/runners/                                      @jeanschmidt @jathu @atalman
+/torchci/pages/api/job_utilization/                              @jeanschmidt @jathu @atalman
+/torchci/pages/api/list_util_reports/                            @jeanschmidt @jathu @atalman
+/.github/workflows/check-alerts.yml                              @jeanschmidt @jathu @atalman
+/.github/workflows/runner-fleet-metrics.yml                      @jeanschmidt @jathu @atalman
+/.github/workflows/github-analytics-daily.yml                    @jeanschmidt @jathu @atalman
+
+# Cost monitoring
+/aws/lambda/oss_ci_cur/                                          @georgehong @huydhn @jathu
+/.github/actions/upload-claude-usage/                            @georgehong @huydhn @jathu
+/torchci/pages/cost_analysis.tsx                                 @georgehong @huydhn @jathu
+
+# EC2 runners (ALI), shared by Linux and Windows
+/terraform-aws-github-runner/                                    @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/scale-config.yml                                        @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/lf-scale-config.yml                                     @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/canary-scale-config.yml                                 @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/lf-canary-scale-config.yml                              @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/aws/tools/cleanup-ssm/                                          @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/workflows/lambda-*.yml                                  @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/workflows/_lambda-do-release-runners.yml                @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+
+# EC2 Linux runners (ALI)
+/terraform-aws-github-runner/modules/runners-instances/templates/*.sh @jeanschmidt @huydhn @zxiiro @mtarsel
+/terraform-aws-github-runner/modules/runners-instances/templates/*.tpl @jeanschmidt @huydhn @zxiiro @mtarsel
+/terraform-aws-github-runner/modules/runners-instances/templates/cloudwatch_config_linux*.json @jeanschmidt @huydhn @zxiiro @mtarsel
+/tools/self-hosted-runner-utils/                                 @jeanschmidt @huydhn @zxiiro @mtarsel
+/tools/runner_metrics/                                           @jeanschmidt @huydhn @zxiiro @mtarsel
+/tools/scripts/consolidate_scale_config_yaml.py                  @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/scale_config_validation.yml                   @jeanschmidt @huydhn @zxiiro @mtarsel
+
+# EC2 Windows runners (ALI)
+/aws/ami/windows/                                                @atalman @jeanschmidt @huydhn @zxiiro @mtarsel
+/terraform-aws-github-runner/modules/runners-instances/templates/*.ps1 @atalman @jeanschmidt @huydhn @zxiiro @mtarsel
+/terraform-aws-github-runner/modules/runners-instances/templates/cloudwatch_config_windows.json @atalman @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/build-windows-ami.yml                         @atalman @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/windows-ami-validation.yml                    @atalman @jeanschmidt @huydhn @zxiiro @mtarsel
+
+# OSDC (Kubernetes runners on EKS)
+/docker/osdc-cuda/                                               @jeanschmidt @huydhn @zxiiro @mtarsel
+/docs/osdc_runners.md                                            @jeanschmidt @huydhn @zxiiro @mtarsel
+/torchci/pages/osdc_migration.tsx                                @jeanschmidt @huydhn @zxiiro @mtarsel
+/torchci/pages/api/osdc_migration/                               @jeanschmidt @huydhn @zxiiro @mtarsel
+/torchci/lib/arcRunnerMapping.ts                                 @jeanschmidt @huydhn @zxiiro @mtarsel
+/tools/scripts/hf_cache_sync.py                                  @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/actions/docker-build-remote-buildkit/                   @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/osdc-cuda-images.yml                          @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/hf-cache-sync.yml                             @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/test-docker-build-remote-buildkit.yml         @jeanschmidt @huydhn @zxiiro @mtarsel
+
+# CRCR (Cross-Repo CI Relay), including vLLM triage
+/aws/lambda/cross_repo_ci_relay/                                 @atalman @albanD @jeanschmidt
+/.github/actions/cross-repo-ci-relay-callback/                   @atalman @albanD @jeanschmidt
+/torchci/components/crcr/                                        @atalman @albanD @jeanschmidt
+/torchci/pages/crcr/                                             @atalman @albanD @jeanschmidt
+/torchci/lib/crcr/                                               @atalman @albanD @jeanschmidt
+/torchci/lib/crcrAllowlist.ts                                    @atalman @albanD @jeanschmidt
+/tools/torchci/crcr_sync_level.py                                @atalman @albanD @jeanschmidt
+/tools/torchci/vllm_*.py                                         @atalman @albanD @jeanschmidt
+/.claude/skills/vllm-pytorch-ci-triage/                          @atalman @albanD @jeanschmidt
+/.claude/skills/vllm-upstream-dedup/                             @atalman @albanD @jeanschmidt
+/aws/lambda/buildkite-webhook-handler/                           @atalman @albanD @jeanschmidt
+/clickhouse_db_schema/vllm/                                      @atalman @albanD @jeanschmidt
+/.github/workflows/crcr-sync-level.yml                           @atalman @albanD @jeanschmidt
+/.github/workflows/cross-repo-ci-relay-tests.yml                 @atalman @albanD @jeanschmidt
+/.github/workflows/update-crcr-terrafile.yml                     @atalman @albanD @jeanschmidt
+/.github/workflows/vllm-torch-nightly-triage.yml                 @atalman @albanD @jeanschmidt
+
+# CRCR: release candidate dispatch
+/aws/lambda/cross_repo_ci_relay/callback/release_dispatch_handler.py @atalman
+/aws/lambda/cross_repo_ci_relay/utils/release_tag.py             @atalman
+/aws/lambda/cross_repo_ci_relay/tests/test_release_*.py          @atalman
+/tools/analytics/crcr_release_dispatch.py                        @atalman
+/.github/workflows/crcr-release-dispatch.yml                     @atalman
+
+# Claude GHA
+/.github/workflows/_claude-code.yml                              @izaitsevfb @drisspg
+/.github/workflows/claude-code.yml                               @izaitsevfb @drisspg
+/.github/scripts/setup-claude-environment.py                     @izaitsevfb @drisspg
+
+# Release and distribution
+/tools/quick_start/                                              @atalman @scotts @malfet @albanD @zxiiro @NicolasHug @georgehong @jeanschmidt @huydhn @izaitsevfb @jathu
+/release/                                                        @atalman @scotts @malfet
+/s3_management/                                                  @atalman @scotts @malfet
+/aws/websites/download.pytorch.org/                              @atalman @scotts @malfet
+/aws/lambda/whl_metadata_upload_pep658/                          @atalman @scotts @malfet
+/tools/scripts/release_manage_runner_groups.py                   @atalman @scotts @malfet
+/.claude/skills/release-*/                                       @atalman @scotts @malfet
+/.claude/skills/r2-outage-toggle/                                @atalman @scotts @malfet
+/.github/workflows/release-*.yml                                 @atalman @scotts @malfet
+/.github/workflows/validate-release-binaries.yml                 @atalman @scotts @malfet
+/.github/workflows/generate_release_matrix.yml                   @atalman @scotts @malfet
+/.github/workflows/generate_docker_release_matrix.yml            @atalman @scotts @malfet
+/.github/workflows/update-s3-html.yml                            @atalman @scotts @malfet
+/.github/workflows/update-s3-dependencies.yml                    @atalman @scotts @malfet
+/.github/workflows/build-pypi-cache.yml                          @atalman @scotts @malfet
+/.github/workflows/sync-triton-wheels-to-test.yml                @atalman @scotts @malfet
+/.github/workflows/trigger_nightly*.yml                          @atalman @scotts @malfet
+/.github/workflows/deploy_lambda_whl_metadata_upload_pep658.yml  @atalman @scotts @malfet
+
+# Release and distribution: release portal
+/release/portal/                                                 @atalman @scotts
+/tools/torchci/release_portal_config.py                          @atalman @scotts
+/tools/analytics/release_pipeline_report.py                      @atalman @scotts
+/tools/analytics/artifact_*.py                                   @atalman @scotts
+/tools/analytics/index_listing_scan.py                           @atalman @scotts
+/torchci/pages/release/                                          @atalman @scotts
+/torchci/lib/api/releases/                                       @atalman @scotts
+/clickhouse_db_schema/misc.release_*/                            @atalman @scotts
+
+# Developer tools and linters
+/tools/linter/                                                   @atalman
+/tools/clang-tidy-checks/                                        @atalman
+/tools/clang-build/                                              @atalman
+/tools/gcc-build/                                                @atalman
+/setup-ssh/                                                      @atalman
+/tools/device-farm-runner/                                       @atalman
+/tools/job-cancel-restart/                                       @atalman
+/.github/workflows/lint.yml                                      @atalman
+/.github/workflows/tflint.yml                                    @atalman
+/.github/workflows/clang-tidy-*.yml                              @atalman
+/.github/workflows/build-clang.yml                               @atalman
+/.github/workflows/build-gcc.yml                                 @atalman
+/tools/stronghold/                                               @atalman @izaitsevfb
+/.github/actions/bc-lint/                                        @atalman @izaitsevfb
+/.github/workflows/bc-linter-tests.yml                           @atalman @izaitsevfb
