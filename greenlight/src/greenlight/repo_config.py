@@ -2,8 +2,9 @@
 
 ``parse_settings`` and ``read_settings`` return a ``Settings`` (absent, valid, invalid, unreadable), and
 ``read_settings_cached`` the same outcome by an ETag-conditional read; rate limits and ``IterationTimeout``
-re-raise. The primary (``TARGET_REPO``) reads only ``mode`` (other fields stay pinned to ``BUILTIN_PYTORCH``;
-mismatches and unknown keys are logged and ignored). A non-primary file with unknown keys is safety-only. See REPOS.md.
+re-raise. The primary (``TARGET_REPO``) reads only ``mode``, ``change_source`` and ``full_tick_minutes`` (other fields
+stay pinned to ``BUILTIN_PYTORCH``; mismatches, bad change keys and unknown keys are logged and ignored). A non-primary
+file with unknown keys is safety-only. See REPOS.md.
 """
 
 from __future__ import annotations
@@ -11,15 +12,16 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import os
 import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast, get_args
 
-from greenlight import github_client
+from greenlight import github_client, repo_config_yaml
 from greenlight.constants import (
-    CONFIG_MAX_BYTES,
+    DEFAULT_FULL_TICK_MINUTES,
     DRCI_STATUS_COMMENT_REPOS,
+    MAX_FULL_TICK_MINUTES,
+    MIN_FULL_TICK_MINUTES,
     PYTORCHBOT_GUARDED_REPOS,
     REPO_CONFIG_PATH,
     TARGET_REPO,
@@ -27,7 +29,7 @@ from greenlight.constants import (
     validate_repo,
 )
 from greenlight.guards import IterationTimeout
-from greenlight.repo_config_yaml import InvalidConfig, check_entry, check_stat, cut, decode_answer, load, shown, too_big
+from greenlight.repo_config_yaml import InvalidConfig, check_entry, decode_answer, load, read_local, shown
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -68,6 +70,7 @@ Safety = Literal["pytorchbot", "gate"]
 Eligibility = Literal["merge_rules", "write_permission"]
 Mode = Literal["shadow", "active", "off"]
 MinimumRole = Literal["write", "maintain"]
+ChangeSource = Literal["github", "clickhouse"]
 SettingsKind = Literal["absent", "valid", "invalid", "unreadable"]
 
 STATUS_COMMENTS: tuple[StatusComment, ...] = get_args(StatusComment)
@@ -75,6 +78,7 @@ SAFETIES: tuple[Safety, ...] = get_args(Safety)
 ELIGIBILITIES: tuple[Eligibility, ...] = get_args(Eligibility)
 MODES: tuple[Mode, ...] = get_args(Mode)
 MINIMUM_ROLES: tuple[MinimumRole, ...] = get_args(MinimumRole)
+CHANGE_SOURCES: tuple[ChangeSource, ...] = get_args(ChangeSource)
 _DEFAULT_MINIMUM_ROLE: MinimumRole = "write"
 
 _ENUMS: dict[str, tuple[str, ...]] = {
@@ -83,8 +87,11 @@ _ENUMS: dict[str, tuple[str, ...]] = {
     "eligibility": ELIGIBILITIES,
     "mode": MODES,
     "minimum_role": MINIMUM_ROLES,
+    "change_source": CHANGE_SOURCES,
 }
-_OPTIONAL_FIELDS = frozenset({"minimum_role"})
+_OPTIONAL_FIELDS = frozenset({"minimum_role", "change_source"})
+_FULL_TICK = "full_tick_minutes"
+_KNOWN_KEYS = frozenset({*_ENUMS, _FULL_TICK})
 _PINNED_FIELDS = ("status_comment", "safety", "eligibility", "minimum_role")
 
 
@@ -100,6 +107,8 @@ class RepoEntry:
     eligibility: Eligibility
     mode: Mode
     minimum_role: MinimumRole = _DEFAULT_MINIMUM_ROLE
+    change_source: ChangeSource = "github"
+    full_tick_minutes: int = DEFAULT_FULL_TICK_MINUTES
 
 
 BUILTIN_PYTORCH = RepoEntry(TARGET_REPO, "drci", "pytorchbot", "merge_rules", "active")
@@ -141,20 +150,15 @@ def _outcome(repo: str, kind: SettingsKind, reason: str = "", *, last: Settings 
     return settings
 
 
-def _field_problem(field: str, raw: Mapping[object, object]) -> str | None:
-    """Why ``raw``'s ``field`` is not one of its values, or None; an optional field may be absent."""
-    if field not in raw:
-        return None if field in _OPTIONAL_FIELDS else f"{field} is missing"
-    value, allowed = raw[field], _ENUMS[field]
-    if not isinstance(value, str):
-        return f"{field} must be a string, got {type(value).__name__}"
-    if value not in allowed:
-        return f"{field} {shown(value)} is not one of {list(allowed)}"
-    return None
+def _full_tick_problem(raw: Mapping[object, object]) -> str | None:
+    """Why ``raw``'s ``full_tick_minutes`` is unusable: no integer in its range, or set off ``clickhouse``."""
+    range_problem = repo_config_yaml.int_problem(_FULL_TICK, raw, MIN_FULL_TICK_MINUTES, MAX_FULL_TICK_MINUTES)
+    return range_problem or repo_config_yaml.only_for_problem(_FULL_TICK, raw, "change_source", "clickhouse")
 
 
 def _entry_problems(raw: Mapping[object, object]) -> list[str]:
-    return [problem for field in _ENUMS if (problem := _field_problem(field, raw)) is not None]
+    problems = repo_config_yaml.enum_problems(raw, _ENUMS, _OPTIONAL_FIELDS)
+    return problems if (tick := _full_tick_problem(raw)) is None else [*problems, tick]
 
 
 def _cross_field_problems(repo: str, raw: Mapping[object, object]) -> list[str]:
@@ -172,22 +176,23 @@ def _cross_field_problems(repo: str, raw: Mapping[object, object]) -> list[str]:
 
 def _entry(repo: str, raw: Mapping[object, object]) -> RepoEntry:
     """``raw`` as an entry; its fields were already checked against their values."""
-    return RepoEntry(
-        repo,
-        status_comment=cast("StatusComment", raw["status_comment"]),
-        safety=cast("Safety", raw["safety"]),
-        eligibility=cast("Eligibility", raw["eligibility"]),
-        mode=cast("Mode", raw["mode"]),
-        minimum_role=cast("MinimumRole", raw.get("minimum_role", _DEFAULT_MINIMUM_ROLE)),
-    )
+    return RepoEntry(repo, **cast("dict[str, Any]", {key: raw[key] for key in _KNOWN_KEYS if key in raw}))
 
 
-def _unknown_keys(raw: Mapping[object, object]) -> list[str]:
-    return sorted(cut(str(key)) for key in raw if key not in _ENUMS)
+def _primary_change(raw: Mapping[object, object], ignored: list[str]) -> RepoEntry:
+    """``BUILTIN_PYTORCH`` with the file's valid change keys; a bad one joins ``ignored`` and stays at its default."""
+    changes: dict[str, Any] = {}
+    source_problem = repo_config_yaml.field_problem("change_source", raw, CHANGE_SOURCES, optional=True)
+    for key, problem in (("change_source", source_problem), (_FULL_TICK, _full_tick_problem(raw))):
+        if problem is not None:
+            ignored.append(f"{problem}; ignored, it stays {getattr(BUILTIN_PYTORCH, key)!r}")
+        elif key in raw:
+            changes[key] = raw[key]
+    return dataclasses.replace(BUILTIN_PYTORCH, **changes)
 
 
-def _primary_findings(raw: Mapping[object, object]) -> tuple[list[str], list[str]]:
-    """The primary's reasons to be safety-only, and what of its file is ignored."""
+def _primary_findings(raw: Mapping[object, object]) -> tuple[list[str], list[str], RepoEntry]:
+    """The primary's reasons to be safety-only, what of its file is ignored, and its entry but for ``mode``."""
     ignored: list[str] = []
     for field in _PINNED_FIELDS:
         pinned = getattr(BUILTIN_PYTORCH, field)
@@ -196,15 +201,16 @@ def _primary_findings(raw: Mapping[object, object]) -> tuple[list[str], list[str
                 ignored.append(f"{field} is missing; it is pinned to {pinned!r}")
         elif raw[field] != pinned:
             ignored.append(f"{field} {shown(raw[field])} ignored; it is pinned to {pinned!r}")
-    if unknown := _unknown_keys(raw):
+    entry = _primary_change(raw, ignored)
+    if unknown := repo_config_yaml.unknown_keys(raw, _KNOWN_KEYS):
         ignored.append(f"unknown key(s) {unknown} ignored")
-    mode_problem = _field_problem("mode", raw)
-    return ([] if mode_problem is None else [mode_problem]), ignored
+    mode_problem = repo_config_yaml.field_problem("mode", raw, MODES, optional=False)
+    return ([] if mode_problem is None else [mode_problem]), ignored, entry
 
 
 def _other_findings(repo: str, raw: Mapping[object, object]) -> tuple[list[str], list[str]]:
     """A non-primary repo's reasons to be refused, and its unknown keys."""
-    return _entry_problems(raw) or _cross_field_problems(repo, raw), _unknown_keys(raw)
+    return _entry_problems(raw) or _cross_field_problems(repo, raw), repo_config_yaml.unknown_keys(raw, _KNOWN_KEYS)
 
 
 def parse_settings(repo: str, text: str | bytes) -> Settings:
@@ -214,13 +220,12 @@ def parse_settings(repo: str, text: str | bytes) -> Settings:
     except InvalidConfig as exc:
         return _outcome(repo, "invalid", str(exc))
     if is_primary(repo):
-        invalid, ignored = _primary_findings(raw)
+        invalid, ignored, entry = _primary_findings(raw)
         for finding in ignored:
             logger.error("%s %s: %s", repo, REPO_CONFIG_PATH, finding)
         if invalid:
             return _outcome(repo, "invalid", "; ".join(invalid))
-        mode = cast("Mode", raw["mode"])
-        return Settings(repo, "valid", dataclasses.replace(BUILTIN_PYTORCH, mode=mode), served=True)
+        return Settings(repo, "valid", dataclasses.replace(entry, mode=cast("Mode", raw["mode"])), served=True)
     invalid, unknown = _other_findings(repo, raw)
     if invalid:
         return _outcome(repo, "invalid", "; ".join(invalid))
@@ -364,20 +369,13 @@ def marker_entry(token: str | None, repo: str) -> tuple[RepoEntry, bool]:
 def check_file(path: Path, repo: str) -> list[str]:
     """Every problem of the config file at ``path`` for ``repo``; for the primary also what of it is ignored."""
     try:
-        check_stat(path.lstat(), path)
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(path, flags), "rb") as handle:
-            check_stat(os.fstat(handle.fileno()), path)
-            data = handle.read(CONFIG_MAX_BYTES + 1)
-        if len(data) > CONFIG_MAX_BYTES:
-            raise InvalidConfig(too_big(len(data)))
-        raw = load(data)
+        raw = read_local(path)
     except OSError as exc:
         return [f"cannot read {path}: {exc}"]
     except InvalidConfig as exc:
         return [str(exc)]
     if is_primary(repo):
-        invalid, ignored = _primary_findings(raw)
+        invalid, ignored, _ = _primary_findings(raw)
         return invalid + ignored
     invalid, unknown = _other_findings(repo, raw)
     return invalid + ([f"unknown key(s) {unknown}"] if unknown else [])

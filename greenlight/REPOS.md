@@ -17,6 +17,8 @@ safety: gate                  # pytorchbot | gate
 eligibility: merge_rules      # merge_rules | write_permission
 mode: shadow                  # shadow | active | off
 # minimum_role: maintain      # write | maintain; optional, only with eligibility: write_permission
+# change_source: clickhouse   # github | clickhouse; optional, github when absent
+# full_tick_minutes: 240      # 60 to 1440; optional, only with change_source: clickhouse
 ```
 
 - `status_comment`: `drci` leaves the status to Dr. CI's comment (and pokes Dr. CI after each
@@ -32,9 +34,19 @@ mode: shadow                  # shadow | active | off
 - `mode`: see "Modes" below.
 - `minimum_role`: optional, for `eligibility: write_permission` only. `write` (the default when the
   key is absent) counts push access; `maintain` counts only the maintain and admin roles.
+- `change_source`: optional. `github` (the default) lists PRs from GitHub on every tick: in full
+  every 15 minutes, the recently updated ones in between. `clickhouse` lists the ticks in between
+  from HUD's ClickHouse webhook tables instead (`change_feed.py`), and lists in full from GitHub
+  only every `full_tick_minutes`; whenever the feed is stale, unreachable or has no rows for the
+  repo, that tick lists from GitHub as `github` would. The scan's ClickHouse user then needs
+  `SELECT` on `default.pull_request`, `default.pull_request_review`,
+  `default.pull_request_review_comment` and `default.issue_comment`, and the repo needs pytorchbot's
+  webhooks, which feed those tables.
+- `full_tick_minutes`: optional, for `change_source: clickhouse` only: an integer from 60 to 1440,
+  240 when absent.
 
-The file names no repo: it belongs to the repo it sits in. Every value is read as a string: a bare
-`off` is the mode `off`, not a YAML boolean. `greenlight check-config PATH --repo OWNER/NAME`
+The file names no repo: it belongs to the repo it sits in. Every value but `full_tick_minutes` (an
+integer) is read as a string: a bare `off` is the mode `off`, not a YAML boolean. `greenlight check-config PATH --repo OWNER/NAME`
 validates a file offline as the scan would read it, printing every problem and exiting non-zero on
 any.
 
@@ -45,7 +57,7 @@ Every problem is logged and reported by the scan.
 | The file | Any other repo | `pytorch/pytorch` |
 | --- | --- | --- |
 | absent (a 404) | not configured: no work | served under the built-in entry, no problem |
-| valid | served | served under the built-in entry with the file's `mode` |
+| valid | served | served under the built-in entry with the file's `mode`, `change_source` and `full_tick_minutes` |
 | valid with an unknown key | safety-only | served (the key is ignored) |
 | invalid | refused: no work | safety-only under the built-in entry |
 | unreadable | the last settings read; with none, no work | the last settings read; with none, served under the built-in entry |
@@ -61,7 +73,9 @@ Every problem is logged and reported by the scan.
   `pytorch/pytorch` also: a field missing or outside its values; `pytorchbot` outside
   `constants.PYTORCHBOT_GUARDED_REPOS`; `drci` outside `constants.DRCI_STATUS_COMMENT_REPOS`;
   `safety: gate` with `mode: active`, which this release cannot serve safely; `minimum_role` with
-  any `eligibility` but `write_permission`. Only `minimum_role` may be absent.
+  any `eligibility` but `write_permission`; `change_source` outside its values; `full_tick_minutes`
+  not an integer from 60 to 1440, or with any `change_source` but `clickhouse`. Only
+  `minimum_role`, `change_source` and `full_tick_minutes` may be absent.
 - **safety-only**: the repo gets its safety work by its known fields and nothing else. An unknown
   key makes a repo safety-only so a newer config never takes safety work away from an older pinned
   release, and an older release never serves a file it does not fully understand.
@@ -78,7 +92,9 @@ The primary repo is never refused. Its `status_comment`, `safety`, `eligibility`
 are pinned to the built-in entry (`drci`, `pytorchbot`, `merge_rules`, `write`, mode `active`): a
 different or missing value is logged and ignored (an absent `minimum_role` is not reported), so a
 config edit cannot widen whom GreenLight approves there. Unknown keys on it are logged and ignored
-too; only its `mode` comes from the file. Its file spells out
+too; only its `mode`, `change_source` and `full_tick_minutes` come from the file. An invalid
+`change_source` or `full_tick_minutes` there is logged and ignored, leaving that key at its default,
+so a typo costs GitHub requests but never stops reviews. Its file spells out
 the built-in values with mode `active`, and `greenlight check-config` reports every value it pins
 or ignores as a problem, so a CI check running it can keep the file truthful.
 
