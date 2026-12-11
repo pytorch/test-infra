@@ -62,16 +62,5 @@ jobs:
         run: just lint
       - name: Type-check
         run: just typecheck
-      - name: Checkout the review policy from pytorch main (sparse)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: pytorch/pytorch
-          ref: main
-          path: pytorch-main-policy
-          sparse-checkout: .github/greenlight
-          fetch-depth: 1
-          persist-credentials: false
       - name: Test
-        env:
-          GREENLIGHT_SKILL_PATH: ${{ github.workspace }}/pytorch-main-policy/.github/greenlight/SKILL.md
         run: just test

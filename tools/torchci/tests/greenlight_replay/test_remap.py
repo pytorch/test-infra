@@ -188,25 +188,28 @@ class TestRewrittenPaths(ScratchTestCase):
             self.assertIn(f"/tmp/{basename}", skill)
         self.assertIn(f"/tmp/{remap.STACK_DIRNAME}/", skill)
 
-    def test_every_scratch_path_the_skill_and_the_prompt_name_is_remapped(self):
-        # The converse of the test above: that one proves each rule here is one the skill
-        # needs, this one that each path the reviewer is told to use has a rule.
+    # The converse of the test above: that one proves each rule here is one the skill
+    # needs, these two that each path the reviewer is told to use has a rule. Split so
+    # the prompt, which is always present, is checked when the policy is absent.
+    def test_every_scratch_path_the_prompt_names_is_remapped(self):
         workflow_path = REPO_ROOT / workflow.WORKFLOW_RELPATH
-        sources = {
-            "SKILL.md": read_skill(self),
-            "the policy prompt": workflow.prompt(
-                workflow.load(workflow_path), workflow_path
-            ),
-        }
+        self.assert_scratch_paths_remapped(
+            "the policy prompt",
+            workflow.prompt(workflow.load(workflow_path), workflow_path),
+        )
+
+    def test_every_scratch_path_the_skill_names_is_remapped(self):
+        self.assert_scratch_paths_remapped("SKILL.md", read_skill(self))
+
+    def assert_scratch_paths_remapped(self, source, text):
         inside = str(self.run_dir.resolve()) + os.sep
-        for source, text in sources.items():
-            named = named_scratch_paths(text)
-            self.assertTrue(named, f"{source} names no /tmp/greenlight-* path")
-            for path in sorted(named):
-                with self.subTest(source=source, path=path):
-                    target = remap.remapped_path(str(self.run_dir), path)
-                    self.assertIsNotNone(target)
-                    self.assertTrue(target.startswith(inside), target)
+        named = named_scratch_paths(text)
+        self.assertTrue(named, f"{source} names no /tmp/greenlight-* path")
+        for path in sorted(named):
+            with self.subTest(source=source, path=path):
+                target = remap.remapped_path(str(self.run_dir), path)
+                self.assertIsNotNone(target)
+                self.assertTrue(target.startswith(inside), target)
 
     def test_a_path_outside_the_remap_is_left_for_the_other_hooks_to_judge(self):
         event = {"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}}

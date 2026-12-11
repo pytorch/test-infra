@@ -606,11 +606,6 @@ both are best-effort defense-in-depth, not guarantees:
   `.claude/hooks`, and the `/tmp/greenlight-*` scratch files, denying everything else (the OIDC
   credentials under `/proc`, the `$GITHUB_ENV` file, `./pytorch/.git`). `persist-credentials: false`
   on the `./pytorch` checkout additionally keeps the scoped token out of `./pytorch/.git/config`.
-  The review policy the model reads is `pytorch/pytorch` main's `.github/greenlight/SKILL.md`:
-  the workflow takes it from the same trusted sparse checkout of `main` and stages it at
-  `.claude/skills/greenlight-review/SKILL.md` before the model runs, so a PR cannot change the
-  policy it is reviewed under. The drift tests that parse the policy read it from the path in
-  `GREENLIGHT_SKILL_PATH`, which CI points at a sparse checkout of `pytorch/pytorch` main.
 - **Message scrubbing** — the verdict `message` is secret-scrubbed at a single fan-out point
   before it reaches both the posted comment and the `misc.greenlight_pr_state` row, so a message
   Dr. CI later renders back out of that row is scrubbed too (either comment additionally contains

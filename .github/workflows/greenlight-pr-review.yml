@@ -200,20 +200,7 @@ jobs:
             .claude/skills
             .github/greenlight
           fetch-depth: 1
-
-      - name: Stage the review policy from pytorch main
-        # The reviewer reads its policy at .claude/skills/greenlight-review/SKILL.md, a path
-        # restrict-read.py allows. The file is pytorch main's, so a PR cannot change the policy it
-        # is reviewed under.
-        run: |
-          set -euo pipefail
-          src=pytorch-main-skills/.github/greenlight/SKILL.md
-          expected="$(realpath pytorch-main-skills)/.github/greenlight/SKILL.md"
-          if [[ -L "$src" || ! -f "$src" || ! -s "$src" || "$(realpath "$src")" != "$expected" ]]; then
-            echo "::error::$src on pytorch main is missing, empty, a symlink, or resolves outside the checkout"
-            exit 1
-          fi
-          install -D -m 0644 "$src" .claude/skills/greenlight-review/SKILL.md
+          persist-credentials: false
 
       - name: Sanitize untrusted pytorch checkout
         # INVARIANT: MUST precede the claude-code-action model step and MUST fail the
@@ -305,6 +292,51 @@ jobs:
             echo "Diff is $lines lines / $bytes bytes / $files files (caps: $MAX_DIFF_LINES lines, $MAX_DIFF_BYTES bytes, $MAX_DIFF_FILES files); proceeding with review."
             echo "too_large=false" >>"$GITHUB_OUTPUT"
           fi
+
+      - name: Decline changes to GreenLight's own config and policy
+        id: selfcheck
+        if: steps.sizecheck.outputs.too_large != 'true'
+        run: |
+          set -euo pipefail
+          # .github/greenlight/ holds GreenLight's config and the review policy itself, so a PR
+          # touching it is never one the model reviews: decline it deterministically, as the size
+          # gate does, before the policy is staged. A path counts on either side of a rename.
+          # grep exits 1 on no match but 2 on a read error, which must abort rather than disable
+          # the guard; -a keeps a NUL byte from splitting a line.
+          status=0
+          grep -a -q -E '^diff --git (.* )?"?[ab]/\.github/greenlight/' /tmp/greenlight-pr.diff || status=$?
+          case "$status" in
+            0)
+              echo "The diff touches .github/greenlight/; declining automatically."
+              jq -n \
+                --arg message $'- Scope\n  - The change edits GreenLight\'s own config or review policy under .github/greenlight/\n  - GreenLight declines its own config and policy before any review runs, so nothing in it was examined\n  - A human reviewer should assess this change' \
+                '{status: "NO_LAND", reason: "not_trivial", message: $message}' >/tmp/greenlight-verdict.json
+              echo "self_change=true" >>"$GITHUB_OUTPUT"
+              ;;
+            1)
+              echo "The diff does not touch .github/greenlight/; proceeding with review."
+              echo "self_change=false" >>"$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "grep could not read /tmp/greenlight-pr.diff (exit $status)" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Stage the review policy from pytorch main
+        # The reviewer reads its policy at .claude/skills/greenlight-review/SKILL.md, a path
+        # restrict-read.py allows. The file is pytorch main's, so a PR cannot change the policy it
+        # is reviewed under.
+        if: steps.sizecheck.outputs.too_large != 'true' && steps.selfcheck.outputs.self_change != 'true'
+        run: |
+          set -euo pipefail
+          src=pytorch-main-skills/.github/greenlight/SKILL.md
+          expected="$(realpath pytorch-main-skills)/.github/greenlight/SKILL.md"
+          if [[ -L "$src" || ! -f "$src" || ! -s "$src" || "$(realpath "$src")" != "$expected" ]]; then
+            echo "::error::$src on pytorch main is missing, empty, a symlink, or resolves outside the checkout"
+            exit 1
+          fi
+          install -D -m 0644 "$src" .claude/skills/greenlight-review/SKILL.md
 
       - name: Collect PR metadata
         continue-on-error: true
@@ -594,9 +626,9 @@ jobs:
         # INVARIANT: MUST stay the last step before the model step: $GITHUB_ENV reaches
         # only SUBSEQUENT steps, and the budget is meant to measure the model's own wall
         # clock, not the checkout / sanitize / OIDC setup that precedes it.
-        # Same too_large guard as the model step: on the deterministic-decline path no
-        # model runs, so there is nothing to pace.
-        if: steps.sizecheck.outputs.too_large != 'true'
+        # Same guards as the model step: on either deterministic-decline path (too_large or
+        # self_change) no model runs, so there is nothing to pace.
+        if: steps.sizecheck.outputs.too_large != 'true' && steps.selfcheck.outputs.self_change != 'true'
         run: |
           set -euo pipefail
           # Upper bound on any single budget. No PR review is measured in days, and the
@@ -680,7 +712,7 @@ jobs:
           echo "  hard deadline   $hard (+${GREENLIGHT_REVIEW_HARD_BUDGET_MIN}m)"
 
       - name: Run Green Light review
-        if: steps.sizecheck.outputs.too_large != 'true'
+        if: steps.sizecheck.outputs.too_large != 'true' && steps.selfcheck.outputs.self_change != 'true'
         timeout-minutes: 37
         uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507 # Claude Code 2.1.280
         with:
@@ -735,10 +767,10 @@ jobs:
         # handoff to record (the upload defaults to success() and is skipped when
         # this step fails). Uses system python3 (present on ubuntu-latest); the
         # script is stdlib-only.
-        # too_large short-circuit skips the model, so its manifest/sentinel never appear; run this
-        # detector only when the model actually ran, else the fail-closed sentinel check would abort
-        # the deterministic decline path.
-        if: always() && steps.sizecheck.outputs.too_large != 'true'
+        # The too_large and self_change short-circuits skip the model, so its manifest/sentinel never
+        # appear; run this detector only when the model actually ran, else the fail-closed sentinel
+        # check would abort the deterministic decline paths.
+        if: always() && steps.sizecheck.outputs.too_large != 'true' && steps.selfcheck.outputs.self_change != 'true'
         run: python3 .claude/hooks/greenlight/assert-loaded-instructions.py --manifest "$RUNNER_TEMP/loaded_instructions.jsonl" --sentinel "$RUNNER_TEMP/hooks_ran.sentinel" --untrusted-root "$GITHUB_WORKSPACE/pytorch"
 
       - name: Upload verdict artifact

@@ -145,6 +145,7 @@ class Fakes:
         outcomes=None,
         on_review=None,
         trusted_policy=True,
+        policy_skill=None,
     ):
         self.rows = [dict(row) for row in rows]
         self.statuses = dict(statuses or {})
@@ -158,6 +159,7 @@ class Fakes:
         self.outcomes = dict(outcomes or {})
         self.on_review = on_review
         self.trusted_policy = trusted_policy
+        self.policy_skill = policy_skill
         self.checkpoint = {}
         self.pools = []
         self.materialized = []
@@ -250,6 +252,10 @@ class Fakes:
         for name in self.policy_claude:
             (root / ".claude" / name).mkdir(parents=True, exist_ok=True)
         (root / POLICY_MARKER).write_text(ref, encoding="utf-8")
+        if self.policy_skill is not None:
+            skill = root / ".claude/skills/greenlight-review/SKILL.md"
+            skill.parent.mkdir(parents=True, exist_ok=True)
+            skill.write_text(self.policy_skill, encoding="utf-8")
         script = root / SANITIZE_RELPATH
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(

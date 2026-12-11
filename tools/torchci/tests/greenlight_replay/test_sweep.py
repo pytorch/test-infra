@@ -132,15 +132,28 @@ class TestWorkspaceLayout(unittest.TestCase):
             self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
         self.assertEqual(fakes.reviewed, [194379])
 
-    def test_no_policy_in_either_tree_never_reaches_the_model(self):
+    def test_no_policy_in_either_tree_stops_the_sweep_before_any_pull_request(self):
         fakes = Fakes(
             [replay_row(n) for n in (194379, 194772)],
             policy_claude=("hooks",),
             trusted_policy=False,
         )
-        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, output):
             self.assertEqual(code, cli.EXIT_FAILED)
+            self.assertFalse(output.exists())
         self.assertEqual(fakes.reviewed, [])
+        self.assertEqual(fakes.comment_cutoffs, [])
+        self.assertEqual(fakes.pools, [])
+
+    def test_a_policy_tree_with_its_own_skill_needs_none_on_main(self):
+        fakes = Fakes(
+            [replay_row(194379)], policy_skill="test-infra\n", trusted_policy=False
+        )
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), "test-infra\n")
+        self.assertEqual(fakes.reviewed, [194379])
 
     def test_check_workspace_names_every_missing_root(self):
         with tempfile.TemporaryDirectory() as directory:

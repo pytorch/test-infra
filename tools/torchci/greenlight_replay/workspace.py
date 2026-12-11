@@ -57,15 +57,30 @@ def install_policy_half(policy_root: Path, worktree: Path, trusted: Path) -> Pat
     destination = workspace / POLICY_SUBDIR
     _clear_policy_half(destination)
     shutil.copytree(Path(policy_root) / POLICY_SUBDIR, destination)
-    skill = workspace / POLICY_SKILL
-    if not (skill.exists() or skill.is_symlink()):
-        _stage_trusted_policy(Path(trusted), skill)
+    if not carries_policy(workspace):
+        _stage_trusted_policy(Path(trusted), workspace / POLICY_SKILL)
     check_workspace(workspace)
     return workspace
 
 
-def _stage_trusted_policy(trusted: Path, skill: Path) -> None:
-    """Copy pytorch main's policy to ``skill``, refusing what the workflow refuses.
+def carries_policy(root: Path) -> bool:
+    """Whether ``root``, a policy tree or a slot, holds its own review skill."""
+    skill = Path(root) / POLICY_SKILL
+    return skill.exists() or skill.is_symlink()
+
+
+def check_policy_source(policy_root: Path, trusted: Path) -> None:
+    """Refuse, before any slot is built, a policy tree no slot could get a skill for.
+
+    Every slot stages the same file, so a fault in it would otherwise fail each
+    pull request in turn, after its inputs were fetched and its head checked out.
+    """
+    if not carries_policy(policy_root):
+        trusted_policy_source(Path(trusted))
+
+
+def trusted_policy_source(trusted: Path) -> Path:
+    """Pytorch main's policy in ``trusted``, refusing what the workflow refuses.
 
     Never a reviewer without a policy, and never one read through a link: the
     file has to be a non-empty regular file at exactly its own path inside the
@@ -84,6 +99,11 @@ def _stage_trusted_policy(trusted: Path, skill: Path) -> None:
             f"there is no policy to stage at {POLICY_SKILL}. If pytorch main has one, "
             f"remove {trusted} and re-run so it is checked out afresh"
         )
+    return source
+
+
+def _stage_trusted_policy(trusted: Path, skill: Path) -> None:
+    source = trusted_policy_source(trusted)
     skill.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, skill)
     skill.chmod(0o644)
