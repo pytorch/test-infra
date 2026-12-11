@@ -76,14 +76,24 @@ PyTorch Green Light has one unit of work — the `review` phase:
   does a PR idle longer than the review window whose review is unfinished: a failed, cancelled or
   stuck one is retried at the first full tick after its 45-minute timer, and an in-flight one whose
   fingerprint changed without bumping `updated_at` is re-dispatched there.
+  A repo with `change_source: clickhouse` (REPOS.md) lists in full every `full_tick_minutes` (240 by
+  default) and reads its fast ticks from HUD's ClickHouse webhook tables (`change_feed`), which also
+  list the idle unfinished and recorded-reverted PRs above; a stale table, a failed or timed-out query
+  or a repo with no webhook rows falls that tick back to the GitHub listing, in full once 15 minutes
+  have passed since the last full tick. A feed PR whose base is neither `main` nor a ghstack head has
+  its base read from GitHub (an accepted one kept in `scan_memory` until its head, base or head branch
+  changes, or the next full tick; a refused one read again every tick), and a feed `Reverted` label is confirmed on the live PR before the revert
+  guard acts on it.
   Once a listing tick's fan-out finishes, the process keeps only the fingerprint results
   (`scan_memory`) that tick reused and those it fetched (a hash only when read at the listed head)
   when the listed `updated_at` was at least `FINGERPRINT_QUIET` (2 minutes) old at the clock read
   after the listing, before the fan-out; each is keyed on that `updated_at`, the listed head and the
-  merge-authorized login set. A fast tick decides a PR whose key is unchanged on its kept result,
+  merge-authorized login set (`fingerprint_cache`), plus, on a feed tick, the PR's all-time count of
+  review, inline comment and conversation comment events. A fast tick decides a PR whose key is unchanged on its kept result,
   logging the decision as `cached`, and fingerprints afresh any PR that would dispatch, so a dispatch
   never carries a cached head or hash; full ticks never reuse a result. What the key cannot see waits
-  at most for the next full tick: an inline review comment edit (never bumps `updated_at`) or
+  at most for the next full tick (a feed tick's review and comment tables and event count also catch
+  a dismissal and an inline comment edit or deletion): an inline review comment edit (never bumps `updated_at`) or
   deletion (unmeasured), a conversation comment deletion that does not bump it (unmeasured; the one
   observed case bumped), an approver's login rename or account deletion, and a review dismissal that
   does not bump it. A bump that shows up only after the result was stored leaves the PR decided on

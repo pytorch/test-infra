@@ -189,6 +189,27 @@ scan's log, then remove the file (removing the file first leaves any approval Gr
 holds there in place). For `pytorch/pytorch`, keep `mode: off` in `.github/greenlight/config.yml`
 instead: removing the file returns `pytorch/pytorch` to the built-in active entry.
 
+## Change detection (`change_source`)
+
+A repo whose config sets `change_source: clickhouse` runs its full GitHub listing every
+`full_tick_minutes` (240 by default) instead of every 15 minutes, and its fast ticks read HUD's ClickHouse webhook
+tables (`change_feed.py`) instead of GitHub: the open PRs updated since the review window's edge or
+labelled `Reverted`, those with a review, inline review comment or conversation comment since that
+edge, those whose recorded review is in flight or retry-eligible, and those that ever recorded a
+`REVERTED` row, each taken from its newest webhook row. Such a fast tick also lists the idle
+unfinished and recorded-reverted PRs a GitHub fast tick leaves to the next full tick. A PR whose
+base the feed cannot judge (neither `main` nor a ghstack head, typically a GitHub-native stack) has
+its base read from GitHub; an accepted base is kept until its head, base or head branch changes, or
+the next full tick, and a refused one is read again every tick (a stale refusal would dismiss a
+valid approval). A read that fails drops the PR from that tick and fails the scan. When any of the four
+webhook tables is stale (no row for 10 minutes for PRs, 15 for conversation comments, 60 for reviews
+and inline comments), a query fails or times out, or the repo has no webhook rows at all, the tick
+lists from GitHub as a `github` repo would, in full when 15 minutes have passed since the last full
+tick. A `Reverted` label read from the feed is confirmed on the live PR before the revert guard acts
+on it. The feed misses what its tables never hold: a deleted conversation comment whose webhook
+keeps its old `updated_at`, a PR whose close never reached them (it keeps reading as open), and a PR
+with no `pull_request` webhook row; the next full tick finds them.
+
 ## Caches and the TTL trade-off
 
 The scan keeps, between scans (in the `greenlight-scan` Lambda's DynamoDB state table, or in one
@@ -211,6 +232,8 @@ cohort keeps an approval already given until it is dismissed by hand.
   the markers and `check-config`.
 - `repo_scan.py`: one repo's scan: its settings, the live checks, its eligibility cache, then a
   review or a drain.
+- `pr_listing.py`: which listing a tick runs (full, fast from GitHub, or the change feed) and the
+  listings themselves; `change_feed.py`: the ClickHouse change feed.
 - `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke);
   `review_finish.py`: its optional work (fingerprint fan-out, dispatch, label pass, refusals) and
   its error aggregation.

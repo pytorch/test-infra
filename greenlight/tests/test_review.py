@@ -25,6 +25,7 @@ from greenlight import (
     state_emit,
     verdict_labels,
 )
+from greenlight.change_feed import ChangeFeed
 from greenlight.comment_format import RECHECK_REFUSAL_MARKER
 from greenlight.constants import (
     DEFAULT_DISPATCH_REF,
@@ -255,6 +256,7 @@ class _Scan:
     updated_calls: list[datetime]
     error: Exception | None
     repos_seen: set[str] = field(default_factory=set)
+    feed_calls: list[tuple[str, frozenset[str], datetime]] = field(default_factory=list)
 
 
 def _run_scan(
@@ -293,6 +295,9 @@ def _run_scan(
     label_prs: Callable[[verdict_labels.LabelPass], None] | None = None,
     entry: RepoEntry = BUILTIN_PYTORCH,
     optional: bool = True,
+    feed: ChangeFeed | None = None,
+    get_pr_errors: dict[int, Exception] | None = None,
+    live_labels: dict[int, tuple[str, ...]] | None = None,
 ) -> _Scan:
     states = states or {}
     repos_seen: set[str] = set()
@@ -326,7 +331,15 @@ def _run_scan(
     emit_shadow: list[tuple[int, bool]] = []
     reverted_shadow: list[tuple[int, bool]] = []
     updated_calls: list[datetime] = []
-    live_labels = {pr.number: pr.labels for pr in [*listed, *updated]} | fetched_labels
+    feed_calls: list[tuple[str, frozenset[str], datetime]] = []
+    listed_labels = {
+        pr.number: pr.labels for pr in [*listed, *updated, *(feed.prs if feed is not None else ())]
+    } | fetched_labels
+    live_labels = listed_labels | (live_labels or {})
+
+    def fake_read_feed(feed_repo, authors, cutoff):
+        feed_calls.append((feed_repo, authors, cutoff))
+        return feed
 
     def fake_fetch(_client, listed_repo, authors):
         repos_seen.add(listed_repo)
@@ -375,6 +388,9 @@ def _run_scan(
         # head, base, stack and files the --pr gate's eligibility check reads; it records each files
         # read.
         pr_fetches.append(number)
+        error = (get_pr_errors or {}).get(number)
+        if error is not None:
+            raise error
         trunk = stack_trunks.get(number)
         return _FakePR(
             number,
@@ -442,6 +458,7 @@ def _run_scan(
             build_github=lambda _token, **_kwargs: _CLIENT,
             fetch=fake_fetch,
             fetch_updated=fake_fetch_updated,
+            read_feed=fake_read_feed,
             fetch_labels=fake_fetch_labels,
             fingerprint=fake_fingerprint,
             read_state=fake_read_state,
@@ -493,6 +510,7 @@ def _run_scan(
         updated_calls=updated_calls,
         error=error,
         repos_seen=repos_seen,
+        feed_calls=feed_calls,
     )
 
 
@@ -3946,3 +3964,308 @@ def test_the_review_refuses_a_repo_that_is_off(make_config):
             entry=replace(_VISION, mode="off"),
             resolve_merge_rules=lambda: _SNAPSHOT,
         )
+
+
+_CLICKHOUSE = replace(BUILTIN_PYTORCH, change_source="clickhouse")
+_WINDOW = timedelta(hours=24)
+
+
+def _feed(*prs: OpenPR, counts: dict[int, int] | None = None) -> ChangeFeed:
+    return ChangeFeed(prs=list(prs), event_counts=counts if counts is not None else {pr.number: 0 for pr in prs})
+
+
+def _marked_at(age: timedelta) -> ScanMemory:
+    memory = ScanMemory()
+    memory.mark_full_tick(_NOW - age)
+    return memory
+
+
+@pytest.mark.parametrize(
+    ("entry", "memory", "pr"),
+    [
+        pytest.param(_CLICKHOUSE, None, None, id="clickhouse-without-memory"),
+        pytest.param(BUILTIN_PYTORCH, "warm", None, id="github"),
+        pytest.param(_CLICKHOUSE, "warm", 1, id="clickhouse-pr-target"),
+    ],
+)
+def test_the_change_feed_is_never_read_without_memory_on_github_or_for_a_pr_target(make_config, entry, memory, pr):
+    scan = _run_scan(
+        make_config,
+        entry=entry,
+        memory=None if memory is None else _marked_at(timedelta(minutes=5)),
+        pr=pr,
+        listed=[_open_pr(1, updated_at=_FRESH)],
+        updated=[_open_pr(1, updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(_open_pr(9, updated_at=_FRESH)),
+    )
+
+    assert scan.feed_calls == []
+    assert 9 not in scan.fingerprinted
+
+
+def test_a_clickhouse_repo_without_memory_lists_in_full_from_github(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        listed=[_open_pr(1, updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(),
+    )
+
+    assert scan.listed_calls == 1
+    assert scan.updated_calls == []
+    assert scan.feed_calls == []
+
+
+@pytest.mark.parametrize(
+    "age",
+    [
+        pytest.param(None, id="cold"),
+        pytest.param(timedelta(minutes=240) - FULL_TICK_TOLERANCE, id="full-tick-minutes-passed"),
+        pytest.param(-timedelta(seconds=1), id="clock-stepped-back"),
+    ],
+)
+def test_a_clickhouse_repo_lists_in_full_from_github_once_its_full_tick_minutes_are_due(make_config, age):
+    memory = ScanMemory() if age is None else _marked_at(age)
+
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=memory,
+        listed=[_open_pr(1, updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(),
+    )
+
+    assert scan.listed_calls == 1
+    assert scan.feed_calls == []
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+    assert memory.full_tick_due(_NOW + timedelta(minutes=239), interval=timedelta(minutes=240)) is False
+
+
+def test_a_clickhouse_repo_reads_its_fast_tick_from_the_change_feed_and_marks_no_full_tick(make_config, caplog):
+    memory = _marked_at(timedelta(minutes=20))
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            fingerprints={2: ("headsha2", _HASH_A)},
+            feed=_feed(_open_pr(2, updated_at=_FRESH)),
+        )
+
+    assert scan.feed_calls == [(TARGET_REPO, cohort.evaluation_cohort(_AUTHORIZED), _NOW - _WINDOW)]
+    assert scan.listed_calls == 0
+    assert scan.updated_calls == []
+    assert scan.read_calls == [(TARGET_REPO, [2])]
+    assert scan.dispatched == [(2, "headsha2", _HASH_A, DEFAULT_DISPATCH_REF)]
+    assert "found 1 open PR(s)" in caplog.text
+    assert "(ClickHouse fast tick)" in caplog.text
+    # The 15-minute full tick is overdue, but a fast tick never marks one.
+    assert memory.full_tick_due(_NOW)
+
+
+@pytest.mark.parametrize(
+    ("age", "full"),
+    [
+        pytest.param(timedelta(minutes=5), False, id="fast"),
+        pytest.param(FULL_TICK_INTERVAL - FULL_TICK_TOLERANCE, True, id="promoted-to-full"),
+    ],
+)
+def test_an_unavailable_change_feed_falls_back_to_github_promoting_a_due_full_tick(make_config, caplog, age, full):
+    memory = _marked_at(age)
+    listing = [_open_pr(1, updated_at=_FRESH)]
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            listed=listing,
+            updated=listing,
+            fingerprints={1: ("headsha1", _HASH_A)},
+            feed=None,
+        )
+
+    assert len(scan.feed_calls) == 1
+    assert scan.listed_calls == (1 if full else 0)
+    assert scan.updated_calls == ([] if full else [_NOW - _WINDOW])
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+    assert f"change feed unavailable for {TARGET_REPO}; listing from GitHub" in caplog.text
+    assert memory._last_full_tick_started == (_NOW if full else _NOW - age)
+
+
+def test_the_change_feeds_event_counts_key_the_fingerprint_cache(make_config):
+    listing = _open_pr(1, updated_at=_FRESH)
+    memory = _warm_memory(make_config, [listing], {1: ("headsha1", _HASH_A)}, _LANDED)
+
+    def feed_tick(count: int) -> list[int]:
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            fingerprints={1: ("headsha1", _HASH_A)},
+            states=_LANDED,
+            feed=_feed(listing, counts={1: count}),
+        )
+        return scan.fingerprinted
+
+    # The GitHub full tick stored the result under 0 events; the feed counts 2, then the same 2, then 3.
+    assert feed_tick(2) == [1]
+    assert feed_tick(2) == []
+    assert feed_tick(3) == [1]
+
+
+def test_a_feed_pr_on_a_native_stack_over_main_has_its_base_read_live_and_accepted(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None)),
+        base_refs={1: "stack-below"},
+        stack_trunks={1: "main"},
+    )
+
+    assert scan.pr_fetches[0] == 1
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+
+
+def test_a_feed_pr_on_a_base_trymerge_refuses_loses_its_author_as_a_pulls_listed_one_does(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None)),
+        base_refs={1: _REFUSED_BASE},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.read_calls == [(TARGET_REPO, [1])]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_feed_pr_whose_base_read_fails_is_dropped_from_the_tick_and_fails_the_scan(make_config, caplog):
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=_marked_at(timedelta(minutes=5)),
+            fingerprints={2: ("headsha2", _HASH_A)},
+            feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None), _open_pr(2, updated_at=_FRESH)),
+            get_pr_errors={1: RuntimeError("boom")},
+            raises=RuntimeError,
+        )
+
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
+    assert scan.read_calls == [(TARGET_REPO, [2])]
+    assert scan.dispatched == [(2, "headsha2", _HASH_A, DEFAULT_DISPATCH_REF)]
+    (record,) = [r for r in caplog.records if "failed to read the base of PR #1" in r.getMessage()]
+    assert record.exc_info is not None
+
+
+def test_a_rate_limited_base_read_trips_the_cancel_event_and_skips_the_remaining_reads(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={3: ("headsha3", _HASH_A)},
+        feed=_feed(
+            _open_pr(1, updated_at=_FRESH, base_accepted=None),
+            _open_pr(2, updated_at=_FRESH, base_accepted=None),
+            _open_pr(3, updated_at=_FRESH),
+        ),
+        get_pr_errors={1: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    assert scan.pr_fetches == [1]
+    assert str(scan.error).startswith("2 PR(s) failed during scan: [1, 2]")
+    assert scan.read_calls == [(TARGET_REPO, [3])]
+    assert scan.dispatched == []
+
+
+def test_an_iteration_timeout_during_a_base_read_propagates(make_config):
+    _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None)),
+        get_pr_errors={1: IterationTimeout("iteration exceeded")},
+        raises=IterationTimeout,
+    )
+
+
+def test_a_feed_pr_listed_reverted_but_not_live_stays_a_candidate(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, labels=("Reverted",))),
+        live_labels={1: ()},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.dismissals == []
+    assert scan.reverted_emitted == []
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+
+
+def test_a_feed_prs_resolved_base_is_reused_by_the_next_fast_tick_and_reread_after_a_full_tick(make_config):
+    memory = _marked_at(timedelta(minutes=5))
+    stacked = replace(_open_pr(1, updated_at=_FRESH, base_accepted=None), base_ref="stack-below", head_ref="stack-top")
+
+    def tick(**kwargs: Any) -> _Scan:
+        return _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            listed=[_open_pr(1, updated_at=_FRESH)],
+            fingerprints={1: ("headsha1", _HASH_A)},
+            states=_LANDED,
+            feed=_feed(stacked),
+            base_refs={1: "stack-below"},
+            head_refs={1: "stack-top"},
+            stack_trunks={1: "main"},
+            **kwargs,
+        )
+
+    assert tick().pr_fetches == [1]
+    assert tick().pr_fetches == []
+    # A GitHub full tick (the full_tick_minutes passed) forgets it, so the next feed tick reads it again.
+    assert tick(now=_NOW + timedelta(minutes=240)).listed_calls == 1
+    assert tick(now=_NOW + timedelta(minutes=241)).pr_fetches == [1]
+
+
+def test_a_feed_prs_refused_base_is_read_again_on_the_next_fast_tick(make_config):
+    memory = _marked_at(timedelta(minutes=5))
+    stacked = replace(_open_pr(1, updated_at=_FRESH, base_accepted=None), base_ref="stack-below", head_ref="stack-top")
+
+    def tick(trunk: str) -> _Scan:
+        return _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            fingerprints={1: ("headsha1", _HASH_A)},
+            feed=_feed(stacked),
+            base_refs={1: "stack-below"},
+            head_refs={1: "stack-top"},
+            stack_trunks={1: trunk},
+        )
+
+    refused = tick(_REFUSED_BASE)
+    accepted = tick("main")
+
+    assert (refused.pr_fetches[:1], accepted.pr_fetches[:1]) == ([1], [1])
+    assert refused.dispatched == []
+    assert accepted.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]

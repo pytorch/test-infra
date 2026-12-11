@@ -67,7 +67,14 @@ whose review is unfinished: a failed, cancelled or stuck one is retried at the f
 its `--timeout-minutes` timer (45 minutes by default), and an in-flight one whose fingerprint
 changed without bumping `updated_at` is re-dispatched there.
 
-A fast tick also reuses fingerprints. Once a listing tick's fan-out finishes, the process keeps only
+A repo whose config sets `change_source: clickhouse` lists in full only every `full_tick_minutes`
+(240 by default) and reads its fast ticks from HUD's ClickHouse webhook tables instead of GitHub,
+falling back to GitHub whenever the feed is unusable; [REPOS.md](REPOS.md) ("Change detection")
+has the details.
+
+A fast tick also reuses fingerprints (on a feed tick, `updated_at` is the newest of the PR's row
+and its reviews and comments, and the key also holds the PR's all-time count of review, inline
+comment and conversation comment events, so an event stamped in the same second still misses). Once a listing tick's fan-out finishes, the process keeps only
 the fingerprint results that tick reused and those it fetched (a hash only when read at the listed
 head) when the listed `updated_at` was at least two minutes old (`FINGERPRINT_QUIET`) at the clock
 read after the listing, before the fan-out. Each is keyed on that `updated_at`, the listed head and
@@ -80,7 +87,9 @@ daemon, whose ticks are 60 s apart by default. Each tick logs how many fingerpri
 how many it fetched fresh, and logs a decision taken from a kept result with a `cached` tag. The quiet age compares the host's clock with GitHub's `updated_at`, so a
 `--loop` host needs a synced clock.
 
-Full ticks never reuse a result, so what the key cannot see waits at most for the next full tick:
+Full ticks never reuse a result, so what the key cannot see waits at most for the next full tick
+(on a `change_source: clickhouse` feed tick, the reviews, inline comments and conversation comments
+tables plus the event count also catch a dismissal and an inline comment edit or deletion):
 
 - an edit of an inline review comment, which never bumps `updated_at` (the reviewer never sees
   inline comments), or its deletion, whose effect on `updated_at` is unmeasured;
@@ -762,7 +771,7 @@ src/greenlight/
   runner.py        # run_forever(): resilient daemon loop; execute_once(): one-shot phase run
   review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke; review_finish.py fingerprints, dispatches and labels; raises on failure
   repo_config.py, repo_scan.py, review_finish.py, drain.py, snapshot_cache.py # per-repo config, scan and drain: see REPOS.md's "Modules"
-  pr_listing.py    # list the scan's open PRs: a full listing, or a fast one (recently updated, plus open Reverted-labelled PRs)
+  pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed
   change_feed.py   # a change_source: clickhouse repo's fast-tick candidates from HUD's webhook tables, or None to fall back to GitHub
   scan_memory.py   # per-repo tick state: last full tick start, kept fingerprint results, resolved feed bases, last readable settings and their ETag, and `off` drain progress; serializable for the Lambda
   fingerprint_cache.py # one listing tick's view of the kept fingerprint results: lookup, keep, store, commit
