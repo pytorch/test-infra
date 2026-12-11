@@ -2407,7 +2407,11 @@ def gh_release_for(repo_name: str, tag: str) -> Optional[Dict[str, Any]]:
     found = _fetch_or_none(
         f"https://api.github.com/repos/{repo_name}/releases/tags/{quote(tag, safe='')}"
     )
-    if not isinstance(found, dict) or found.get("tag_name") != tag or found.get("draft"):
+    if (
+        not isinstance(found, dict)
+        or found.get("tag_name") != tag
+        or found.get("draft")
+    ):
         return None
     return found
 

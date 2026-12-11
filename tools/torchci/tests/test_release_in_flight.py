@@ -1521,9 +1521,7 @@ class GithubStepRows(TestCase):
             _check_step(
                 "4.5", "github_ref_exists", repos=[PT], ref="v{version}", kind="tag"
             ),
-            _check_step(
-                "4.10", "github_release_exists", repo=PT, tag="v{version}"
-            ),
+            _check_step("4.11", "github_release_exists", repo=PT, tag="v{version}"),
             _check_step(
                 "5.1",
                 "github_issue_state",
@@ -1540,9 +1538,7 @@ class GithubStepRows(TestCase):
         "state": "open",
     }
 
-    def raw_rows(
-        self, refs=(), releases=None, issues=None, version="2.17.0a0", rcs=()
-    ):
+    def raw_rows(self, refs=(), releases=None, issues=None, version="2.17.0a0", rcs=()):
         issues = issues if issues is not None else {"{tracker_issue}": self.TRACKER}
         releases = releases or {}
         return github_step_rows(
@@ -1716,13 +1712,13 @@ class GithubStepRows(TestCase):
         refs = self.CUT | {("pytorch/pytorch", "v2.16.0", "tag")}
         self.assertEqual(self.rows(refs=refs)["4.5"]["status"], "done")
 
-    def test_a_tag_without_a_github_release_leaves_4_10_todo(self):
+    def test_a_tag_without_a_github_release_leaves_4_11_todo(self):
         refs = self.CUT | {("pytorch/pytorch", "v2.16.0", "tag")}
-        row = self.rows(refs=refs)["4.10"]
+        row = self.rows(refs=refs)["4.11"]
         self.assertEqual(row["status"], "todo")
         self.assertIn("has not been published", row["evidence_text"])
 
-    def test_a_published_github_release_marks_4_10_done(self):
+    def test_a_published_github_release_marks_4_11_done(self):
         published = {
             (self.PT, "v2.16.0"): {
                 "tag_name": "v2.16.0",
@@ -1730,7 +1726,7 @@ class GithubStepRows(TestCase):
                 "published_at": "2026-12-17T00:00:00Z",
             }
         }
-        row = self.rows(releases=published)["4.10"]
+        row = self.rows(releases=published)["4.11"]
         self.assertEqual(row["status"], "done")
         self.assertEqual(
             row["evidence_url"], published[(self.PT, "v2.16.0")]["html_url"]

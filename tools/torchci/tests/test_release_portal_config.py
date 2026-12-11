@@ -98,9 +98,7 @@ class TestCommittedConfig(TestCase):
 
     def test_github_release_notes_are_checked_after_the_tag_exists(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
-        self.assertEqual(
-            steps["4.5"]["name"], "Release tag and GitHub release created"
-        )
+        self.assertEqual(steps["4.5"]["name"], "Release tag and GitHub release created")
         self.assertEqual(
             steps["4.11"],
             {
