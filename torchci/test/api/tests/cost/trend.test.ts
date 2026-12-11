@@ -2,6 +2,7 @@ import { GET } from "app/api/tests/cost/trend/route";
 import { buildOpenApiDocument } from "lib/api/openapi";
 import type { RawQuery } from "lib/api/parameters";
 import { ErrorResponseSchema } from "lib/api/schema";
+import { activePrsQuery } from "lib/api/tests/cost/activePrs";
 import {
   addDays,
   COMPARE_PRESETS,
@@ -176,35 +177,49 @@ describe("compactTrend", () => {
     owner: string,
     label: string,
     h: number,
-    main = 0
+    main = 0,
+    pr = 0
   ) => ({
     period,
     owner,
     label,
     runner_hours: h,
     main_runner_hours: main,
+    pr_runner_hours: pr,
   });
-  const day = (d: string, label: string, h: number, main = 0) => ({
+  const day = (
+    d: string,
+    label: string,
+    h: number,
+    main = 0,
+    pr = 0,
+    rows: { pr_rows: number | string; other_rows: number | string } = {
+      pr_rows: 0,
+      other_rows: 0,
+    }
+  ) => ({
     day_utc: d,
     label,
     runner_hours: h,
     main_runner_hours: main,
+    pr_runner_hours: pr,
+    ...rows,
   });
 
-  test("names owners and labels once, most runner-hours first; cells as sorted index tuples with their push:main hours, empty ones and periods outside the window left out; each day's pushes to main", () => {
+  test("names owners and labels once, most runner-hours first; cells as sorted index tuples with their push:main and PR hours, empty ones and periods outside the window left out; each day's pushes to main and active PRs", () => {
     expect(
       compactTrend(
         periods,
         [
-          row("2026-11-03", "nn", "linux.2xlarge", 1),
-          row("2026-11-02", "inductor", "linux.g6", 5, 2),
+          row("2026-11-03", "nn", "linux.2xlarge", 1, 0, 0.75),
+          row("2026-11-02", "inductor", "linux.g6", 5, 2, 1.5),
           row("2026-11-02", "nn", "linux.g6", 2, 0.5),
           row("2026-11-03", "inductor", "linux.2xlarge", 0),
           row("2026-10-26", "inductor", "linux.g6", 9),
         ],
         [
-          day("2026-11-03", "linux.2xlarge", 1),
-          day("2026-11-02", "linux.g6", 7, 2.5),
+          day("2026-11-03", "linux.2xlarge", 1, 0, 0.75),
+          day("2026-11-02", "linux.g6", 7, 2.5, 1.5),
           // Before the periods: its label is named after theirs.
           day("2026-03-01", "macos-m1-stable", 50, 10),
         ],
@@ -213,27 +228,66 @@ describe("compactTrend", () => {
           { day_utc: "2026-03-01", pushes: 20 },
           // A day the rollup does not hold.
           { day_utc: "2026-11-04", pushes: 58 },
+        ],
+        [
+          { day_utc: "2026-11-02", active_prs: "412" },
+          { day_utc: "2026-11-03", active_prs: 380 },
+          // A day the rollup does not hold.
+          { day_utc: "2026-11-04", active_prs: 401 },
         ]
       )
     ).toEqual({
       owners: ["inductor", "nn"],
       labels: ["linux.g6", "linux.2xlarge", "macos-m1-stable"],
       cells: [
-        [0, 0, 0, 5, 2],
-        [0, 1, 0, 2, 0.5],
-        [1, 1, 1, 1, 0],
+        [0, 0, 0, 5, 2, 1.5],
+        [0, 1, 0, 2, 0.5, 0],
+        [1, 1, 1, 1, 0, 0.75],
       ],
       daily: {
         days: ["2026-03-01", "2026-11-02", "2026-11-03"],
         filling: [],
         pushes: [20, 48, 0],
+        active_prs: [0, 412, 380],
+        pr_unclassified: [],
         cells: [
-          [0, 2, 50, 10],
-          [1, 0, 7, 2.5],
-          [2, 1, 1, 0],
+          [0, 2, 50, 10, 0],
+          [1, 0, 7, 2.5, 1.5],
+          [2, 1, 1, 0, 0.75],
         ],
       },
     });
+  });
+
+  test("a day whose rows of every workflow hold other and no pull_request or ciflow trigger has no PR-trigger split; one with PR rows, or with neither, has", () => {
+    const out = compactTrend(
+      periods,
+      [],
+      [
+        // Unclassified: other rows in two groups, PR rows in none, the
+        // rows outside the scope (label '') counted with the rest.
+        day("2026-11-01", "linux.g6", 3, 0, 0, { pr_rows: 0, other_rows: 4 }),
+        day("2026-11-01", "", 0, 0, 0, { pr_rows: "0", other_rows: "9" }),
+        // Classified: one group outside the scope holds PR rows.
+        day("2026-11-02", "linux.g6", 3, 0, 0, { pr_rows: 0, other_rows: 4 }),
+        day("2026-11-02", "", 0, 0, 0, { pr_rows: 2, other_rows: 1 }),
+        // Only pushes to main: nothing to split.
+        day("2026-11-03", "linux.g6", 3, 3, 0, { pr_rows: 0, other_rows: 0 }),
+        // Rows of neither trigger: nothing to split.
+        day("2026-11-04", "linux.g6", 3),
+      ],
+      [],
+      []
+    );
+    expect(out.daily.days).toEqual([
+      "2026-11-01",
+      "2026-11-02",
+      "2026-11-03",
+      "2026-11-04",
+    ]);
+    expect(out.daily.pr_unclassified).toEqual(["2026-11-01"]);
+    // No active-PR rows: every day reads 0.
+    expect(out.daily.active_prs).toEqual([0, 0, 0, 0]);
   });
 
   test("a day the scope ran nothing on is still a day with data; a day computed before its jobs finished is filling", () => {
@@ -245,6 +299,7 @@ describe("compactTrend", () => {
         // The rows outside the scope, folded into label '' at 0 h.
         { ...day("2026-11-03", "", 0), filling: 1 },
       ],
+      [],
       []
     );
     expect(out.labels).toEqual(["linux.g6"]);
@@ -252,31 +307,35 @@ describe("compactTrend", () => {
       days: ["2026-11-02", "2026-11-03"],
       filling: ["2026-11-03"],
       pushes: [0, 0],
-      cells: [[0, 0, 5, 0]],
+      active_prs: [0, 0],
+      pr_unclassified: [],
+      cells: [[0, 0, 5, 0, 0]],
     });
   });
 
-  test("loses no runner-hour: the cells hold the rows', the daily totals the daily rows'", () => {
+  test("loses no runner-hour: the cells hold the rows', the daily totals the daily rows', PR hours alike", () => {
     const rows = [
-      row("2026-11-02", "inductor", "linux.g6", 5.25),
-      row("2026-11-02", "unattributed:no_owner", "linux.g6", 0.5),
-      row("2026-11-03", "nn", "linux.2xlarge", 3),
+      row("2026-11-02", "inductor", "linux.g6", 5.25, 0, 2),
+      row("2026-11-02", "unattributed:no_owner", "linux.g6", 0.5, 0, 0.25),
+      row("2026-11-03", "nn", "linux.2xlarge", 3, 1, 1.5),
     ];
     const daily = [
-      day("2026-11-02", "linux.g6", 5.75),
-      day("2026-11-03", "linux.2xlarge", 3),
+      day("2026-11-02", "linux.g6", 5.75, 0, 2.25),
+      day("2026-11-03", "linux.2xlarge", 3, 1, 1.5),
     ];
-    const out = compactTrend(periods, rows, daily, []);
+    const out = compactTrend(periods, rows, daily, [], []);
     const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
     expect(total(out.cells.map((c) => c[3]))).toBe(8.75);
     expect(total(out.daily.cells.map((c) => c[2]))).toBe(8.75);
+    expect(total(out.cells.map((c) => c[5]))).toBe(3.75);
+    expect(total(out.daily.cells.map((c) => c[4]))).toBe(3.75);
   });
 });
 
 describe("getCostTrend", () => {
   afterEach(() => jest.restoreAllMocks());
 
-  test("asks the cells, the daily totals and the pushes to main over their windows, the first two in the scope, none heavy, and answers its schema", async () => {
+  test("asks the cells, the daily totals, the pushes to main and the active PRs over their windows, in parallel, the first two in the scope, none heavy, and answers its schema", async () => {
     const query = jest
       .spyOn(clickhouse, "queryClickhouse")
       .mockImplementation(async (_sql, _params, id) =>
@@ -288,6 +347,7 @@ describe("getCostTrend", () => {
                 label: "linux.g6",
                 runner_hours: 4,
                 main_runner_hours: 1,
+                pr_runner_hours: 2,
               },
             ]
           : id === "tests_cost_trend_daily"
@@ -297,8 +357,24 @@ describe("getCostTrend", () => {
                 label: "linux.g6",
                 runner_hours: 4,
                 main_runner_hours: 1,
+                pr_runner_hours: 2,
+                pr_rows: "12",
+                other_rows: "3",
+                filling: 0,
+              },
+              {
+                day_utc: "2026-11-03",
+                label: "linux.g6",
+                runner_hours: 3,
+                main_runner_hours: 1,
+                pr_runner_hours: 0,
+                pr_rows: "0",
+                other_rows: "7",
+                filling: 0,
               },
             ]
+          : id === "tests_cost_trend_active_prs"
+          ? [{ day_utc: "2026-11-02", active_prs: 412 }]
           : [{ day_utc: "2026-11-02", pushes: "48" }]
       );
     const answer = await getCostTrend(
@@ -309,16 +385,21 @@ describe("getCostTrend", () => {
       "tests_cost_trend",
       "tests_cost_trend_daily",
       "tests_cost_trend_pushes",
+      "tests_cost_trend_active_prs",
     ]);
     expect(query.mock.calls[0][0]).toBe(trendQuery("week"));
     expect(query.mock.calls[1][0]).toBe(trendDailyQuery());
     expect(query.mock.calls[2][0]).toBe(trendPushesQuery());
-    // Pushes to main are the repository's, whatever the scope.
-    expect(query.mock.calls[2][1]).toEqual({
-      repo: "pytorch/pytorch",
-      start: "2026-01-01 00:00:00.000",
-      end: "2026-11-05 00:00:00.000",
-    });
+    expect(query.mock.calls[3][0]).toBe(activePrsQuery("window"));
+    // Pushes to main and active PRs are the repository's, whatever the
+    // scope, over the daily totals' days.
+    for (const call of [query.mock.calls[2], query.mock.calls[3]]) {
+      expect(call[1]).toEqual({
+        repo: "pytorch/pytorch",
+        start: "2026-01-01 00:00:00.000",
+        end: "2026-11-05 00:00:00.000",
+      });
+    }
     expect(query.mock.calls[0][1]).toEqual({
       repo: "pytorch/pytorch",
       workflows: ["pull", "trunk"],
@@ -335,6 +416,14 @@ describe("getCostTrend", () => {
       undefined,
       undefined,
       undefined,
+      undefined,
+    ]);
+    // Only the active PRs are kept by the server's query cache.
+    expect(query.mock.calls.map((c) => c[3])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      true,
     ]);
     expect(CostTrendSchema.safeParse(answer).success).toBe(true);
     expect(answer).toMatchObject({
@@ -342,8 +431,37 @@ describe("getCostTrend", () => {
       workflows: ["pull", "trunk"],
       start: "2026-05-11",
       end: "2026-11-05",
-      cells: [[25, 0, 0, 4, 1]],
-      daily: { start: "2026-01-01", days: ["2026-11-02"], pushes: [48] },
+      cells: [[25, 0, 0, 4, 1, 2]],
+      daily: {
+        start: "2026-01-01",
+        days: ["2026-11-02", "2026-11-03"],
+        pushes: [48, 0],
+        active_prs: [412, 0],
+        pr_unclassified: ["2026-11-03"],
+        cells: [
+          [0, 0, 4, 1, 2],
+          [1, 0, 3, 1, 0],
+        ],
+      },
+    });
+  });
+
+  test("issues the four queries before awaiting any: wall time is the slowest, not the sum", async () => {
+    const pending: ((_rows: unknown[]) => void)[] = [];
+    jest
+      .spyOn(clickhouse, "queryClickhouse")
+      .mockImplementation(
+        () => new Promise((resolve) => pending.push(resolve as never))
+      );
+    const answer = getCostTrend(
+      { repo: "pytorch/pytorch", rollup: "day" },
+      NOW
+    );
+    await Promise.resolve();
+    expect(pending).toHaveLength(4);
+    for (const resolve of pending) resolve([]);
+    await expect(answer).resolves.toMatchObject({
+      daily: { days: [], active_prs: [], pr_unclassified: [] },
     });
   });
 
@@ -359,6 +477,7 @@ describe("getCostTrend", () => {
       query.mock.calls.map((c) => (c[1] as { start: string }).start)
     ).toEqual([
       "2026-11-14 00:00:00.000",
+      "2026-10-02 00:00:00.000",
       "2026-10-02 00:00:00.000",
       "2026-10-02 00:00:00.000",
     ]);
@@ -528,7 +647,7 @@ describe("trend OpenAPI", () => {
     }
     expect(operation.responses).not.toHaveProperty("429");
     expect(schemas.CostTrend.properties.cells.description).toMatch(
-      /\[period, owner, label, runner_hours, main_runner_hours\]/
+      /\[period, owner, label, runner_hours, main_runner_hours, pr_runner_hours\]/
     );
     expect(operation.description).toMatch(/The API holds no prices/);
     expect(Object.keys(schemas.CostTrend.properties)).not.toEqual(

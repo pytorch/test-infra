@@ -61,7 +61,8 @@
 #
 # Template variables usable in check parameters, links and runbooks:
 #   {version} 2.16.0   {minor} 2.16   {branch} release/2.16   {rc} rc1
-#   {tracker_issue} {validation_issue} {milestone}   (from the release file)
+#   {tracker_issue} {validation_issue} {release_notes_issue} {milestone}
+#                                                    (from the release file or discovery)
 #   {tracker_issue_url} {validation_issue_url}       (the same issues as links)
 #   {triton_version} 3.9.0                           (`versions.triton` of the release file)
 #
@@ -74,7 +75,8 @@ version: 1
 # name them. The milestone is the one titled with the version; the tracker and the
 # validation issue are found by a GitHub issue search plus a title pattern. If a rule
 # matches several issues the newest wins; if it matches none, the link stays empty and
-# the steps that need it show as to do. A release file can still set a link by hand
+# the steps that need it show as to do. With `match_body: true` an issue whose body
+# matches the pattern is taken when no title does. A release file can still set a link by hand
 # (`links:`) when a rule picks the wrong one. In `title_regex`, {version} and {minor}
 # are escaped before use; a map gives one pattern per release type.
 discovery:
@@ -91,6 +93,13 @@ discovery:
     title_regex:
       minor: '^Release ({minor}|{version}) validations'
       patch: '^Release {version} validations'
+  # The release notes review issue, e.g. "[2.16.0] Release notes review"; the version is
+  # not part of a longer one (2.16.0 is not 2.16.0.1 or 12.16.0).
+  release_notes_issue:
+    repo: meta-pytorch/torch-release-notes
+    query: 'label:release-notes-review'
+    title_regex: '(?<![\d.]){version}(?!\.?\d)'
+    match_body: true
 
 # The links on a release's board besides its milestone, tracker issue and validation
 # issue. A value is a URL, or {test, release} for one that moves when the release is
@@ -262,7 +271,7 @@ steps:
     check: {type: rc_binaries, repo: pytorch/pytorch}
   - id: "2.4"
     phase: 2
-    name: RC artifacts are on download.pytorch.org
+    name: All RC artifacts are available on download.pytorch.org/whl/test
     tier: A
     owner: release-manager
     rc_scoped: true
@@ -293,12 +302,12 @@ steps:
     check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: exists}
   - id: "2.8"
     phase: 2
-    name: Run manual tests
+    name: No open items in the validation issue
     tier: M
     owner: release-manager
-    rc_scoped: true
-    depends_on: ["2.4"]
-    check: {type: manual_link, what_to_check: "The manual validation list on the validation issue is complete for this RC", link: "{validation_issue_url}"}
+    depends_on: ["2.7"]
+    # in progress while a checkbox of the validation issue is unchecked
+    check: {type: issue_checklist, repo: pytorch/pytorch, issue: "{validation_issue}", max_unchecked: 0}
   - id: "2.9"
     phase: 2
     name: No open feature or release-blocking issues in the milestone
@@ -369,8 +378,15 @@ steps:
     tier: A
     owner: release-manager
     rc_scoped: true
-    depends_on: ["2.3"]
+    # docker-release.yml builds these on the RC tag push, not the binary workflows
+    depends_on: ["2.1"]
     check: {type: index_listing, index: ghcr, channel: test, package_types: [docker]}
+  - id: "2.18"
+    phase: 2
+    name: Release notes review issue is created
+    tier: M
+    owner: release-notes-team
+    check: {type: github_issue_state, repo: meta-pytorch/torch-release-notes, issue: "{release_notes_issue}", expect: exists}
 
   # ---------------------------------------------------------------- 3. Final release candidate
   - id: "3.1"
@@ -409,14 +425,18 @@ steps:
     name: Milestone issues validated against the final RC
     tier: M
     owner: release-manager
-    rc_scoped: true
-    depends_on: ["3.4"]
-    check: {type: manual_link, what_to_check: "Closed milestone issues are confirmed fixed by a comment on each", link: "{validation_issue_url}"}
+    depends_on: ["2.7", "3.4"]
+    # in progress while a checkbox of the validation issue is unchecked
+    check: {type: issue_checklist, repo: pytorch/pytorch, issue: "{validation_issue}", max_unchecked: 0}
   - id: "3.6"
     phase: 3
     name: PyPI binaries prepared and staged
     tier: S
     owner: release-manager
+    # Reported for the newest RC tag: a newer RC puts it back in progress, and blocking
+    # in the final RC phase, until the RC is staged
+    rc_scoped: true
+    blocks_in_phase: true
     depends_on: ["3.4"]
     runbook: {script: release/pypi/promote_pypi_to_staging.sh}
     # Reported by the torch run of release-stage-pypi.yml that is not a dry run
@@ -426,6 +446,10 @@ steps:
     name: Staged PyPI binaries are valid and within the size limit
     tier: M
     owner: release-manager
+    # Reported for the newest RC tag: a newer RC puts it back in progress, and blocking
+    # in the final RC phase, until a staging run reports that RC
+    rc_scoped: true
+    blocks_in_phase: true
     depends_on: ["3.6"]
     # Same run: check_staged_metadata.py (same metadata on every wheel, none over 850 MB)
     check: {type: release_pipeline, workflow: release-stage-pypi.yml, outcome: validated}
@@ -435,7 +459,9 @@ steps:
     tier: M
     owner: release-notes-team
     due: {anchor: ga, offset_days: -3}
-    check: {type: manual_link, what_to_check: "Release notes are drafted and reviewed", link: "https://github.com/pytorch/pytorch/releases"}
+    depends_on: ["2.18"]
+    # in progress while the review issue is open, done once it is closed
+    check: {type: github_issue_state, repo: meta-pytorch/torch-release-notes, issue: "{release_notes_issue}", expect: closed}
   - id: "3.9"
     phase: 3
     name: Triton is released to PyPI
@@ -529,6 +555,22 @@ steps:
     owner: release-manager
     due: {anchor: ga, offset_days: 1}
     check: {type: url_exists, url: "https://pytorch.org/get-started/locally/", contains: "{version}"}
+  - id: "4.10"
+    phase: 4
+    name: Validation issue closed
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["3.5"]
+    check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
+  - id: "4.11"
+    phase: 4
+    name: GitHub release notes published
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.5"]
+    check: {type: github_release_exists, repo: pytorch/pytorch, tag: "v{version}"}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

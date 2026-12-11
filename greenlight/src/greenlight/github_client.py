@@ -50,6 +50,9 @@ _GITHUB_AUTHZ_RETRY_BACKOFF_MAX_SECONDS: float = 5.0
 _GITHUB_AUTHZ_RETRY_AFTER_MAX_SECONDS: int = 60
 _GITHUB_AUTHZ_RETRY_STATUSES: frozenset[int] = _SERVER_ERROR_STATUSES | frozenset({429})
 
+RETRY_AFTER_HEADER = "retry-after"
+RATELIMIT_REMAINING_HEADER = "x-ratelimit-remaining"
+
 
 def _build_retry() -> Retry:
     # Not PyGithub's default GithubRetry: it force-lists 403 and sleeps in-call until the
@@ -141,7 +144,9 @@ def is_rate_limit_error(exc: BaseException) -> bool:
     # GithubException); 429 must stay off _build_retry's forcelist or it surfaces as a RetryError.
     from github import GithubException, RateLimitExceededException
 
-    if isinstance(exc, RateLimitExceededException) or _is_exhausted_429_retry(exc):
+    from greenlight.quota import RateLimitActiveError  # lazy: quota imports this module
+
+    if isinstance(exc, RateLimitExceededException | RateLimitActiveError) or _is_exhausted_429_retry(exc):
         return True
     if not isinstance(exc, GithubException):
         return False
@@ -153,7 +158,7 @@ def is_rate_limit_error(exc: BaseException) -> bool:
     # GithubException; key off the rate-limit headers GitHub sends with it instead of the message.
     if status == 403:
         headers = getattr(exc, "headers", None) or {}
-        return "retry-after" in headers or headers.get("x-ratelimit-remaining") == "0"
+        return RETRY_AFTER_HEADER in headers or headers.get(RATELIMIT_REMAINING_HEADER) == "0"
     return False
 
 

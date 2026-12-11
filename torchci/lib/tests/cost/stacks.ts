@@ -18,12 +18,18 @@ import {
   otherMachinesColor,
   ownerFill,
 } from "lib/tests/cost/colors";
-import { type Folded, rollupUnits } from "lib/tests/cost/fold";
+import {
+  type Folded,
+  perDivisor,
+  perHours,
+  rollupUnits,
+} from "lib/tests/cost/fold";
 import { ownerLabel, type PreparedHours } from "lib/tests/cost/runnerHours";
 
 // The bars' stacks: each bar split by what the bars' scope
-// lists, in a fixed order (never re-ranked), each value the bar's total (Total)
-// or per commit, in hours or $ priced per day cell (h × rate(label, day)).
+// lists, in a fixed order (never re-ranked), each value the bar's total (Total),
+// per commit or per active PR, in hours or $ priced per day cell
+// (h × rate(label, day)).
 //   owner root (/trend) or a scope listing owners: 5 named owners, Other
 //     owners, No owner, No test reports (owner hues);
 //   a scope listing machines: the colored machines, Other machines, Unknown
@@ -66,8 +72,11 @@ export interface DayTotals {
   main: Float64Array; // push:main hours
   usd: Float64Array; // $ of h
   usdMain: Float64Array; // $ of main
+  pr: Float64Array; // PR-triggered hours (0 on a day without a PR split)
+  usdPr: Float64Array; // $ of pr
   unpriced: Float64Array; // h without a rate ($ mode)
   unpricedMain: Float64Array;
+  unpricedPr: Float64Array;
   priced: Uint8Array; // 1 = the day has a rate period (always 1 in hours)
 }
 
@@ -76,12 +85,15 @@ export interface Stacks {
   per: Per;
   by: ScopeBy;
   keys: StackKey[]; // bottom to top
-  value: Float64Array[]; // [key][bar] in the unit, the bar's total or per commit
+  value: Float64Array[]; // [key][bar] in the unit, the bar's total, per commit or per active PR
   total: Float64Array; // Σ keys per bar
-  divisor: Float64Array; // per bar: 1 (Total) or pushes (priced days' in $)
-  hours: Float64Array; // per bar: runner-hours behind the bar (raw, per day or main)
+  // per bar: 1 (Total), pushes or active PRs on days with a PR split
+  // (priced days' in $)
+  divisor: Float64Array;
+  hours: Float64Array; // per bar: runner-hours behind the bar (raw, per day, main or PR)
   unpriced: Float64Array; // per bar: raw hours with no rate
   pricedDays: Int32Array; // per bar: days with data and a rate period
+  pricedPrDays: Int32Array; // per bar: priced days with a PR-trigger split
   keyTotals: Float64Array; // Σ value per key over the bars (legend)
   keyGroup: Int32Array; // cells.keys → key index (-1: none)
   lit: number | null; // the key a hovered drill row lights (drawn at the baseline)
@@ -340,33 +352,40 @@ export function trendStacks(folded: Folded, opts: StackOptions): Stacks {
     main: new Float64Array(nd),
     usd: new Float64Array(nd),
     usdMain: new Float64Array(nd),
+    pr: new Float64Array(nd),
+    usdPr: new Float64Array(nd),
     unpriced: new Float64Array(nd),
     unpricedMain: new Float64Array(nd),
+    unpricedPr: new Float64Array(nd),
     priced,
   };
   const nb = bars.length;
   const value = keys.map(() => new Float64Array(nb));
   const hours = new Float64Array(nb);
   const unpriced = new Float64Array(nb);
-  const commit = opts.per === "commit";
+  const per = opts.per;
   for (let c = 0; c < cells.cellH.length; c++) {
     const d = cells.cellDay[c];
     if (d < 0) continue;
     const h = cells.cellH[c];
     const main = cells.cellMain[c];
+    const pr = perHours(cells, c, "pr");
     const f = factor(c);
     days.h[d] += h;
     days.main[d] += main;
+    days.pr[d] += pr;
     if (f === null) {
       days.unpriced[d] += h;
       days.unpricedMain[d] += main;
+      days.unpricedPr[d] += pr;
     } else {
       days.usd[d] += h * f;
       days.usdMain[d] += main * f;
+      days.usdPr[d] += pr * f;
     }
     const b = folded.cellBar[c];
     if (b < 0) continue;
-    const x = commit ? main : h;
+    const x = perHours(cells, c, per);
     hours[b] += x;
     if (f === null) unpriced[b] += x;
     else {
@@ -375,19 +394,21 @@ export function trendStacks(folded: Folded, opts: StackOptions): Stacks {
     }
   }
 
-  // Divisors: none for Total (a bar is its sum), else pushes; in $ only the
-  // pushes on days with rates.
+  // Divisors: none for Total (a bar is its sum), else pushes or active PRs
+  // (on days with a PR split); in $ only those on days with rates.
   const divisor = new Float64Array(nb);
   const pricedDays = new Int32Array(nb);
+  const pricedPrDays = new Int32Array(nb);
   for (let d = 0; d < nd; d++) {
     const b = folded.dayBar[d];
     if (b < 0 || !priced[d]) continue;
     pricedDays[b]++;
-    if (commit) divisor[b] += cells.pushes[d] ?? 0;
+    if (cells.prClassified[d]) pricedPrDays[b]++;
+    if (per !== "day") divisor[b] += perDivisor(cells, d, per);
   }
   bars.forEach((bar, b) => {
-    if (!commit) divisor[b] = 1;
-    else if (!usd) divisor[b] = bar.pushes;
+    if (per === "day") divisor[b] = 1;
+    else if (!usd) divisor[b] = per === "commit" ? bar.pushes : bar.activePrs;
   });
   const total = new Float64Array(nb);
   const keyTotals = new Float64Array(keys.length);
@@ -410,6 +431,7 @@ export function trendStacks(folded: Folded, opts: StackOptions): Stacks {
     hours,
     unpriced,
     pricedDays,
+    pricedPrDays,
     keyTotals,
     keyGroup,
     lit,
@@ -419,14 +441,18 @@ export function trendStacks(folded: Folded, opts: StackOptions): Stacks {
 }
 
 export interface SpanTotals {
-  value: number; // per bar of the rollup (Total) or per commit, in the unit
+  value: number; // per bar of the rollup (Total), per commit or per active PR, in the unit
   days: number; // days with data in the range
   pricedDays: number;
   units: number; // rollupUnits of the days with data
   pricedUnits: number; // rollupUnits of the priced days
   pushes: number;
   pricedPushes: number;
-  hours: number; // Σ hours (main hours per commit) in the range
+  prDays: number; // days with data and a PR-trigger split
+  pricedPrDays: number;
+  activePrs: number; // active PRs on those days
+  pricedActivePrs: number;
+  hours: number; // Σ hours (main hours per commit, PR hours per active PR) in the range
   usd: number; // Σ $ of those hours
   unpriced: number; // Σ of those hours with no rate
 }
@@ -441,6 +467,7 @@ export function spanTotals(
 ): SpanTotals {
   const { cells } = folded;
   const commit = stacks.per === "commit";
+  const pr = stacks.per === "pr";
   const t: SpanTotals = {
     value: 0,
     days: 0,
@@ -449,6 +476,10 @@ export function spanTotals(
     pricedUnits: 0,
     pushes: 0,
     pricedPushes: 0,
+    prDays: 0,
+    pricedPrDays: 0,
+    activePrs: 0,
+    pricedActivePrs: 0,
     hours: 0,
     usd: 0,
     unpriced: 0,
@@ -459,13 +490,29 @@ export function spanTotals(
   cells.days.forEach((day, i) => {
     if (day < range.from || day > range.to) return;
     const pushes = cells.pushes[i] ?? 0;
+    const split = cells.prClassified[i] === 1;
+    const activePrs = perDivisor(cells, i, "pr");
     t.days++;
     t.pushes += pushes;
     days.push(day);
+    if (split) {
+      t.prDays++;
+      t.activePrs += activePrs;
+    }
     if (d.priced[i]) {
       t.pricedDays++;
       t.pricedPushes += pushes;
       priced.push(day);
+      if (split) {
+        t.pricedPrDays++;
+        t.pricedActivePrs += activePrs;
+      }
+    }
+    if (pr) {
+      t.hours += d.pr[i];
+      t.usd += d.usdPr[i];
+      t.unpriced += d.unpricedPr[i];
+      return;
     }
     t.hours += commit ? d.main[i] : d.h[i];
     t.usd += commit ? d.usdMain[i] : d.usd[i];
@@ -475,7 +522,11 @@ export function spanTotals(
   t.pricedUnits = rollupUnits(folded.rollup, priced);
   const usd = stacks.unit === "usd";
   const sum = usd ? t.usd : t.hours;
-  const div = commit
+  const div = pr
+    ? usd
+      ? t.pricedActivePrs
+      : t.activePrs
+    : commit
     ? usd
       ? t.pricedPushes
       : t.pushes
@@ -496,14 +547,13 @@ export function keyMembers(
 ): { name: string; value: number }[] {
   const { cells } = folded;
   const sums = new Map<number, number>();
-  const commit = stacks.per === "commit";
   for (let i = folded.barOffsets[bar]; i < folded.barOffsets[bar + 1]; i++) {
     const c = folded.barCells[i];
     const k = cells.cellKey[c];
     if (stacks.keyGroup[k] !== key) continue;
     const f = stacks.factor(c);
     if (f === null) continue;
-    const x = (commit ? cells.cellMain[c] : cells.cellH[c]) * f;
+    const x = perHours(cells, c, stacks.per) * f;
     sums.set(k, (sums.get(k) ?? 0) + x);
   }
   const div = stacks.divisor[bar];
@@ -513,8 +563,8 @@ export function keyMembers(
     .sort((x, y) => y.value - x.value);
 }
 
-// One bar's whole value per day or per commit, whichever the stacks are not
-// (the tooltip's other-unit line); null without a divisor.
+// One bar's whole value per day, per commit or per active PR (the tooltip's
+// other-unit lines); null without a divisor.
 export function barValue(
   folded: Folded,
   stacks: Stacks,
@@ -526,14 +576,12 @@ export function barValue(
   for (let i = folded.barOffsets[bar]; i < folded.barOffsets[bar + 1]; i++) {
     const c = folded.barCells[i];
     const f = stacks.factor(c);
-    if (f !== null) {
-      sum += (per === "commit" ? cells.cellMain[c] : cells.cellH[c]) * f;
-    }
+    if (f !== null) sum += perHours(cells, c, per) * f;
   }
   let div = 0;
   for (let d = 0; d < cells.days.length; d++) {
     if (folded.dayBar[d] !== bar || !stacks.days.priced[d]) continue;
-    div += per === "commit" ? cells.pushes[d] ?? 0 : 1;
+    div += perDivisor(cells, d, per);
   }
   return div > 0 ? sum / div : null;
 }

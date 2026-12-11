@@ -91,6 +91,51 @@ function rowsByKey(rows: StepStateRow[]): Map<string, StepStateRow> {
   return new Map(rows.map((row) => [`${row.step_id}\u0000${row.rc}`, row]));
 }
 
+// A step reported by its own workflow (release_pipeline) is recorded once per run, not
+// scanned for every RC. Scoped to the RC, it is done for the RC the run was for, and
+// once a newer RC is out it is in progress again until a run reports that RC.
+interface StepState {
+  row: StepStateRow | undefined;
+  // the RC an earlier state was recorded for, when it stands in for the current RC's
+  earlierRc: string | null;
+}
+
+function stepState(
+  step: ConfigStep,
+  rc: string | null,
+  rows: StepStateRow[],
+  byKey: Map<string, StepStateRow>
+): StepState {
+  const scopedRc = step.rc_scoped ? rc : null;
+  const row = byKey.get(`${step.id}\u0000${scopedRc ?? ""}`);
+  const check = step.check as Record<string, unknown>;
+  if (row || scopedRc === null || check.type !== "release_pipeline") {
+    return { row, earlierRc: null };
+  }
+  // A row without an RC was written before the step was scoped to the RC: it is the
+  // state of the RC that was out when it was written.
+  const firstSeen = rows
+    .filter((r) => r.rc === scopedRc && r.first_checked)
+    .map((r) => r.first_checked as string)
+    .sort()[0];
+  const unscoped = byKey.get(`${step.id}\u0000`);
+  if (unscoped && (!firstSeen || unscoped.last_checked >= firstSeen)) {
+    return { row: unscoped, earlierRc: null };
+  }
+  const earlier = rows
+    .filter(
+      (r) =>
+        r.step_id === step.id &&
+        r.rc !== "" &&
+        rcNumber(r.rc) < rcNumber(scopedRc)
+    )
+    .sort((a, b) => rcNumber(b.rc) - rcNumber(a.rc))[0];
+  if (earlier) return { row: earlier, earlierRc: earlier.rc };
+  return unscoped
+    ? { row: unscoped, earlierRc: "an earlier RC" }
+    : { row: undefined, earlierRc: null };
+}
+
 // The release's milestone, tracker issue and validation issue, as the collector recorded
 // them: the evidence of the step that checks it links to it. The steps are found by what
 // they check, not by id (a milestone_outstanding_items step checks "{milestone}", a
@@ -175,8 +220,10 @@ function stepViews(
   const branchCut = branchIsCut(config, byKey);
   const views = config.steps.map((step): StepView => {
     const scopedRc = step.rc_scoped ? rc : null;
-    const row = byKey.get(`${step.id}\u0000${scopedRc ?? ""}`);
-    const status = STATUSES.find((s) => s === row?.status) ?? "todo";
+    const { row, earlierRc } = stepState(step, rc, rows, byKey);
+    const status = earlierRc
+      ? "in_progress"
+      : STATUSES.find((s) => s === row?.status) ?? "todo";
     const check = step.check as Record<string, unknown>;
     const manualTemplateValues = { ...linkValues, rc: scopedRc };
     // Runbooks can target the release's current RC even on an unscoped step.
@@ -199,6 +246,7 @@ function stepViews(
         status !== "done" &&
         step.informational !== true &&
         !(step.blocks_until_branch_cut === true && branchCut) &&
+        earlierRc === null &&
         Number(row?.blocking ?? 0) === 1,
       depends_on: step.depends_on ?? [],
       due: dueDate(config, step),
@@ -207,7 +255,12 @@ function stepViews(
           ? { [runbookEntry[0]]: runbookValue }
           : null,
       evidence: row
-        ? { text: row.evidence_text, url: row.evidence_url || null }
+        ? {
+            text: earlierRc
+              ? `${earlierRc} (${row.status}): ${row.evidence_text}; not yet for ${scopedRc}`
+              : row.evidence_text,
+            url: row.evidence_url || null,
+          }
         : null,
       manual:
         check.type === "manual_link"
@@ -222,7 +275,7 @@ function stepViews(
       last_checked: row ? isoFromClickhouse(row.last_checked) : null,
     };
   });
-  flagStepsOfCurrentPhase(config, views, byKey, rc, now);
+  flagStepsOfCurrentPhase(config, views, rows, byKey, rc, now);
   return { views, rc };
 }
 
@@ -230,10 +283,12 @@ function stepViews(
 // later one) and its collector has recorded it as not done, whatever blocking flag the
 // collector wrote: in the final RC phase, an item still open in the milestone holds the
 // release. A step its collector has not recorded (a manual_link step has no collector)
-// is not flagged, so it does not stay red for good.
+// is not flagged, so it does not stay red for good; a step its workflow recorded for an
+// earlier RC is (it holds the release until the workflow reports the current RC).
 function flagStepsOfCurrentPhase(
   config: ReleaseConfig,
   views: StepView[],
+  rows: StepStateRow[],
   byKey: Map<string, StepStateRow>,
   rc: string | null,
   now: Date
@@ -244,8 +299,7 @@ function flagStepsOfCurrentPhase(
     if (step.blocks_in_phase !== true || step.informational === true) continue;
     const phase = config.phases.findIndex((p) => p.id === step.phase);
     if (phase < 0 || phase > current) continue;
-    const scopedRc = step.rc_scoped ? rc : null;
-    if (!byKey.has(`${step.id}\u0000${scopedRc ?? ""}`)) continue;
+    if (!stepState(step, rc, rows, byKey).row) continue;
     const view = views.find((v) => v.id === step.id);
     if (view && view.status !== "done") view.blocking = true;
   }

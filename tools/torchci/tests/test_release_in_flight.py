@@ -20,8 +20,10 @@ from analytics.github_analyze import (  # noqa: E402
     find_release_only_changes_prs,
     find_release_test_prs,
     gh_release_candidates,
+    gh_release_for,
     github_step_rows,
     GitRepo,
+    issue_checklist_step_rows,
     milestone_issue_statuses,
     milestone_pr_step_rows,
     milestone_step_rows,
@@ -436,6 +438,40 @@ class MilestoneStepRows(TestCase):
         self.assertEqual(
             row["evidence_text"], "No outstanding items in milestone 2.15.0"
         )
+
+
+class IssueChecklistStepRows(TestCase):
+    ISSUE = {
+        "number": 208911,
+        "url": "https://github.com/pytorch/pytorch/issues/208911",
+        "state": "open",
+    }
+    STEP = {"id": "2.8", "check": {"repo": "pytorch/pytorch", "max_unchecked": 0}}
+
+    def rows(self, issue, body):
+        observed = datetime(2026, 12, 10)
+        return issue_checklist_step_rows(
+            "2.16.0", [self.STEP], issue, body, "0" * 40, "1", "", observed
+        )
+
+    def test_unchecked_boxes_keep_the_step_in_progress(self):
+        body = "## CPU\n- [ ] fix one #1\n  * [x] fix two\n- [X] fix three\n"
+        body += "text - [ ] not a task item\n"
+        (row,) = self.rows(self.ISSUE, body)
+        self.assertEqual(row["status"], "in_progress")
+        evidence = "#208911 is open: 1 of 3 items unchecked"
+        self.assertEqual(row["evidence_text"], evidence)
+        self.assertEqual(row["evidence_url"], self.ISSUE["url"])
+        self.assertEqual(json.loads(row["details"])["unchecked"], ["fix one #1"])
+
+    def test_all_boxes_checked_is_done(self):
+        (row,) = self.rows(self.ISSUE, "- [x] a\n- [x] b\n")
+        self.assertEqual(row["status"], "done")
+
+    def test_no_issue_yet_is_todo(self):
+        (row,) = self.rows(None, "")
+        self.assertEqual(row["status"], "todo")
+        self.assertEqual(row["evidence_text"], "no issue found yet")
 
 
 class TrackerCherryPickStepRows(TestCase):
@@ -1485,6 +1521,7 @@ class GithubStepRows(TestCase):
             _check_step(
                 "4.5", "github_ref_exists", repos=[PT], ref="v{version}", kind="tag"
             ),
+            _check_step("4.11", "github_release_exists", repo=PT, tag="v{version}"),
             _check_step(
                 "5.1",
                 "github_issue_state",
@@ -1501,13 +1538,15 @@ class GithubStepRows(TestCase):
         "state": "open",
     }
 
-    def raw_rows(self, refs=(), issues=None, version="2.17.0a0", rcs=()):
+    def raw_rows(self, refs=(), releases=None, issues=None, version="2.17.0a0", rcs=()):
         issues = issues if issues is not None else {"{tracker_issue}": self.TRACKER}
+        releases = releases or {}
         return github_step_rows(
             "2.16.0",
             self.CONFIG,
             lambda repo, ref, kind: (repo, ref, kind) in refs,
-            lambda issue: issues.get(issue),
+            lambda repo, tag: releases.get((repo, tag)),
+            lambda issue, repo: issues.get(issue),
             lambda repo, branch, path: version,
             list(rcs),
             "0" * 40,
@@ -1569,6 +1608,62 @@ class GithubStepRows(TestCase):
             rows["1.6"]["evidence_text"], "#207155 [v.2.16.0] Release Tracker is closed"
         )
 
+    def test_the_release_notes_issue_is_read_from_the_steps_repo(self):
+        # 2.18 is done once the review issue exists; 3.8 once it is closed
+        notes = "meta-pytorch/torch-release-notes"
+        config = {
+            "branch": "release/2.16",
+            "steps": [
+                _check_step(
+                    step_id,
+                    "github_issue_state",
+                    repo=notes,
+                    issue="{release_notes_issue}",
+                    expect=expect,
+                )
+                for step_id, expect in (("2.18", "exists"), ("3.8", "closed"))
+            ],
+        }
+        issue = {
+            "number": 481,
+            "title": "[2.16.0] Release notes review",
+            "url": f"https://github.com/{notes}/issues/481",
+            "state": "open",
+        }
+        asked = []
+
+        def rows(found):
+            return {
+                row["step_id"]: row
+                for row in github_step_rows(
+                    "2.16.0",
+                    config,
+                    lambda repo, ref, kind: False,
+                    lambda repo, tag: None,
+                    lambda number, repo: (asked.append((number, repo)), found)[1],
+                    lambda repo, branch, path: None,
+                    [],
+                    "0" * 40,
+                    "1-1",
+                    "https://github.com/pytorch/test-infra/actions/runs/1",
+                    datetime(2026, 12, 9, tzinfo=timezone.utc),
+                )
+            }
+
+        none = rows(None)
+        self.assertEqual([none[s]["status"] for s in ("2.18", "3.8")], ["todo"] * 2)
+        self.assertEqual(
+            none["3.8"]["evidence_text"], "no release notes issue found yet"
+        )
+        self.assertEqual(asked[0], ("{release_notes_issue}", notes))
+        open_ = rows(issue)
+        self.assertEqual(
+            [open_[s]["status"] for s in ("2.18", "3.8")], ["done", "in_progress"]
+        )
+        self.assertEqual(open_["3.8"]["evidence_url"], issue["url"])
+        closed = rows(dict(issue, state="closed"))
+        self.assertEqual([closed[s]["status"] for s in ("2.18", "3.8")], ["done"] * 2)
+
     def test_an_open_tracker_is_not_closed_yet(self):
         row = self.rows(refs=self.CUT)["5.1"]
         self.assertEqual(row["status"], "in_progress")
@@ -1607,10 +1702,35 @@ class GithubStepRows(TestCase):
                 ["rc1", "rc2", "rc10"],
             )
 
+    def test_a_draft_github_release_is_not_published(self):
+        draft = {"tag_name": "v2.16.0", "draft": True}
+        with patch("analytics.github_analyze.fetch_json", return_value=draft):
+            self.assertIsNone(gh_release_for(self.PT, "v2.16.0"))
+
     def test_the_release_tag_marks_4_5_done(self):
         self.assertEqual(self.rows(refs=self.CUT)["4.5"]["status"], "todo")
         refs = self.CUT | {("pytorch/pytorch", "v2.16.0", "tag")}
         self.assertEqual(self.rows(refs=refs)["4.5"]["status"], "done")
+
+    def test_a_tag_without_a_github_release_leaves_4_11_todo(self):
+        refs = self.CUT | {("pytorch/pytorch", "v2.16.0", "tag")}
+        row = self.rows(refs=refs)["4.11"]
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("has not been published", row["evidence_text"])
+
+    def test_a_published_github_release_marks_4_11_done(self):
+        published = {
+            (self.PT, "v2.16.0"): {
+                "tag_name": "v2.16.0",
+                "html_url": "https://github.com/pytorch/pytorch/releases/tag/v2.16.0",
+                "published_at": "2026-12-17T00:00:00Z",
+            }
+        }
+        row = self.rows(releases=published)["4.11"]
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(
+            row["evidence_url"], published[(self.PT, "v2.16.0")]["html_url"]
+        )
 
     def test_an_unreadable_version_file_is_todo(self):
         row = self.rows(refs=self.CUT, version=None)["1.12"]
@@ -1684,7 +1804,11 @@ class RecentlyShippedGithubSteps(TestCase):
             "2.15.0",
             config,
             False,
-            ("github_ref_exists", "github_issue_state"),
+            (
+                "github_ref_exists",
+                "github_release_exists",
+                "github_issue_state",
+            ),
         )
 
 

@@ -1,5 +1,8 @@
+import gzip
+import json
 import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -7,9 +10,9 @@ import requests
 from github import GithubException, RateLimitExceededException
 from urllib3.exceptions import ProtocolError
 
-from greenlight import merge_authz
+from greenlight import merge_authz, writers
 from greenlight.guards import IterationTimeout
-from greenlight.snapshot_cache import SnapshotCache, is_transient
+from greenlight.snapshot_cache import SnapshotCache, deserialize_merge_rules, is_transient, serialize_merge_rules
 
 
 def _snapshot(*logins: str) -> merge_authz.MergeRulesSnapshot:
@@ -249,3 +252,208 @@ def test_is_transient_classes():
     assert is_transient(GithubException(None)) is False  # type: ignore[arg-type]
     assert is_transient(ValueError("x")) is False
     assert is_transient(requests.exceptions.ConnectionError()) is True
+
+
+def _counting(
+    value: merge_authz.MergeRulesSnapshot,
+) -> tuple[list[int], Callable[[Any], merge_authz.MergeRulesSnapshot]]:
+    calls: list[int] = []
+
+    def fetch(_client: Any) -> merge_authz.MergeRulesSnapshot:
+        calls.append(1)
+        return value
+
+    return calls, fetch
+
+
+def test_state_is_none_until_a_fetch_and_then_the_value_with_its_fetch_time():
+    clock = _Clock(42.5)
+    _calls, fetch = _counting(_snapshot("fresh"))
+    cache = _cache(fetch, clock=clock)
+
+    assert cache.state() is None
+    cache.snapshot(_Client)
+
+    assert cache.state() == (_snapshot("fresh"), 42.5)
+
+
+def test_a_seeded_snapshot_is_served_without_a_fetch_until_its_ttl_runs_out():
+    clock = _Clock(1000.0)
+    calls, fetch = _counting(_snapshot("fresh"))
+    cache = _cache(fetch, clock=clock, ttl=600.0)
+
+    cache.seed(_snapshot("seeded"), 500.0)
+    assert cache.state() == (_snapshot("seeded"), 500.0)
+
+    def no_client() -> _Client:
+        raise AssertionError("a seeded snapshot inside its TTL builds no client")
+
+    clock.t = 1099.0
+    assert cache.snapshot(no_client).authorized == frozenset({"seeded"})
+    clock.t = 1100.0
+    assert cache.snapshot(_Client).authorized == frozenset({"fresh"})
+    assert calls == [1]
+    assert cache.state() == (_snapshot("fresh"), 1100.0)
+
+
+def test_a_seeded_snapshot_from_the_future_is_refetched():
+    clock = _Clock(100.0)
+    calls, fetch = _counting(_snapshot("fresh"))
+    cache = _cache(fetch, clock=clock)
+
+    cache.seed(_snapshot("seeded"), 200.0)
+
+    assert cache.snapshot(_Client).authorized == frozenset({"fresh"})
+    assert calls == [1]
+
+
+def test_a_seeded_snapshot_is_served_stale_on_a_transient_failure_within_the_bound():
+    clock = _Clock(1000.0)
+
+    def fetch(_client: Any) -> merge_authz.MergeRulesSnapshot:
+        raise GithubException(502)
+
+    cache = _cache(fetch, clock=clock, ttl=600.0, max_stale=1800.0)
+    cache.seed(_snapshot("seeded"), 0.0)
+
+    assert cache.snapshot(_Client).authorized == frozenset({"seeded"})
+    clock.t = 1800.0
+    with pytest.raises(GithubException):
+        cache.snapshot(_Client)
+
+
+@pytest.mark.parametrize("error", [RateLimitExceededException(403), ValueError("broken yaml")])
+def test_a_seeded_snapshot_is_never_served_on_a_rate_limit_or_a_broken_source(error):
+    def fetch(_client: Any) -> merge_authz.MergeRulesSnapshot:
+        raise error
+
+    cache = _cache(fetch, clock=_Clock(700.0))
+    cache.seed(_snapshot("seeded"), 0.0)
+
+    with pytest.raises(type(error)):
+        cache.snapshot(_Client)
+
+
+_MERGE_RULES_YAML = """\
+- name: Core
+  patterns: ["torch/**", "-torch/secret/*"]
+  approved_by: [Alice, acme/Reviewers]
+- name: Everything
+  patterns: ["**"]
+  approved_by: [Zoë]
+- name: Broken
+  patterns: ["torch/{a,b}"]
+  approved_by: [bob]
+- name: No list
+  patterns: "torch/*"
+  approved_by: [carol]
+- name: Missing patterns
+  approved_by: [dave]
+- name: Empty list
+  patterns: []
+  approved_by: [erin]
+"""
+
+
+def _merge_rules_client() -> SimpleNamespace:
+    contents = SimpleNamespace(decoded_content=_MERGE_RULES_YAML.encode())
+    team = SimpleNamespace(get_members=lambda: [SimpleNamespace(login="Frank"), SimpleNamespace(login="gina")])
+    return SimpleNamespace(
+        get_repo=lambda _name: SimpleNamespace(get_contents=lambda _path: contents),
+        get_organization=lambda _login: SimpleNamespace(get_team_by_slug=lambda _slug: team),
+    )
+
+
+def test_a_merge_rules_snapshot_round_trips_equal_with_matchers_recompiled():
+    original = merge_authz.resolve_merge_rules(_merge_rules_client(), "pytorch/pytorch")
+    assert [rule.valid for rule in original.rules] == [True, True, False, False, False, True]
+
+    decoded = deserialize_merge_rules(serialize_merge_rules(original))
+
+    assert decoded == original
+    assert [(r.valid, r.covers_all) for r in decoded.rules] == [(r.valid, r.covers_all) for r in original.rules]
+    files = ["torch/a.py", "torch/secret/key", "docs/x.md"]
+    for path in files:
+        assert [r.covers([path]) for r in decoded.rules] == [r.covers([path]) for r in original.rules]
+
+
+def test_an_invalid_rule_stored_with_no_patterns_never_comes_back_as_a_catch_all():
+    original = merge_authz.resolve_merge_rules(_merge_rules_client(), "pytorch/pytorch")
+    no_list = original.rules[3]
+
+    decoded = deserialize_merge_rules(serialize_merge_rules(original)).rules[3]
+
+    assert no_list.patterns == ()
+    assert not decoded.valid
+    assert not decoded.covers(["anything.py"])
+
+
+@pytest.mark.parametrize("minimum_role", ["write", "maintain"])
+def test_a_writers_snapshot_round_trips_equal_as_one_valid_catch_all_rule(minimum_role):
+    collaborators = [SimpleNamespace(login="Alice", type="User"), SimpleNamespace(login="Ünï", type="User")]
+    client = SimpleNamespace(
+        get_repo=lambda _name: SimpleNamespace(get_collaborators=lambda affiliation, permission: collaborators)
+    )
+    original = writers.resolve_writers(client, "pytorch/vision", minimum_role=minimum_role)
+
+    decoded = deserialize_merge_rules(serialize_merge_rules(original))
+
+    assert decoded == original
+    (rule,) = decoded.rules
+    assert (rule.name, rule.valid, rule.covers_all) == (writers.REPO_ROLE_RULE, True, True)
+
+
+def test_serialize_merge_rules_is_deterministic():
+    snapshot = merge_authz.resolve_merge_rules(_merge_rules_client(), "pytorch/pytorch")
+
+    assert serialize_merge_rules(snapshot) == serialize_merge_rules(snapshot)
+
+
+def _rules_blob(form: object) -> bytes:
+    return gzip.compress(json.dumps(form).encode())
+
+
+def _rules_form(**changes: object) -> bytes:
+    form: dict[str, object] = {"version": 1, "authorized": ["alice"], "rules": [["r", ["**"], ["alice"], True]]}
+    form.update(changes)
+    return _rules_blob(form)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"not gzip", id="not-gzip"),
+        pytest.param(gzip.compress(b"{not json"), id="not-json"),
+        pytest.param(_rules_blob([1]), id="not-an-object"),
+        pytest.param(_rules_form(version=2), id="unknown-version"),
+        pytest.param(_rules_form(version=True), id="bool-version"),
+        pytest.param(_rules_form(authorized="alice"), id="authorized-not-array"),
+        pytest.param(_rules_form(authorized=[1]), id="authorized-not-strings"),
+        pytest.param(_rules_form(authorized=[]), id="authorized-empty"),
+        pytest.param(_rules_form(rules={}), id="rules-not-array"),
+        pytest.param(_rules_form(rules=[["r", ["**"], ["alice"]]]), id="rule-too-short"),
+        pytest.param(_rules_form(rules=[[1, ["**"], ["alice"], True]]), id="name-not-string"),
+        pytest.param(_rules_form(rules=[["r", ["**"], ["alice"], 1]]), id="valid-not-bool"),
+        pytest.param(_rules_form(rules=[["r", "**", ["alice"], True]]), id="patterns-not-array"),
+        pytest.param(_rules_form(rules=[["r", ["**"], [None], True]]), id="approvers-not-strings"),
+        pytest.param(_rules_form(rules=[["r", ["{x}"], ["alice"], True]]), id="valid-rule-no-longer-compiles"),
+    ],
+)
+def test_deserialize_merge_rules_raises_value_error_on_corrupt_data(data):
+    with pytest.raises(ValueError):
+        deserialize_merge_rules(data)
+
+
+def test_the_form_used_for_corruption_cases_decodes():
+    assert deserialize_merge_rules(_rules_form()).rules[0].covers_all
+
+
+def test_deserialize_merge_rules_lets_an_iteration_timeout_through(monkeypatch):
+    def timeout(_data: bytes) -> bytes:
+        raise IterationTimeout("iteration exceeded")
+
+    monkeypatch.setattr(gzip, "decompress", timeout)
+
+    with pytest.raises(IterationTimeout):
+        deserialize_merge_rules(b"anything")

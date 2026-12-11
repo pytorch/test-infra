@@ -1,8 +1,8 @@
 data "amazon-ami" "windows_root_ami" {
   filters = {
-    # Pin the last base AMI whose OpenSSH sshd service starts (used for the
-    # 20260826001402 image); newer ones fail Install-SSH.ps1. Remove to unpin.
-    image-id            = "ami-07fede2e6cf6d7f22"
+    # Pin the base AMI so a new Amazon release can't break Install-SSH.ps1 unseen.
+    # Windows_Server-2019-English-Full-Base-2026.12.09. Remove to unpin.
+    image-id            = "ami-0f12a410663b181af"
     name                = "Windows_Server-2019-English-Full-Base-*"
     root-device-type    = "ebs"
     virtualization-type = "hvm"

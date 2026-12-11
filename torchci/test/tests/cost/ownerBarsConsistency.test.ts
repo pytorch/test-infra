@@ -174,6 +174,7 @@ function scopeOf(workflows: string[], by: "o" | "m"): CostScope {
       index(labels, r.label),
       r.h,
       0,
+      0,
     ]);
   }
   return {
@@ -185,8 +186,20 @@ function scopeOf(workflows: string[], by: "o" | "m"): CostScope {
     b: B,
     piece: "day",
     sides: [
-      { days: [], pushes: [], filling: [] },
-      { days: DAYS, pushes: DAYS.map(() => 0), filling: [] },
+      {
+        days: [],
+        pushes: [],
+        filling: [],
+        active_prs: [],
+        pr_unclassified: [],
+      },
+      {
+        days: DAYS,
+        pushes: DAYS.map(() => 0),
+        filling: [],
+        active_prs: DAYS.map(() => 0),
+        pr_unclassified: [],
+      },
     ],
     pieces: DAYS.map((day) => ({ side: 1 as const, from: day, to: day })),
     children,

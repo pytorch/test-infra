@@ -48,8 +48,8 @@ function trendOf(
     cells: days.flatMap(
       (d) =>
         [
-          [DAYS.indexOf(d), 0, 0, 30, 0],
-          [DAYS.indexOf(d), 1, 0, 10, 0],
+          [DAYS.indexOf(d), 0, 0, 30, 0, 0],
+          [DAYS.indexOf(d), 1, 0, 10, 0, 0],
         ] as CostTrend["cells"]
     ),
     daily: {
@@ -57,11 +57,13 @@ function trendOf(
       days,
       filling: ["2026-11-19"],
       pushes: days.map(() => 100),
+      active_prs: days.map(() => 0),
+      pr_unclassified: [],
       cells: days.flatMap(
         (_, i) =>
           [
-            [i, 0, 30_000, 2_000],
-            [i, 1, unpriced.hours, unpriced.main],
+            [i, 0, 30_000, 2_000, 0],
+            [i, 1, unpriced.hours, unpriced.main, 0],
           ] as CostTrend["daily"]["cells"]
       ),
     },

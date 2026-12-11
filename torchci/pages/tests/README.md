@@ -1751,8 +1751,27 @@ query.
   it asks for nothing.
 - Trends (`components/tests/cost/trends`): daily, weekly or monthly bars
   stacked by owner or by machine, in hours or $, per bar (Total; a partial
-  bar counts as a whole one) or per commit (push:main runner-hours over the
-  pushes to main). Two periods, A (compared against) and B (studied), are
+  bar counts as a whole one), per commit (push:main runner-hours over the
+  pushes to main) or per active PR (`per=pr`): the runner-hours of
+  PR-triggered jobs (`pull_request` and `pull_request_review` events and
+  `ciflow/` pushes, triggers `pull_request` and `ciflow` in `ci.test_cost`) over active
+  PR-days, each UTC day's active PRs summed over the days counted, so a week
+  or A and B read Σ PR hours ÷ Σ daily active PRs and a rollup switch never
+  changes a side. A day's active PRs are the repository's distinct pull
+  requests with such a run, or a re-run's attempt, started that day, whatever
+  the workflow scope, owner, machine or file: `default.workflow_run`
+  deduplicated per attempt (each `(id, run_attempt)`'s latest row; skipped
+  and action_required attempts left out), each run's PR from
+  its `ciflow/` tag's number, else its one pull request of the same
+  repository, else a head SHA only one of the repository's pull requests
+  has, else its head repository and branch. A day whose latest computation
+  has no PR-trigger split (`pr_unclassified`: its PR hours still sit in
+  other) is left out of both sums: a bar of such days alone draws none and
+  its tooltip says "no PR data", A or B with only such days reads "no PR
+  data", never 0, a side or the drawn window with some says how many days
+  have the split, and in $ only the priced days with the split count. An
+  answer without `pr_unclassified` reads as having no day with the split.
+  Two periods, A (compared against) and B (studied), are
   picked on the chart (`lib/tests/cost/select.ts`): arm A or B, click a bar,
   drag to draw, drag an edge to stretch, arrow keys to move, Swap; Show sets
   how many bars. The Quick row's relative presets (day over day, week over
@@ -1789,6 +1808,8 @@ query.
   with the change and %, rows opening in place, down to a test file's
   configurations and test cases (`GET /api/tests/cost/cases`, a heavy query
   behind a cheap gate, asked only on request). The bars follow the trail.
+  Per active PR, the root's head adds its active PRs a day and a row with
+  no PR-triggered hours on either side reads "not on PRs".
 - Rate strip (`RateStrip`): in $ with a rates file, a thin row under the
   bars, a segment per rate period with its $/h (provisional ones dashed),
   days no period lists hatched "no rates".

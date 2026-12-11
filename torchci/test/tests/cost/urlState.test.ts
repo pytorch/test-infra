@@ -179,6 +179,18 @@ describe("cost page URL", () => {
     expect(roundTrip(led)).toEqual(led);
   });
 
+  test("per active PR round-trips as per=pr; an unknown per reads Total", () => {
+    const pr = resolveCostQuery({ per: "pr", rollup: "week" });
+    expect(pr.trends.per).toBe("pr");
+    expect(written(pr)).toEqual({ per: "pr", rollup: "week" });
+    expect(roundTrip(pr)).toEqual(pr);
+    expect(resolveCostQuery({ per: "commit" }).trends.per).toBe("commit");
+    for (const per of ["PR", "prs", "active", ""]) {
+      expect(resolveCostQuery({ per }).trends.per).toBe("day");
+    }
+    expect(written(resolveCostQuery({ per: "day" }))).toEqual({});
+  });
+
   test("bad values fall back to the defaults", () => {
     const query = resolveCostQuery({
       rollup: "year",
@@ -289,6 +301,18 @@ describe("useCostUrl", () => {
     expect(router.replace.mock.calls[0][2]).toEqual({
       shallow: true,
       scroll: false,
+    });
+  });
+
+  test("a per active PR patch writes per=pr", async () => {
+    const { router } = stubRouter({});
+    const write = costUrlWriter(router as unknown as CostRouter);
+    write({ trends: { per: "pr" } });
+    await tick();
+    expect(lastQuery(router.replace)).toEqual({
+      organization: "pytorch",
+      repo: "pytorch",
+      per: "pr",
     });
   });
 

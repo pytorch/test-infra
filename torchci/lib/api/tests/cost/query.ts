@@ -4,8 +4,11 @@ import { catalogLabelSql } from "lib/api/tests/options/options";
 
 // The rollup that holds test jobs' runner time by day, workflow, test file,
 // environment, runner labels and trigger, both attributions computed per job
-// (clickhouse_db_schema/ci/000004-test-cost-table.sql). Every query here sums
-// the two triggers together, pushes to main also apart where it counts them.
+// (clickhouse_db_schema/ci/000004-test-cost-table.sql; the triggers
+// push:main, pull_request, ciflow and other are
+// 000008-test-cost-pr-trigger.sql's). Every query here sums the triggers
+// together, pushes to main and PR-triggered jobs also apart where it counts
+// them.
 export const TEST_COST = `${CI_DATABASE}.test_cost`;
 
 // A test environment's machine, named as the tests page names its device:
@@ -198,7 +201,7 @@ export function latestDayRows(days: string): string {
   )`;
 }
 
-const IN_WINDOW = `day >= toDate({start: DateTime64(3)}) AND day < toDate({end: DateTime64(3)})`;
+export const IN_WINDOW = `day >= toDate({start: DateTime64(3)}) AND day < toDate({end: DateTime64(3)})`;
 const LATEST_DAY_ROWS = latestDayRows(IN_WINDOW);
 
 // How long after a day begins its computation counts it whole: a day
@@ -211,6 +214,23 @@ export const FILLING_HOURS = 27;
 // The runner time of pushes to main among a group's rows: what cost per
 // commit divides by the pushes.
 export const MAIN_MS = `sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms`;
+
+// The rows of PR-triggered jobs: pull_request for a pull request's own runs
+// (pull_request and pull_request_review events), ciflow for pushes of its
+// ciflow/<label>/<number> tags. Before the rollup's trigger holds them, IN is
+// false on every row, so PR hours read 0.
+export const PR_TRIGGERS = "trigger IN ('pull_request', 'ciflow')";
+
+// The runner time of PR-triggered jobs among a group's rows: what cost per
+// active PR divides by the active PRs.
+export const PR_MS = `sumIf(occupancy_runner_milliseconds, ${PR_TRIGGERS}) AS pr_ms`;
+
+// Rows of a day's latest computation that split PR-triggered jobs out
+// (pr_rows) and those that leave them in other (other_rows): a day with
+// other rows and no PR rows has no PR-trigger split, so its PR runner-hours
+// are unknown rather than 0.
+export const PR_SPLIT_ROWS = `countIf(${PR_TRIGGERS}) AS pr_rows,
+  countIf(trigger = 'other') AS other_rows`;
 
 // A workflow by its file, as the runner-hours name it: pull for
 // .github/workflows/pull.yml.
@@ -242,13 +262,15 @@ const PERIOD_START: Record<TrendRollup, string> = {
   month: "toStartOfMonth(day)",
 };
 
-// The trend's runner-hours by period, owner and runner label, all of them
-// and those of pushes to main (the trigger push:main), for cost per commit:
-// summed by period, test file and label first, so the owners join and split
-// a row per file and label rather than per environment and workflow, which
-// over a year is about a tenth of the work, then split evenly among each
-// file's owners (ci.owners, read now) as the runner-hours are, or the bucket
-// of hours no owner is given. Rounded to 0.0001 h, a third of a second.
+// The trend's runner-hours by period, owner and runner label, all of them,
+// those of pushes to main (the trigger push:main), for cost per commit, and
+// those of PR-triggered jobs (pull_request and ciflow), for cost per active
+// PR: summed by period, test file and label first, so the owners join and
+// split a row per file and label rather than per environment and workflow,
+// which over a year is about a tenth of the work, then split evenly among
+// each file's owners (ci.owners, read now) as the runner-hours are, or the
+// bucket of hours no owner is given. Rounded to 0.0001 h, a third of a
+// second.
 export function trendQuery(rollup: TrendRollup): string {
   return `
 WITH
@@ -256,7 +278,8 @@ WITH
     SELECT toString(${PERIOD_START[rollup]}) AS period, test_file,
       arrayStringConcat(runner_labels, ',') AS label,
       sum(occupancy_runner_milliseconds) AS ms,
-      ${MAIN_MS}
+      ${MAIN_MS},
+      ${PR_MS}
     FROM ${TEST_COST}
     WHERE repo = {repo: String}
       AND ${IN_WINDOW}
@@ -266,7 +289,8 @@ WITH
   )
 SELECT period, owner, label,
   round(sum(ms / length(owner_list)) / 3600000, 4) AS runner_hours,
-  round(sum(main_ms / length(owner_list)) / 3600000, 4) AS main_runner_hours
+  round(sum(main_ms / length(owner_list)) / 3600000, 4) AS main_runner_hours,
+  round(sum(pr_ms / length(owner_list)) / 3600000, 4) AS pr_runner_hours
 FROM (
   ${WITH_OWNERS}
 )
@@ -282,8 +306,10 @@ SETTINGS join_use_nulls = 0`;
 // with data is one the rollup holds, as coverageQuery counts them, not one
 // the scope's workflows ran. A day is filling while its latest computation
 // began less than FILLING_HOURS after the day began: jobs that started on it
-// are still finishing. The day is spelled day_utc: an alias named day would
-// stand for the column in WHERE.
+// are still finishing. pr_rows and other_rows count the group's rows of
+// every workflow (PR_SPLIT_ROWS); a day's groups together count all of its
+// rows. The day is spelled day_utc: an alias named day would stand for the
+// column in WHERE.
 export function trendDailyQuery(): string {
   return `
 SELECT toString(day) AS day_utc,
@@ -291,6 +317,9 @@ SELECT toString(day) AS day_utc,
   round(sumIf(occupancy_runner_milliseconds, ${IN_SCOPE}) / 3600000, 4) AS runner_hours,
   round(sumIf(occupancy_runner_milliseconds,
     ${IN_SCOPE} AND trigger = 'push:main') / 3600000, 4) AS main_runner_hours,
+  round(sumIf(occupancy_runner_milliseconds,
+    ${IN_SCOPE} AND ${PR_TRIGGERS}) / 3600000, 4) AS pr_runner_hours,
+  ${PR_SPLIT_ROWS},
   max(computed_at) < addHours(toDateTime(min(day), 'UTC'), ${FILLING_HOURS}) AS filling
 FROM ${TEST_COST}
 WHERE repo = {repo: String}
@@ -298,6 +327,9 @@ WHERE repo = {repo: String}
   AND ${LATEST_DAY_ROWS}
 GROUP BY day_utc, label`;
 }
+
+// The days of one range, both ends included.
+export const IN_RANGE = "day BETWEEN {from: Date} AND {to: Date}";
 
 // The days of two periods compared, A and B, both ends included.
 export const IN_SIDES = `(day BETWEEN {a_from: Date} AND {a_to: Date}

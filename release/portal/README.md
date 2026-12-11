@@ -119,11 +119,13 @@ cannot read the state, scans the release as before.
 | `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
+| `issue_checklist` | `repo`, `issue`, `max_unchecked` | the issue has at most `max_unchecked` unchecked task-list checkboxes (below) |
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
+| `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
@@ -140,11 +142,23 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_issue_state` and `version_bumped` are collected by
-`record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
-scan. A `github_issue_state` step whose `issue` is `{tracker_issue}` or
-`{validation_issue}` finds the issue by the `discovery` rules below; its evidence links to
-the issue, which is also where HUD takes the release's tracker and validation links from.
+`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped` and
+`issue_checklist` are collected by `record_github_steps` in
+`tools/analytics/github_analyze.py`, part of the daily in-flight scan. A
+`github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
+`{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
+`repo`; its evidence links to the issue, which is also where HUD takes the release's
+tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
+so a bare tag does not satisfy the check.
+
+The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
+(`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
+`release-notes-review`). Step 2.18 is done once the issue exists. Step 3.8 is in progress
+while it is open and done once it is closed. The validation issue (`{validation_issue}`,
+e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: step 2.7
+is done once it exists, steps 2.8 and 3.5 count its unchecked items (`issue_checklist`,
+below), and step 4.10 is in progress while it is open and done once it is closed on
+release day.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -163,6 +177,12 @@ the evidence as `wrong_branch`; a link that does not identify a pull request is 
 `unresolved`. Neither is silently treated as complete. The collector records the tracker
 comment, its category and trunk-PR link when present, so the board can show the
 outstanding requests separately from milestone items.
+
+`issue_checklist` counts the `- [ ]` and `- [x]` task-list items in the issue body. Steps 2.8
+(during the RCs) and 3.5 (against the final RC) use it on the validation issue: each is in
+progress while an item is unchecked and done once every item is checked. The evidence shows
+whether the issue is open and the count, for example "#208911 is open: 31 of 39 items
+unchecked", and the details list the unchecked items.
 
 A pick often names its issue only in the PR body, which the squashed commit on the release
 branch does not keep. So after the cut the scan also asks GitHub which PRs merged into the
@@ -283,6 +303,15 @@ that is not a dry run reports `staged` (step 3.6: the staging step succeeded) an
 wheel declares the same metadata and none is over 850 MB, against PyPI's 1 GB limit for
 torch). A failure is reported as blocked, with the check's summary as the evidence.
 
+Steps 3.6 and 3.7 are scoped to the RC (`rc_scoped`): the run reports them for the newest
+`v{version}-rcN` tag of pytorch/pytorch, the RC whose binaries are in the test channel
+(`--rc` overrides it). Once a newer RC tag is out (the daily collector records the RC tags),
+the board shows both steps in progress again, with the earlier RC's state as the evidence
+(`rc3 (done): ...; not yet for rc4`), until a staging run reports the new RC; with
+`blocks_in_phase` they are blocking in the final RC phase until then. A row written before the step was scoped, without an RC,
+counts for the RC that was out when it was written. Other `rc_scoped` steps are checked
+by collectors for every RC, so a new RC starts them at to do.
+
 `triton_release_branch` and `pypi_release` are checked by `tools/analytics/triton_scan.py`, the
 `triton-scan` job of GitHub Analytics Daily, for every release in flight, from `versions.triton`
 of its release file (a release without it leaves both steps to do and the job warns). The
@@ -355,9 +384,12 @@ RC attribution requires every generated binary workflow in the pinned checkout t
 successfully for the latest RC tag and commit. Those workflows contain the wheel/libtorch
 build, test and upload stages. Docker does not gate the download.pytorch.org check. This
 follows the [RC attribution contract in #9592](https://github.com/pytorch/test-infra/issues/9592#issuecomment-7312164802).
+The binary workflows do not gate the GitHub Container Registry check (2.17) either:
+`docker-release.yml` builds the RC images on the RC tag push, so 2.17 depends on the RC
+tag (2.1) and is collected even while the binary workflows are still running.
 Test-channel filenames are reused between RCs, so a completed failed build can leave files
 from an earlier RC. Failed, cancelled, missing or running binary workflows leave the RC
-unattributed and write no artifact or step observations. The command exits nonzero and
+unattributed and write no download.pytorch.org artifact or step observations. The command exits nonzero and
 reports the reasons in error annotations and a job summary, linking to the unsuccessful
 workflow runs. Run discovery reads all pages and uses the latest run of each binary workflow.
 Upload timestamps remain metadata and do not gate attribution. The event records workflow
@@ -421,8 +453,8 @@ matrix. A value is a URL, or `{test, release}` for one that moves when the relea
 ### Template variables
 
 Check parameters can use `{version}`, `{minor}`, `{branch}`, `{rc}`, `{tracker_issue}`,
-`{validation_issue}`, `{milestone}`, `{tracker_issue_url}` and `{validation_issue_url}`.
-The last four come from the release file. `{triton_version}` is `versions.triton`. Any other
+`{validation_issue}`, `{release_notes_issue}`, `{milestone}`, `{tracker_issue_url}` and
+`{validation_issue_url}`. The last six come from the release file or discovery. `{triton_version}` is `versions.triton`. Any other
 `{name}` is an error.
 
 ## releases/&lt;version&gt;.yml
@@ -437,7 +469,7 @@ add: []                      # complete steps for this release only
 # Optional, only to override what is derived or discovered:
 # type: minor                # derived: X.Y.0 is minor, X.Y.Z is patch
 # branch: release/2.16       # derived: release/X.Y
-# links: {milestone: "2.16.0", tracker_issue: 123456, validation_issue: 123457}
+# links: {milestone: "2.16.0", tracker_issue: 123456, validation_issue: 123457, release_notes_issue: 481}
 ```
 
 The resolved config applies the file to `steps.yml` in this order: `remove`, then
@@ -454,6 +486,7 @@ A release file does not name the release's GitHub objects. The `discovery` block
 | Milestone | the milestone in `pytorch/pytorch` titled exactly with the version, e.g. `2.16.0` |
 | Tracker issue | an issue with the `release tracker` label titled `[v2.16.0] Release Tracker` (a dot after the `v` is accepted) |
 | Validation issue | for a minor release, `Release 2.16 validations ...` or `Release 2.16.0 validations ...`; for a patch release, `Release 2.15.1 validations ...` |
+| Release notes issue | an issue in `meta-pytorch/torch-release-notes` with the `release-notes-review` label whose title names the version, e.g. `[2.16.0] Release notes review`; if no title does, one whose description does (`match_body`). The version must not be part of a longer one |
 
 The collector finds them for its own checks, and HUD finds them again when it draws a
 release, from the same rules. If several issues match, the newest wins. If none matches, the link is empty and the steps

@@ -404,3 +404,88 @@ noise, so it was not kept. None is heavy: under 3 CPU-s for 28 days.
 Answer sizes, raw / gzip: 7 days 0.48 / 0.04 MB in hours, 0.71 / 0.12 MB with day cells
 (14,621 cells); 28 days 0.54 / 0.04 MB, 1.40 / 0.37 MB (52,357 cells). Re-measure once
 the rollup holds 90+ days.
+
+## Active PRs and PR-triggered hours
+
+Cost per active PR divides the runner-hours of triggers `pull_request` and `ciflow`
+(`PR_MS`, `PR_TRIGGERS`) by each day's active pull requests (`activePrsQuery` in `activePrs.ts`), read from
+`default.workflow_run` as its own query beside the others of `/trend`, `/scope` and
+`/series`, so an answer waits for the slowest query, not their sum. Measured 2026-12-08
+on production ClickHouse 26.6.1 through the read-only database user (the old analyzer),
+pytorch/pytorch, server time and peak memory per run:
+
+| Active PRs over                                   | Days | Server time | Peak memory |
+| ------------------------------------------------- | ---- | ----------- | ----------- |
+| One window, Dec 1 – 7                             | 7    | 2.06–3.33 s | 126–137 MB  |
+| Two sides back to back (7v7)                      | 14   | 2.8 s       | 171 MiB     |
+| One range, Nov 17 – Dec 7                         | 21   | 2.04 s      | 244 MB      |
+| Two sides, Nov 17 – 23 and Dec 1 – 7              | 14   | 1.89 s      | 226 MB      |
+| Two sides a year apart (Dec 1 – 7, 2025 and 2026) | 14   | 1.79 s      | 171 MB      |
+| The same, pruned to the span between the sides    | 14   | 2.95 s      | 1.48 GB     |
+| The trend's daily window, Jan 1 – Dec 7           | 341  | 4.38 s      | 1.36 GB     |
+| The same, from the rollup's first day (shipped)   | 341  | 2.72 s      | 351 MB      |
+| The widest range a request takes                  | 400  | 3.46 s      | 1.36 GiB    |
+
+Two sides prune `run_started_at` to their two ranges (an OR), not to the span between
+them: a year between the sides read the year. Every window also starts no earlier than
+the repository's first day in `test_cost` (2026-10-29 for pytorch/pytorch), a scalar on
+the table's `(repo, day)` prefix, since active PRs count only on days the rollup holds:
+the trend's daily window starts January 1 (or earlier), and without it every `/trend`
+read a year of runs, 4.4 s and 1.4 GB; with it, 2.7 s and 351 MB, the same counts. Dec
+1 – 7 counted 539, 528, 454, 418, 162, 60 and 359 active PRs for pytorch/pytorch.
+
+The table above is server time at the default threads. CPU, measured 2026-12-08 with
+`max_threads` 1 (the CPU-seconds proxy: the read-only user cannot read
+`system.query_log`), was higher than it suggests, and is what the shipped query cuts:
+
+| Active PRs over (pytorch/pytorch unless named) | Days | Before | Shipped |
+| ---------------------------------------------- | ---- | ------ | ------- |
+| The trend's daily window from Oct 29 to Dec 7  | 40   | 14.4 s | 4.8 s   |
+| Two sides back to back (7v7)                   | 14   | 12.6 s | 4.4 s   |
+| One range, Nov 24 – Dec 7 (`/series`)          | 14   | —      | 3.8 s   |
+| pytorch/vision (no rows), the trend's window   | 0    | 19.6 s | 1.9 s   |
+
+At the default threads the shipped query answers the trend's window in 1.8 s and the
+7v7 sides in 1.6 s. Nothing reaches the ten CPU-seconds that call for the heavy
+workload, so the query stays untagged; trend, scope and series ask for it with the
+server's one-minute query cache (`useQueryCache`), which serves the requests that
+follow within the minute for the same repository and days.
+
+- `workflow_run` is ordered by `(id, dynamoKey)`: `run_started_at` prunes no granule
+  (`EXPLAIN indexes = 1`: 16,093 of 16,093), so every read reads `run_started_at` of
+  the whole table. Left to choose the PREWHERE, ClickHouse also reads the repository's
+  name for every row: 7 days of runs grouped took 7.7 s on one thread, and 1.7 s with
+  `PREWHERE` on the start alone (the repository and the events in `WHERE`). Adding the
+  repository's name to the PREWHERE brings it back to 7.5 s.
+- A repository without rows in `test_cost` bounds the runs at 2200-01-01 (`count() = 0`),
+  so it keeps none: before, `min` over no rows read from 1970-01-01, every run of
+  the repository in the window (pytorch/vision: 196 days with active PRs).
+- The repository's pull request numbers are an IN set without `DISTINCT`: with it,
+  that read with `pr_by_sha` took 1.76 s on one thread, without it 0.71 s.
+- Pruning `pr_by_sha` by its key, `head_sha IN` the runs' SHAs, and the pull requests to
+  the numbers those SHAs map to, was measured and not shipped: ClickHouse computes a CTE
+  once per reference, so the SHAs read `workflow_run` again. On the trend's window, one
+  thread, the runs CTE referenced again took 14.8 s and a separate scan of the SHAs
+  12.7 s, against 6.3 s without the pruning (all three with `DISTINCT`).
+- Each attempt of a run counts on its own start's day (`GROUP BY id, run_attempt`), so a
+  day counts the same whatever window asks for it. Against one run per id, Dec 1 – 7
+  gained one active PR on Dec 2 and one on Dec 4 (first attempts of runs re-run on a
+  later day) and lost none.
+
+The PR-triggered hours add a `sumIf` beside push:main's to the queries that already read
+the rows; whether a day has a PR-trigger split (`pr_unclassified`) counts its latest
+computation's rows by trigger:
+
+| Query                                                | Days | Server time | Peak memory |
+| ---------------------------------------------------- | ---- | ----------- | ----------- |
+| `trendDailyQuery`, with `pr_runner_hours` and counts | 40   | 0.41 s      | 122 MB      |
+| `trendDailyQuery` as before                          | 40   | 0.63 s      | 73 MB       |
+| `trendQuery("week")`, with `pr_runner_hours`         | 43   | 0.56 s      | 199 MB      |
+| `scopeQuery` root by=o, with `pr_runner_hours` (7v7) | 14   | 0.79 s      | 121 MB      |
+| `scopeDaysQuery`, with `pr_unclassified` (7v7)       | 14   | 1.11 s      | 90 MB       |
+
+While the table's trigger lacks `'pull_request'` or `'ciflow'`, a comparison with the
+missing value is false without error, inside `IN` too (`trigger IN ('pull_request',
+'ciflow')` returns 0 rows, checked on the 2-value `Enum8('push:main' = 1, 'other' = 2)`
+and on a 3-value one without `'ciflow'`): before the table holds them, the PR hours read
+0 and every day is in `pr_unclassified`, as it should be until the days are recomputed.

@@ -6,6 +6,9 @@
 // in place, and the head's totals in hours and in $ with the FAKE weekly
 // rates.
 
+import ButterflyRow, {
+  rowTooltip,
+} from "components/tests/cost/drill/ButterflyRow";
 import DrillTable from "components/tests/cost/drill/DrillTable";
 import ScopeHead from "components/tests/cost/drill/ScopeHead";
 import ScopeTrail from "components/tests/cost/drill/ScopeTrail";
@@ -741,5 +744,81 @@ describe("drill components (SSR)", () => {
     } finally {
       quiet.mockRestore();
     }
+  });
+});
+
+describe("per active PR", () => {
+  const head = (drill: DrillModel) => <ScopeHead drill={drill} />;
+
+  test("the root head reads per active PR, the other per per day, and active PRs a day", () => {
+    const w = words(render({}, all, { per: "pr" }));
+    expect(w).toMatch(/B per active PR \S+ h/);
+    expect(w).toMatch(/A per active PR \S+ h/);
+    expect(w).toContain("Per day 50.7K h → 43.9K h");
+    expect(w).toContain("Pushes to main");
+    // A: 2,260 active PRs over 7 days; B: 2,363.
+    expect(w).toContain("Active PRs 323 → 338 a day");
+    expect(w).toContain("Owners · runner-hours per active PR");
+    expect(w).toContain("B total 307.1K h · 7 days");
+    // Per day and per commit show no active PRs.
+    for (const per of ["day", "commit"] as const) {
+      expect(words(render({}, head, { per }))).not.toContain("Active PRs");
+    }
+    // One level down: the share of the parent, no active PRs.
+    const owner = words(render({ trail: [IND] }, head, { per: "pr" }));
+    expect(owner).toContain("B per active PR");
+    expect(owner).not.toContain("Active PRs");
+  });
+
+  test("a row without PR hours on either side reads not on PRs", () => {
+    const view = levelView(ROOT as unknown as CostScope, {
+      unit: "hours",
+      per: "pr",
+      pricer: null,
+    });
+    const row = {
+      ...view.rows[0],
+      a: 0,
+      b: 0,
+      delta: 0,
+      notOnPr: true,
+      notOnMain: false,
+    };
+    const scale = halfScale(view.rows);
+    const change = changeScale([changeMetric(row, "h")]);
+    const draw = (per: Per) =>
+      words(
+        renderToStaticMarkup(
+          <ButterflyRow
+            row={row}
+            kind="row"
+            scale={scale}
+            change={change}
+            chg="h"
+            unit="hours"
+            per={per}
+          />
+        )
+      );
+    expect(draw("pr")).toContain("not on PRs");
+    expect(draw("commit")).not.toContain("not on");
+    expect(draw("day")).not.toContain("not on");
+    // The other per of a per active PR row's tooltip is per day.
+    const tip = words(
+      renderToStaticMarkup(
+        <>
+          {rowTooltip({
+            row: view.rows[0],
+            context: "",
+            unit: "hours",
+            per: "pr",
+            parentB: null,
+            parentName: "",
+          })}
+        </>
+      )
+    );
+    expect(tip).toContain("Per day");
+    expect(tip).not.toContain("Per commit");
   });
 });
