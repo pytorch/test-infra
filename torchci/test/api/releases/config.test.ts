@@ -142,7 +142,7 @@ describe("the committed config", () => {
     expect(ReleaseConfigSchema.parse(minor)).toEqual(minor);
     expect(ReleaseConfigSchema.parse(patch)).toEqual(patch);
     expect(minor.steps).toHaveLength(53);
-    expect(patch.steps).toHaveLength(37);
+    expect(patch.steps).toHaveLength(38);
     expect(minor.dates).toEqual({
       branch_cut: "2026-11-30",
       final_rc: "2026-12-07",
