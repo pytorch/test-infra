@@ -5,7 +5,9 @@ description: |
   `greenlight check-config` and runs GreenLight's policy drift tests against
   the repo's review policy (.github/greenlight/SKILL.md), using the GreenLight
   code shipped with this action's pytorch/test-infra ref. On a pull_request
-  event the checks run only when the PR touches .github/greenlight.
+  event the checks run only when the PR touches .github/greenlight. Runs on a
+  GitHub-hosted runner or in a container with bash and python3: uv provides
+  the Python the checks run on.
 
 inputs:
   repo:
@@ -35,52 +37,78 @@ runs:
           exit 0
         fi
 
-        greenlight_dir=.github/greenlight
-        in_greenlight_dir() {
-          [[ "$1" == "$greenlight_dir" || "$1" == "$greenlight_dir/"* ]]
-        }
+        run="$(python3 - <<'PY'
+        import json
+        import os
+        import sys
+        import urllib.request
 
-        # One record per changed file; removed files and the old name of a renamed file count too.
-        files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
-          --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"
-
-        run=false
-        records=0
-        while IFS=$'\t' read -r filename previous_filename; do
-          [[ -n "$filename" ]] || continue
-          records=$((records + 1))
-          if in_greenlight_dir "$filename" || in_greenlight_dir "$previous_filename"; then
-            run=true
-            break
-          fi
-        done <<< "$files"
-
+        GREENLIGHT_DIR = ".github/greenlight"
+        PAGE_SIZE = 100
         # The API lists at most 3000 files, so a list that long may be missing the ones that matter.
-        if (( records >= 3000 )); then
-          run=true
-        fi
+        MAX_FILES = 3000
+
+
+        def in_greenlight_dir(path):
+            return path == GREENLIGHT_DIR or path.startswith(GREENLIGHT_DIR + "/")
+
+
+        def fetch_page(page):
+            url = "{}/repos/{}/pulls/{}/files?per_page={}&page={}".format(
+                os.environ["GITHUB_API_URL"],
+                os.environ["GITHUB_REPOSITORY"],
+                os.environ["PR_NUMBER"],
+                PAGE_SIZE,
+                page,
+            )
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                files = json.load(response)
+            if not isinstance(files, list):
+                sys.exit("Unexpected response listing page {} of the PR's files".format(page))
+            return files
+
+
+        def touches_greenlight():
+            records = 0
+            page = 1
+            while records < MAX_FILES:
+                files = fetch_page(page)
+                # One record per changed file; removed files and the old name of a renamed file count too.
+                for entry in files:
+                    records += 1
+                    if in_greenlight_dir(entry["filename"]) or in_greenlight_dir(
+                        entry.get("previous_filename") or ""
+                    ):
+                        return True
+                if len(files) < PAGE_SIZE:
+                    return False
+                page += 1
+            return True
+
+
+        print("true" if touches_greenlight() else "false")
+        PY
+        )"
 
         if [[ "$run" != true ]]; then
-          echo "This PR changes nothing under $greenlight_dir; skipping the GreenLight config and policy checks"
+          echo "This PR changes nothing under .github/greenlight; skipping the GreenLight config and policy checks"
         fi
         echo "run=$run" >> "$GITHUB_OUTPUT"
-
-    - name: Set up Python
-      id: setup-python
-      if: steps.detect.outputs.run == 'true'
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-      with:
-        python-version: "3.13"
-        update-environment: false
 
     - name: Set up uv
       if: steps.detect.outputs.run == 'true'
       uses: pytorch/test-infra/.github/actions/setup-uv@main
       with:
-        # Exports UV_PYTHON for the rest of the job. GreenLight's uv settings only accept a system
-        # Python, and without an explicit one setup-uv probes the interpreter the checkout's own
-        # Python settings select.
-        python-version: ${{ steps.setup-python.outputs.python-path }}
+        # Exports UV_PYTHON for the rest of the job.
+        python-version: "3.13"
 
     - name: Check the GreenLight config and review policy
       if: steps.detect.outputs.run == 'true'
@@ -89,8 +117,10 @@ runs:
         CONFIG_PATH: .github/greenlight/config.yml
         POLICY_PATH: .github/greenlight/SKILL.md
         REPO: ${{ inputs.repo }}
-        PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
         PYTHONDONTWRITEBYTECODE: "1"
+        # GreenLight's project only allows a system Python; here uv provides its own 3.13, so the
+        # check needs none on the runner.
+        UV_PYTHON_PREFERENCE: only-managed
       run: |
         set -euo pipefail
 
@@ -107,10 +137,6 @@ runs:
         # GreenLight's policy drift tests read the policy from this path.
         install -D -m 0644 "$workspace/$POLICY_PATH" "$TEST_INFRA/.claude/skills/greenlight-review/SKILL.md"
 
-        # setup-python ran with update-environment false, so its shared libpython is not on the
-        # loader path where the tool cache sits outside the path the build baked in (containers).
-        python_home="$(dirname "$(dirname "$PYTHON_PATH")")"
-        export LD_LIBRARY_PATH="$python_home/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/greenlight-venv"
         # uv resolves a command name against the current directory first, so run it from GreenLight's
         # own tree, never from the checkout under review.
