@@ -219,6 +219,11 @@ def resolve_authorized_logins(client: AuthzClient, repo: str = constants.TARGET_
     return resolve_merge_rules(client, repo).authorized
 
 
+def is_ghstack_head(ref: str) -> bool:
+    """Whether ``ref`` is a ghstack PR's head branch, as trymerge matches it."""
+    return _GHSTACK_HEAD_REF.match(ref) is not None
+
+
 def native_stack_trunk(pr: _BasedPR) -> str | None:
     """Return the trunk branch of the GitHub-native stack the PR is in, or None when it is in none.
 
@@ -239,7 +244,7 @@ def accepts_base(pr: _BasedPR) -> bool:
     """
     return (
         pr.base.ref == constants.TARGET_BRANCH
-        or _GHSTACK_HEAD_REF.match(pr.head.ref) is not None
+        or is_ghstack_head(pr.head.ref)
         or native_stack_trunk(pr) == constants.TARGET_BRANCH
     )
 

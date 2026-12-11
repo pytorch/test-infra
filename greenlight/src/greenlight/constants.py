@@ -119,6 +119,14 @@ FINGERPRINT_QUIET = timedelta(seconds=120)
 DEFAULT_FULL_TICK_MINUTES = 240
 MIN_FULL_TICK_MINUTES = 60
 MAX_FULL_TICK_MINUTES = 1440
+# The HUD webhook tables the change feed reads count as stale once their newest row is older than this.
+# Reviews and inline review comments arrive more sparsely than PR and issue-comment events, so a quiet
+# night or weekend does not read as a wedged stream.
+CHANGE_FEED_PR_MAX_LAG = timedelta(minutes=10)
+CHANGE_FEED_COMMENT_MAX_LAG = timedelta(minutes=15)
+CHANGE_FEED_REVIEW_MAX_LAG = timedelta(minutes=60)
+CHANGE_FEED_CONNECT_TIMEOUT_SECONDS = 10
+CHANGE_FEED_QUERY_TIMEOUT_SECONDS = 20
 # The scan's label pass starts a PR only this soon after the tick's listing starts, in every run mode. Against the
 # scan Lambda's 300 s function timeout, that typically leaves room, though it guarantees none, for the writes of a
 # PR started just before it and for the Dr. CI poke drain that ends the scan.

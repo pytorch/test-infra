@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -57,7 +57,11 @@ def _ensure_clickhouse_cloud_no_proxy() -> None:
             os.environ[var] = ",".join([*entries, _CLICKHOUSE_CLOUD_DOMAIN])
 
 
-def connect() -> Client:
+def connect(*, connect_timeout: int | None = None, send_receive_timeout: int | None = None) -> Client:
+    """Open a client; each timeout (seconds) reaches ``clickhouse_connect`` only when given, else its default applies.
+
+    These are client-side HTTP timeouts, not query SETTINGS: a ``readonly=1`` user refuses per-query SETTINGS.
+    """
     host = _host_from_env()
     username = _require_env("CLICKHOUSE_USERNAME")
     password = _require_env("CLICKHOUSE_PASSWORD")
@@ -65,6 +69,11 @@ def connect() -> Client:
     _ensure_clickhouse_cloud_no_proxy()
     import clickhouse_connect  # lazy: keeps this module importable without the dep
 
+    timeouts: dict[str, Any] = {
+        name: value
+        for name, value in (("connect_timeout", connect_timeout), ("send_receive_timeout", send_receive_timeout))
+        if value is not None
+    }
     client: Client = clickhouse_connect.get_client(
         host=host,
         username=username,
@@ -72,5 +81,6 @@ def connect() -> Client:
         port=port,
         secure=True,
         interface="https",
+        **timeouts,
     )
     return client
