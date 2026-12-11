@@ -140,7 +140,10 @@ The `eval_hash` land-guard (`pr_hash.compute_pr_hash` /
 `misc.greenlight_pr_state` by `verdict`. The land-time gate lives on `pytorch/pytorch`
 (`.github/scripts/greenlight_guard.py`, called from `trymerge.py`): it reads the recorded row
 back over HTTP through `https://hud.pytorch.org/api/greenlight/pr_state` and gates on the stored
-`head_sha`, not on `eval_hash`.
+`head_sha`, not on `eval_hash`. The fingerprint covers the head SHA, the merge-authorized human
+comments and reviews, and from scheme 7 the PR description normalized by `pr_hash.normalize_pr_body`
+(ghstack's stack list, `ghstack-source-id:` and `Differential Revision:` lines and pytorchbot's
+`cc @...` line removed), so an edited description is reviewed again.
 
 Add new logic inside `review.run()`, which **must keep raising on
 failure** (it does not catch). The CLI runs the `review` phase
