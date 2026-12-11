@@ -497,8 +497,13 @@ until it resets. The repo's tick memory (kept fingerprints, an `off` repo's drai
 ETag) and its eligibility snapshot live in the DynamoDB table named by
 `PYTORCH_GREENLIGHT_STATE_TABLE` (`scan_store`), so the Lambda alternates full and fast ticks; a
 CLI one-shot always lists in full (see Usage). The function's reserved concurrency must leave room
-for the planner and `PYTORCH_GREENLIGHT_MAX_WORKERS` workers (`MAX_WORKERS + 2`): a throttled
-asynchronous invoke is dropped, and the repo waits for a later tick. The scan's
+for the planner and `PYTORCH_GREENLIGHT_MAX_WORKERS` workers (`MAX_WORKERS + 2`). Lambda's own
+defaults would queue a throttled asynchronous invoke for up to 6 hours and run a failed worker twice
+more; the function's event invoke config in the gha-infra terraform (`maximum_retry_attempts = 0`,
+`maximum_event_age_in_seconds = 60`) instead drops a throttled worker invoke within a minute and
+never retries a failed one, so a repo whose worker did not run waits for a later tick. The planner
+raises after invoking the others when any invoke call fails, so a missing or broken self-invoke
+permission shows as a planner error. The scan's
 GitHub token must be able to list the repository's issues (`GET /repos/{owner}/{repo}/issues`,
 through public read access or the Issues: read permission); if it cannot, every fast tick fails
 loudly while full ticks still run.

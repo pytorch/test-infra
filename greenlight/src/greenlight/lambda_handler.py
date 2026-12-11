@@ -271,6 +271,8 @@ def _run_planner(env: _Env) -> dict[str, object]:
             else:
                 invoked.append(repo)
     logger.info("Planned %s: active %s, invoked %s, deferred %s", list(repos), active, invoked, deferred)
+    if failed := [repo for repo in chosen if repo not in invoked]:
+        raise RuntimeError(f"Failed to invoke the worker for {failed}; invoked {invoked}")
     return {"status": "ok", "invoked": invoked}
 
 

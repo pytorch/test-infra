@@ -315,13 +315,26 @@ def test_planner_isolates_a_failed_invoke(fakes, caplog):
 
     fakes.lambda_client.invoke.side_effect = invoke
 
-    with caplog.at_level(logging.ERROR, logger="greenlight.lambda_handler"):
-        result = lambda_handler.handler({}, object())
+    with (
+        caplog.at_level(logging.ERROR, logger="greenlight.lambda_handler"),
+        pytest.raises(RuntimeError, match=r"Failed to invoke the worker for \['pytorch/b'\]") as raised,
+    ):
+        lambda_handler.handler({}, object())
 
-    assert result == {"status": "ok", "invoked": ["pytorch/a", "pytorch/c"]}
     assert fakes.invoked() == ["pytorch/a", "pytorch/b", "pytorch/c"]
+    assert "['pytorch/a', 'pytorch/c']" in str(raised.value)
     assert "pytorch/b" in caplog.text
     assert "throttled" in caplog.text
+
+
+def test_planner_raises_when_every_invoke_fails(fakes):
+    _fresh_discovery(fakes, ("pytorch/a", "pytorch/b"))
+    fakes.lambda_client.invoke.side_effect = RuntimeError("AccessDeniedException")
+
+    with pytest.raises(RuntimeError, match=r"\['pytorch/a', 'pytorch/b'\]; invoked \[\]"):
+        lambda_handler.handler({}, object())
+
+    assert fakes.invoked() == ["pytorch/a", "pytorch/b"]
 
 
 def test_planner_requires_its_function_name(fakes, monkeypatch):
