@@ -1,7 +1,8 @@
 """Reuse of the fingerprint results a repo's ``ScanMemory`` keeps, for one listing tick.
 
-A result is keyed by what it was computed under: the PR as listed before its fetch (``updated_at``
-and head) and the approver set the fingerprint filtered comments by.
+A result is keyed by what it was computed under: the PR as listed before its fetch (``updated_at``,
+head, and its count of review and comment events when the listing came from the change feed, else
+0) and the approver set the fingerprint filtered comments by.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ class FingerprintKey:
     updated_at: datetime
     head_sha: str
     approvers_digest: str
+    event_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,9 +44,11 @@ class FingerprintCache:
     """One listing tick's view of the fingerprint results its ``ScanMemory`` keeps.
 
     A full tick passes ``reuse=False`` and reads no kept result. ``authorized_logins`` is the set the
-    tick's fingerprints filter comments by; ``updated_at`` and ``head_sha`` are the listing's, and
-    ``now`` is the clock read after the listing. A result is reused only while the PR's listed
-    ``updated_at`` and head and the approver set are those it was stored under. ``commit`` leaves the
+    tick's fingerprints filter comments by; ``updated_at``, ``head_sha`` and ``event_counts`` are the
+    listing's (a PR absent from ``event_counts`` counts 0), and ``now`` is the clock read after the
+    listing. A result is reused only while the PR's listed ``updated_at``, head and event count and the
+    approver set are those it was stored under, so a review dismissal or a comment edit or delete that
+    the change feed counts but that leaves ``updated_at`` alone still misses. ``commit`` leaves the
     memory holding only the results this tick reused or ``store`` kept.
     """
 
@@ -57,12 +61,14 @@ class FingerprintCache:
         updated_at: Mapping[int, datetime | None],
         head_sha: Mapping[int, str | None],
         now: datetime,
+        event_counts: Mapping[int, int] | None = None,
     ) -> None:
         self._memory = memory
         self._previous = memory.fingerprints() if reuse else {}
         self._digest = hashlib.sha256("\n".join(sorted(authorized_logins)).encode()).hexdigest()
         self._updated_at = updated_at
         self._head_sha = head_sha
+        self._event_counts = event_counts or {}
         self._now = now
         self._kept: dict[int, FingerprintEntry] = {}
         self._reused = 0
@@ -103,4 +109,4 @@ class FingerprintCache:
         head_sha = self._head_sha.get(number)
         if updated_at is None or head_sha is None:
             return None
-        return FingerprintKey(updated_at, head_sha, self._digest)
+        return FingerprintKey(updated_at, head_sha, self._digest, self._event_counts.get(number, 0))
