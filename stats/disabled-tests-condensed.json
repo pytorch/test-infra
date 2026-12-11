@@ -642,6 +642,14 @@
       "rocm"
     ]
   ],
+  "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_True_cuda (__main__.TestStreamsCUDA)": [
+    "204333",
+    "https://github.com/pytorch/pytorch/issues/204333",
+    [
+      "linux",
+      "rocm"
+    ]
+  ],
   "test_event_record_after_input_mutation_non_escaping_propagated_propagate_via_record_event_cuda (__main__.TestStreamsCUDA)": [
     "204367",
     "https://github.com/pytorch/pytorch/issues/204367",
@@ -793,6 +801,13 @@
     [
       "mac",
       "macos"
+    ]
+  ],
+  "test_grouped_gemm_strided_False_a_row_major_False_b_row_major_False_2d_3d_gemv_cpu_bfloat16 (__main__.TestGroupedMMCPU)": [
+    "209183",
+    "https://github.com/pytorch/pytorch/issues/209183",
+    [
+      "linux"
     ]
   ],
   "test_hang_then_next_submission_succeeds (__main__.TunableOpRealWorkerTest)": [
@@ -999,14 +1014,6 @@
     "188692",
     "https://github.com/pytorch/pytorch/issues/188692",
     []
-  ],
-  "test_module_dispatch_rechecks_before_honouring_an_opt_out (__main__.TestAOTCompile)": [
-    "206577",
-    "https://github.com/pytorch/pytorch/issues/206577",
-    [
-      "asan",
-      "linux"
-    ]
   ],
   "test_module_dispatch_serves_a_call_the_guard_tree_accepts (__main__.TestAOTCompile)": [
     "207437",
@@ -1384,13 +1391,6 @@
   "test_synchronize_event_threads_all_prior_sync_data (__main__.TestUserStreamCompile)": [
     "191746",
     "https://github.com/pytorch/pytorch/issues/191746",
-    [
-      "linux"
-    ]
-  ],
-  "test_synchronize_threads_all_prior_sync_data (__main__.TestUserStreamCompile)": [
-    "192461",
-    "https://github.com/pytorch/pytorch/issues/192461",
     [
       "linux"
     ]
