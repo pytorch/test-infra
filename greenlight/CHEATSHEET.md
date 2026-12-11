@@ -6,7 +6,8 @@ directory. `just` is the front-end for every workflow — run `just` or
 
 PyTorch Green Light runs one iteration of its `review` phase and exits (cron-like), or
 loops as a daemon with `--loop`; in production the scheduled scan runs as the `greenlight-scan`
-AWS Lambda (EventBridge `rate(5 minutes)`), with the CLI modes kept for local use. It also has the
+AWS Lambda (EventBridge `rate(2 minutes)`; a planner invokes one worker per configured repo), with
+the CLI modes kept for local use. It also has the
 one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
 
 - `review` — scan the open PRs from the evaluation cohort in `--repo` (default `pytorch/pytorch`;
@@ -38,8 +39,8 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   full tick. Each bump, a bot's comment edit such as Dr. CI's included, costs a fresh fetch on every
   tick until one finds it at least two minutes old: at most two with ticks two minutes or more apart,
   more on a `--loop` daemon (60 s apart by default). A change to the approver set refetches every PR
-  on the next tick, and a `--loop` host needs a synced clock. A warm Lambda keeps the tick memory,
-  kept fingerprints included, between invocations; a CLI one-shot always lists in full, and `--pr`
+  on the next tick, and a `--loop` host needs a synced clock. The Lambda keeps each repo's tick
+  memory, kept fingerprints included, in its DynamoDB state table between invocations; a CLI one-shot always lists in full, and `--pr`
   never lists or touches the kept fingerprints. A reverted PR —
   labeled `Reverted`, or with a `REVERTED` row already recorded — is excluded permanently on every
   path: greenlight revokes its own approving review, records the `REVERTED` row unless it is
@@ -200,6 +201,9 @@ the scan flags `--repo`, `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 | `PYTORCH_GREENLIGHT_DRCI_TOKEN` | unset | Dr. CI endpoint key for `drci-poke` and `review`'s dispatch poke (`DRCI_BOT_KEY`); unset skips the poke |
 | `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN` | unset | Optional `x-hud-internal-bot` header value for either poke (`HUD_API_TOKEN`); clears HUD's bot challenge, not an endpoint credential |
 | `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | `greenlight-scan` Lambda only: dispatch cap for the scheduled pass, passed through as `review --max` (`0` fingerprints nothing afresh and dispatches nothing; the scan still lists, still revokes on reverted or ineligible PRs, and still runs its `GL/*` label pass, which then supersedes a human-decided PR only on a fast tick, from its kept result). Non-negative integer, with no upper bound enforced — roughly 30-50 is what fits the 300 s timeout; elsewhere use `--max` |
+| `PYTORCH_GREENLIGHT_STATE_TABLE` | unset (required) | `greenlight-scan` Lambda only: DynamoDB table for leases, the rate-limit latch, discovery and per-repo scan state |
+| `PYTORCH_GREENLIGHT_MAX_WORKERS` | `8` | `greenlight-scan` Lambda only: repo workers running at once (reserved concurrency = this + 2) |
+| `PYTORCH_GREENLIGHT_DISCOVERY_TTL_SECONDS` | `600` | `greenlight-scan` Lambda only: how long the planner reuses its configured-repo list |
 
 Raise verbosity with `--log-level DEBUG` (or `PYTORCH_GREENLIGHT_LOG_LEVEL=DEBUG`); DEBUG also
 logs the resolved `Config`.
@@ -211,8 +215,10 @@ just package   # build dist/greenlight-scan.zip (linux x86_64 / cp313 wheels) fo
 ```
 
 In production the scheduled scan runs as the `greenlight-scan` AWS Lambda
-(`pytorch-gha-infra-2`, `us-east-1`, EventBridge `rate(5 minutes)`), not via the CLI or a GHA
-workflow. The zip ships in test-infra's shared lambda release: a push to `main` touching
+(`pytorch-gha-infra-2`, `us-east-1`, EventBridge `rate(2 minutes)`), not via the CLI or a GHA
+workflow: each tick's planner invokes one worker per configured repo with no live lease (at most
+`PYTORCH_GREENLIGHT_MAX_WORKERS`), every repo through the same path, state in the DynamoDB table
+`PYTORCH_GREENLIGHT_STATE_TABLE` ([REPOS.md](REPOS.md) "Which repos the scheduled scan serves"). The zip ships in test-infra's shared lambda release: a push to `main` touching
 `greenlight/**` cuts a `v<timestamp>` tag whose Release carries `greenlight-scan.zip` alongside
 the other lambda zips -> pin that tag in the `pytorch-gha-infra-2` `runners/common/Terrafile`
 -> `terraform apply` in `runners/regions/us-east-1`.

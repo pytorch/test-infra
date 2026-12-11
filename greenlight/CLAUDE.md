@@ -163,13 +163,19 @@ interrupt blocking C calls (e.g. DNS) or off-main-thread work; and a hard watchd
 force-exits the process a grace period later, the real backstop for hangs the soft timeout
 cannot reach.
 
-In production the scheduled scan instead deploys as the `greenlight-scan` AWS Lambda: it runs
-the one-shot path with no single-instance lock and both hang-guard layers off
-(`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`; the watchdog's `os._exit` is wrong under Lambda),
-relying on `reserved_concurrent_executions=1` and the Lambda function timeout instead. The repo's
-config is read every scan; a warm Lambda keeps the scan's tick memory (kept fingerprints, a drain's
-progress) and its merge-rules (eligibility) caches between invocations; a CLI one-shot always lists
-in full.
+In production the scheduled scan instead deploys as the `greenlight-scan` AWS Lambda
+(`lambda_handler`). Its scheduled event runs a planner: it reads the configured repos
+(`discovery`: the installation's public, live repos whose config gives them work, cached 10
+minutes) and asynchronously invokes the function once per repo without a live lease, at most
+`PYTORCH_GREENLIGHT_MAX_WORKERS` at a time, least recently started first. Every repo,
+pytorch/pytorch included, takes the same worker path: take the repo's lease (`scan_store`), mint a
+token scoped to the repo and the dispatch repo, and run one scan on the one-shot path with no
+single-instance lock and both hang-guard layers off (`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`;
+the watchdog's `os._exit` is wrong under Lambda), the function timeout as the backstop. Each repo's
+tick memory (kept fingerprints, a drain's progress), config ETag and eligibility snapshot live in
+the DynamoDB table `PYTORCH_GREENLIGHT_STATE_TABLE` between invocations, and one rate limit seen
+by any worker latches every repo's GitHub requests until it resets (`quota`). A CLI one-shot keeps
+nothing between runs and always lists in full.
 
 ## Comments
 
