@@ -81,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 52)
+        self.assertEqual(len(resolved["steps"]), 53)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -93,6 +93,27 @@ class TestCommittedConfig(TestCase):
                 "index": "ghcr",
                 "channel": "test",
                 "package_types": ["docker"],
+            },
+        )
+
+    def test_github_release_notes_are_checked_after_the_tag_exists(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(steps["4.5"]["name"], "Release tag and GitHub release created")
+        self.assertEqual(
+            steps["4.11"],
+            {
+                "id": "4.11",
+                "phase": 4,
+                "name": "GitHub release notes published",
+                "tier": "M",
+                "owner": "release-manager",
+                "due": {"anchor": "ga", "offset_days": 0},
+                "depends_on": ["4.5"],
+                "check": {
+                    "type": "github_release_exists",
+                    "repo": "pytorch/pytorch",
+                    "tag": "v{version}",
+                },
             },
         )
 

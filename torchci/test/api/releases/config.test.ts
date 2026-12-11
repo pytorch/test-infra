@@ -141,8 +141,8 @@ describe("the committed config", () => {
     const patch = (await loadReleaseConfig("2.15.1")).config;
     expect(ReleaseConfigSchema.parse(minor)).toEqual(minor);
     expect(ReleaseConfigSchema.parse(patch)).toEqual(patch);
-    expect(minor.steps).toHaveLength(52);
-    expect(patch.steps).toHaveLength(37);
+    expect(minor.steps).toHaveLength(53);
+    expect(patch.steps).toHaveLength(38);
     expect(minor.dates).toEqual({
       branch_cut: "2026-11-30",
       final_rc: "2026-12-07",
@@ -200,7 +200,7 @@ describe("the committed config", () => {
       type: "minor",
       branch: "release/2.99",
     });
-    expect(config.steps).toHaveLength(52);
+    expect(config.steps).toHaveLength(53);
   });
 });
 

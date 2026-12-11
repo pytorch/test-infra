@@ -563,6 +563,14 @@ steps:
     due: {anchor: ga, offset_days: 0}
     depends_on: ["3.5"]
     check: {type: github_issue_state, repo: pytorch/pytorch, issue: "{validation_issue}", expect: closed}
+  - id: "4.11"
+    phase: 4
+    name: GitHub release notes published
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.5"]
+    check: {type: github_release_exists, repo: pytorch/pytorch, tag: "v{version}"}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

@@ -99,6 +99,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repos", "ref", "kind"},
         "optional": set(),
     },
+    "github_release_exists": {
+        "required": {"repo", "tag"},
+        "optional": set(),
+    },
     "github_workflow_run": {
         "required": {"repo", "workflow", "ref"},
         "optional": set(),
@@ -275,6 +279,17 @@ def _check_errors(where: str, check: Any) -> List[str]:
         ):
             errors.append(
                 f"{where}: check github_ref_exists `repos` must be a list of owner/name"
+            )
+    elif ctype == "github_release_exists":
+        repo = check.get("repo")
+        if "repo" in check and not (isinstance(repo, str) and "/" in repo):
+            errors.append(
+                f"{where}: check github_release_exists `repo` must be owner/name"
+            )
+        tag = check.get("tag")
+        if "tag" in check and not (isinstance(tag, str) and tag):
+            errors.append(
+                f"{where}: check github_release_exists `tag` must be a non-empty string"
             )
     elif ctype == "index_listing":
         one_of("index", INDEXES)

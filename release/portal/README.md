@@ -125,6 +125,7 @@ cannot read the state, scans the release as before.
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
+| `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
@@ -141,12 +142,14 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_issue_state`, `version_bumped` and `issue_checklist` are collected by
-`record_github_steps` in `tools/analytics/github_analyze.py`, part of the daily in-flight
-scan. A `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`
-or `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
+`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped` and
+`issue_checklist` are collected by `record_github_steps` in
+`tools/analytics/github_analyze.py`, part of the daily in-flight scan. A
+`github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
+`{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
 `repo`; its evidence links to the issue, which is also where HUD takes the release's
-tracker and validation links from.
+tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
+so a bare tag does not satisfy the check.
 
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
