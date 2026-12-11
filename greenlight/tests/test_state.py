@@ -9,6 +9,7 @@ import pytest
 from clickhouse_connect.driver.binding import bind_query
 
 from greenlight import state
+from greenlight.constants import TERMINAL_STATUSES
 from greenlight.state import PRState
 from tests import ts_source
 
@@ -475,3 +476,53 @@ def test_prstate_is_frozen():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         st.status = "NO_LAND"  # type: ignore[misc]
+
+
+def test_non_terminal_query_filters_the_authoritative_row_after_selecting_it():
+    client = _FakeClient([])
+    connect, _ = _connect_seam(client)
+
+    state.read_non_terminal_pr_numbers(_REPO, connect=connect)
+
+    query, params = client.queries[0]
+    assert query == (
+        "SELECT pr_number FROM (SELECT pr_number, status, eval_hash, head_sha, version, run_id"
+        " FROM misc.greenlight_pr_state WHERE repo = %(repo)s"
+        " ORDER BY pr_number, run_id DESC, version DESC LIMIT 1 BY pr_number) WHERE status NOT IN %(terminal)s"
+    )
+    assert "shadow" not in query
+    assert params == {"repo": _REPO, "terminal": tuple(sorted(TERMINAL_STATUSES))}
+    rendered, _ = bind_query(query, params)
+    assert "status NOT IN ('LAND', 'NO_LAND')" in rendered
+
+
+def test_non_terminal_rows_map_to_a_set_of_ints():
+    client = _FakeClient([{"pr_number": 7}, {"pr_number": "9"}])
+    connect, _ = _connect_seam(client)
+
+    assert state.read_non_terminal_pr_numbers(_REPO, connect=connect) == {7, 9}
+
+
+def test_non_terminal_empty_rows_returns_empty_set():
+    client = _FakeClient([])
+    connect, _ = _connect_seam(client)
+
+    assert state.read_non_terminal_pr_numbers(_REPO, connect=connect) == set()
+
+
+def test_non_terminal_query_error_propagates_and_closes_connection():
+    client = _RaisingClient([])
+    connect, _ = _connect_seam(client)
+
+    with pytest.raises(RuntimeError, match="query boom"):
+        state.read_non_terminal_pr_numbers(_REPO, connect=connect)
+    assert client.closed == 1
+
+
+def test_non_terminal_connection_is_closed_after_read():
+    client = _FakeClient([{"pr_number": 7}])
+    connect, _ = _connect_seam(client)
+
+    state.read_non_terminal_pr_numbers(_REPO, connect=connect)
+
+    assert client.closed == 1

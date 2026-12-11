@@ -145,3 +145,32 @@ def test_connect_bad_port_raises(fake_clickhouse, monkeypatch):
 
     with pytest.raises(ValueError, match="CLICKHOUSE_PORT"):
         clickhouse_client.connect()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "forwarded"),
+    [
+        ({"connect_timeout": 10}, {"connect_timeout": 10}),
+        ({"send_receive_timeout": 20}, {"send_receive_timeout": 20}),
+        ({"connect_timeout": 10, "send_receive_timeout": 20}, {"connect_timeout": 10, "send_receive_timeout": 20}),
+        ({"connect_timeout": None, "send_receive_timeout": None}, {}),
+    ],
+)
+def test_connect_forwards_only_the_timeouts_given(fake_clickhouse, monkeypatch, kwargs, forwarded):
+    monkeypatch.setenv("CLICKHOUSE_HOST", "host.clickhouse.cloud")
+    monkeypatch.setenv("CLICKHOUSE_USERNAME", "user")
+    monkeypatch.setenv("CLICKHOUSE_PASSWORD", "pass")
+
+    clickhouse_client.connect(**kwargs)
+
+    assert fake_clickhouse.calls == [
+        {
+            "host": "host.clickhouse.cloud",
+            "username": "user",
+            "password": "pass",
+            "port": 8443,
+            "secure": True,
+            "interface": "https",
+            **forwarded,
+        }
+    ]
