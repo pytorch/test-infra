@@ -125,7 +125,7 @@ threads for files of 1,300 to 9,300 tests over 13 days, behind a gate that
 answers too big, without scanning, when it predicts more than 45; and the
 banner's organization jobs (`/api/tests/cost/coverage/jobs`), 9.2 seconds on
 one thread for the page's 14 days and 14.1 for the 28 it accepts
-(5.1 and 9.5 seconds at 4 threads). ExecuTorch's opt-in backend trend
+(5.1 and 9.5 seconds at 4 threads). ExecuTorch's backend trend
 (`/api/tests/cost/backends`) uses the same job-table access pattern for up to
 7 days and also uses the heavy workload. The cases gate, the drill's scope and
 series and the banner's test segments stay untagged at 0.1 to 1.6 seconds on

@@ -1,3 +1,4 @@
+const SHARED_CI = "Shared CI";
 const UNCLASSIFIED = "Unclassified";
 
 const EXECUTORCH_RULES = [
@@ -21,6 +22,10 @@ const EXECUTORCH_RULES = [
   ["Core AI", /\bcore-?ai\b/],
   ["RISC-V", /\brisc-?v(?:64)?\b/],
   ["MediaTek", /\bmediatek\b/],
+  // This job sets up Samsung's AI Lite Core SDK and installs the ENN backend.
+  ["Samsung ENN", /\btest-samsung-models-linux\b/],
+  // Explicit portable-kernel rows in the model-test matrices, not generic CPU jobs.
+  ["Portable", /\btest-models-[a-z0-9-]+\(-?[^,]+,-*portable\b/],
 ] as const;
 
 // Repos opt in by supplying attribution rules, not a separate HUD view.
@@ -28,9 +33,12 @@ export const BACKEND_RULES = {
   "pytorch/executorch": {
     matches: EXECUTORCH_RULES,
     shared:
-      /(?:^| \/ )(?:resolve\b|package-golden-artifacts\b|delete-.*artifacts?\b)/,
-    // This matrix row runs TOSA in an otherwise Ethos-U family.
-    override: ["TOSA", /\btest-arm-backend-ethos-u\s*\(test-ootb-tests-tosa\)/],
+      /(?:^| \/ )(?:resolve\b|package-golden-artifacts\b|delete-.*artifacts?\b|ci run decision\b|get changed files\b|unittest-release\b|build-frameworks-ios\b|upload-frameworks-ios\b)/,
+    // These named matrix rows run TOSA in an otherwise Ethos-U family.
+    override: [
+      "TOSA",
+      /\btest-arm-backend-ethos-u\s*\(test-(?:ootb-tests|smaller-stories-llama)-tosa\)/,
+    ],
   },
 } as const;
 
@@ -44,6 +52,7 @@ export function hasBackendBreakdown(
 
 export const BACKEND_NAMES = [
   ...EXECUTORCH_RULES.map(([name]) => name),
+  SHARED_CI,
   UNCLASSIFIED,
 ];
 export type Backend = (typeof BACKEND_NAMES)[number];

@@ -51,6 +51,26 @@ export function hatch(color: string): string {
   return `repeating-linear-gradient(45deg, ${color} 0 2px, transparent 2px 4px)`;
 }
 
+// Five HUD hues, then a texture change rather than another set of hues.
+export function costBackendFill(theme: Theme, position: number): string {
+  const hues = MACHINE_HUES[theme.palette.mode];
+  const solid = [0, 1, 2, 4, 6];
+  const hue = hues[solid[position % solid.length]];
+  const tint = alpha(hue, 0.18);
+  switch (Math.floor(position / solid.length)) {
+    case 0:
+      return hue;
+    case 1:
+      return estimatedFill(hue);
+    case 2:
+      return `repeating-linear-gradient(45deg, ${hue} 0 2px, ${tint} 2px 5px)`;
+    case 3:
+      return `radial-gradient(circle, ${hue} 1px, ${tint} 1.6px) 0 0 / 5px 5px`;
+    default:
+      return `repeating-linear-gradient(0deg, ${hue} 0 2px, ${tint} 2px 5px)`;
+  }
+}
+
 // A machine's hue where it has one.
 export function machineHue(
   theme: Theme,

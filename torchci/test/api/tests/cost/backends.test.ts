@@ -54,7 +54,8 @@ test("seven whole UTC days, including totals above the old cap and bounded job l
     runner_ms: 3600000,
   });
   expect(query).toHaveBeenCalledTimes(1);
-  const [sql, params, , , settings] = query.mock.calls[0];
+  const [sql, params, , cached, settings] = query.mock.calls[0];
+  expect(cached).toBe(true);
   expect(sql).not.toContain("default.workflow_run");
   expect(sql).toContain("sum(runner_ms)");
   expect(sql).toContain("groupArraySorted(8)");
@@ -64,7 +65,7 @@ test("seven whole UTC days, including totals above the old cap and bounded job l
     until: "2026-12-07",
     workflows: [],
   });
-  expect(settings).toEqual(CI_WORKLOAD_HEAVY);
+  expect(settings).toEqual({ ...CI_WORKLOAD_HEAVY, query_cache_ttl: 300 });
 });
 
 test("scoped read filters workflow paths in the same request", async () => {
