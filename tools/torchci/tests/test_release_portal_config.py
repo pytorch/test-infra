@@ -81,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 52)
+        self.assertEqual(len(resolved["steps"]), 53)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -98,11 +98,13 @@ class TestCommittedConfig(TestCase):
 
     def test_github_release_notes_are_checked_after_the_tag_exists(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
-        self.assertEqual(steps["4.5"]["name"], "Release tag created")
         self.assertEqual(
-            steps["4.10"],
+            steps["4.5"]["name"], "Release tag and GitHub release created"
+        )
+        self.assertEqual(
+            steps["4.11"],
             {
-                "id": "4.10",
+                "id": "4.11",
                 "phase": 4,
                 "name": "GitHub release notes published",
                 "tier": "M",
@@ -217,7 +219,7 @@ class TestValidateShared(TestCase):
         steps = {s["id"]: s for s in resolved["steps"]}
         self.assertEqual(
             sorted(s["id"] for s in steps.values() if s.get("blocks_in_phase")),
-            ["3.1", "3.3"],
+            ["3.1", "3.3", "3.6", "3.7"],
         )
 
     def test_the_cancelled_post_step_is_for_patch_releases_only(self):
@@ -667,6 +669,21 @@ class TestChecks(TestCase):
             ),
             [],
         )
+        checklist = {
+            "type": "issue_checklist",
+            "repo": "a/b",
+            "issue": "{validation_issue}",
+            "max_unchecked": 0,
+        }
+        self.assertEqual(self.errors(checklist), [])
+        for bad in (
+            {**checklist, "issue": ""},
+            {**checklist, "repo": "not-a-repo"},
+            {**checklist, "max_unchecked": -1},
+            {**checklist, "max_unchecked": True},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
         # the old name is gone
         self.assertTrue(
             any(

@@ -146,6 +146,7 @@ const TREND: CostTrend = {
         l,
         hoursOf(d, o, l),
         mainOf(hoursOf(d, o, l)),
+        0,
       ])
     )
   ),
@@ -154,10 +155,12 @@ const TREND: CostTrend = {
     days: DAYS,
     filling: [],
     pushes: PUSHES,
+    active_prs: DAYS.map(() => 0),
+    pr_unclassified: [],
     cells: DAYS.flatMap((_, d) =>
       LABELS.map((_, l): CostTrend["daily"]["cells"][number] => {
         const h = hoursOf(d, 0, l) + hoursOf(d, 1, l);
-        return [d, l, h, mainOf(h)];
+        return [d, l, h, mainOf(h), 0];
       })
     ),
   },
@@ -281,7 +284,7 @@ function dayScope(a: DayRange, b: DayRange): CostScope {
       OWNERS.forEach((_, o) =>
         LABELS.forEach((_, l) => {
           const h = hoursOf(d, o, l);
-          cells.push([side, piece, o, l, h, mainOf(h)]);
+          cells.push([side, piece, o, l, h, mainOf(h), 0]);
         })
       );
       piece++;

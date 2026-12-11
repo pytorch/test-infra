@@ -68,7 +68,7 @@ export function trendNeedDays(
     Math.min(MAX_TREND_DAYS, daysIn({ from, to: last }) + 7)
   );
 }
-export type Per = "day" | "commit";
+export type Per = "day" | "commit" | "pr";
 export type Unit = "hours" | "usd"; // usd without a rates file reads as hours; never a price in the URL
 export const costUnit = (u: Unit): CostUnit => (u === "usd" ? "cost" : "hours"); // for query.ts' frozen formatters
 export interface TrendsQuery {
@@ -221,7 +221,9 @@ export interface ScopeSide {
   days: Day[];
   pushes: number[];
   filling: Day[];
-} // days the rollup holds; pushes to main aligned with days
+  active_prs: number[];
+  pr_unclassified: Day[];
+} // days the rollup holds; pushes to main and active PRs aligned with days; pr_unclassified: days without a PR-trigger split
 // One side's run of days inside one ISO week and one calendar month:
 // [max(week start, month start, side.from), min(week end, month end, side.to)]; with piece=day, one day.
 // Overlapping A and B get a piece each.
@@ -252,7 +254,7 @@ export interface CostScope {
   a: DayRange;
   b: DayRange;
   piece: PieceSpan;
-  sides: [ScopeSide, ScopeSide]; // per day ÷ sides[s].days.length; per commit ÷ Σ sides[s].pushes (priced days only in $)
+  sides: [ScopeSide, ScopeSide]; // per day ÷ sides[s].days.length; per commit ÷ Σ sides[s].pushes; per active PR ÷ Σ sides[s].active_prs off pr_unclassified (priced days only in $)
   pieces: ScopePiece[]; // price a cell with pricer.piece(label, the days of sides[piece.side].days inside the piece)
   children: string[];
   info: ScopeChildInfo[]; // API names (unattributed:*, Unknown machine, env_id|workflow, label|workflow)
@@ -263,7 +265,8 @@ export interface CostScope {
     child: number,
     label: number,
     h: number,
-    mainH: number
+    mainH: number,
+    prH: number
   ][];
   tests: [side: number, child: number, executedH: number, skippedH: number][]; // by=f | lane only
   query_duration_ms: number;
@@ -280,6 +283,8 @@ export interface CostSeries {
   days: Day[];
   pushes: number[];
   filling: Day[]; // days the rollup holds; pushes aligned with days
+  active_prs: number[];
+  pr_unclassified: Day[]; // as ScopeSide's
   children: string[];
   rest: boolean; // rest: the last child ("") is every child past SERIES_TOP
   labels: string[];
@@ -288,7 +293,8 @@ export interface CostSeries {
     child: number,
     label: number,
     h: number,
-    mainH: number
+    mainH: number,
+    prH: number
   ][];
   query_duration_ms: number;
 }

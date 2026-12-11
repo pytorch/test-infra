@@ -4,6 +4,7 @@ import { alpha, type Theme } from "@mui/material/styles";
 import {
   NO_OWNER,
   NO_TEST_REPORTS,
+  type Per,
   type ScopeBy,
   type Unit,
   UNKNOWN_MACHINE,
@@ -245,7 +246,7 @@ export interface ButterflyRowProps {
   change: ChangeScale;
   chg: "h" | "pct";
   unit: Unit;
-  per: "day" | "commit";
+  per: Per;
   swatch?: string | null;
   caret?: "open" | "closed" | null;
   label?: ReactNode; // in place of the row's name (fold line, "N more")
@@ -318,7 +319,11 @@ export default function ButterflyRow({
   const band = bars && parent !== null && !stale;
   const bandA = band ? frac(parent.a) : 0;
   const bandB = band ? frac(parent.b) : 0;
-  const notOnMain = per === "commit" && row.notOnMain && kind !== "total";
+  // A row without the per's hours on either side: per commit, none on
+  // pushes to main; per active PR, none PR-triggered.
+  const notOnPer =
+    kind !== "total" &&
+    ((per === "commit" && row.notOnMain) || (per === "pr" && row.notOnPr));
   const text = (v: number | null, approx: boolean) =>
     stale ? "…" : v === null ? "–" : `${approx ? "≈" : ""}${amount(unit, v)}`;
   const aText = stale
@@ -326,14 +331,16 @@ export default function ButterflyRow({
     : row.a === null
     ? row.blankA
     : text(row.a, row.approxA);
-  const bText = notOnMain
-    ? "not on main"
+  const bText = notOnPer
+    ? per === "pr"
+      ? "not on PRs"
+      : "not on main"
     : row.b === null && !stale
     ? row.blankB
     : text(row.b, row.approxB);
   const showShare = totals !== undefined && kind !== "total" && !stale;
   const aShare = showShare ? shareText(row.a, totals.a) : "";
-  const bShare = showShare && !notOnMain ? shareText(row.b, totals.b) : "";
+  const bShare = showShare && !notOnPer ? shareText(row.b, totals.b) : "";
   const metric = changeMetric(row, chg);
   const zero = change.zero;
   const x = changeX(change, metric);
@@ -530,7 +537,7 @@ export default function ButterflyRow({
             }}
           />
         )}
-        {bars && !stale && !notOnMain && (
+        {bars && !stale && !notOnPer && (
           <BSegments
             a={row.a}
             b={row.b}
@@ -543,12 +550,11 @@ export default function ButterflyRow({
           sx={{
             ...valueSx,
             left:
-              bars && !notOnMain
+              bars && !notOnPer
                 ? `calc(${track(Math.max(s.end, bandB))} + 4px)`
                 : 8,
-            color:
-              notOnMain || row.b === null ? "text.disabled" : valueSx.color,
-            fontStyle: notOnMain ? "italic" : undefined,
+            color: notOnPer || row.b === null ? "text.disabled" : valueSx.color,
+            fontStyle: notOnPer ? "italic" : undefined,
           }}
         >
           {bText}
@@ -598,7 +604,7 @@ export default function ButterflyRow({
           <Box sx={{ ...num, color: "text.disabled" }}>…</Box>
           <Box sx={{ ...num, color: "text.disabled" }}>…</Box>
         </>
-      ) : notOnMain ? (
+      ) : notOnPer ? (
         <>
           <Box />
           <Box />
@@ -711,7 +717,7 @@ export function rowTooltip(opts: {
   row: DrillRow;
   context: string;
   unit: Unit;
-  per: "day" | "commit";
+  per: Per;
   parentB: number | null;
   parentName: string;
 }): ReactNode {

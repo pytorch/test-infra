@@ -782,6 +782,8 @@ describe("trendContext", () => {
         days: days("2026-10-29", "2026-11-19"),
         filling: ["2026-11-19"],
         pushes: [],
+        active_prs: [],
+        pr_unclassified: [],
         cells: [],
       },
       query_duration_ms: 0,

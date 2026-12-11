@@ -1,4 +1,4 @@
-"""Toy scenarios for test_cost_mv (ci/000005-test-cost-view.sql).
+"""Toy scenarios for test_cost_mv (its query in ci/000008-test-cost-pr-trigger.sql).
 
 Each test is a timeline small enough to check with pencil and paper; its
 docstring shows the timeline and the arithmetic, and the test asserts the
@@ -21,6 +21,7 @@ from test_cost_harness import (
     by_file,
     ClickHouseTestCase,
     Job,
+    rewritten_view,
     Run,
     run_view,
     TABLE_SQL,
@@ -883,20 +884,30 @@ class Jobs(ToyCase):
 
 
 # The trigger the view records for a run's (event, branch); event None is a run
-# missing from workflow_run. 000005's rule, mirrored by reference.trigger: the
+# missing from workflow_run. 000008's rule, mirrored by reference.trigger: the
 # one table to change with that mapping.
 TRIGGERS = [
     ("push", "main", "push:main"),
     ("push", "master", "push:main"),
-    # Only a push: other events on main are other.
+    # Only a push: other events on main are other or pull_request.
     ("schedule", "main", "other"),
     ("workflow_dispatch", "main", "other"),
-    ("pull_request", "main", "other"),  # a fork PR from its main branch
-    ("pull_request", "my-feature", "other"),
-    ("push", "ciflow/trunk/123", "other"),
+    ("pull_request", "main", "pull_request"),  # a fork PR from its main branch
+    ("pull_request", "my-feature", "pull_request"),
+    ("pull_request_review", "my-feature", "pull_request"),
+    # A ciflow label pushes the tag ciflow/<label>/<PR number>.
+    ("push", "ciflow/trunk/123", "ciflow"),
+    ("push", "ciflow/inductor/123", "ciflow"),
+    # Runs with the base repository's permissions; it runs no tests.
+    ("pull_request_target", "my-feature", "other"),
+    ("schedule", "nightly", "other"),
     ("workflow_dispatch", "trunk/" + "f" * 40, "other"),
     ("push", "viable/strict", "other"),
     ("push", "release/2.15", "other"),
+    ("push", "nightly", "other"),
+    ("push", "my-feature", "other"),
+    # Only the ciflow/ prefix: a branch that merely mentions ciflow is other.
+    ("push", "my-ciflow/trunk/123", "other"),
     (None, "", "other"),
 ]
 
@@ -925,16 +936,22 @@ class Triggers(ToyCase):
         self.assertInvariants(rows, wall=wall, busy=wall)
 
     def test_trigger_enum_matches_the_table(self):
-        """The view casts trigger to test_cost.trigger's Enum8 (000004), as
-        health_mv does for ran_on, and the Enum8 holds exactly the triggers
-        TRIGGERS records."""
+        """The view casts trigger to test_cost.trigger's Enum8, as health_mv
+        does for ran_on: the one 000008 gives the column, which holds exactly
+        the triggers TRIGGERS records and keeps 000004's values at their
+        numbers, so rows written before 000008 read back unchanged."""
         enum = r"Enum8\([^)]*\)"
-        table = re.search(rf"`trigger` ({enum})", TABLE_SQL.read_text()).group(1)
-        view = re.search(rf"CAST\(g\.trigger AS ({enum})\)", VIEW_SQL.read_text())
+        view_sql = VIEW_SQL.read_text()
+        table = re.search(
+            rf"ALTER TABLE test_cost MODIFY COLUMN trigger ({enum});", view_sql
+        ).group(1)
+        view = re.search(rf"CAST\(g\.trigger AS ({enum})\)", view_sql)
         self.assertEqual(view.group(1), table)
-        self.assertEqual(
-            set(re.findall(r"'([^']*)' = \d+", table)), {t for _, _, t in TRIGGERS}
-        )
+        values = dict(re.findall(r"'([^']*)' = (\d+)", table))
+        self.assertEqual(set(values), {t for _, _, t in TRIGGERS})
+        created = re.search(rf"`trigger` ({enum})", TABLE_SQL.read_text()).group(1)
+        before = dict(re.findall(r"'([^']*)' = (\d+)", created))
+        self.assertEqual({k: values[k] for k in before}, before)
 
     def test_triggers_split_a_file_and_keep_its_totals(self):
         """Jobs alike but for their trigger get a row each; the rows add up to
@@ -961,6 +978,35 @@ class Triggers(ToyCase):
                     sum(r[column] for r in split), alike[0][column], msg=column
                 )
         self.assertInvariants(split, wall=80, busy=60)
+
+
+class Rewrites(unittest.TestCase):
+    """rewritten_view, without ClickHouse."""
+
+    def test_only_the_given_keys_are_replaced(self):
+        sql = rewritten_view({"day_from": "2026-11-05", "day_to": "2026-11-06"})
+        self.assertEqual(sql.count("toDate('2026-11-05')"), 3)
+        self.assertEqual(sql.count("toDate('2026-11-06')"), 3)
+        self.assertNotIn("today()", sql)
+        self.assertEqual(sql.count("FROM default.workflow_job\n"), 2)
+        self.assertIn("FROM ci.runs AS r FINAL\n", sql)
+        self.assertIn("(SELECT toDate(min(started_at)) + 1 FROM ci.runs)", sql)
+
+    def test_replacement_sql_is_not_rewritten_again(self):
+        source = "SELECT * FROM default.workflow_job\nWHERE started_at >= today() - 3"
+        sql = rewritten_view({"workflow_job": source, "day_from": "2026-11-05"})
+        self.assertEqual(sql.count(f"FROM ({source})\n"), 2)
+        self.assertEqual(sql.count("today() - 3"), 2)
+
+    def test_unknown_keys_are_refused(self):
+        with self.assertRaises(ValueError):
+            rewritten_view({"day": "2026-11-05"})
+
+    def test_no_keys_is_the_committed_select(self):
+        sql = rewritten_view({})
+        self.assertTrue(sql.startswith("WITH\n"))
+        self.assertNotIn("MODIFY QUERY", sql)
+        self.assertNotIn("SETTINGS join_use_nulls", sql)
 
 
 class Owners(ToyCase):

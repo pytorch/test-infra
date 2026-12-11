@@ -11,6 +11,12 @@ read-only SELECT on the service migrate.py uses (CLICKHOUSE_ENDPOINT,
 CLICKHOUSE_USERNAME, CLICKHOUSE_PASSWORD); ci.runs is read without FINAL,
 through its by_job projection.
 
+Days before ci.runs' retention floor (RETENTION_FLOOR) have lost their runs:
+the checks that need them (5 and 6) report those days as INFO, and checks 3
+and 9 hold them to a lower bound, the wall time of their test jobs. Check 9
+compares a day by 000008's four triggers when its latest computation has
+pull_request or ciflow rows, else by 000005's two (TWO_WAY).
+
 --table also takes "@file.sql": a SELECT used in place of the table, e.g. the
 view's query for one day, to try the checks before the table exists. --sample N
 keeps the jobs with cityHash64(id) % N = 0 in the independent workflow_job and
@@ -21,7 +27,7 @@ import argparse
 import sys
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -32,14 +38,50 @@ BOUNDS = "max_threads = 8, max_memory_usage = 8000000000, max_execution_time = 1
 REL = 1e-9  # relative tolerance for float sums of the same seconds
 ROUNDING = 0.0005  # seconds: each stored row rounds to the millisecond
 TEST_JOB = r"'(?:^|/ )test \\('"  # cost API's test job pattern, as the view uses it
-# Check 9: the table's trigger against each job's run (000005's rule).
+# Check 9: the table's trigger against each job's run (000008's rule).
 TABLE_GROUP = "trigger"
-RUN_GROUP = """if(w.event = 'push' AND w.head_branch IN ('main', 'master'), 'push:main', 'other')"""
+RUN_GROUP = """multiIf(
+                w.event = 'push' AND w.head_branch IN ('main', 'master'), 'push:main',
+                w.event IN ('pull_request', 'pull_request_review'), 'pull_request',
+                w.event = 'push' AND startsWith(w.head_branch, 'ciflow/'), 'ciflow',
+                'other')"""
+# 000005's rule, for days computed before 000008: pull request and ciflow runs
+# were other.
+TWO_WAY = {"pull_request": "other", "ciflow": "other"}
+# The first day ci.runs holds in full: the day after its oldest run, and no
+# earlier than 12 days ago, 2 days inside its 14-day TTL, since TTL merges
+# drop a day's parts at different times.
+RETENTION_FLOOR = (
+    "SELECT toString(greatest(toDate(min(started_at)) + 1, "
+    "toDate(now('UTC') - INTERVAL 12 DAY))) AS floor FROM ci.runs"
+)
+
+
+def classified_days(by_trigger: List[dict]) -> Set[str]:
+    """Days whose latest computation has pull_request or ciflow rows: computed
+    by 000008's rule. A day without them was computed by 000005's, or had no
+    pull request or ciflow jobs, which both rules count the same."""
+    return {r["d"] for r in by_trigger if r["trigger_group"] in TWO_WAY}
+
+
+def regrouped(source: List[dict], classified: Set[str]) -> List[dict]:
+    """Source rows by the rule each day was computed with: TWO_WAY on days not
+    in classified."""
+    return [
+        (
+            r
+            if r["d"] in classified
+            else dict(
+                r, trigger_group=TWO_WAY.get(r["trigger_group"], r["trigger_group"])
+            )
+        )
+        for r in source
+    ]
 
 
 class Checker:
     def __init__(self, args: argparse.Namespace) -> None:
-        self.repo = args.repo
+        self.repo_sql = migrate.literal(args.repo)
         start, _, end = args.days.partition(":")
         self.d0 = date.fromisoformat(start)
         self.d1 = date.fromisoformat(end or start)
@@ -55,6 +97,9 @@ class Checker:
         self.sample = f" AND cityHash64(id) % {args.sample} = 0" if args.sample else ""
         self.http = migrate.Http("default")
         self.failed = 0
+        # ci.runs' retention floor and the checked days before it; set by run().
+        self.floor: Optional[str] = None
+        self.expired: Set[str] = set()
         columns = migrate.rows_of(
             self.http, f"DESCRIBE TABLE {self.table} FORMAT JSONEachRow"
         )
@@ -83,9 +128,16 @@ class Checker:
             self.d0 + timedelta(days=i) for i in range((self.d1 - self.d0).days + 1)
         ]
 
+    def where(self, alias: str = "") -> str:
+        """The repo and days, on columns prefixed with alias."""
+        return (
+            f"{alias}repo = {self.repo_sql} AND {alias}day >= toDate('{self.d0}') "
+            f"AND {alias}day <= toDate('{self.d1}')"
+        )
+
     def latest(self) -> str:
         """test_cost rows of each (repo, day)'s latest computation."""
-        where = f"repo = '{self.repo}' AND day >= toDate('{self.d0}') AND day <= toDate('{self.d1}')"
+        where = self.where()
         if self.standin:
             return f"latest AS (SELECT * FROM {self.table} WHERE {where})"
         return f"""latest AS (
@@ -94,8 +146,27 @@ class Checker:
         INNER JOIN (
             SELECT repo, day, max(computed_at) AS c FROM {self.table} WHERE {where} GROUP BY repo, day
         ) AS l ON l.repo = x.repo AND l.day = x.day AND l.c = x.computed_at
-        WHERE x.{where.replace(" AND day", " AND x.day")}
+        WHERE {self.where("x.")}
     )"""
+
+    def retention_floor(self) -> None:
+        """Sets floor and the checked days before it."""
+        self.floor = self.rows(RETENTION_FLOOR)[0]["floor"]
+        self.expired = {str(d) for d in self.days() if str(d) < self.floor}
+
+    def retained(self) -> Set[str]:
+        """The checked days ci.runs still holds."""
+        return {str(d) for d in self.days()} - self.expired
+
+    def past_retention(self, name: str, days: Set[str]) -> None:
+        """An INFO line for the expired days a check that reads ci.runs skips."""
+        if days:
+            self.report(
+                "INFO",
+                name,
+                f"not checked on days past ci.runs retention (before {self.floor}): "
+                + ", ".join(sorted(days)),
+            )
 
     def jobs_cte(self) -> str:
         """Completed jobs of the days, latest version per id, by the cost API's
@@ -113,7 +184,7 @@ class Checker:
         FROM (
             SELECT id, run_id, name, status, conclusion, runner_name, created_at, started_at, completed_at
             FROM default.workflow_job
-            WHERE repository_full_name = '{self.repo}'
+            WHERE repository_full_name = {self.repo_sql}
                 AND started_at >= toDate('{self.d0}') AND started_at < toDate('{self.d1}') + 1{self.sample}
             ORDER BY _inserted_at DESC
             LIMIT 1 BY id
@@ -123,7 +194,7 @@ class Checker:
             FROM default.workflow_run
             WHERE id IN (
                 SELECT run_id FROM default.workflow_job
-                WHERE repository_full_name = '{self.repo}'
+                WHERE repository_full_name = {self.repo_sql}
                     AND started_at >= toDate('{self.d0}') AND started_at < toDate('{self.d1}') + 1
             )
             GROUP BY id
@@ -151,6 +222,11 @@ class Checker:
         """Equal but for float error and the rounding of rows rows."""
         return abs(a - b) <= REL * max(abs(a), abs(b), 1.0) + ROUNDING * rows
 
+    @staticmethod
+    def at_least(a: float, b: float, rows: int = 0) -> bool:
+        """a >= b but for float error and the rounding of rows rows."""
+        return a >= b - REL * max(abs(a), abs(b), 1.0) - ROUNDING * rows
+
     # ------------------------------------------------------------------ checks
 
     def check_freshness(self) -> None:
@@ -165,7 +241,7 @@ SELECT
     dateDiff('minute', max(computed_at), now64(3, 'UTC')) AS minutes_old,
     day >= today() - 3 AS in_view_window
 FROM {self.table}
-WHERE repo = '{self.repo}' AND day >= toDate('{self.d0}') AND day <= toDate('{self.d1}')
+WHERE {self.where()}
 GROUP BY day
 ORDER BY day""")
         seen = {r["d"]: r for r in rows}
@@ -298,20 +374,33 @@ ORDER BY day, workflow_path, trigger_group""")
         for r in sums:
             by_day.setdefault(r["d"], [0.0, 0.0])[0] += float(r["occupancy"])
             rows_by_day[r["d"]] = rows_by_day.get(r["d"], 0) + int(r["rows"])
+        tests_by_day: Dict[str, float] = {}
         for r in source:
             by_day.setdefault(r["d"], [0.0, 0.0])[1] += float(
                 r["test_job_wall"]
             ) + float(r["other_reporting_wall"])
+            tests_by_day[r["d"]] = tests_by_day.get(r["d"], 0.0) + float(
+                r["test_job_wall"]
+            )
         others = sum(float(r["other_reporting_wall"]) for r in source)
         other_jobs = sum(int(r["other_reporting_jobs"]) for r in source)
         parts = [
-            f"{d}: table {t:.3f} s vs jobs {s:.3f} s"
+            (
+                f"{d}: table {t:.3f} s vs test jobs {tests_by_day.get(d, 0.0):.3f} s, a lower "
+                "bound (past ci.runs retention)"
+                if d in self.expired
+                else f"{d}: table {t:.3f} s vs jobs {s:.3f} s"
+            )
             for d, (t, s) in sorted(by_day.items())
         ]
         bad = [
             d
             for d, (t, s) in by_day.items()
-            if not self.close(t, s, rows_by_day.get(d, 0))
+            if (
+                not self.at_least(t, tests_by_day.get(d, 0.0), rows_by_day.get(d, 0))
+                if d in self.expired
+                else not self.close(t, s, rows_by_day.get(d, 0))
+            )
         ]
         text = " | ".join(parts) + (
             f" (jobs = test jobs + {other_jobs} other jobs with test reports, {others:.0f} s)"
@@ -381,6 +470,11 @@ ORDER BY day, workflow_path, trigger_group""")
 
     def check_no_report(self, sums: List[dict], source: List[dict]) -> None:
         """5. test_file '' rows are exactly the test jobs without test reports."""
+        self.past_retention("5 no-report rows", self.expired)
+        if not self.retained():
+            return
+        sums = [r for r in sums if r["d"] not in self.expired]
+        source = [r for r in source if r["d"] not in self.expired]
         table_w = {
             (r["d"], r["workflow_path"]): float(r["no_report"])
             for r in sums
@@ -418,6 +512,10 @@ ORDER BY day, workflow_path, trigger_group""")
         """6. One small workflow-day's executed test time matches ci.runs: the
         smallest with at least an hour of it, so the check reads few runs but
         still covers real reports."""
+        if not self.retained():
+            self.past_retention("6 executed time", self.expired)
+            return
+        sums = [r for r in sums if r["d"] not in self.expired]
         candidates = [r for r in sums if float(r["executed"]) >= 3600] or [
             r for r in sums if float(r["executed"]) > 0
         ]
@@ -437,7 +535,7 @@ SELECT
     sumIf(greatest(0, dateDiff('millisecond', started_at, ended_at)), outcome = 'skipped') / 1000 AS skipped,
     uniqExact(github_workflow_job_id) AS jobs
 FROM ci.runs
-WHERE github_workflow_job_id IN (SELECT id FROM jobs WHERE workflow_path = '{wf}')
+WHERE github_workflow_job_id IN (SELECT id FROM jobs WHERE workflow_path = {migrate.literal(wf)})
     AND toDate(started_at) >= toDate('{d}') AND toDate(started_at) <= toDate('{d}') + 1""")[
             0
         ]
@@ -500,7 +598,9 @@ FROM (
 
     def check_triggers(self, sums: List[dict], source: List[dict]) -> None:
         """9. Each day's hours by trigger group are its jobs' wall time by the
-        group of their run (event and branch); every row records a trigger."""
+        group of their run (event and branch), by the rule the day was computed
+        with; every row records a trigger. Past ci.runs retention, a group's
+        test jobs' wall time is a lower bound."""
         table = {
             (r["d"], r["trigger_group"]): r
             for r in self.fold(sums, ("d", "trigger_group"))
@@ -508,31 +608,47 @@ FROM (
         if all(group == "not recorded" for _, group in table):
             self.report("INFO", "9 triggers", f"{self.table} records no trigger")
             return
+        classified = classified_days(sums)
+        folded = self.fold(regrouped(source, classified), ("d", "trigger_group"))
         jobs = {
             (r["d"], r["trigger_group"]): r["test_job_wall"] + r["other_reporting_wall"]
-            for r in self.fold(source, ("d", "trigger_group"))
+            for r in folded
         }
+        tests = {(r["d"], r["trigger_group"]): r["test_job_wall"] for r in folded}
         keys = sorted(set(table) | set(jobs))
-        bad = [
-            k
-            for k in keys
-            if not self.close(
-                table[k]["occupancy"] if k in table else 0.0,
-                jobs.get(k, 0.0),
-                int(table[k]["rows"]) if k in table else 0,
-            )
-        ]
+
+        def agrees(k: Tuple[str, str]) -> bool:
+            occupancy = table[k]["occupancy"] if k in table else 0.0
+            rows = int(table[k]["rows"]) if k in table else 0
+            if k[0] in self.expired:
+                return self.at_least(occupancy, tests.get(k, 0.0), rows)
+            return self.close(occupancy, jobs.get(k, 0.0), rows)
+
+        bad = [k for k in keys if not agrees(k)]
         text = " | ".join(
             f"{d} {g}: table {table[(d, g)]['occupancy'] / 3600 if (d, g) in table else 0:.1f} h "
-            f"vs jobs {jobs.get((d, g), 0) / 3600:.1f} h"
+            + (
+                f"vs test jobs {tests.get((d, g), 0) / 3600:.1f} h (lower bound)"
+                if d in self.expired
+                else f"vs jobs {jobs.get((d, g), 0) / 3600:.1f} h"
+            )
             for d, g in keys
         )
+        two_way = sorted({d for d, _ in keys} - classified)
+        if two_way:
+            text += (
+                " | by 000005's push:main and other (no pull_request or ciflow rows): "
+                + ", ".join(two_way)
+            )
+        if self.expired:
+            text += f" | lower bounds before {self.floor}: past ci.runs retention"
         self.report("FAIL" if bad else "PASS", "9 triggers", text)
 
     def run(self) -> int:
         checks: List[Tuple[str, object]] = [("1 freshness", self.check_freshness)]
         for name, check in checks:
             self.guard(name, check)
+        self.guard("ci.runs retention", self.retention_floor)
         by_trigger = self.guard("table sums", self.table_sums)
         source_by_trigger = self.guard(
             "workflow_job and ci.runs sums", self.source_sums

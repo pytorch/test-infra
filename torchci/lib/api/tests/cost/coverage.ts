@@ -12,6 +12,7 @@ import type {
   CostCoverageParams,
 } from "lib/api/tests/cost/parameters";
 import {
+  IN_RANGE,
   IN_SCOPE,
   latestDayRows,
   TEST_COST,
@@ -19,8 +20,6 @@ import {
 } from "lib/api/tests/cost/query";
 import { rankedNames } from "lib/api/tests/cost/scope";
 import { CI_WORKLOAD_HEAVY } from "lib/api/tests/database";
-
-const IN_RANGE = "day BETWEEN {from: Date} AND {to: Date}";
 
 // The banner's test-job segments by day and runner label, each day as last
 // computed: rows outside the workflow scope (out_of_scope), test jobs

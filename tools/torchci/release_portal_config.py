@@ -75,6 +75,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "required": {"repo", "issue", "branch", "max_outstanding"},
         "optional": set(),
     },
+    "issue_checklist": {
+        "required": {"repo", "issue", "max_unchecked"},
+        "optional": set(),
+    },
     "milestone_prs_on_branch": {
         "required": {"repo", "milestone"},
         "optional": set(),
@@ -393,23 +397,31 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 f"{where}: check release_pipeline `workflow` {workflow!r} is not in "
                 ".github/workflows"
             )
-    elif ctype in ("milestone_outstanding_items", "release_tracker_cherry_picks"):
+    elif ctype in (
+        "milestone_outstanding_items",
+        "release_tracker_cherry_picks",
+        "issue_checklist",
+    ):
         repo = check.get("repo")
         if "repo" in check and not (isinstance(repo, str) and "/" in repo):
             errors.append(f"{where}: check {ctype} `repo` must be owner/name")
-        if ctype == "release_tracker_cherry_picks":
-            for key in ("issue", "branch"):
-                if key in check and not (isinstance(check[key], str) and check[key]):
-                    errors.append(
-                        f"{where}: check {ctype} `{key}` must be a non-empty string"
-                    )
-        if "max_outstanding" in check and (
-            not isinstance(check["max_outstanding"], int)
-            or isinstance(check["max_outstanding"], bool)
-            or check["max_outstanding"] < 0
+        keys = {
+            "release_tracker_cherry_picks": ("issue", "branch"),
+            "issue_checklist": ("issue",),
+        }.get(ctype, ())
+        for key in keys:
+            if key in check and not (isinstance(check[key], str) and check[key]):
+                errors.append(
+                    f"{where}: check {ctype} `{key}` must be a non-empty string"
+                )
+        limit = "max_unchecked" if ctype == "issue_checklist" else "max_outstanding"
+        if limit in check and (
+            not isinstance(check[limit], int)
+            or isinstance(check[limit], bool)
+            or check[limit] < 0
         ):
             errors.append(
-                f"{where}: check {ctype} `max_outstanding` must be a non-negative integer"
+                f"{where}: check {ctype} `{limit}` must be a non-negative integer"
             )
 
     unknown = _placeholders({k: v for k, v in check.items() if k != "type"}) - set(

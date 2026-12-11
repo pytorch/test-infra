@@ -111,10 +111,10 @@ export const COST_PAGE_PARAMETER_DEFINITIONS = {
   per: {
     encoding: "single",
     schema: z
-      .enum(["day", "commit"])
+      .enum(["day", "commit", "pr"])
       .default("day")
       .describe(
-        "day (Total) sums each bar's runner-hours over its days, and reads A, B and the drill per bar of the rollup: a day, a week or a month, a partial bar counting as one whole bar; commit divides the hours of jobs on pushes to main by those pushes."
+        "day (Total) sums each bar's runner-hours over its days, and reads A, B and the drill per bar of the rollup: a day, a week or a month, a partial bar counting as one whole bar; commit divides the hours of jobs on pushes to main by those pushes; pr (per active PR) divides the hours of PR-triggered jobs by the active pull requests, each summed over the counted days, leaving out days without a PR-trigger split."
       ),
   },
   unit: {

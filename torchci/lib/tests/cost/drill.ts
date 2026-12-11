@@ -40,6 +40,13 @@ import type { NameFilter, TestsFacet } from "lib/tests/facets";
 // falls under them on both sides is dropped.
 export const HIDE_PER_DAY = 0.05;
 export const HIDE_PER_COMMIT = 0.005;
+export const HIDE_PER_PR = 0.005;
+export const hideFloor = (per: Per): number =>
+  per === "day"
+    ? HIDE_PER_DAY
+    : per === "commit"
+    ? HIDE_PER_COMMIT
+    : HIDE_PER_PR;
 // Top-N cut per level; lanes and runner labels list every row.
 export const TOP_N: Record<ScopeBy, number> = {
   o: 12,
@@ -345,46 +352,64 @@ function rootOfTrail(trail: readonly Pill[], root: "o" | "m"): "o" | "m" {
 }
 
 // ── Figures ──
-// One child's sums on one side, in hours and in $ of the priced hours.
+// One child's sums on one side, in hours and in $ of the priced hours. The
+// PR-triggered sums are absent from figures that never split them (the
+// owner bars'), and read as none.
 export interface Figures {
   h: number;
   mainH: number;
+  prH?: number;
   usd: number;
   mainUsd: number;
+  prUsd?: number;
   unpricedH: number;
   unpricedMainH: number;
+  unpricedPrH?: number;
   approx: boolean;
 }
-const noFigures = (): Figures => ({
+// A /scope answer's figures: every sum, the PR-triggered ones included.
+export type ScopeFigures = Required<Figures>;
+const noFigures = (): ScopeFigures => ({
   h: 0,
   mainH: 0,
+  prH: 0,
   usd: 0,
   mainUsd: 0,
+  prUsd: 0,
   unpricedH: 0,
   unpricedMainH: 0,
+  unpricedPrH: 0,
   approx: false,
 });
-function addFigures(into: Figures, f: Figures): void {
+function addFigures(into: ScopeFigures, f: ScopeFigures): void {
   into.h += f.h;
   into.mainH += f.mainH;
+  into.prH += f.prH;
   into.usd += f.usd;
   into.mainUsd += f.mainUsd;
+  into.prUsd += f.prUsd;
   into.unpricedH += f.unpricedH;
   into.unpricedMainH += f.unpricedMainH;
+  into.unpricedPrH += f.unpricedPrH;
   into.approx = into.approx || f.approx;
 }
 
 // What a side's figures divide by: its days with data, their bars of the
-// rollup (rollupUnits) and their pushes to main; in $, only the priced days
-// and their pushes, as pricedDays counts them.
+// rollup (rollupUnits), their pushes to main and their active PRs (on the
+// days with a PR-trigger split only); in $, only the priced days and their
+// pushes and active PRs, as pricedDays counts them.
 export interface SideDivisors {
   asked: number; // calendar days asked for
   days: number;
   units: number; // rollupUnits of the days with data
   pushes: number;
+  prDays: number; // days with data and a PR-trigger split
+  activePrs: number; // active PRs on those days
   pricedDays: number;
   pricedUnits: number; // rollupUnits of the priced days
   pricedPushes: number;
+  pricedPrDays: number;
+  pricedActivePrs: number;
   pricedNote: string | null; // "6 of 7 days priced" when some aren't
   pricingNotes: string[]; // its provisional periods, if any
   range: DayRange | null; // its first to last day with data
@@ -404,20 +429,37 @@ export function sideDivisors(
   );
 }
 // One side's divisors from its days as asked (range) and as held (s): what
-// the owner bars divide B by, from /owners' days.
+// the owner bars divide B by, from /owners' days. A side without
+// pr_unclassified (an answer from before the PR split, or /owners') has no
+// day with a PR split.
 export function divisorsOf(
-  s: ScopeSide,
+  s: Pick<ScopeSide, "days" | "pushes" | "filling"> &
+    Partial<Pick<ScopeSide, "active_prs" | "pr_unclassified">>,
   range: DayRange,
   pricer: Pricer | null,
   rollup: Rollup = "day"
 ): SideDivisors {
   const priced = pricer === null ? null : pricedDays(pricer, s);
   const n = s.days.length;
+  const unclassified = new Set(s.pr_unclassified ?? s.days);
+  const pr = { days: 0, activePrs: 0, pricedDays: 0, pricedActivePrs: 0 };
+  s.days.forEach((day, i) => {
+    if (unclassified.has(day)) return;
+    const activePrs = s.active_prs?.[i] ?? 0;
+    pr.days++;
+    pr.activePrs += activePrs;
+    if (pricer !== null && pricer.dayKind(day) !== "gap") {
+      pr.pricedDays++;
+      pr.pricedActivePrs += activePrs;
+    }
+  });
   return {
     asked: daysIn(range),
     days: n,
     units: rollupUnits(rollup, s.days),
     pushes: s.pushes.reduce((t, p) => t + p, 0),
+    prDays: pr.days,
+    activePrs: pr.activePrs,
     pricedDays: priced?.days ?? 0,
     pricedUnits:
       pricer === null
@@ -427,6 +469,8 @@ export function divisorsOf(
             s.days.filter((d) => pricer.dayKind(d) !== "gap")
           ),
     pricedPushes: priced?.pushes ?? 0,
+    pricedPrDays: pr.pricedDays,
+    pricedActivePrs: pr.pricedActivePrs,
     pricedNote: priced?.note ?? null,
     pricingNotes: pricer === null ? [] : pricingNotes(pricer, s.days),
     range: n === 0 ? null : { from: s.days[0], to: s.days[n - 1] },
@@ -439,8 +483,8 @@ export function divisorsOf(
 // a rate is its day's, as the chart prices it; a week piece spanning two rate
 // periods gets their mean, marked ≈.
 export interface LevelFigures {
-  children: [Figures, Figures][];
-  total: [Figures, Figures];
+  children: [ScopeFigures, ScopeFigures][];
+  total: [ScopeFigures, ScopeFigures];
   divisors: [SideDivisors, SideDivisors];
   tests: [number, number, number, number][]; // per child: executed A, B, skipped A, B (hours)
 }
@@ -450,7 +494,7 @@ export function levelFigures(
   rollup: Rollup = "day"
 ): LevelFigures {
   const children = answer.children.map(
-    () => [noFigures(), noFigures()] as [Figures, Figures]
+    () => [noFigures(), noFigures()] as [ScopeFigures, ScopeFigures]
   );
   const rates = new Map<string, ReturnType<Pricer["piece"]>>();
   const pieceDays = answer.pieces.map((piece) =>
@@ -458,11 +502,13 @@ export function levelFigures(
       (d) => d >= piece.from && d <= piece.to
     )
   );
-  for (const [side, piece, child, label, h, mainH] of answer.cells) {
+  for (const [side, piece, child, label, h, mainH, cellPrH] of answer.cells) {
     const f = children[child]?.[side as 0 | 1];
     if (f === undefined) continue;
+    const prH = cellPrH ?? 0;
     f.h += h;
     f.mainH += mainH;
+    f.prH += prH;
     if (pricer === null) continue;
     const key = `${piece}|${label}`;
     let rate = rates.get(key);
@@ -473,15 +519,18 @@ export function levelFigures(
     if (rate.rate === null) {
       f.unpricedH += h;
       f.unpricedMainH += mainH;
+      f.unpricedPrH += prH;
     } else {
       f.usd += h * rate.priced * rate.rate;
       f.mainUsd += mainH * rate.priced * rate.rate;
+      f.prUsd += prH * rate.priced * rate.rate;
       f.unpricedH += h * (1 - rate.priced);
       f.unpricedMainH += mainH * (1 - rate.priced);
+      f.unpricedPrH += prH * (1 - rate.priced);
       if (!rate.exact) f.approx = true;
     }
   }
-  const total: [Figures, Figures] = [noFigures(), noFigures()];
+  const total: [ScopeFigures, ScopeFigures] = [noFigures(), noFigures()];
   for (const [a, b] of children) {
     addFigures(total[0], a);
     addFigures(total[1], b);
@@ -507,12 +556,13 @@ export function levelFigures(
 }
 
 // What a figure is per: a bar of the rollup (Total; a day in Day view), a
-// day with data, or a commit.
-export type Basis = "unit" | "day" | "commit";
-export const basisOf = (per: Per): Basis => (per === "day" ? "unit" : "commit");
+// day with data, a commit, or an active PR.
+export type Basis = "unit" | "day" | "commit" | "pr";
+export const basisOf = (per: Per): Basis => (per === "day" ? "unit" : per);
 
 // A side's figure in the unit and basis, null where it can't be said: no
-// days (no data), no pushes, or in $ hours with no price.
+// days (no data), no pushes, no active PRs (or no day with a PR split), or
+// in $ hours with no price.
 export function shownValue(
   f: Figures,
   d: SideDivisors,
@@ -520,6 +570,14 @@ export function shownValue(
   basis: Basis
 ): number | null {
   if (d.days === 0) return null;
+  if (basis === "pr") {
+    const prH = f.prH ?? 0;
+    if (unit === "hours") return d.activePrs > 0 ? prH / d.activePrs : null;
+    if (prH === 0) return d.pricedActivePrs > 0 ? 0 : null;
+    return d.pricedActivePrs > 0 && (f.unpricedPrH ?? 0) < prH
+      ? (f.prUsd ?? 0) / d.pricedActivePrs
+      : null;
+  }
   const unitBasis = basis === "unit";
   if (unit === "hours") {
     if (basis !== "commit") return f.h / (unitBasis ? d.units : d.days);
@@ -573,10 +631,11 @@ export interface DrillRow {
   detail: string; // muted: a file's directory, a lane's workflow
   bucket: boolean;
   info: ScopeChildInfo;
-  a: number | null; // A in the unit, per bar of the rollup or per commit; null = no data / unpriced
+  a: number | null; // A in the unit, per bar of the rollup, per commit or per active PR; null = no data / unpriced
   b: number | null;
-  // What a null side reads: "no data" (no days), "no rates" ($ and none of
-  // its hours priced), "–" (nothing to divide by).
+  // What a null side reads: "no data" (no days), "no PR data" (per active
+  // PR, no day with a PR split), "no rates" ($ and none of its hours
+  // priced), "–" (nothing to divide by).
   blankA: string;
   blankB: string;
   delta: number | null; // b − a
@@ -589,6 +648,7 @@ export interface DrillRow {
   daily: { a: number | null; b: number | null }; // per day, whatever the per
   totals: { a: SideTotal; b: SideTotal }; // over each side, whatever the per
   notOnMain: boolean; // no push:main hours on either side
+  notOnPr: boolean; // no PR-triggered hours on either side, both with a PR split
   hidden: boolean;
   tests: { a: number; b: number; skippedA: number; skippedB: number } | null; // per day
   labels: { label: string; b: number }[]; // B per day by runner label (lanes, labels)
@@ -614,9 +674,13 @@ export function blankText(
   basis: Basis
 ): string {
   if (d.days === 0) return "no data";
+  if (basis === "pr" && d.prDays === 0) return "no PR data";
   if (unit === "usd") {
     const unpriced =
-      basis !== "commit"
+      basis === "pr"
+        ? d.pricedPrDays === 0 ||
+          ((f.prH ?? 0) > 0 && (f.unpricedPrH ?? 0) >= (f.prH ?? 0))
+        : basis !== "commit"
         ? d.pricedDays === 0 || (f.h > 0 && f.unpricedH >= f.h)
         : d.pricedPushes === 0 || (f.mainH > 0 && f.unpricedMainH >= f.mainH);
     if (unpriced) return "no rates";
@@ -628,7 +692,7 @@ function rowOf(
   key: string,
   by: ScopeBy,
   info: ScopeChildInfo,
-  [fa, fb]: [Figures, Figures],
+  [fa, fb]: [ScopeFigures, ScopeFigures],
   divisors: [SideDivisors, SideDivisors],
   unit: Unit,
   per: Per,
@@ -638,9 +702,18 @@ function rowOf(
   const a = shownValue(fa, divisors[0], unit, basis);
   const b = shownValue(fb, divisors[1], unit, basis);
   const otherPer: Per = per === "day" ? "commit" : "day";
-  const hoursA = shownValue(fa, divisors[0], "hours", per) ?? 0;
-  const hoursB = shownValue(fb, divisors[1], "hours", per) ?? 0;
-  const floor = per === "day" ? HIDE_PER_DAY : HIDE_PER_COMMIT;
+  const floor = hideFloor(per);
+  // Per active PR, a side with days but no figure (no PR split, or no
+  // active PR) is judged by its hours per day, so it never hides every row.
+  const visible = (f: ScopeFigures, d: SideDivisors): boolean => {
+    const v = shownValue(f, d, "hours", per);
+    if (v !== null) return v >= floor;
+    return (
+      per === "pr" &&
+      d.days > 0 &&
+      (shownValue(f, d, "hours", "day") ?? 0) >= HIDE_PER_DAY
+    );
+  };
   const { name, detail } = childName(by, key, info);
   return {
     key,
@@ -672,7 +745,12 @@ function rowOf(
       b: sideTotal(fb, divisors[1], unit),
     },
     notOnMain: fa.mainH === 0 && fb.mainH === 0,
-    hidden: hoursA < floor && hoursB < floor,
+    notOnPr:
+      fa.prH === 0 &&
+      fb.prH === 0 &&
+      divisors[0].prDays > 0 &&
+      divisors[1].prDays > 0,
+    hidden: !visible(fa, divisors[0]) && !visible(fb, divisors[1]),
     ...extra,
   };
 }
@@ -837,7 +915,7 @@ export function cutRows(
 // Several rows summed, in the unit and per: a fold line or "N more".
 export function sumRows(view: LevelView, keys: readonly string[]): DrillRow {
   const want = new Set(keys);
-  const sum: [Figures, Figures] = [noFigures(), noFigures()];
+  const sum: [ScopeFigures, ScopeFigures] = [noFigures(), noFigures()];
   view.answer.children.forEach((child, c) => {
     if (!want.has(child)) return;
     addFigures(sum[0], view.figures.children[c][0]);
@@ -1029,7 +1107,11 @@ export function arrowText(
   return `${valueText(unit, a, approxA)} → ${valueText(unit, b, approxB)}`;
 }
 export function perWord(per: Per, rollup: Rollup = "day"): string {
-  return per === "day" ? rollupWord(rollup) : "per commit";
+  return per === "day"
+    ? rollupWord(rollup)
+    : per === "commit"
+    ? "per commit"
+    : "per active PR";
 }
 export function unitWords(
   unit: Unit,
@@ -1174,7 +1256,7 @@ export function changeSentence(opts: {
       scope.a > 0 ? ` (${changeText(scope).replace(/^[▲▼] /, "")})` : ""
     } from A to B.`,
   });
-  const floor = per === "day" ? HIDE_PER_DAY : HIDE_PER_COMMIT;
+  const floor = hideFloor(per);
   const moves = opts.children
     .filter((c) => c.delta !== null && Math.abs(c.delta) > floor)
     .map((c) => ({ row: c, d: c.delta as number }));
@@ -1393,6 +1475,17 @@ export function ownedShareOfTrend(
 }
 
 // ── Chips ──
+// "A: 5 of 7 days have PR split", "A has no PR split": a side whose days
+// per active PR leaves out.
+export function prSplitNote(
+  name: string,
+  d: { days: number; prDays: number }
+): string {
+  return d.prDays === 0
+    ? `${name} has no PR split`
+    : `${name}: ${d.prDays} of ${d.days} days have PR split`;
+}
+
 export function sideChips(view: LevelView): string[] {
   const [da, db] = view.figures.divisors;
   const chips: string[] = [];
@@ -1410,6 +1503,15 @@ export function sideChips(view: LevelView): string[] {
     ] as const) {
       if (d.pricedDays > 0 && d.pricedDays < d.days)
         chips.push(`${name}: ${d.pricedDays} of ${d.days} days priced`);
+    }
+  }
+  // Per active PR divides by the days with a PR-trigger split only.
+  if (view.per === "pr") {
+    for (const [name, d] of [
+      ["A", da],
+      ["B", db],
+    ] as const) {
+      if (d.days > 0 && d.prDays < d.days) chips.push(prSplitNote(name, d));
     }
   }
   if (db.filling > 0)

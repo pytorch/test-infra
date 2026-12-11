@@ -411,6 +411,11 @@ def baseline_sizes(
     }
 
 
+def needs_rc_evidence(step: Dict[str, Any]) -> bool:
+    # docker-release.yml publishes the GHCR RC images on the RC tag push
+    return step["check"]["index"] != "ghcr"
+
+
 def observation_rows(
     release: str,
     rc: str,
@@ -421,7 +426,7 @@ def observation_rows(
     details: Dict[str, Any],
     rc_evidence: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    if rc and rc_evidence is None:
+    if rc and rc_evidence is None and needs_rc_evidence(step):
         raise ValueError(
             "successful workflow evidence is required to attribute test artifacts to an RC"
         )
@@ -544,8 +549,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     rc_evidence, attribution_problems = (
         rc_workflow_evidence(target, args.pytorch_path) if target["rc"] else (None, [])
     )
-    if target["rc"] and rc_evidence is None:
-        message = f"{args.release} {target['rc']}: artifact collection skipped because successful build/test/upload evidence is unavailable; no RC artifact or step observations were written"
+    unattributed = bool(target["rc"]) and rc_evidence is None
+    if unattributed:
+        message = f"{args.release} {target['rc']}: download.pytorch.org artifact collection skipped because successful build/test/upload evidence is unavailable; no observations were written for those steps"
         print(f"::error::{message}")
         for problem in attribution_problems:
             print(f"::error::{problem}")
@@ -556,12 +562,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output.write(
                     "\n".join(f"- {problem}" for problem in attribution_problems) + "\n"
                 )
-        return 1
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != "index_listing" or step.get("informational"):
             continue
         if (check["channel"] == "test") != bool(target["rc"]):
+            continue
+        if unattributed and needs_rc_evidence(step):
             continue
         try:
             expected, observed, warnings = collect_step(
@@ -603,7 +610,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"::warning::{args.release} step {step['id']}: {error}")
             ok = False
     write_step_summary("Artifact index checks", events, args.write_to_clickhouse)
-    return 0 if ok else 1
+    return 0 if ok and not unattributed else 1
 
 
 if __name__ == "__main__":

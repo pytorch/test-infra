@@ -1,7 +1,8 @@
 // The example trend answer beside this file, trend.json (an answer of GET
 // /api/tests/cost/trend by day), checked against itself and the schema: A's
-// and B's runner-hours, push:main runner-hours and pushes, each day's totals
-// as its cells summed over the owners, and no negative hour.
+// and B's runner-hours, push:main runner-hours and pushes, PR-triggered
+// runner-hours and active PRs, each day's totals as its cells summed over the
+// owners, and no negative hour.
 
 import { CostTrendSchema } from "lib/api/tests/cost/types";
 import TREND_JSON from "./trend.json";
@@ -84,16 +85,70 @@ describe("the example answers", () => {
   test("the schemas refuse a negative runner-hour", () => {
     const negative = (cells: unknown) => ({ ...TREND_JSON, cells });
     expect(
-      CostTrendSchema.safeParse(negative([[0, 0, 0, -1, 0]])).success
+      CostTrendSchema.safeParse(negative([[0, 0, 0, -1, 0, 0]])).success
     ).toBe(false);
     expect(
-      CostTrendSchema.safeParse(negative([[0, 0, 0, 1, -0.5]])).success
+      CostTrendSchema.safeParse(negative([[0, 0, 0, 1, -0.5, 0]])).success
+    ).toBe(false);
+    expect(
+      CostTrendSchema.safeParse(negative([[0, 0, 0, 1, 0, -0.5]])).success
     ).toBe(false);
     expect(
       CostTrendSchema.safeParse({
         ...TREND_JSON,
-        daily: { ...TREND_JSON.daily, cells: [[0, 0, -2, 0]] },
+        daily: { ...TREND_JSON.daily, cells: [[0, 0, -2, 0, 0]] },
       }).success
     ).toBe(false);
+    expect(
+      CostTrendSchema.safeParse(negative([[0, 0, 0, 1, 0, 0]])).success
+    ).toBe(true);
+  });
+
+  test("trend.json's PR hours: 111 over A's 6 days with a PR split and 30 active PRs, 133 over B's 7 and 28; none on a day without a split", () => {
+    const split = (day: string) => !answer.daily.pr_unclassified.includes(day);
+    for (const [days, prHours, activePrs, splitDays] of [
+      [A_DAYS, 111, 30, 6],
+      [B_DAYS, 133, 28, 7],
+    ] as const) {
+      const cells = answer.cells.filter(([p]) =>
+        inRange(answer.periods[p], days[0], days[1])
+      );
+      expect(sum(cells.map((c) => c[5]))).toBe(prHours);
+      const on = answer.daily.days.flatMap((day, d) =>
+        inRange(day, days[0], days[1]) && split(day) ? [d] : []
+      );
+      expect(on).toHaveLength(splitDays);
+      expect(sum(on.map((d) => answer.daily.active_prs[d]))).toBe(activePrs);
+    }
+    expect(answer.daily.active_prs).toHaveLength(answer.daily.days.length);
+    for (const day of answer.daily.pr_unclassified) {
+      expect(answer.daily.days).toContain(day);
+    }
+    for (const [p, , , h, main, pr] of answer.cells) {
+      expect(pr).toBeGreaterThanOrEqual(0);
+      // PR-triggered and push:main hours are apart, both part of the cell's.
+      expect(main + pr).toBeLessThanOrEqual(h);
+      if (!split(answer.periods[p])) expect(pr).toBe(0);
+    }
+    // Each day's PR hours are its cells' summed over the owners.
+    for (const [d, day] of answer.daily.days.entries()) {
+      const p = answer.periods.indexOf(day);
+      if (p < 0) continue;
+      for (const l of answer.labels.keys()) {
+        expect(
+          sum(
+            answer.daily.cells
+              .filter((c) => c[0] === d && c[1] === l)
+              .map((c) => c[4])
+          )
+        ).toBe(
+          sum(
+            answer.cells
+              .filter((c) => c[0] === p && c[2] === l)
+              .map((c) => c[5])
+          )
+        );
+      }
+    }
   });
 });

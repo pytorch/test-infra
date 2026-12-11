@@ -164,7 +164,8 @@ jobs:
               --platform macosx_arm64 \
               --compare-python 3.11
 
-      # Steps 3.6 (staged) and 3.7 (valid, within the size limit) of the release portal.
+      # Steps 3.6 (staged) and 3.7 (valid, within the size limit, for the RC) of the
+      # release portal.
       # Only a torch run that is not a dry run reports; reporting must not fail staging.
       - name: Report to the release portal
         if: ${{ !cancelled() && inputs.package == 'torch' && inputs.dryrun == 'disabled' }}
@@ -173,6 +174,8 @@ jobs:
         env:
           STAGED: ${{ steps.stage.outcome }}
           VALIDATED: ${{ steps.check.outcome }}
+          # 3.7 is reported for the newest v<version>-rcN tag of pytorch/pytorch
+          GITHUB_TOKEN: ${{ github.token }}
           CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
           CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
           CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
