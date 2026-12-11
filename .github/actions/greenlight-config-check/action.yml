@@ -37,7 +37,8 @@ runs:
           exit 0
         fi
 
-        run="$(python3 - <<'PY'
+        # -I keeps the checkout and PYTHON* variables off the import path while the token is set.
+        run="$(python3 -I - <<'PY'
         import json
         import os
         import sys
@@ -71,16 +72,17 @@ runs:
             )
             with urllib.request.urlopen(request, timeout=30) as response:
                 files = json.load(response)
+                has_next = 'rel="next"' in (response.headers.get("Link") or "")
             if not isinstance(files, list):
                 sys.exit("Unexpected response listing page {} of the PR's files".format(page))
-            return files
+            return files, has_next
 
 
         def touches_greenlight():
             records = 0
             page = 1
             while records < MAX_FILES:
-                files = fetch_page(page)
+                files, has_next = fetch_page(page)
                 # One record per changed file; removed files and the old name of a renamed file count too.
                 for entry in files:
                     records += 1
@@ -88,8 +90,8 @@ runs:
                         entry.get("previous_filename") or ""
                     ):
                         return True
-                if len(files) < PAGE_SIZE:
-                    return False
+                if not has_next:
+                    return records >= MAX_FILES
                 page += 1
             return True
 
