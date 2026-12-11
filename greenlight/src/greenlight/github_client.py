@@ -11,7 +11,7 @@ import re
 from typing import TYPE_CHECKING
 
 from greenlight import constants
-from greenlight.pr_hash import HumanEvent, PRFingerprint, compute_pr_hash, is_bot, is_bot_command
+from greenlight.pr_hash import HumanEvent, PRFingerprint, compute_pr_hash, is_bot, is_bot_command, normalize_pr_body
 from greenlight.review_gate import ReviewSkip, human_review_skip_reason
 
 if TYPE_CHECKING:
@@ -230,11 +230,11 @@ def build_pr_fingerprint(
     (see ``merge_authz``); ``None`` keeps every non-bot, non-self human. The writer and
     the verifier MUST pass the identically-resolved set or their digests diverge.
 
-    Coverage: the fingerprint covers ``head_sha`` and the ``id`` and ``body`` of
-    non-bot, non-self human events (issue comments, review comments, and reviews),
-    EXCLUDING any whose body is a bot command (contains a bot-command @-mention such as
-    ``@pytorchbot merge``; see ``is_bot_command``). It also deliberately EXCLUDES the
-    changed files, event kind/author/state/timestamp, and the PR title/body.
+    Coverage: the fingerprint covers ``head_sha``, the PR body after ``normalize_pr_body``,
+    and the ``id`` and ``body`` of non-bot, non-self human events (issue comments, review
+    comments, and reviews), EXCLUDING any whose body is a bot command (contains a bot-command
+    @-mention such as ``@pytorchbot merge``; see ``is_bot_command``). It also deliberately
+    EXCLUDES the changed files, event kind/author/state/timestamp, and the PR title.
     """
     human_events: list[HumanEvent] = []
     human_events.extend(_fingerprint_events(pr.get_issue_comments(), self_login, authorized_logins))
@@ -244,6 +244,7 @@ def build_pr_fingerprint(
     return PRFingerprint(
         head_sha=pr.head.sha,
         human_events=tuple(human_events),
+        body=normalize_pr_body(pr.body),
     )
 
 

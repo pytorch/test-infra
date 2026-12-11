@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 
 import pytest
 from github import Github, GithubException, RateLimitExceededException
@@ -7,7 +8,7 @@ from urllib3.util.retry import Retry
 
 from greenlight import github_client
 from greenlight.constants import EVAL_HASH_RE
-from greenlight.pr_hash import HumanEvent, PRFingerprint, compute_pr_hash
+from greenlight.pr_hash import HumanEvent, PRFingerprint, compute_pr_hash, normalize_pr_body
 from greenlight.quota import RateLimitActiveError
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
 
@@ -45,8 +46,10 @@ class _FakePR:
         review_comments: list[_FakeComment],
         reviews: list[_FakeReview],
         head_sha: str = "head-sha",
+        body: str | None = None,
     ) -> None:
         self._head_sha = head_sha
+        self.body = body
         self._issue_comments = issue_comments
         self._review_comments = review_comments
         self._reviews = reviews
@@ -560,11 +563,26 @@ def test_fingerprint_pr_threads_authorized_logins():
     assert eval_hash != compute_pr_hash(_build_fp(pr))
 
 
+_GOLDEN_BODY = (
+    "Stack from [ghstack](https://github.com/ezyang/ghstack/tree/0.15.0) (oldest at bottom):\n"
+    "* __->__ #12\n"
+    "* #11\n"
+    "\n"
+    "Fix the thing.\n"
+    "\n"
+    "cc @alice @bob\n"
+    "\n"
+    "Differential Revision: D12345"
+)
+
+
 def _golden_pr() -> _FakePR:
     """Fixture for the end-to-end golden.
 
     Mixes a human, a BOT_LOGINS bot, the self account, a ``[bot]``-suffixed actor, a
-    None-user, and a human review; only the two humans (alice, carol) survive.
+    None-user, and a human review; only the two humans (alice, carol) survive. The body carries
+    a ghstack stack block, an auto-cc line and a Differential Revision trailer around the
+    author's text.
     """
     return _FakePR(
         issue_comments=[
@@ -579,15 +597,17 @@ def _golden_pr() -> _FakePR:
         reviews=[
             _FakeReview(6, _FakeActor("carol", "User"), "lgtm"),
         ],
+        body=_GOLDEN_BODY,
     )
 
 
-def test_build_pr_fingerprint_golden_hash_scheme_v6():
-    """End-to-end golden: build_pr_fingerprint -> compute_pr_hash pins the current-scheme (v6) digest.
+def test_build_pr_fingerprint_golden_hash_scheme_v7():
+    """End-to-end golden: build_pr_fingerprint -> compute_pr_hash pins the current-scheme (v7) digest.
 
-    Guards against drift in is_bot / BOT_LOGINS / is_bot_command / self_login exclusion and the
-    PR-field mapping. Uses the default scheme_version (6); a future HASH_SCHEME_VERSION bump
-    regenerates this literal.
+    Guards against drift in is_bot / BOT_LOGINS / is_bot_command / self_login exclusion, the body
+    normalization and the PR-field mapping. Uses the default scheme_version (7); a future
+    HASH_SCHEME_VERSION bump regenerates this literal. The same fingerprint at scheme 6 still
+    yields the v6 digest, since v6 never hashes the body.
     """
     pr = _golden_pr()
     fingerprint = _build_fp(pr, self_login="greenlight")
@@ -596,7 +616,52 @@ def test_build_pr_fingerprint_golden_hash_scheme_v6():
         HumanEvent(id=1, body="please fix"),
         HumanEvent(id=6, body="lgtm"),
     )
-    assert compute_pr_hash(fingerprint) == "51a4e58faef3da88e3fe8506437a21d0d7e8060256a2428c410d37a2e8122926"
+    assert fingerprint.body == "Fix the thing."
+    assert compute_pr_hash(fingerprint) == "8062855e85d92c2b1f2b64d6eb8ffba6776867c0a28eba2b4673a74cc441d96a"
+    assert (
+        compute_pr_hash(replace(fingerprint, scheme_version=6))
+        == "51a4e58faef3da88e3fe8506437a21d0d7e8060256a2428c410d37a2e8122926"
+    )
+
+
+def test_build_pr_fingerprint_normalizes_body():
+    pr = _FakePR(issue_comments=[], review_comments=[], reviews=[], body=_GOLDEN_BODY)
+
+    assert _build_fp(pr).body == normalize_pr_body(_GOLDEN_BODY)
+
+
+def test_build_pr_fingerprint_none_body_is_empty():
+    pr = _FakePR(issue_comments=[], review_comments=[], reviews=[], body=None)
+
+    assert _build_fp(pr).body == ""
+
+
+def _eval_hash_for_body(body: str | None) -> str:
+    pr = _FakePR(issue_comments=[], review_comments=[], reviews=[], head_sha="deadbeef", body=body)
+    result = github_client.fingerprint_pr(_FakeScanClient(_FakeScanRepo(pr)), "pytorch/pytorch", 1)
+    assert not isinstance(result, ReviewSkip)
+    return result[1]
+
+
+def test_fingerprint_pr_eval_hash_changes_when_author_edits_body():
+    assert _eval_hash_for_body(_GOLDEN_BODY) != _eval_hash_for_body(
+        _GOLDEN_BODY.replace("Fix the thing.", "Fix the thing; benchmarks below.")
+    )
+
+
+@pytest.mark.parametrize(
+    "rewritten",
+    [
+        _GOLDEN_BODY.replace("* __->__ #12\n* #11\n", "* #13\n* __->__ #12\n* #11\n"),
+        _GOLDEN_BODY.replace("tree/0.15.0", "tree/0.16.0"),
+        _GOLDEN_BODY.replace("cc @alice @bob", "cc @alice @bob @carol"),
+        _GOLDEN_BODY.replace("D12345", "[D12346](https://our.internmc.facebook.com/intern/diff/D12346)"),
+        _GOLDEN_BODY.replace("\n", "\r\n"),
+    ],
+)
+def test_fingerprint_pr_eval_hash_ignores_tool_and_bot_body_rewrites(rewritten: str) -> None:
+    assert rewritten != _GOLDEN_BODY
+    assert _eval_hash_for_body(rewritten) == _eval_hash_for_body(_GOLDEN_BODY)
 
 
 @pytest.mark.parametrize("null_login", [None, ""])
@@ -751,19 +816,23 @@ def test_fingerprint_pr_allow_skip_no_decision_builds_fingerprint_fetching_revie
     assert "get_review_comments" in pr.calls
 
 
-def test_fingerprint_pr_golden_hash_scheme_v6():
-    """End-to-end golden for the current scheme (v6) through the fingerprint_pr entry point.
+def test_fingerprint_pr_golden_hash_scheme_v7():
+    """End-to-end golden for the current scheme (v7) through the fingerprint_pr entry point.
 
-    fingerprint_pr leaves self_login unset, so (unlike test_build_pr_fingerprint_golden_hash_scheme_v6)
+    fingerprint_pr leaves self_login unset, so (unlike test_build_pr_fingerprint_golden_hash_scheme_v7)
     the greenlight self-note survives and this pins a distinct digest. A HASH_SCHEME_VERSION bump
-    regenerates this literal.
+    regenerates this literal. The same fingerprint at scheme 6 still yields the v6 digest.
     """
     pr = _golden_pr()
     client = _FakeScanClient(_FakeScanRepo(pr))
 
     result = github_client.fingerprint_pr(client, "pytorch/pytorch", 9)
 
-    assert result == ("head-sha", "fed90fac1ad308b7149a622b6d81da3f309ab933d12c85f427d300534f700408")
+    assert result == ("head-sha", "828cd046e5ff7b6c2c6c67d1871265aed82471837de8c00935793e89730934b4")
+    assert (
+        compute_pr_hash(replace(_build_fp(pr), scheme_version=6))
+        == "fed90fac1ad308b7149a622b6d81da3f309ab933d12c85f427d300534f700408"
+    )
 
 
 class _FakeVerdictReview:
