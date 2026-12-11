@@ -243,22 +243,6 @@
       "linux"
     ]
   ],
-  "test_constants_pinned_async_copy_disabled_on_rocm_cuda (__main__.AOTInductorTestABICompatibleGpu)": [
-    "204680",
-    "https://github.com/pytorch/pytorch/issues/204680",
-    [
-      "inductor",
-      "rocm"
-    ]
-  ],
-  "test_constants_pinned_async_copy_disabled_on_rocm_cuda (__main__.AOTInductorTestDualWrapper)": [
-    "204681",
-    "https://github.com/pytorch/pytorch/issues/204681",
-    [
-      "inductor",
-      "rocm"
-    ]
-  ],
   "test_constants_pinned_async_parallel_copy_tasks_cuda (__main__.AOTInductorTestABICompatibleGpu)": [
     "199423",
     "https://github.com/pytorch/pytorch/issues/199423",
@@ -1115,6 +1099,14 @@
       "macos"
     ]
   ],
+  "test_out_warning_searchsorted_mps (__main__.TestCommonMPS)": [
+    "209158",
+    "https://github.com/pytorch/pytorch/issues/209158",
+    [
+      "mac",
+      "macos"
+    ]
+  ],
   "test_partitioner_activation_memory_budget_with_unbacked_symints_xpu (__main__.ReproTestsDeviceXPU)": [
     "203837",
     "https://github.com/pytorch/pytorch/issues/203837",
@@ -1259,6 +1251,14 @@
     "https://github.com/pytorch/pytorch/issues/203500",
     [
       "xpu"
+    ]
+  ],
+  "test_save_load_nn_LinearCrossEntropyLoss_mps_float32 (__main__.TestModuleMPS)": [
+    "209157",
+    "https://github.com/pytorch/pytorch/issues/209157",
+    [
+      "mac",
+      "macos"
     ]
   ],
   "test_scaled_mm (__main__.DistMatrixOpsTest)": [
