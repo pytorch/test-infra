@@ -5,7 +5,7 @@ relabels the listed PRs (``verdict_labels``) and, on ``--pr`` for non-shadow rep
 refusals; then it raises one error naming every PR that failed, failed to dispatch or was abandoned to
 a rate limit, the safety work's failures included. A fast tick reuses a PR's cached fingerprint result
 while its listed ``updated_at`` and head and the approver set are unchanged, but fingerprints afresh
-any PR it would dispatch (``scan_memory``); ``--pr`` and ``--force`` never touch the cache. Every
+any PR it would dispatch (``fingerprint_cache``); ``--pr`` and ``--force`` never touch the cache. Every
 listing tick that reaches its dispatch phase without a rate limit relabels the PRs it listed that are
 reverted, kept by the recency filter or Stale-skipped. ``optional=False`` (a safety-only repo) skips
 all of the optional work and only raises the safety work's errors; a full tick whose safety work met
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from greenlight import github_client, scan_dispatch, scan_runner, verdict_labels
-from greenlight.scan_memory import FingerprintCache
+from greenlight.fingerprint_cache import FingerprintCache
 
 if TYPE_CHECKING:
     import threading

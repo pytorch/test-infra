@@ -18,9 +18,10 @@ from greenlight import cli, discovery, lambda_handler, repo_scan
 from greenlight.config import Config
 from greenlight.constants import FINGERPRINT_QUIET
 from greenlight.exit_codes import EXIT_OK
+from greenlight.fingerprint_cache import FingerprintCache
 from greenlight.merge_authz import MergeRulesSnapshot, compile_rule
 from greenlight.quota import QuotaGuard, RateLimitActiveError
-from greenlight.scan_memory import FingerprintCache, ScanMemory
+from greenlight.scan_memory import ScanMemory
 from greenlight.scan_store import DiscoveryRecord, EligibilityRecord, MemoryScanStore
 from greenlight.snapshot_cache import SnapshotCache, deserialize_merge_rules, serialize_merge_rules
 
