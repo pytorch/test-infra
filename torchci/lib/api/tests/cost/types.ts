@@ -3,7 +3,49 @@ import {
   EnvironmentRecordSchema,
   EnvVarsRecordSchema,
 } from "lib/api/tests/types";
+import { BACKEND_NAMES } from "lib/tests/cost/backend";
 import { z } from "zod/v4";
+
+export const CostBackendsSchema = z
+  .object({
+    days: z
+      .array(z.iso.date())
+      .describe("All UTC days requested, including days without job data."),
+    groups: z
+      .array(
+        z.object({
+          day: z.iso.date(),
+          backend: z.enum(BACKEND_NAMES),
+          runner_ms: z
+            .number()
+            .positive()
+            .describe("All runner milliseconds in the group."),
+          count: z
+            .number()
+            .int()
+            .positive()
+            .describe("Number of distinct completed jobs in the group."),
+          jobs: z
+            .array(
+              z.object({
+                id: z.string(),
+                run_id: z.string(),
+                name: z.string(),
+                runner_ms: z.number().positive(),
+              })
+            )
+            .describe(
+              "The longest jobs in this group for drill-down, at most 8."
+            ),
+        })
+      )
+      .describe(
+        "Backend runner time and longest jobs, grouped by UTC day and backend."
+      ),
+  })
+  .describe(
+    "ExecuTorch's completed CI runner time, attributed to backends using job names."
+  );
 
 // Where a row's machine came from: its jobs' test reports, their runner
 // label (an estimate, for test jobs without reports), or nowhere.

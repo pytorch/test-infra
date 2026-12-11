@@ -1,5 +1,6 @@
 import { failQuery, rejectParameters, requestQuery } from "lib/api/handler";
 import type { RawQuery } from "lib/api/parameters";
+import { getCostBackends } from "lib/api/tests/cost/backends";
 import { getCostCases } from "lib/api/tests/cost/cases";
 import {
   getCostCoverage,
@@ -7,6 +8,7 @@ import {
 } from "lib/api/tests/cost/coverage";
 import { getCostOwners } from "lib/api/tests/cost/owners";
 import {
+  parseCostBackendParams,
   parseCostCasesParams,
   parseCostCoverageJobsParams,
   parseCostCoverageParams,
@@ -136,6 +138,15 @@ export const costCoverageHandler = cachedCostHandler(
   "Failed to compute the test-job coverage",
   parseCostCoverageParams,
   getCostCoverage,
+  600
+);
+
+// ExecuTorch's all-job backend trend. The job scan shares the heavy workload.
+export const costBackendsHandler = cachedCostHandler(
+  "/api/tests/cost/backends",
+  "Failed to compute runner-hours by backend",
+  parseCostBackendParams,
+  getCostBackends,
   600
 );
 

@@ -1,4 +1,5 @@
-import { Box, Paper, Popper, Typography, useTheme } from "@mui/material";
+import { Box, Typography, useTheme } from "@mui/material";
+import TrendHoverCard from "components/tests/cost/trends/TrendHoverCard";
 import {
   costUnit,
   type Per,
@@ -219,148 +220,131 @@ export default function TrendTooltip({
       : theme.palette.grey[700];
 
   return (
-    <Popper
-      open
-      anchorEl={anchor}
-      placement={placement}
-      modifiers={[{ name: "offset", options: { offset: [0, 10] } }]}
-      sx={{ pointerEvents: "none", zIndex: theme.zIndex.tooltip }}
-    >
-      <Paper
-        elevation={4}
-        sx={{
-          px: 1.5,
-          py: 1,
-          minWidth: 250,
-          maxWidth: 340,
-          border: `1px solid ${theme.palette.divider}`,
-        }}
-      >
-        <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, mb: 0.5 }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            {barTitle(folded, bar)}
-          </Typography>
-          {sides.map((s) => (
-            <Box
-              key={s}
-              component="span"
-              sx={{
-                px: 0.5,
-                borderRadius: "3px",
-                fontSize: 11,
-                fontWeight: 700,
-                lineHeight: "16px",
-                color:
-                  s === "b"
-                    ? theme.palette.primary.contrastText
-                    : theme.palette.background.paper,
-                backgroundColor: sideColor(s),
-              }}
-            >
-              {s.toUpperCase()}
-            </Box>
-          ))}
-          <Box sx={{ ml: "auto" }} />
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            {barHead(stacks, folded, bar)}
-          </Typography>
-        </Box>
-        {rows.map(({ key, k, value }) => {
-          const fill = paintFill(theme, key.paint);
-          const members =
-            key.id === "other_owners" || key.id === "other_machines"
-              ? keyMembers(folded, stacks, k, bar)
-              : [];
-          return (
-            <Box key={key.id}>
-              <Box
-                sx={{
-                  display: "grid",
-                  gridTemplateColumns: "12px 1fr auto 36px",
-                  alignItems: "center",
-                  columnGap: 1,
-                  typography: "caption",
-                  lineHeight: "18px",
-                }}
-              >
-                <Box
-                  sx={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: "2px",
-                    background: fill.hatch ? hatch(fill.color) : fill.color,
-                  }}
-                />
-                <Box
-                  component="span"
-                  sx={{
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {ownerLabel(key.label)}
-                </Box>
-                <Box
-                  component="span"
-                  sx={{ fontWeight: 600, textAlign: "right" }}
-                >
-                  {fineAmountLabel(cu, value)}
-                </Box>
-                <Box
-                  component="span"
-                  sx={{ color: "text.secondary", textAlign: "right" }}
-                >
-                  {total > 0 ? shareLabel(value / total) : ""}
-                </Box>
-              </Box>
-              {members.length > 0 && (
-                <Typography
-                  variant="caption"
-                  component="div"
-                  sx={{
-                    color: "text.secondary",
-                    pl: "20px",
-                    lineHeight: "16px",
-                  }}
-                >
-                  {members
-                    .slice(0, 4)
-                    .map(
-                      (m) =>
-                        `${ownerLabel(m.name || "the rest")} ${amountLabel(
-                          cu,
-                          m.value
-                        )}`
-                    )
-                    .join(" · ")}
-                  {members.length > 4 && ` · +${members.length - 4} more`}
-                </Typography>
-              )}
-            </Box>
-          );
-        })}
-        {lines.length > 0 && (
+    <TrendHoverCard anchor={anchor} placement={placement}>
+      <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, mb: 0.5 }}>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {barTitle(folded, bar)}
+        </Typography>
+        {sides.map((s) => (
           <Box
+            key={s}
+            component="span"
             sx={{
-              mt: 0.5,
-              pt: 0.5,
-              borderTop: `1px solid ${theme.palette.divider}`,
+              px: 0.5,
+              borderRadius: "3px",
+              fontSize: 11,
+              fontWeight: 700,
+              lineHeight: "16px",
+              color:
+                s === "b"
+                  ? theme.palette.primary.contrastText
+                  : theme.palette.background.paper,
+              backgroundColor: sideColor(s),
             }}
           >
-            {lines.map((line) => (
+            {s.toUpperCase()}
+          </Box>
+        ))}
+        <Box sx={{ ml: "auto" }} />
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {barHead(stacks, folded, bar)}
+        </Typography>
+      </Box>
+      {rows.map(({ key, k, value }) => {
+        const fill = paintFill(theme, key.paint);
+        const members =
+          key.id === "other_owners" || key.id === "other_machines"
+            ? keyMembers(folded, stacks, k, bar)
+            : [];
+        return (
+          <Box key={key.id}>
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "12px 1fr auto 36px",
+                alignItems: "center",
+                columnGap: 1,
+                typography: "caption",
+                lineHeight: "18px",
+              }}
+            >
+              <Box
+                sx={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: "2px",
+                  background: fill.hatch ? hatch(fill.color) : fill.color,
+                }}
+              />
+              <Box
+                component="span"
+                sx={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {ownerLabel(key.label)}
+              </Box>
+              <Box
+                component="span"
+                sx={{ fontWeight: 600, textAlign: "right" }}
+              >
+                {fineAmountLabel(cu, value)}
+              </Box>
+              <Box
+                component="span"
+                sx={{ color: "text.secondary", textAlign: "right" }}
+              >
+                {total > 0 ? shareLabel(value / total) : ""}
+              </Box>
+            </Box>
+            {members.length > 0 && (
               <Typography
-                key={line}
                 variant="caption"
                 component="div"
-                sx={{ color: "text.secondary", lineHeight: "16px" }}
+                sx={{
+                  color: "text.secondary",
+                  pl: "20px",
+                  lineHeight: "16px",
+                }}
               >
-                {line}
+                {members
+                  .slice(0, 4)
+                  .map(
+                    (m) =>
+                      `${ownerLabel(m.name || "the rest")} ${amountLabel(
+                        cu,
+                        m.value
+                      )}`
+                  )
+                  .join(" · ")}
+                {members.length > 4 && ` · +${members.length - 4} more`}
               </Typography>
-            ))}
+            )}
           </Box>
-        )}
-      </Paper>
-    </Popper>
+        );
+      })}
+      {lines.length > 0 && (
+        <Box
+          sx={{
+            mt: 0.5,
+            pt: 0.5,
+            borderTop: `1px solid ${theme.palette.divider}`,
+          }}
+        >
+          {lines.map((line) => (
+            <Typography
+              key={line}
+              variant="caption"
+              component="div"
+              sx={{ color: "text.secondary", lineHeight: "16px" }}
+            >
+              {line}
+            </Typography>
+          ))}
+        </Box>
+      )}
+    </TrendHoverCard>
   );
 }

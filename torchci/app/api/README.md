@@ -118,14 +118,16 @@ CPU-seconds on a big commit when it read every retained attempt of the
 selected bundles through `FINAL`; it now reads a commit's bundles through
 `by_job` and a test's at their own starts, 0.04 to 0.20 server seconds for a
 page of bundles (`lib/api/tests/test/runs/attempts-query-validation.md`), and
-queued, both run lists waited behind tests pages. Two cost reads are tagged
+queued, both run lists waited behind tests pages. Two shared Cost reads are tagged
 (`lib/api/tests/cost/query-validation.md`): the scan of a test file's
 cases on one machine (`/api/tests/cost/cases`), 20 to 59 server seconds at 4
 threads for files of 1,300 to 9,300 tests over 13 days, behind a gate that
 answers too big, without scanning, when it predicts more than 45; and the
 banner's organization jobs (`/api/tests/cost/coverage/jobs`), 9.2 seconds on
 one thread for the page's 14 days and 14.1 for the 28 it accepts
-(5.1 and 9.5 seconds at 4 threads). The cases gate, the drill's scope and
+(5.1 and 9.5 seconds at 4 threads). ExecuTorch's backend trend
+(`/api/tests/cost/backends`) uses the same job-table access pattern for up to
+7 days and also uses the heavy workload. The cases gate, the drill's scope and
 series and the banner's test segments stay untagged at 0.1 to 1.6 seconds on
 one thread, and so do the active pull requests the trend, scope and series
 count from `workflow_run` beside them: 3.8 to 4.8 seconds on one thread for
