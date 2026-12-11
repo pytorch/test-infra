@@ -5,6 +5,14 @@ import { handleScope, requireDeepCopy } from "./common";
 import * as utils from "./utils";
 nock.disableNetConnect();
 
+// The synchronize fixture is recorded on a personal repo, which the bot skips.
+function synchronizeEvent() {
+  const event = requireDeepCopy("./fixtures/pull_request.synchronize.json");
+  event.payload.repository.owner.login = "pytorch";
+  event.payload.repository.name = "pytorch";
+  return event;
+}
+
 describe("strip approvals bot", () => {
   let probot: Probot;
 
@@ -47,6 +55,59 @@ describe("strip approvals bot", () => {
         `/repos/${owner}/${repo}/pulls/${pr_number}/reviews/${review_first_id}/dismissals`
       )
       .reply(200, { state: "DISMISSED" });
+    await probot.receive(event);
+    handleScope(scope);
+  });
+
+  test("Strip reviews when a user without write permissions pushes", async () => {
+    const event = synchronizeEvent();
+    const review_copy = requireDeepCopy(
+      "./fixtures/pull_request_review_approved.json"
+    );
+    const owner = event.payload.repository.owner.login;
+    const repo = event.payload.repository.name;
+    const pr_number = event.payload.pull_request.number;
+    const login = "octocat";
+    event.payload.pull_request.user.login = login;
+    event.payload.sender.login = login;
+    const scope = nock("https://api.github.com")
+      .get(`/repos/${owner}/${repo}/collaborators/${login}/permission`)
+      .reply(200, { permission: "read" })
+      .get(`/repos/${owner}/${repo}/pulls/${pr_number}/reviews`)
+      .reply(200, review_copy)
+      .put(
+        `/repos/${owner}/${repo}/pulls/${pr_number}/reviews/${review_copy[0].id}/dismissals`
+      )
+      .reply(200, { state: "DISMISSED" });
+    await probot.receive(event);
+    handleScope(scope);
+  });
+
+  test("Do nothing when a user with write permissions pushes", async () => {
+    const event = synchronizeEvent();
+    const owner = event.payload.repository.owner.login;
+    const repo = event.payload.repository.name;
+    const login = "maintainer";
+    event.payload.pull_request.user.login = "octocat";
+    event.payload.sender.login = login;
+    const scope = nock("https://api.github.com")
+      .get(`/repos/${owner}/${repo}/collaborators/${login}/permission`)
+      .reply(200, { permission: "write" });
+    await probot.receive(event);
+    handleScope(scope);
+  });
+
+  // `@pytorchbot merge -r` rebases as pytorchmergebot and then merges: stripping the
+  // approval here would make the merge it is running fail its own approval check.
+  test("Do nothing when mergebot rebases a PR from a user without write permissions", async () => {
+    const event = synchronizeEvent();
+    const owner = event.payload.repository.owner.login;
+    const repo = event.payload.repository.name;
+    event.payload.pull_request.user.login = "octocat";
+    event.payload.sender.login = "pytorchmergebot";
+    const scope = nock("https://api.github.com")
+      .get(`/repos/${owner}/${repo}/collaborators/pytorchmergebot/permission`)
+      .reply(200, { permission: "write" });
     await probot.receive(event);
     handleScope(scope);
   });
