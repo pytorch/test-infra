@@ -42,10 +42,13 @@ function handler(event) {
         }
     }
 
-    // Redirect pretrained model downloads (torchvision weights and others) to R2,
-    // like the libtorch .zip files. Everything under s3://pytorch/models/ is mirrored
-    // to download-r2.pytorch.org under the same path.
-    if (uri.startsWith('/models/') && !uri.endsWith('/')) {
+    // Redirect pretrained model downloads to R2, like the libtorch .zip files.
+    // /models/ holds torchvision (and torchtext) weights; torchaudio keeps its
+    // weights and pipeline assets (tokenizers, global stats) under its own prefix.
+    // These prefixes are mirrored to download-r2.pytorch.org under the same path.
+    var r2_prefixes = ['/models/', '/torchaudio/models/', '/torchaudio/pipeline-assets/'];
+    var is_r2_prefix = r2_prefixes.some(function (prefix) { return uri.startsWith(prefix); });
+    if (is_r2_prefix && !uri.endsWith('/')) {
         return {
             statusCode: 301,
             statusDescription: 'new download.pytorch.org mirror',
