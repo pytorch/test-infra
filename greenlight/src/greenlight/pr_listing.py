@@ -15,21 +15,34 @@ the listing's own payload.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 from greenlight.constants import REVERTED_LABELS
+from greenlight.github_client import is_rate_limit_error
+from greenlight.guards import IterationTimeout
 from greenlight.merge_authz import accepts_base
 from greenlight.state import naive_utc
 
 if TYPE_CHECKING:
+    import threading
     from collections.abc import Callable, Iterable, Mapping
     from datetime import datetime
 
     from github import Github
 
-    from greenlight.github_types import _IssueClient, _ListedPR, _PRHead, _PRRef, _PullRequest, _RepoClient
+    from greenlight.github_types import (
+        _BasedPR,
+        _IssueClient,
+        _ListedPR,
+        _PRHead,
+        _PRRef,
+        _PullRequest,
+        _RepoClient,
+    )
+    from greenlight.scan_memory import ScanMemory
 
     FetchFn = Callable[[Github, str, frozenset[str]], list["OpenPR"]]
     FetchUpdatedFn = Callable[[Github, str, frozenset[str], datetime], list["OpenPR"]]
@@ -43,6 +56,7 @@ class OpenPR:
 
     That endpoint carries no head and no base; the scan's files read checks the base of such a PR
     whose author no catch-all rule names, and a catch-all author's is judged by the author alone.
+    ``base_ref`` and ``head_ref`` are set only by the change feed, which keys its resolved bases on them.
     """
 
     repo: str
@@ -54,6 +68,8 @@ class OpenPR:
     updated_at: datetime | None
     base_accepted: bool | None
     labels: tuple[str, ...] = ()
+    base_ref: str | None = None
+    head_ref: str | None = None
 
 
 class _ListedRefs(NamedTuple):
@@ -157,6 +173,69 @@ def default_fetch_updated(client: Github, repo: str, authors: frozenset[str], cu
     added = sum(pr.number not in walked_numbers for pr in reverted)
     logger.info("fast tick: %d PR(s) updated since the cutoff, plus %d labelled Reverted", len(walked), added)
     return _by_number([*walked, *reverted])
+
+
+def resolve_unknown_bases(
+    prs: list[OpenPR],
+    *,
+    memory: ScanMemory,
+    fetch_pr: Callable[[int], _BasedPR],
+    failed: list[int],
+    cancel_event: threading.Event,
+) -> list[OpenPR]:
+    """``prs`` with each unknown ``base_accepted`` judged on the live PR by ``merge_authz.accepts_base``.
+
+    A PR whose read fails, or is skipped once a rate limit tripped ``cancel_event``, is dropped from the
+    listing and recorded in ``failed``: kept with its author and an unknown base, a catch-all author
+    would be dispatched with its base never checked, and kept without its author it would read as
+    revocable on a transient error. A rate limit also trips ``cancel_event``.
+
+    A PR listed with the head SHA, base ref and head ref of an earlier accepted read reuses that answer
+    from ``memory`` without a read. Only an accepted base is kept, and only when the live PR's head SHA,
+    base ref and head ref are the ones listed: a refusal is read live again on every feed tick, since a
+    native stack's trunk can move onto main without changing the PR's own key, and a live PR that moved
+    since the feed listed it is not kept under the listing's lagging key; a cache miss drops the
+    PR's earlier answer. ``memory`` keeps answers only for the PRs in ``prs`` whose base the feed left
+    unknown.
+    """
+    resolved: list[OpenPR] = []
+    for open_pr in prs:
+        if open_pr.base_accepted is not None:
+            resolved.append(open_pr)
+            continue
+        key = _base_key(open_pr)
+        if key is not None and memory.base_accepted(open_pr.number, key):
+            resolved.append(dataclasses.replace(open_pr, base_accepted=True))
+            continue
+        memory.forget_base(open_pr.number)
+        if cancel_event.is_set():
+            logger.warning("PR #%d: base read skipped after a rate limit; not listed this tick", open_pr.number)
+            failed.append(open_pr.number)
+            continue
+        try:
+            live = fetch_pr(open_pr.number)
+            accepted = accepts_base(live)
+        except IterationTimeout:
+            raise
+        except Exception as exc:
+            if is_rate_limit_error(exc):
+                cancel_event.set()
+            logger.error(
+                "failed to read the base of PR #%d; not listed this tick: %s", open_pr.number, exc, exc_info=True
+            )
+            failed.append(open_pr.number)
+            continue
+        if accepted and key is not None and key == (live.head.sha, live.base.ref, live.head.ref):
+            memory.remember_base(open_pr.number, key)
+        resolved.append(dataclasses.replace(open_pr, base_accepted=accepted))
+    memory.keep_bases({open_pr.number for open_pr in prs if open_pr.base_accepted is None})
+    return resolved
+
+
+def _base_key(open_pr: OpenPR) -> tuple[str, str, str] | None:
+    if open_pr.head_sha is None or open_pr.base_ref is None or open_pr.head_ref is None:
+        return None
+    return open_pr.head_sha, open_pr.base_ref, open_pr.head_ref
 
 
 def candidate_numbers(
