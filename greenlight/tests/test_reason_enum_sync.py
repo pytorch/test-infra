@@ -13,7 +13,9 @@ assert (ROOT / ".claude").is_dir()
 
 _SKILL_PATH_ENV = "GREENLIGHT_SKILL_PATH"
 _SKILL = Path(os.environ.get(_SKILL_PATH_ENV) or ROOT / ".claude/skills/greenlight-review/SKILL.md")
-_BACKTICKED = re.compile(r"`([a-z0-9_]+)`")
+# Any backticked span, not just well-formed codes: the policy's code lists are checked as subsets, so
+# a malformed entry such as `possible-regression` must be read and rejected rather than skipped.
+_BACKTICKED = re.compile(r"`([^`]+)`")
 # A backticked token carrying at least one underscore. Every reason but `clean` is shaped this way
 # and no other backticked word in the prose around them is, so this reads the codes a sentence
 # names without having to know which sentence it is reading.
@@ -147,3 +149,8 @@ def test_skill_reason_guidance_names_only_known_reasons() -> None:
     named = set(_CODE.findall(_block(text, guidance.start())))
     assert named, "the 'Choosing a reason' guidance names no reason code"
     assert named <= ALLOWED_REASONS, f"it names unknown reason code(s): {sorted(named - ALLOWED_REASONS)}"
+
+
+def test_code_list_reading_keeps_malformed_entries() -> None:
+    text = "  - NO_LAND: `possible-regression`, `scope_too_large`,\n    `unclear intent`\n"
+    assert set(_BACKTICKED.findall(_block(text, 0))) == {"possible-regression", "scope_too_large", "unclear intent"}
