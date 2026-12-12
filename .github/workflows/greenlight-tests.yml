@@ -62,5 +62,11 @@ jobs:
         run: just lint
       - name: Type-check
         run: just typecheck
+      - name: Fetch pytorch/pytorch's review policy
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/greenlight-SKILL.md" \
+            https://raw.githubusercontent.com/pytorch/pytorch/main/.github/greenlight/SKILL.md
       - name: Test
+        env:
+          GREENLIGHT_SKILL_PATH: ${{ runner.temp }}/greenlight-SKILL.md
         run: just test

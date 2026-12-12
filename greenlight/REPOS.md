@@ -9,9 +9,13 @@ it from the repo's default branch (a trusted sparse checkout of `main`) and stag
 `.claude/skills/greenlight-review/SKILL.md` before the model runs, so a PR cannot change the policy
 it is reviewed under; a PR that touches `.github/greenlight/` is declined with a NO_LAND before any
 model runs. The drift tests that parse the policy read it from `GREENLIGHT_SKILL_PATH` when set,
-else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one; the reusable action
-`.github/actions/greenlight-config-check`, run by pytorch/pytorch's Lint workflow, runs them against
-the PR's policy.
+else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one. The reusable action
+`.github/actions/greenlight-config-check`, run by pytorch/pytorch's `greenlight-config-check`
+workflow on changes to `.github/greenlight/`, runs them against the PR's policy, and test-infra's
+`greenlight-tests.yml` runs them against pytorch/pytorch main's policy. Each side therefore checks
+against the other's `main`: a change to the reason codes lands in two steps, one of them merged past
+its red drift check, and GreenLight rejects verdicts that use a code only one side knows until the
+second lands.
 
 A repo's own config decides whom GreenLight approves there, so its owners should protect the
 directory with both a CODEOWNERS line for `/.github/greenlight/` and branch protection's "Require
