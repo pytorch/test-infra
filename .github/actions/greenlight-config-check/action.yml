@@ -1,0 +1,148 @@
+name: GreenLight config and policy check
+
+description: |
+  Validates a repo's GreenLight config (.github/greenlight/config.yml) with
+  `greenlight check-config` and runs GreenLight's policy drift tests against
+  the repo's review policy (.github/greenlight/SKILL.md), using the GreenLight
+  code shipped with this action's pytorch/test-infra ref. On a pull_request
+  event the checks run only when the PR touches .github/greenlight. Runs on a
+  GitHub-hosted runner or in a container with bash and python3: uv provides
+  the Python the checks run on.
+
+inputs:
+  repo:
+    description: The repository (owner/name) the config is validated for
+    required: false
+    default: ${{ github.repository }}
+  github-token:
+    description: Token used to list the pull request's files
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect GreenLight changes
+      id: detect
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+
+        if [[ "$EVENT_NAME" != "pull_request" ]]; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # -I keeps the checkout and PYTHON* variables off the import path while the token is set.
+        run="$(python3 -I - <<'PY'
+        import json
+        import os
+        import sys
+        import urllib.request
+
+        GREENLIGHT_DIR = ".github/greenlight"
+        PAGE_SIZE = 100
+        # The API lists at most 3000 files, so a list that long may be missing the ones that matter.
+        MAX_FILES = 3000
+
+
+        def in_greenlight_dir(path):
+            return path == GREENLIGHT_DIR or path.startswith(GREENLIGHT_DIR + "/")
+
+
+        def fetch_page(page):
+            url = "{}/repos/{}/pulls/{}/files?per_page={}&page={}".format(
+                os.environ["GITHUB_API_URL"],
+                os.environ["GITHUB_REPOSITORY"],
+                os.environ["PR_NUMBER"],
+                PAGE_SIZE,
+                page,
+            )
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                files = json.load(response)
+                has_next = 'rel="next"' in (response.headers.get("Link") or "")
+            if not isinstance(files, list):
+                sys.exit("Unexpected response listing page {} of the PR's files".format(page))
+            return files, has_next
+
+
+        def touches_greenlight():
+            records = 0
+            page = 1
+            while records < MAX_FILES:
+                files, has_next = fetch_page(page)
+                # One record per changed file; removed files and the old name of a renamed file count too.
+                for entry in files:
+                    records += 1
+                    if in_greenlight_dir(entry["filename"]) or in_greenlight_dir(
+                        entry.get("previous_filename") or ""
+                    ):
+                        return True
+                if not has_next:
+                    return records >= MAX_FILES
+                page += 1
+            return True
+
+
+        print("true" if touches_greenlight() else "false")
+        PY
+        )"
+
+        if [[ "$run" != true ]]; then
+          echo "This PR changes nothing under .github/greenlight; skipping the GreenLight config and policy checks"
+        fi
+        echo "run=$run" >> "$GITHUB_OUTPUT"
+
+    - name: Set up uv
+      if: steps.detect.outputs.run == 'true'
+      uses: pytorch/test-infra/.github/actions/setup-uv@main
+      with:
+        # Exports UV_PYTHON for the rest of the job.
+        python-version: "3.13"
+
+    - name: Check the GreenLight config and review policy
+      if: steps.detect.outputs.run == 'true'
+      shell: bash
+      env:
+        CONFIG_PATH: .github/greenlight/config.yml
+        POLICY_PATH: .github/greenlight/SKILL.md
+        REPO: ${{ inputs.repo }}
+        PYTHONDONTWRITEBYTECODE: "1"
+        # GreenLight's project only allows a system Python; here uv provides its own 3.13, so the
+        # check needs none on the runner.
+        UV_PYTHON_PREFERENCE: only-managed
+      run: |
+        set -euo pipefail
+
+        workspace="$(realpath "$GITHUB_WORKSPACE")"
+        for path in "$CONFIG_PATH" "$POLICY_PATH"; do
+          file="$workspace/$path"
+          if [[ -L "$file" || ! -f "$file" || ! -s "$file" || "$(realpath "$file")" != "$file" ]]; then
+            echo "::error file=$path::$path must be a regular, non-empty file at that path, not a symlink"
+            exit 1
+          fi
+        done
+
+        TEST_INFRA="$GITHUB_ACTION_PATH/../../.."
+        # GreenLight's policy drift tests read the policy from this path.
+        install -D -m 0644 "$workspace/$POLICY_PATH" "$TEST_INFRA/.claude/skills/greenlight-review/SKILL.md"
+
+        export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/greenlight-venv"
+        # uv resolves a command name against the current directory first, so run it from GreenLight's
+        # own tree, never from the checkout under review.
+        cd "$TEST_INFRA/greenlight"
+        uv run --frozen greenlight check-config "$workspace/$CONFIG_PATH" --repo "$REPO"
+        uv run --frozen pytest tests/test_reason_enum_sync.py tests/test_budget_reminder.py \
+          -k "skill or reason" -p no:cacheprovider
