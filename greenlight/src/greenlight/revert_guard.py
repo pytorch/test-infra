@@ -8,6 +8,11 @@ PR is not shadow -- and then drops the PR before it is fingerprinted or dispatch
 not redundant: a review already in flight when the revert landed can still post a LAND approval
 afterwards.
 
+A listing's labels can lag GitHub (the change feed's do), so an exclusion that rests on the label
+alone is confirmed on the live PR the revocation reads anyway: when that PR carries no ``Reverted``
+label, nothing is dismissed or recorded and the PR stays a candidate. A PR with a recorded
+``REVERTED`` row is excluded whatever its labels, and one whose live read fails stays excluded.
+
 Exclusion and recording deliberately ask different questions of the table. Exclusion keys on a
 ``REVERTED`` row *existing*, which no later row can outrank -- that is what makes it permanent.
 Recording keys on the *latest* row not being ``REVERTED``, because that row is the one Dr. CI
@@ -85,7 +90,7 @@ def _revoke_and_record(
     *,
     repo: str,
     recorded_state: PRState | None,
-    shadow: bool,
+    shadow_for_pr: Callable[[int], bool],
     bot_login: str,
     get_pr: Callable[[Github, str, int], VerdictPR],
     dismiss: Callable[..., list[int]],
@@ -93,8 +98,13 @@ def _revoke_and_record(
     poke: Callable[[int], None],
     failed: list[int],
     cancel_event: threading.Event,
-) -> None:
+    label_only: bool,
+) -> bool:
     """Attempt to revoke greenlight's approval on one reverted PR, then record its row unless one wins.
+
+    Return whether the PR is excluded: False only when ``label_only`` (no ``REVERTED`` row is recorded)
+    and the live PR carries no ``Reverted`` label, in which case nothing is dismissed or recorded and
+    ``shadow_for_pr`` is never asked: its eligibility read is spent only on a PR confirmed excluded.
 
     The row is stamped with ``state.next_run_id``, so Dr. CI -- which renders a PR's latest row --
     shows the exclusion. Writing whenever the latest row is not ``REVERTED`` is self-limiting: the
@@ -112,7 +122,11 @@ def _revoke_and_record(
     except Exception as exc:
         # The only failure that costs the row: its ``head_sha`` is read off this PR.
         _note_revoke_failure(number, exc, failed=failed, cancel_event=cancel_event)
-        return
+        return True
+    if label_only and not constants.carries_any_label((label.name for label in pr.labels), REVERTED_LABELS):
+        logger.info("PR #%d: listed as Reverted but the live PR carries no Reverted label; not excluded", number)
+        return False
+    shadow = shadow_for_pr(number)
     try:
         dismissed = dismiss(pr, bot_login=bot_login, message=_DISMISS_MESSAGE)
     except IterationTimeout:
@@ -127,7 +141,7 @@ def _revoke_and_record(
         # only when an approval was actually revoked this pass.
         if dismissed and not shadow:
             poke(number)
-        return
+        return True
     try:
         emit(
             repo=repo,
@@ -141,10 +155,11 @@ def _revoke_and_record(
     except Exception as exc:
         logger.error("failed to record REVERTED for PR #%d: %s", number, exc, exc_info=True)
         failed.append(number)
-        return
+        return True
     logger.info("recorded REVERTED for PR #%d", number)
     if not shadow:
         poke(number)
+    return True
 
 
 def exclude_reverted(
@@ -171,10 +186,12 @@ def exclude_reverted(
     read from GitHub, which is how the ``--pr`` path (no listing, so no labels) is covered too.
     ``shadow_for_pr`` returns True when the PR's row must be stamped shadow, i.e. carries no authority.
     It is the scan's own lookup: it may read the PR's changed files from GitHub, at most once per PR per
-    scan, and it records its own failures instead of raising. A failed revoke or record is collected
-    into ``failed`` so the scan still fails closed, and a rate limit additionally trips ``cancel_event``
-    so the fingerprint fan-out does not run on a throttled token. Either way the PR is still dropped --
-    an exclusion never lapses because a step failed.
+    scan, and it records its own failures instead of raising. It is asked only after the PR's live read, and
+    for a label-only exclusion only once that read confirms the label. A failed revoke or record is
+    collected into ``failed`` so the scan still fails closed, and a rate limit additionally trips
+    ``cancel_event`` so the fingerprint fan-out does not run on a throttled token. Either way the PR is
+    still dropped -- an exclusion never lapses because a step failed. A label-only exclusion the live PR
+    does not confirm is left out of the returned set.
     """
     recorded = read_reverted(repo, pr_numbers)
     excluded = [
@@ -194,13 +211,15 @@ def exclude_reverted(
             f"approvals on reverted PR(s) {excluded}; got {bot_login!r}"
         )
     logger.info("excluding %d reverted PR(s) from review: %s", len(excluded), excluded)
-    for number in excluded:
-        _revoke_and_record(
+    confirmed = [
+        number
+        for number in excluded
+        if _revoke_and_record(
             client,
             number,
             repo=repo,
             recorded_state=states.get(number),
-            shadow=shadow_for_pr(number),
+            shadow_for_pr=shadow_for_pr,
             bot_login=bot_login,
             get_pr=get_pr,
             dismiss=dismiss,
@@ -208,5 +227,7 @@ def exclude_reverted(
             poke=poke,
             failed=failed,
             cancel_event=cancel_event,
+            label_only=number not in recorded,
         )
-    return frozenset(excluded)
+    ]
+    return frozenset(confirmed)
