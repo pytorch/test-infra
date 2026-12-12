@@ -10,10 +10,11 @@ from github import RateLimitExceededException
 
 from greenlight import merge_authz, review_finish
 from greenlight.authority import Authority
+from greenlight.fingerprint_cache import FingerprintCache
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_finish import PreparedScan
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
-from greenlight.scan_memory import FingerprintCache, ScanMemory
+from greenlight.scan_memory import ScanMemory
 
 _NOW = datetime(2026, 11, 16, 12, 0, 0)
 _HASH = "a" * 64

@@ -11,9 +11,10 @@ import pytest
 
 from greenlight import repo_config
 from greenlight.constants import FINGERPRINT_QUIET
+from greenlight.fingerprint_cache import FingerprintCache, FingerprintEntry, FingerprintKey
 from greenlight.guards import IterationTimeout
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
-from greenlight.scan_memory import DrainPass, FingerprintCache, ScanMemory, _Entry, _Key
+from greenlight.scan_memory import DrainPass, ScanMemory
 
 _EPOCH_NAIVE = datetime(1970, 1, 1)
 
@@ -277,8 +278,8 @@ _DIGEST_A = "d" * 64
 _DIGEST_B = "e" * 64
 
 
-def _entry(updated_at: datetime, head_sha: str, digest: str, result: tuple[str, str] | ReviewSkip) -> _Entry:
-    return _Entry(_Key(updated_at, head_sha, digest), result)
+def _entry(updated_at: datetime, head_sha: str, digest: str, result: tuple[str, str] | ReviewSkip) -> FingerprintEntry:
+    return FingerprintEntry(FingerprintKey(updated_at, head_sha, digest), result)
 
 
 def _full() -> ScanMemory:
