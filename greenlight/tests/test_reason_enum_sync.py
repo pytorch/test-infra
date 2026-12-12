@@ -104,7 +104,6 @@ def _skill_reasons() -> set[str]:
 _SOURCES = {
     "schema": _schema_reasons,
     "hook": _hook_reasons,
-    "skill": _skill_reasons,
 }
 
 
@@ -117,6 +116,18 @@ def test_reason_enum_matches_canonical(source: str) -> None:
     )
 
 
+def test_skill_offers_only_known_reasons() -> None:
+    # The policy lives in pytorch/pytorch and each repo's CI checks it against the other's main, so
+    # equality would deadlock every reason-code change. A subset keeps the half that matters, a
+    # policy code the verdict validators would reject, and lets a new code land here first and a
+    # retired one leave the policy first.
+    extracted = _skill_reasons()
+    assert extracted <= ALLOWED_REASONS, (
+        f"the skill offers reason code(s) greenlight.verdict.ALLOWED_REASONS rejects: "
+        f"{sorted(extracted - ALLOWED_REASONS)}"
+    )
+
+
 def test_skill_offers_no_reason_but_clean_for_a_land() -> None:
     # The union above is blind to which side a code sits on, and the side is the constraint: a code
     # offered for a LAND is one the model may pair with an approval, which constants.LAND_REASON and
@@ -124,9 +135,7 @@ def test_skill_offers_no_reason_but_clean_for_a_land() -> None:
     land, no_land = _skill_reason_sides()
     assert land == {LAND_REASON}, f"the skill's LAND bullet offers {sorted(land)}, not just {LAND_REASON!r}"
     expected = ALLOWED_REASONS - {LAND_REASON}
-    assert no_land == expected, (
-        f"the skill's NO_LAND bullet drifted; symmetric difference: {sorted(no_land ^ expected)}"
-    )
+    assert no_land <= expected, f"the skill's NO_LAND bullet offers unknown code(s): {sorted(no_land - expected)}"
 
 
 def test_skill_reason_guidance_names_only_known_reasons() -> None:

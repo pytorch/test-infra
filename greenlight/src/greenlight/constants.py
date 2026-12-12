@@ -29,12 +29,12 @@ RETRY_STATUSES: frozenset[str] = frozenset({STATUS_CANCELLED, STATUS_FAILED})
 SCAN_ONLY_STATUSES: frozenset[str] = frozenset({STATUS_AI_REVIEW_DISPATCHED})
 VERDICT_STATUSES: frozenset[str] = (TERMINAL_STATUSES | IN_FLIGHT_STATUSES | RETRY_STATUSES) - SCAN_ONLY_STATUSES
 
-# Canonical verdict reason codes. Three files mirror this set byte-for-byte:
-# .claude/hooks/greenlight/verdict-schema.json, .claude/hooks/greenlight/validate-on-stop.sh,
-# and pytorch/pytorch's .github/greenlight/SKILL.md (the review policy); agreement is enforced by
+# Canonical verdict reason codes. .claude/hooks/greenlight/verdict-schema.json and
+# .claude/hooks/greenlight/validate-on-stop.sh mirror this set byte-for-byte, and pytorch/pytorch's
+# .github/greenlight/SKILL.md (the review policy) may offer only codes from it. Both are enforced by
 # greenlight/tests/test_reason_enum_sync.py, which reads the policy from GREENLIGHT_SKILL_PATH when set,
-# else .claude/skills/greenlight-review/SKILL.md. pytorch/pytorch's greenlight-config-check workflow runs it
-# against a PR's policy, and greenlight-tests.yml against pytorch/pytorch main's policy.
+# else .claude/skills/greenlight-review/SKILL.md. pytorch/pytorch's greenlight-config-check workflow runs
+# it against a PR's policy, and greenlight-tests.yml against pytorch/pytorch main's policy.
 ALLOWED_REASONS: frozenset[str] = frozenset(
     {
         "clean",
