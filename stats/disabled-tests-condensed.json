@@ -597,6 +597,13 @@
       "linux"
     ]
   ],
+  "test_dynamic_shapes_persistent_reduction_no_x_dim_2 (__main__.ComboKernelDynamicShapesTests)": [
+    "204239",
+    "https://github.com/pytorch/pytorch/issues/204239",
+    [
+      "xpu"
+    ]
+  ],
   "test_effn_attn_uniform_zero_bias (__main__.CudaReproTests)": [
     "196552",
     "https://github.com/pytorch/pytorch/issues/196552",
@@ -1117,6 +1124,13 @@
   "test_partitioner_activation_memory_budget_with_unbacked_symints_xpu (__main__.ReproTestsDeviceXPU)": [
     "203837",
     "https://github.com/pytorch/pytorch/issues/203837",
+    [
+      "xpu"
+    ]
+  ],
+  "test_peak_memory_foreach_Muon_xpu_float32 (__main__.TestOptimRenewedXPU)": [
+    "209347",
+    "https://github.com/pytorch/pytorch/issues/209347",
     [
       "xpu"
     ]
