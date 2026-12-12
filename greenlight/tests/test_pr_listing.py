@@ -4,15 +4,17 @@ import logging
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 from unittest.mock import Mock
 
 import pytest
 from github.PullRequest import PullRequest
 
 from greenlight import pr_listing
+from greenlight.change_feed import ChangeFeed
 from greenlight.constants import TARGET_REPO
 from greenlight.pr_listing import OpenPR
+from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.scan_memory import ScanMemory
 
 if TYPE_CHECKING:
@@ -543,6 +545,7 @@ def _candidates(
     full: list[OpenPR] | None = None,
     fast: list[OpenPR] | None = None,
     repo: str = TARGET_REPO,
+    listed: list[OpenPR] | None = None,
 ) -> tuple[tuple[object, ...], list[str]]:
     calls: list[str] = []
 
@@ -562,6 +565,7 @@ def _candidates(
         fetch=fetch,
         cutoff=cutoff,
         fetch_updated=fetch_updated,
+        listed=listed,
     )
     return result, calls
 
@@ -636,7 +640,127 @@ def test_candidate_numbers_lists_and_logs_the_scanned_repo(caplog):
     assert "targeting single PR #3 in pytorch/vision" in caplog.text
 
 
+def test_candidate_numbers_uses_a_change_feed_listing_as_it_is(caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        (numbers, _updated, _labels, authors, heads), calls = _candidates(
+            cutoff=_CUTOFF, listed=[_open_pr(3, "sha3"), _open_pr(5, base_accepted=False)]
+        )
+
+    assert calls == []
+    assert numbers == [3, 5]
+    assert authors == {3: "alice"}
+    assert heads == {3: "sha3", 5: None}
+    assert "found 2 open PR(s) from 1 author(s) in pytorch/pytorch (ClickHouse fast tick)" in caplog.text
+
+
+def test_candidate_numbers_for_a_single_pr_ignores_a_change_feed_listing():
+    result, calls = _candidates(pr=7, cutoff=_CUTOFF, listed=[_open_pr(3)])
+
+    assert result == ([7], {}, {}, {}, {})
+    assert calls == []
+
+
+def _select(
+    entry: RepoEntry, memory: ScanMemory | None, feed: ChangeFeed | None, *, pr: int | None = None
+) -> tuple[pr_listing.TickListing, list[tuple[str, frozenset[str], datetime]]]:
+    feed_calls: list[tuple[str, frozenset[str], datetime]] = []
+
+    def read_feed(repo: str, authors: frozenset[str], cutoff: datetime) -> ChangeFeed | None:
+        feed_calls.append((repo, authors, cutoff))
+        return feed
+
+    def unreachable(_number: int) -> NoReturn:
+        raise AssertionError("no base read expected")
+
+    listing = pr_listing.select_listing(
+        entry,
+        memory=memory,
+        pr=pr,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=read_feed,
+        fetch_pr=unreachable,
+        failed=[],
+        cancel_event=threading.Event(),
+    )
+    return listing, feed_calls
+
+
+def _memory_marked(age: timedelta) -> ScanMemory:
+    memory = ScanMemory()
+    memory.mark_full_tick(_NOW - age)
+    return memory
+
+
+_FEED_REPO = replace(BUILTIN_PYTORCH, change_source="clickhouse", full_tick_minutes=60)
+_FEED = ChangeFeed(prs=[_open_pr(1, "sha1")], event_counts={1: 6})
+
+
+@pytest.mark.parametrize(
+    ("entry", "memory", "pr", "full_tick"),
+    [
+        pytest.param(_FEED_REPO, None, None, True, id="no-memory"),
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=5), None, False, id="github-fast"),
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=15), None, True, id="github-full"),
+        pytest.param(_FEED_REPO, timedelta(minutes=15), 4, True, id="pr-target-on-the-default-interval"),
+        pytest.param(_FEED_REPO, timedelta(minutes=60), None, True, id="clickhouse-full-tick-minutes-due"),
+    ],
+)
+def test_select_listing_reads_no_change_feed_off_a_clickhouse_fast_tick(entry, memory, pr, full_tick):
+    listing, feed_calls = _select(entry, None if memory is None else _memory_marked(memory), _FEED, pr=pr)
+
+    assert listing == pr_listing.TickListing(full_tick=full_tick)
+    assert feed_calls == []
+
+
+def test_select_listing_hands_over_the_change_feeds_prs_and_event_counts():
+    listing, feed_calls = _select(_FEED_REPO, _memory_marked(timedelta(minutes=20)), _FEED)
+
+    assert listing == pr_listing.TickListing(full_tick=False, feed=_FEED.prs, event_counts={1: 6})
+    assert feed_calls == [(TARGET_REPO, frozenset({"alice"}), _NOW - timedelta(hours=24))]
+
+
+@pytest.mark.parametrize(
+    ("age", "full_tick"),
+    [pytest.param(timedelta(minutes=5), False, id="fast"), pytest.param(timedelta(minutes=15), True, id="full")],
+)
+def test_select_listing_falls_back_to_github_when_the_feed_is_unavailable(caplog, age, full_tick):
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        listing, feed_calls = _select(_FEED_REPO, _memory_marked(age), None)
+
+    assert listing == pr_listing.TickListing(full_tick=full_tick)
+    assert len(feed_calls) == 1
+    kind = "full tick" if full_tick else "fast tick"
+    assert f"change feed unavailable for pytorch/pytorch; listing from GitHub ({kind})" in caplog.text
+
+
 _STACK_KEY = ("sha1", "stack-below", "stack-top")
+_STACK_FEED = ChangeFeed(
+    prs=[replace(_open_pr(1, "sha1", base_accepted=None), base_ref="stack-below", head_ref="stack-top")],
+    event_counts={1: 6},
+)
+
+
+@pytest.mark.parametrize(
+    ("entry", "age", "feed", "pr", "cleared"),
+    [
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=15), None, None, True, id="github-full"),
+        pytest.param(_FEED_REPO, timedelta(minutes=60), None, None, True, id="full-tick-minutes-due"),
+        pytest.param(_FEED_REPO, timedelta(minutes=15), None, None, True, id="feed-unavailable-promoted"),
+        pytest.param(_FEED_REPO, timedelta(minutes=5), None, None, False, id="feed-unavailable-fast"),
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=5), None, None, False, id="github-fast"),
+        pytest.param(_FEED_REPO, timedelta(minutes=15), None, 1, False, id="pr-target"),
+        pytest.param(_FEED_REPO, timedelta(minutes=20), _STACK_FEED, None, False, id="feed-listing"),
+    ],
+)
+def test_a_full_listing_forgets_every_accepted_base(entry, age, feed, pr, cleared):
+    memory = _memory_marked(age)
+    memory.remember_base(1, _STACK_KEY)
+
+    _select(entry, memory, feed, pr=pr)
+
+    assert memory.base_accepted(1, _STACK_KEY) is not cleared
 
 
 class _LiveRef:

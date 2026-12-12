@@ -13,12 +13,15 @@ marks an ineligible ``--pr`` target reviewed under the local-only ``--allow-untr
 never approved, never rendered, no Dr. CI poke -- and the REVERTED row of an ineligible PR with no
 recorded row; on a recorded PR the REVERTED row is always non-shadow, since it can only deny. A repo
 in ``shadow`` mode stamps every dispatch and marker row shadow. State is re-read from ClickHouse
-every scan. ``memory`` decides how much a listing scan lists: a full tick lists every open PR, on
-every tick until one completes, and again ``FULL_TICK_INTERVAL`` (less ``FULL_TICK_TOLERANCE``)
-after the start of the last full tick that completed; the fast ticks in between list the recently
-updated PRs plus the open Reverted-labelled ones (``pr_listing``). ``memory=None`` makes every tick
-full. All GitHub, ClickHouse, and dispatch I/O sits behind injectable keyword seams so the loop is
-testable without any of them.
+every scan. ``memory`` decides how much a listing scan lists (``pr_listing.select_listing``): a full
+tick lists every open PR from GitHub, on every tick until one completes, and again once the repo's
+full-tick interval (``FULL_TICK_INTERVAL``, or ``full_tick_minutes`` for ``change_source:
+clickhouse``, less ``FULL_TICK_TOLERANCE``) has passed since the start of the last full tick that
+completed. The fast ticks in between list the recently updated PRs plus the open Reverted-labelled
+ones, from GitHub, or for ``change_source: clickhouse`` from the HUD change feed (``change_feed``),
+falling back to GitHub when the feed is unavailable. ``memory=None`` makes every tick full. All
+GitHub, ClickHouse, and dispatch I/O sits behind injectable keyword seams so the loop is testable
+without any of them.
 
 ``run`` runs the safety work (both authz gates once the merge rules resolve, the listing, the state
 read, the revert guard, the recency filter and the ineligible revoke) and hands off to
@@ -50,6 +53,7 @@ from typing import TYPE_CHECKING
 
 from greenlight import (
     candidate_filter,
+    change_feed,
     cohort,
     drci_poke,
     github_client,
@@ -64,7 +68,7 @@ from greenlight.authority import Authority, Target
 from greenlight.authz_gates import admit_target, requester_allowed
 from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, EXCLUDED_LABELS, STATUS_LAND
 from greenlight.ineligible_approvals import revoke_ineligible_approvals
-from greenlight.pr_listing import candidate_numbers, default_fetch, default_fetch_updated
+from greenlight.pr_listing import candidate_numbers, default_fetch, default_fetch_updated, select_listing
 from greenlight.repo_config import BUILTIN_PYTORCH
 from greenlight.review_finish import PreparedScan
 
@@ -76,7 +80,7 @@ if TYPE_CHECKING:
     from greenlight.config import Config
     from greenlight.github_types import VerdictPR
     from greenlight.merge_authz import MergeRulesSnapshot
-    from greenlight.pr_listing import FetchFn, FetchUpdatedFn
+    from greenlight.pr_listing import FetchFn, FetchUpdatedFn, ReadFeedFn
     from greenlight.repo_config import RepoEntry
     from greenlight.review_finish import BuildClient
     from greenlight.scan_dispatch import DispatchFn
@@ -130,6 +134,7 @@ def run(
     build_github: BuildClient = github_client.build_client,
     fetch: FetchFn = default_fetch,
     fetch_updated: FetchUpdatedFn = default_fetch_updated,
+    read_feed: ReadFeedFn = change_feed.read_changes,
     fetch_labels: Callable[[Github, str, int], tuple[str, ...]] = revert_guard.fetch_pr_labels,
     fingerprint: FingerprintFn = _default_fingerprint,
     read_state: Callable[[str, Sequence[int]], dict[int, PRState]] = state.read_latest_states,
@@ -180,7 +185,25 @@ def run(
         logger.info("filtering fingerprint comments to %d merge-authorized login(s)", len(authorized_logins))
         window = timedelta(hours=config.review_window_hours)
         listed_at = now()
-        full_tick = memory is None or memory.full_tick_due(listed_at)
+        failed: list[int] = []
+        # Owned here (not inside the helpers) so finish can read it back after the fan-out: a rate limit
+        # trips it, which gates the dispatch phase. It reflects "the cancel event fired," which
+        # is broader than a non-empty `abandoned` -- a rate limit on the last task leaves nothing to
+        # cancel (abandoned stays empty) yet must still skip dispatch.
+        cancel_event = threading.Event()
+        listing = select_listing(
+            entry,
+            memory=memory,
+            pr=pr,
+            authors=evaluable,
+            listed_at=listed_at,
+            window=window,
+            read_feed=read_feed,
+            fetch_pr=lambda number: get_pr(client, repo, number),
+            failed=failed,
+            cancel_event=cancel_event,
+        )
+        full_tick = listing.full_tick
         pr_numbers, updated_at_by_number, labels_by_number, authors_by_number, head_sha_by_number = candidate_numbers(
             client,
             repo=repo,
@@ -189,15 +212,10 @@ def run(
             fetch=fetch,
             cutoff=None if full_tick else listed_at - window,
             fetch_updated=fetch_updated,
+            listed=listing.feed,
         )
         states = read_state(repo, pr_numbers)
         evaluated_at = now()
-        failed: list[int] = []
-        # Owned here (not inside the helpers) so finish can read it back after the fan-out: a rate limit
-        # trips it, which gates the dispatch phase. It reflects "the cancel event fired," which
-        # is broader than a non-empty `abandoned` -- a rate limit on the last task leaves nothing to
-        # cancel (abandoned stays empty) yet must still skip dispatch.
-        cancel_event = threading.Event()
         authority = Authority(
             rules=snapshot.rules,
             authors=authors_by_number,
@@ -294,6 +312,7 @@ def run(
             labels_by_number=labels_by_number,
             head_sha_by_number=head_sha_by_number,
             updated_at_by_number=updated_at_by_number,
+            event_counts=listing.event_counts,
             cancel_event=cancel_event,
             poke=poke,
             fingerprint=fingerprint,

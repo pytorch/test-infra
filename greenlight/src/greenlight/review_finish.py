@@ -4,8 +4,9 @@
 relabels the listed PRs (``verdict_labels``) and, on ``--pr`` for non-shadow repos, posts the recheck
 refusals; then it raises one error naming every PR that failed, failed to dispatch or was abandoned to
 a rate limit, the safety work's failures included. A fast tick reuses a PR's cached fingerprint result
-while its listed ``updated_at`` and head and the approver set are unchanged, but fingerprints afresh
-any PR it would dispatch (``fingerprint_cache``); ``--pr`` and ``--force`` never touch the cache. Every
+while its listed ``updated_at``, head and event count (``event_counts``, empty for a GitHub listing)
+and the approver set are unchanged, but fingerprints afresh any PR it would dispatch
+(``fingerprint_cache``); ``--pr`` and ``--force`` never touch the cache. Every
 listing tick that reaches its dispatch phase without a rate limit relabels the PRs it listed that are
 reverted, kept by the recency filter or Stale-skipped. ``optional=False`` (a safety-only repo) skips
 all of the optional work and only raises the safety work's errors; a full tick whose safety work met
@@ -85,6 +86,7 @@ class PreparedScan:
     labels_by_number: Mapping[int, tuple[str, ...]]
     head_sha_by_number: Mapping[int, str | None]
     updated_at_by_number: Mapping[int, datetime | None]
+    event_counts: Mapping[int, int]
     cancel_event: threading.Event
     poke: Callable[[int], None]
     fingerprint: FingerprintFn
@@ -144,6 +146,7 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
             updated_at=scan.updated_at_by_number,
             head_sha=scan.head_sha_by_number,
             now=scan.evaluated_at,
+            event_counts=scan.event_counts,
         )
     )
     with contextlib.ExitStack() as worker_clients:
