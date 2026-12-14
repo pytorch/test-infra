@@ -90,37 +90,22 @@ const SOURCE = `class TestFoo(TestCase):
 `;
 
 describe("code skip decorator removal", () => {
-  test("removes a known_failure_skip_if on that function", () => {
-    const result = removeCodeSkipDecorator(
-      SOURCE,
-      "test_a",
-      "TestFoo",
-      "broken"
-    );
-    if (!result.ok) {
-      throw new Error(result.reason);
+  test("leaves known_failure_skip_if in place", () => {
+    const cases: [string, string][] = [
+      ["test_a", "broken"],
+      ["test_b", "https://github.com/pytorch/pytorch/issues/180006"],
+      ["test_b", "https://github.com/pytorch/pytorch/issues/1"],
+    ];
+    for (const [name, reason] of cases) {
+      const result = removeCodeSkipDecorator(SOURCE, name, "TestFoo", reason);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toContain("could not isolate");
+      }
     }
-    expect(result.source).not.toContain(
-      '@known_failure_skip_if(lambda: True, "broken")'
-    );
-    expect(result.source).toContain("def test_a(self):");
-    expect(result.source).toContain("def test_b(self):");
-    expect(result.source).toContain("issues/180006");
   });
 
-  test("removes a known_failure_skip_if whose reason matches", () => {
-    const reason = "https://github.com/pytorch/pytorch/issues/180006";
-    const result = removeCodeSkipDecorator(SOURCE, "test_b", "TestFoo", reason);
-    if (!result.ok) {
-      throw new Error(result.reason);
-    }
-    expect(result.source).not.toContain("issues/180006");
-    expect(result.source).toContain(
-      '@known_failure_skip_if(lambda: True, "broken")'
-    );
-  });
-
-  test("removes a multiline known_failure_skip_if and leaves the neighbor decorator", () => {
+  test("leaves a multiline known_failure_skip_if and its neighbor", () => {
     const source = `class TestFoo(TestCase):
     @serialTest
     @known_failure_skip_if(
@@ -136,22 +121,33 @@ describe("code skip decorator removal", () => {
       "test_foo.TestFoo",
       "https://github.com/pytorch/pytorch/issues/180006"
     );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toContain("could not isolate");
+    }
+  });
+
+  test("removes a multiline skipIfRocm and leaves the neighbor decorator", () => {
+    const source = `class TestFoo(TestCase):
+    @serialTest
+    @skipIfRocm(
+        msg="https://github.com/pytorch/pytorch/issues/180006",
+    )
+    def test_b(self):
+        pass
+`;
+    const result = removeCodeSkipDecorator(
+      source,
+      "test_b",
+      "test_foo.TestFoo",
+      "skipIfRocm: https://github.com/pytorch/pytorch/issues/180006"
+    );
     if (!result.ok) {
       throw new Error(result.reason);
     }
     expect(result.source).toContain("@serialTest");
-    expect(result.source).not.toContain("known_failure_skip_if");
+    expect(result.source).not.toContain("skipIfRocm");
     expect(result.source).toContain("def test_b(self):");
-  });
-
-  test("does not remove a known_failure_skip_if whose reason differs", () => {
-    const result = removeCodeSkipDecorator(
-      SOURCE,
-      "test_b",
-      "TestFoo",
-      "https://github.com/pytorch/pytorch/issues/1"
-    );
-    expect(result.ok).toBe(false);
   });
 
   test("removes a skipIfRocm whose emitted reason matches and leaves capability gates", () => {
@@ -220,7 +216,7 @@ class TestFoo(TestCase):
   });
 
   test("does not delete a class skip that covers another test", () => {
-    const source = `@known_failure_skip_if(lambda: True, "broken")
+    const source = `@skipIfRocm(msg="broken")
 class TestFoo(TestCase):
     def test_a(self):
         pass
@@ -232,13 +228,13 @@ class TestFoo(TestCase):
       source,
       "test_a",
       "TestFoo",
-      "broken"
+      "skipIfRocm: broken"
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toContain("class-level");
     }
-    expect(source).toContain('@known_failure_skip_if(lambda: True, "broken")');
+    expect(source).toContain('@skipIfRocm(msg="broken")');
   });
 
   test("does not delete a class skip when a parent class has tests", () => {
@@ -246,7 +242,7 @@ class TestFoo(TestCase):
     def test_one(self):
         pass
 
-@known_failure_skip_if(lambda: True, "broken")
+@skipIfRocm(msg="broken")
 class Child(Parent):
     def test_three(self):
         pass
@@ -255,20 +251,20 @@ class Child(Parent):
       source,
       "test_three",
       "Child",
-      "broken"
+      "skipIfRocm: broken"
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toContain("class-level");
     }
-    expect(source).toContain('@known_failure_skip_if(lambda: True, "broken")');
+    expect(source).toContain('@skipIfRocm(msg="broken")');
 
     const plan = planCodeSkipEdits(
       [
         row({
           name: "test_three",
           classname: "Child",
-          code_skips: ["broken"],
+          code_skips: ["skipIfRocm: broken"],
         }),
       ],
       new Map([["test/test_foo.py", source]])
@@ -287,7 +283,7 @@ class Child(Parent):
     def test_one(self):
         pass
 
-@known_failure_skip_if(lambda: True, "broken")
+@skipIfRocm(msg="broken")
 class Child(Parent):
     def test_three(self):
         pass
@@ -296,17 +292,17 @@ class Child(Parent):
       source,
       "test_three",
       "Child",
-      "broken"
+      "skipIfRocm: broken"
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toContain("class-level");
     }
-    expect(source).toContain('@known_failure_skip_if(lambda: True, "broken")');
+    expect(source).toContain('@skipIfRocm(msg="broken")');
   });
 
   test("removes a class skip on a wrapped header whose only base is TestCase", () => {
-    const source = `@known_failure_skip_if(lambda: True, "broken")
+    const source = `@skipIfRocm(msg="broken")
 class TestFoo(
     TestCase,
 ):
@@ -317,19 +313,19 @@ class TestFoo(
       source,
       "test_a",
       "TestFoo",
-      "broken"
+      "skipIfRocm: broken"
     );
     if (!result.ok) {
       throw new Error(result.reason);
     }
-    expect(result.source).not.toContain("known_failure_skip_if");
+    expect(result.source).not.toContain("skipIfRocm");
     expect(result.source).toContain("def test_a(self):");
   });
 
   test("does not delete a class skip when the base class is imported", () => {
     const source = `from other_tests import Parent
 
-@known_failure_skip_if(lambda: True, "broken")
+@skipIfRocm(msg="broken")
 class Child(Parent):
     def test_three(self):
         pass
@@ -338,18 +334,18 @@ class Child(Parent):
       source,
       "test_three",
       "Child",
-      "broken"
+      "skipIfRocm: broken"
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toContain("imported");
       expect(result.reason).toContain("not visible");
     }
-    expect(source).toContain('@known_failure_skip_if(lambda: True, "broken")');
+    expect(source).toContain('@skipIfRocm(msg="broken")');
   });
 
   test("removes a class skip when it covers only that test", () => {
-    const source = `@known_failure_skip_if(lambda: True, "broken")
+    const source = `@skipIfRocm(msg="broken")
 class TestFoo(TestCase):
     def test_a(self):
         pass
@@ -358,23 +354,23 @@ class TestFoo(TestCase):
       source,
       "test_a",
       "TestFoo",
-      "broken"
+      "skipIfRocm: broken"
     );
     if (!result.ok) {
       throw new Error(result.reason);
     }
-    expect(result.source).not.toContain("known_failure_skip_if");
+    expect(result.source).not.toContain("skipIfRocm");
     expect(result.source).toContain("def test_a(self):");
   });
 
   test("picks the class named by the JUnit classname", () => {
     const source = `class TestA(TestCase):
-    @known_failure_skip_if(lambda: True, "aaa")
+    @skipIfRocm(msg="aaa")
     def test_same(self):
         pass
 
 class TestB(TestCase):
-    @known_failure_skip_if(lambda: True, "bbb")
+    @skipIfRocm(msg="bbb")
     def test_same(self):
         pass
 `;
@@ -382,17 +378,13 @@ class TestB(TestCase):
       source,
       "test_same",
       "test_foo.TestB",
-      "bbb"
+      "skipIfRocm: bbb"
     );
     if (!result.ok) {
       throw new Error(result.reason);
     }
-    expect(result.source).toContain(
-      '@known_failure_skip_if(lambda: True, "aaa")'
-    );
-    expect(result.source).not.toContain(
-      '@known_failure_skip_if(lambda: True, "bbb")'
-    );
+    expect(result.source).toContain('@skipIfRocm(msg="aaa")');
+    expect(result.source).not.toContain('@skipIfRocm(msg="bbb")');
   });
 });
 
@@ -420,19 +412,17 @@ describe("code skip batch plan", () => {
       rows,
       new Map([["test/test_foo.py", SOURCE]])
     );
-    expect(plan.removed.map((item) => item.name).sort()).toEqual([
-      "test_a",
-      "test_b",
-      "test_d",
-    ]);
+    expect(plan.removed.map((item) => item.name).sort()).toEqual(["test_d"]);
     expect(plan.files).toHaveLength(1);
-    expect(plan.files[0].content).not.toContain(
+    expect(plan.files[0].content).toContain(
       '@known_failure_skip_if(lambda: True, "broken")'
     );
-    expect(plan.files[0].content).not.toContain("issues/180006");
+    expect(plan.files[0].content).toContain("issues/180006");
     expect(plan.files[0].content).not.toContain("issues/180007");
     expect(plan.files[0].content).toContain("def test_c(self):");
     expect(plan.omitted.map((item) => item.row.name).sort()).toEqual([
+      "test_a",
+      "test_b",
       "test_mixed",
     ]);
 
@@ -731,8 +721,10 @@ describe("code skip pull request", () => {
     await handlePassingCodeSkips(octokit, [
       row({ name: "test_a", code_skips: ["broken"] }),
       row({
-        name: "test_b",
-        code_skips: ["https://github.com/pytorch/pytorch/issues/180006"],
+        name: "test_d",
+        code_skips: [
+          "skipIfRocm: https://github.com/pytorch/pytorch/issues/180007",
+        ],
       }),
       row({
         name: "test_e",
@@ -757,10 +749,11 @@ describe("code skip pull request", () => {
     expect(created.draft).toBe(true);
     expect(created.head).toBe(CODE_SKIP_UNSKIP_BRANCH);
     expect(created.base).toBe("main");
-    expect(created.body).toContain("test_a");
-    expect(created.body).toContain("test_b");
-    expect(created.body).toContain("Left in place");
+    expect(created.body).toContain("test_d");
     expect(created.body).toContain("test_e");
+    expect(created.body).toContain("Left in place");
+    expect(created.body).toContain("test_a");
+    expect(created.body).toContain("could not isolate");
     expect(created.body).toContain("test_f");
     expect(created.body.toLowerCase()).not.toContain("jira");
   });
@@ -789,7 +782,12 @@ describe("code skip pull request", () => {
     } as never);
 
     await handlePassingCodeSkips(octokit, [
-      row({ name: "test_a", code_skips: ["broken"] }),
+      row({
+        name: "test_e",
+        code_skips: [
+          "skipIfRocm: test doesn't currently work on the ROCm stack",
+        ],
+      }),
     ]);
 
     expect(raw.rest.pulls.create).not.toHaveBeenCalled();
@@ -799,7 +797,7 @@ describe("code skip pull request", () => {
       body: string;
     };
     expect(update.pull_number).toBe(7);
-    expect(update.body).toContain("test_a");
+    expect(update.body).toContain("test_e");
     expect(update.body).toContain("A human must review");
     const moved = raw.rest.git.updateRef.mock.calls[0][0] as { force: boolean };
     expect(moved.force).toBe(true);
@@ -826,7 +824,12 @@ describe("code skip pull request", () => {
     } as never);
 
     await handlePassingCodeSkips(octokit, [
-      row({ name: "test_a", code_skips: ["broken"] }),
+      row({
+        name: "test_e",
+        code_skips: [
+          "skipIfRocm: test doesn't currently work on the ROCm stack",
+        ],
+      }),
     ]);
 
     expect(raw.rest.git.updateRef).not.toHaveBeenCalled();
@@ -877,7 +880,12 @@ describe("code skip pull request", () => {
     } as never);
 
     await handlePassingCodeSkips(octokit, [
-      row({ name: "test_a", code_skips: ["broken"] }),
+      row({
+        name: "test_e",
+        code_skips: [
+          "skipIfRocm: test doesn't currently work on the ROCm stack",
+        ],
+      }),
     ]);
 
     expect(raw.rest.git.updateRef).not.toHaveBeenCalled();
@@ -933,7 +941,12 @@ describe("code skip pull request", () => {
     } as never);
 
     await handlePassingCodeSkips(octokit, [
-      row({ name: "test_a", code_skips: ["broken"] }),
+      row({
+        name: "test_e",
+        code_skips: [
+          "skipIfRocm: test doesn't currently work on the ROCm stack",
+        ],
+      }),
     ]);
 
     expect(raw.rest.pulls.create).not.toHaveBeenCalled();
@@ -953,7 +966,12 @@ describe("code skip pull request", () => {
     raw.rest.pulls.update.mockClear();
 
     await handlePassingCodeSkips(octokit, [
-      row({ name: "test_a", code_skips: ["broken"] }),
+      row({
+        name: "test_e",
+        code_skips: [
+          "skipIfRocm: test doesn't currently work on the ROCm stack",
+        ],
+      }),
     ]);
 
     expect(raw.rest.git.updateRef).not.toHaveBeenCalled();

@@ -17,6 +17,7 @@ export const CODE_SKIP_MIN_GREEN = 150;
 // Decorators whose whole helper reruns in disabled-test mode. The stored
 // code_skip is the reason that helper emits, not a free-text classification.
 // Capability gates (arch, version floor, allow-list) are absent on purpose.
+// known_failure_skip_if is absent too: a passing reason is not enough to delete it.
 const MSG_DECORATORS: Record<string, { prefix: string; defaultMsg: string }> = {
   skipIfRocm: {
     prefix: "skipIfRocm: ",
@@ -707,10 +708,6 @@ function versionArg(text: string, name: string): string | null {
 
 function emittedReason(block: DecoratorBlock): string | null {
   const name = baseName(block.name);
-  if (name === "known_failure_skip_if") {
-    const literals = extractStringLiterals(block.text);
-    return literals.length === 1 ? literals[0] : null;
-  }
   const msg = MSG_DECORATORS[name];
   if (msg !== undefined) {
     const literals = extractStringLiterals(block.text);
@@ -726,7 +723,10 @@ function emittedReason(block: DecoratorBlock): string | null {
     }
     return literals.length === 1 ? literals[0] : FIXED_REASON_DECORATORS[name];
   }
-  if (name === "skipIfRocmVersionAtLeast" || name === "skip_if_rocm_ver_atleast_multiprocess") {
+  if (
+    name === "skipIfRocmVersionAtLeast" ||
+    name === "skip_if_rocm_ver_atleast_multiprocess"
+  ) {
     const version = versionArg(block.text, name);
     if (version === null) {
       return null;
