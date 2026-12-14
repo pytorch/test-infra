@@ -13,6 +13,7 @@ on:
       - tools/analytics/nightly_scan.py
       - tools/analytics/url_exists_scan.py
       - tools/analytics/index_listing_scan.py
+      - tools/analytics/release_validation_scan.py
       - tools/analytics/artifact_*.py
       - release/portal/config/**
   workflow_call:
@@ -46,9 +47,6 @@ jobs:
     needs: index-listing-targets
     if: needs.index-listing-targets.outputs.targets != '[]'
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -82,6 +80,33 @@ jobs:
         fi
         python3 tools/analytics/index_listing_scan.py \
           --release "${RELEASE_VERSION}" --pytorch-path ./pytorch ${write}
+
+  # The validation result is refreshed even when artifact collection has finished.
+  release-validation-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - run: python3 -m pip install PyYAML==6.0.3
+    - name: Inspect release promotion validation runs
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        WRITE_TO_CLICKHOUSE: ${{ github.event_name != 'pull_request' }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+      run: |
+        set -eu
+        write=""
+        if [ "${WRITE_TO_CLICKHOUSE}" = "true" ]; then
+          write="--write-to-clickhouse"
+        fi
+        python3 tools/analytics/release_validation_scan.py ${write}
 
   # For each release in flight (github_analyze.py --in-flight picks them from the version.txt
   # of main and of the latest release branches, and the open milestones): lists the reverts

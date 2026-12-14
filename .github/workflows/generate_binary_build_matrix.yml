@@ -15,6 +15,10 @@ on:
         description: "Channel to use (nightly, test, release, all)"
         default: ""
         type: string
+      validation-version:
+        description: "Exact PyTorch version for wheel and libtorch validation"
+        default: ""
+        type: string
       test-infra-repository:
         description: "Test infra repository to use"
         default: "pytorch/test-infra"
@@ -97,6 +101,7 @@ jobs:
           PACKAGE_TYPE: ${{ inputs.package-type }}
           OS: ${{ inputs.os }}
           CHANNEL: ${{ inputs.channel != '' && inputs.channel || env.CHANNEL }}
+          VALIDATION_VERSION: ${{ inputs.validation-version }}
           WITH_CUDA: ${{ inputs.with-cuda }}
           WITH_ROCM: ${{ inputs.with-rocm }}
           WITH_CPU: ${{ inputs.with-cpu }}

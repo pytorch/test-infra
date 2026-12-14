@@ -494,7 +494,7 @@ steps:
       index: download.pytorch.org
       channel: release
       package_types: [wheel, libtorch]
-      validation: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release}
+      validation: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-release-binaries.yml, ref: main}
   - id: "4.2"
     phase: 4
     name: Wheels promoted to PyPI

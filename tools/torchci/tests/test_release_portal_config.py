@@ -2,6 +2,7 @@ import copy
 from unittest import main, TestCase
 
 from torchci import release_portal_config as cfg
+
 from torchci.release_portal_config import ConfigError, resolve, validate_shared
 
 
@@ -132,9 +133,8 @@ class TestCommittedConfig(TestCase):
             {
                 "type": "github_workflow_run",
                 "repo": "pytorch/test-infra",
-                "workflow": "validate-binaries.yml",
-                "ref": "{branch}",
-                "channel": "release",
+                "workflow": "validate-release-binaries.yml",
+                "ref": "main",
             },
         )
 
@@ -384,12 +384,14 @@ class TestChecks(TestCase):
     def errors(self, check):
         return validate_shared(_shared(_step("1.1", check=check)))
 
-    def test_index_validation_requires_a_matching_channel_and_workflow_check(self):
+    def test_index_validation_requires_the_release_channel_and_promotion_workflow(self):
         check = cfg.load_resolved("2.16.0")["steps"]
         check = copy.deepcopy(
             next(step["check"] for step in check if step["id"] == "4.1")
         )
         self.assertEqual(self.errors(check), [])
+        self.assertTrue(self.errors({**check, "channel": "test"}))
+        self.assertTrue(self.errors({**check, "index": "pypi"}))
         for validation in (
             None,
             {"type": "manual_link", "what_to_check": "x", "link": "https://x"},
@@ -400,6 +402,9 @@ class TestChecks(TestCase):
         ):
             with self.subTest(validation=validation):
                 self.assertTrue(self.errors({**check, "validation": validation}))
+        self.assertTrue(
+            validate_shared(_shared(_step("1.1", check=check, rc_scoped=True)))
+        )
 
     def test_unknown_type(self):
         self.assertTrue(

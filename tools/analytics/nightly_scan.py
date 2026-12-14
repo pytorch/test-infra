@@ -38,7 +38,7 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 
@@ -364,17 +364,14 @@ def nightly_runs(repo: str, branch: str) -> List[Dict[str, Any]]:
     return found["workflow_runs"]
 
 
-def run_jobs(
-    repo: str, run: Dict[str, Any], *, all_attempts: bool = False
-) -> List[Dict[str, Any]]:
-    """The jobs of a run, by default from its latest attempt."""
+def run_jobs(repo: str, run: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The jobs of the latest attempt of a run."""
     jobs: List[Dict[str, Any]] = []
-    job_filter = "all" if all_attempts else "latest"
     page = 1
     while True:
         found = github_get(
             f"repos/{repo}/actions/runs/{run['id']}/jobs"
-            f"?filter={job_filter}&per_page={JOBS_PER_PAGE}&page={page}"
+            f"?filter=latest&per_page={JOBS_PER_PAGE}&page={page}"
         )["jobs"]
         jobs.extend(found)
         if len(found) < JOBS_PER_PAGE:
@@ -420,15 +417,18 @@ def rc_runs(repo: str, tag: str, sha: str) -> List[Dict[str, Any]]:
     ]
 
 
-def workflow_runs(repo: str, workflow: str, branch: str) -> List[Dict[str, Any]]:
+def workflow_runs(
+    repo: str, workflow: str, branch: str, *, event: str = ""
+) -> List[Dict[str, Any]]:
     """The completed runs of one workflow on a branch, newest first."""
     runs: List[Dict[str, Any]] = []
     page = 1
+    event_filter = f"&event={quote(event, safe='')}" if event else ""
     while True:
         found = github_get(
             f"repos/{repo}/actions/workflows/{quote(workflow, safe='')}/runs?branch="
             f"{quote(branch, safe='')}&status=completed&per_page={RUNS_PER_PAGE}"
-            f"&page={page}"
+            f"{event_filter}&page={page}"
         )["workflow_runs"]
         runs.extend(found)
         if len(found) < RUNS_PER_PAGE:
@@ -445,76 +445,34 @@ def run_started_at(run: Dict[str, Any]) -> datetime:
     return parse_time(run.get("run_started_at") or run["created_at"])
 
 
-def validation_run_targets(repo: str, run: Dict[str, Any]) -> Set[Tuple[str, str]]:
-    """Read the channels and PyTorch versions from the generated matrix logs.
-
-    The run API does not expose dispatch inputs, and job names omit the channel.
-    Inspect every generated OS matrix so partial or mixed evidence cannot qualify.
-    """
-    targets: Set[Tuple[str, str]] = set()
-    # A retry of failed jobs may reuse the matrix generated on an earlier attempt.
-    jobs = run_jobs(repo, run, all_attempts=run.get("run_attempt", 1) > 1)
-    matrix_jobs = {
-        job["name"]: job
-        for job in sorted(jobs, key=lambda job: (job.get("run_attempt", 1), job["id"]))
-        if re.search(r" / generate-[\w-]+-matrix / generate$", job["name"])
-    }
-    for job in matrix_jobs.values():
-        if job.get("conclusion") == "skipped":
-            continue
-        log = github_get(f"repos/{repo}/actions/jobs/{job['id']}/logs", as_text=True)
-        matrices = []
-        for line in log.splitlines():
-            _, _, message = line.partition(" ")
-            if message.startswith('{"include":'):
-                matrices.append(json.loads(message)["include"])
-        if not matrices or not matrices[-1]:
-            raise ValueError(
-                f"no validation matrix in job {job['id']} of run {run['id']}"
-            )
-        targets.update((row["channel"], row["stable_version"]) for row in matrices[-1])
-    if not targets:
-        raise ValueError(f"no validation matrix jobs for run {run['id']}")
-    return targets
-
-
 def workflow_run_result(
     check: Dict[str, Any],
     runs: List[Dict[str, Any]],
-    *,
-    version: str = "",
 ) -> Tuple[str, str, str, Dict[str, Any]]:
     """The latest completed, non-cancelled workflow run on a release branch."""
+    qualifying = []
+    for run in runs:
+        if run.get("status") != "completed":
+            continue
+        started = run_started_at(run)
+        if run.get("conclusion") in WORKFLOW_IGNORED:
+            continue
+        qualifying.append((started, run))
+
     details: Dict[str, Any] = {
         "repo": check["repo"],
         "workflow": check["workflow"],
         "ref": check["ref"],
     }
-    channel = check.get("channel")
-    if channel:
-        if not version:
-            raise ValueError("a release version is required for channel filtering")
-        details.update(channel=channel, version=version)
-    selector = f" (channel={channel}, version={version})" if channel else ""
-    qualifying = (
-        run
-        for run in runs
-        if run.get("status") == "completed"
-        and run.get("conclusion") not in WORKFLOW_IGNORED
-    )
-    for run in sorted(qualifying, key=run_started_at, reverse=True):
-        if not channel or validation_run_targets(check["repo"], run) == {
-            (channel, version)
-        }:
-            break
-    else:
+    if not qualifying:
         return (
             "todo",
-            f"no qualifying {check['workflow']} run on {check['ref']}{selector}",
+            f"no qualifying {check['workflow']} run on {check['ref']}",
             "",
             details,
         )
 
+    _, run = max(qualifying, key=lambda item: item[0])
     conclusion = run.get("conclusion") or "unknown"
     details.update(
         run_id=run["id"],
@@ -523,9 +481,7 @@ def workflow_run_result(
         head_sha=run.get("head_sha", ""),
         event=run.get("event", ""),
     )
-    evidence = (
-        f"{check['workflow']} run {run['id']} on {check['ref']}{selector} {conclusion}"
-    )
+    evidence = f"{check['workflow']} run {run['id']} on {check['ref']} {conclusion}"
     return (
         "done" if conclusion in WORKFLOW_GREEN else "blocked",
         evidence,
@@ -569,7 +525,7 @@ def workflow_step_rows(
                     {"window": "after"},
                 )
             else:
-                result = workflow_run_result(check, runs_for(check), version=release)
+                result = workflow_run_result(check, runs_for(check))
             status, evidence, url, details = result
             details = dict(details)
             details["rc"] = candidate["rc"]

@@ -17,6 +17,10 @@ on:
         description: "Channel to use (nightly, test, release, all)"
         required: true
         type: string
+      version:
+        description: "PyTorch version to validate"
+        default: ""
+        type: string
       torchonly:
         description: 'Validate torchonly'
         default: false
@@ -123,6 +127,8 @@ jobs:
     uses: ./.github/workflows/generate_release_matrix.yml
     with:
       version: ${{ inputs.version }}
+      torchonly: ${{ inputs.torchonly }}
+      test-infra-ref: ${{ inputs.version && inputs.test-infra-ref || 'main' }}
 
   win:
     if:  inputs.os == 'windows' || inputs.os == 'all'

@@ -126,8 +126,8 @@ cannot read the state, scans the release as before.
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
-| `github_workflow_run` | `repo`, `workflow`, `ref`, optional `channel` (`test`, `release`, for `validate-binaries.yml`) | the latest completed run on the ref succeeded. A channel filter also matches the PyTorch version. Cancelled and skipped runs are ignored. |
-| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `validation` (`github_workflow_run` check with the same channel) | the validation workflow succeeded when configured, or every expected artifact is present when there is no validation workflow. Both checks populate the artifact matrix. |
+| `github_workflow_run` | `repo`, `workflow`, `ref` | the latest completed run on the ref succeeded |
+| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `validation` (a `github_workflow_run` check for `validate-release-binaries.yml` on a release-channel download.pytorch.org listing) | every expected artifact is present, or the promotion validation succeeded when configured |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
@@ -347,19 +347,23 @@ RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Dock
 It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
-For step 4.1, the latest completed `validate-binaries.yml` run matching the release
-branch, `channel=release`, and the PyTorch version determines the status. The evidence
-links to that run. A failure blocks the step, and no matching run leaves it to do.
-GitHub's run API omits the dispatch inputs, so the collector reads `channel` and
-`stable_version` from the generated OS matrices in the job logs. All matrix rows must
-agree on both values. Unavailable validation logs leave the last step state in place
-and the collector still checks the artifact listings.
+For step 4.1, manually run **Release Binaries Validations** (`validate-release-binaries.yml`)
+on `main` with the exact PyTorch `version`. A versioned run tests torch wheels directly
+from download.pytorch.org and uses the same version in the libtorch URLs. It runs the
+Linux x86_64, Linux aarch64, Windows, and macOS arm64 matrices. The GitHub run title
+records the version, channel, OS selection, and index when the run is created.
 
-Promotion validation can be recorded before the GA tag. After the tag, the collector
-records release-channel snapshots and continues scanning until it has seen every
-expected artifact as well as a successful validation. Listing counts and warnings
-appear alongside the workflow result. Listing errors leave the last snapshot in place
-while the collector records the validation result.
+The daily `release-validation-scan` job reads those titles for configured releases,
+including historical releases and ones whose artifact collection has finished. It links
+to the latest matching completed run and blocks the step if it failed, including when
+the run failed before generating a matrix. Without a run that records this evidence,
+the step shows that promotion validation is unverified. Scheduled stable-channel runs
+and old runs without the metadata do not qualify.
+
+The validation job can record step 4.1 before GA. The artifact collector records
+release-channel snapshots after GA and only marks a listing complete after saving
+the snapshot. Its status is stored separately so snapshot errors or completion do not
+affect the board's validation result.
 
 The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
 nightly-only ROCm preview lane. Libtorch expectations include the release's advertised

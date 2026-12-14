@@ -105,7 +105,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "github_workflow_run": {
         "required": {"repo", "workflow", "ref"},
-        "optional": {"channel"},
+        "optional": set(),
     },
     "index_listing": {
         "required": {"index", "channel", "package_types"},
@@ -291,10 +291,6 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check github_release_exists `tag` must be a non-empty string"
             )
-    elif ctype == "github_workflow_run":
-        one_of("channel", CHANNELS)
-        if "channel" in check and check.get("workflow") != "validate-binaries.yml":
-            errors.append(f"{where}: channel filtering requires validate-binaries.yml")
     elif ctype == "index_listing":
         one_of("index", INDEXES)
         one_of("channel", CHANNELS)
@@ -318,12 +314,17 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 )
             else:
                 errors.extend(_check_errors(f"{where} validation", validation))
-                if validation.get("channel") not in CHANNELS or validation.get(
-                    "channel"
-                ) != check.get("channel"):
+                if validation.get("workflow") != "validate-release-binaries.yml":
                     errors.append(
-                        f"{where}: validation channel must match the index channel"
+                        f"{where}: validation requires validate-release-binaries.yml"
                     )
+            if (
+                check.get("index") != "download.pytorch.org"
+                or check.get("channel") != "release"
+            ):
+                errors.append(
+                    f"{where}: validation requires the download.pytorch.org release channel"
+                )
     elif ctype == "dev_discuss_post":
         errors.extend(_dev_discuss_post_errors(where, check))
     elif ctype == "nightly_binaries":
@@ -554,6 +555,12 @@ def _step_errors(where: str, step: Any) -> List[str]:
             )
     if "check" in step:
         errors.extend(_check_errors(where, step["check"]))
+        if (
+            step.get("rc_scoped")
+            and isinstance(step["check"], dict)
+            and "validation" in step["check"]
+        ):
+            errors.append(f"{where}: promotion validation cannot be scoped to an RC")
     return errors
 
 

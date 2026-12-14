@@ -63,11 +63,7 @@ from nightly_scan import (  # noqa: E402
     BINARY_WORKFLOW,
     latest_rc,
     rc_runs,
-    resolved_workflow_check,
     run_started_at,
-    step_row,
-    workflow_run_result,
-    workflow_runs,
 )
 from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E402
 
@@ -103,6 +99,12 @@ def open_release_milestones() -> Set[str]:
         page += 1
 
 
+def listing_step_id(step: Dict[str, Any]) -> str:
+    # A separate status lets the artifact collector stop after its own successful
+    # snapshot without overwriting the workflow status shown on the board.
+    return f"{step['id']}:artifacts" if "validation" in step["check"] else step["id"]
+
+
 def collection_stop_reason(
     target: Dict[str, str], milestones: Set[str]
 ) -> Optional[str]:
@@ -114,6 +116,9 @@ def collection_stop_reason(
     if not os.environ.get("CLICKHOUSE_ENDPOINT"):
         return None
     config = load_resolved(release)
+    states = release_step_states(release)
+    if release_outcome(config, states) == "Cancelled":
+        return "release is cancelled"
     final_steps = [
         step
         for step in config["steps"]
@@ -121,19 +126,13 @@ def collection_stop_reason(
         and step["check"]["type"] == "index_listing"
         and step["check"]["channel"] == "release"
     ]
-    states = release_step_states(
-        release,
-        require_artifact_completion=[
-            step["id"] for step in final_steps if "validation" in step["check"]
-        ],
-    )
-    if release_outcome(config, states) == "Cancelled":
-        return "release is cancelled"
     # The portal's Released status alone is insufficient: publication is after GA.
     if (
         not target["rc"]
         and final_steps
-        and all(states.get((step["id"], "")) == "done" for step in final_steps)
+        and all(
+            states.get((listing_step_id(step), "")) == "done" for step in final_steps
+        )
     ):
         return "final artifact publication is complete"
     return None
@@ -435,6 +434,10 @@ def observation_rows(
     details: Dict[str, Any],
     rc_evidence: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    if not expected:
+        raise ValueError(
+            "cannot collect an artifact snapshot with no expected artifacts"
+        )
     if rc and rc_evidence is None and needs_rc_evidence(step):
         raise ValueError(
             "successful workflow evidence is required to attribute test artifacts to an RC"
@@ -485,7 +488,7 @@ def observation_rows(
         evidence += f"; {len(size_warnings)} exceed the {PYPI_WARNING_SIZE_BYTES // 1_000_000} MB PyPI warning size"
     event = {
         **common,
-        "step_id": step["id"],
+        "step_id": listing_step_id(step),
         "status": "todo" if counts["missing"] else "done",
         "blocking": 0,
         "evidence_text": evidence,
@@ -575,111 +578,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         check = step["check"]
         if check["type"] != "index_listing" or step.get("informational"):
             continue
-        test_channel = check["channel"] == "test"
-        collect_artifacts = test_channel == bool(target["rc"])
-        if not collect_artifacts and "validation" not in check:
+        if (check["channel"] == "test") != bool(target["rc"]):
             continue
-        if test_channel and unattributed and needs_rc_evidence(step):
+        if unattributed and needs_rc_evidence(step):
             continue
-        event = None
-        validation_error = False
         try:
-            if "validation" in check:
-                validation = resolved_workflow_check(
-                    check["validation"], config["branch"]
-                )
-                result = workflow_run_result(
-                    validation,
-                    workflow_runs(
-                        validation["repo"], validation["workflow"], validation["ref"]
-                    ),
-                    version=args.release,
-                )
-                event = step_row(
-                    args.release,
-                    step["id"],
-                    "index_listing",
-                    (*result[:3], {"validation": result[3]}),
-                    os.environ.get("GITHUB_SHA", "0" * 40),
-                    *workflow_run_info(),
-                    datetime.now(timezone.utc),
-                )
-        except Exception as error:
-            print(f"::warning::{args.release} step {step['id']} validation: {error}")
-            ok = False
-            validation_error = True
-        rows: List[Dict[str, Any]] = []
-        # Release validation may precede GA; keep artifact snapshots on their existing schedule.
-        if collect_artifacts:
+            expected, observed, warnings = collect_step(
+                args.release, step, matrix, published
+            )
+            for warning in warnings:
+                print(f"::warning::{warning}")
             try:
-                expected, observed, warnings = collect_step(
-                    args.release, step, matrix, published
-                )
-                for warning in warnings:
-                    print(f"::warning::{warning}")
-                try:
-                    sizes = baseline_sizes(previous, step, expected)
-                except Exception as error:
-                    sizes = {}
-                    warning = f"previous-release size comparison unavailable: {error}"
-                    warnings.append(warning)
-                    print(f"::warning::{warning}")
-                rows, artifact_event = observation_rows(
-                    args.release,
-                    target["rc"],
-                    step,
-                    expected,
-                    observed,
-                    sizes,
-                    {
-                        "matrix_sha": sha,
-                        "previous_release": previous,
-                        "warnings": warnings,
-                    },
-                    rc_evidence,
-                )
-                if event is not None:
-                    event["evidence_text"] += f"; {artifact_event['evidence_text']}"
-                    event["evidence_url"] = (
-                        event["evidence_url"] or artifact_event["evidence_url"]
-                    )
-                    event["details"] = json.dumps(
-                        {
-                            **json.loads(artifact_event["details"]),
-                            **json.loads(event["details"]),
-                            "artifact_status": artifact_event["status"],
-                        }
-                    )
-                elif not validation_error:
-                    event = artifact_event
-                if any(
-                    row["verdict"] in ("unexpected", "size_anomalous") for row in rows
-                ):
-                    print(
-                        f"::warning::{args.release} step {step['id']}: {artifact_event['evidence_text']}"
-                    )
+                sizes = baseline_sizes(previous, step, expected)
             except Exception as error:
-                print(f"::warning::{args.release} step {step['id']}: {error}")
-                ok = False
-                if event is None:
-                    continue
-                event["details"] = json.dumps(
-                    {**json.loads(event["details"]), "artifact_error": str(error)}
-                )
-        try:
-            if rows:
+                sizes = {}
+                warning = f"previous-release size comparison unavailable: {error}"
+                warnings.append(warning)
+                print(f"::warning::{warning}")
+            rows, event = observation_rows(
+                args.release,
+                target["rc"],
+                step,
+                expected,
+                observed,
+                sizes,
+                {"matrix_sha": sha, "previous_release": previous, "warnings": warnings},
+                rc_evidence,
+            )
+            if any(row["verdict"] in ("unexpected", "size_anomalous") for row in rows):
                 print(
-                    json.dumps(
-                        {"table": "misc.release_artifact_observation", "rows": rows}
-                    )
+                    f"::warning::{args.release} step {step['id']}: {event['evidence_text']}"
                 )
-                if args.write_to_clickhouse:
+            print(
+                json.dumps({"table": "misc.release_artifact_observation", "rows": rows})
+            )
+            print(json.dumps({"table": "misc.release_event", "rows": [event]}))
+            if args.write_to_clickhouse:
+                if rows:
                     insert_clickhouse_rows("misc.release_artifact_observation", rows)
-            if event is not None:
-                print(json.dumps({"table": "misc.release_event", "rows": [event]}))
-                if args.write_to_clickhouse:
-                    insert_clickhouse_rows("misc.release_event", [event])
-                events.append(event)
+                insert_clickhouse_rows("misc.release_event", [event])
+            events.append(event)
         except Exception as error:
             print(f"::warning::{args.release} step {step['id']}: {error}")
             ok = False

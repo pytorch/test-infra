@@ -896,25 +896,19 @@ def insert_clickhouse_rows(table: str, rows: List[Dict[str, Any]]) -> None:
 RC_NAME = re.compile(r"rc(\d+)")
 
 
-def release_step_states(
-    release: str, *, require_artifact_completion: Iterable[str] = ()
-) -> Dict[Tuple[str, str], str]:
+def release_step_states(release: str) -> Dict[Tuple[str, str], str]:
     """
     The current status of each (step, rc) of a release on the release portal: the latest
     row of misc.release_event for each, read with argMax as the board reads it.
-    The artifact collector can also require a complete listing before it stops scanning
-    a step whose board status comes from a separate validation workflow.
     """
     from urllib.parse import urlencode
 
     endpoint = os.environ["CLICKHOUSE_ENDPOINT"].rstrip("/")
     if not endpoint.startswith("http"):
         endpoint = f"https://{endpoint}"
-    artifact_steps = set(require_artifact_completion)
-    extra = ", argMax(details, observed_at) AS details" if artifact_steps else ""
-    query = f"""SELECT step_id, rc, argMax(toString(status), observed_at) AS status{extra}
+    query = """SELECT step_id, rc, argMax(toString(status), observed_at) AS status
 FROM misc.release_event
-WHERE release = {{release:String}}
+WHERE release = {release:String}
 GROUP BY step_id, rc
 FORMAT JSONEachRow"""
     request = Request(
@@ -926,10 +920,6 @@ FORMAT JSONEachRow"""
     )
     with urlopen(request, timeout=30) as response:
         rows = [json.loads(line) for line in response if line.strip()]
-    for row in rows:
-        if row["step_id"] in artifact_steps and row["status"] == "done":
-            if json.loads(row["details"] or "{}").get("artifact_status") != "done":
-                row["status"] = "todo"
     return {(row["step_id"], row["rc"]): row["status"] for row in rows}
 
 

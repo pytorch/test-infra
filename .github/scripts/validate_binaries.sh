@@ -33,6 +33,11 @@ build_installation_command() {
         installation=${installation/"--index-url"/"--extra-index-url"}
     fi
 
+    # Pin torch before removing torchvision, which may leave torch at the end.
+    if [[ -n ${RELEASE_VERSION:-} ]]; then
+        installation=${installation/"torch "/"torch==${RELEASE_VERSION} "}
+    fi
+
     # torch-only option: remove torchvision
     if [[ ${TORCH_ONLY:-} == 'true' ]]; then
         installation=${installation/" torchvision"/""}
@@ -41,11 +46,6 @@ build_installation_command() {
     # include-torchaudio option: add torchaudio to installation
     if [[ ${INCLUDE_TORCHAUDIO:-} == 'true' ]]; then
         installation=${installation/"torchvision "/"torchvision torchaudio "}
-    fi
-
-    # if RELEASE version is passed as parameter - install specific version
-    if [[ -n ${RELEASE_VERSION:-} ]]; then
-        installation=${installation/"torch "/"torch==${RELEASE_VERSION} "}
     fi
 
     echo "${installation}"
@@ -345,6 +345,17 @@ fi
 # Install packages
 TORCH_WHEEL_MB=""
 TORCHVISION_WHEEL_MB=""
+if [[ ${USE_ONLY_DL_PYTORCH_ORG:-} == 'true' ]]; then
+    if [[ ${USE_EXTRA_INDEX_URL:-} == 'true' || ${USE_WHEEL_VARIANTS:-} == 'true' ||
+          ${MATRIX_INSTALLATION} != *' --index-url https://download.pytorch.org/whl/'* ]]; then
+        echo 'Expected wheel installation from download.pytorch.org only' >&2
+        exit 1
+    fi
+    # Do not let runner pip configuration add another source for torch.
+    export PIP_CONFIG_FILE
+    PIP_CONFIG_FILE=$("${PYTHON_RUN}" -c 'import os; print(os.devnull)')
+    unset PIP_EXTRA_INDEX_URL PIP_FIND_LINKS PIP_NO_INDEX
+fi
 if [[ ${USE_WHEEL_VARIANTS:-} == 'true' ]]; then
     install_wheel_variants
 else

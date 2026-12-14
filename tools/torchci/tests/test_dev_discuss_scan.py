@@ -1,8 +1,7 @@
-import io
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
-from unittest import main, mock, TestCase
+from unittest import main, TestCase
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -12,29 +11,14 @@ from analytics.dev_discuss_scan import (  # noqa: E402
     date_drift,
     dates_block,
     find_topic,
-    github_get,
     parse_date,
     parse_key_dates,
     post_step_rows,
     title_matches,
     title_prefixes,
 )
+
 from torchci import release_portal_config as cfg  # noqa: E402
-
-
-class TestGithubLogs(TestCase):
-    def test_text_logs_use_authentication_without_forwarding_it_on_redirects(self):
-        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "test-token"}), mock.patch(
-            "analytics.dev_discuss_scan.urlopen",
-            return_value=io.BytesIO(b"matrix log\n"),
-        ) as open_url:
-            self.assertEqual(
-                github_get("repos/a/b/actions/jobs/1/logs", as_text=True),
-                "matrix log\n",
-            )
-        request = open_url.call_args.args[0]
-        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
-        self.assertNotIn("Authorization", request.headers)
 
 
 def table(*rows):

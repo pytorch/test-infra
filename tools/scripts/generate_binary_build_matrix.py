@@ -17,6 +17,7 @@ architectures:
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -283,14 +284,20 @@ def validation_runner(arch_type: str, os: str) -> str:
 
 
 def initialize_globals(
-    channel: str, os: str, build_python_only: bool, getting_started: bool = False
+    channel: str,
+    os: str,
+    build_python_only: bool,
+    getting_started: bool = False,
+    validation_version: str = "",
 ) -> None:
     global CURRENT_VERSION, CUDA_ARCHES, CUDA_AARCH64_ARCHES, ROCM_ARCHES, PYTHON_ARCHES
     global WHEEL_CONTAINER_IMAGES, LIBTORCH_CONTAINER_IMAGES
-    if channel == TEST:
-        CURRENT_VERSION = CURRENT_CANDIDATE_VERSION
-    else:
-        CURRENT_VERSION = CURRENT_STABLE_VERSION
+    CURRENT_VERSION = validation_version or (
+        CURRENT_CANDIDATE_VERSION if channel == TEST else CURRENT_STABLE_VERSION
+    )
+    # A promoted candidate may reach the public index before the stable matrix is bumped.
+    if channel == RELEASE and validation_version == CURRENT_CANDIDATE_VERSION:
+        channel = TEST
 
     CUDA_ARCHES = CUDA_ARCHES_DICT[channel]
     CUDA_AARCH64_ARCHES = [f"{arch}-aarch64" for arch in CUDA_ARCHES]
@@ -719,7 +726,12 @@ def generate_build_matrix(
     getting_started: str = "false",
     python_versions: Optional[List[str]] = None,
     python_abi3: str = DISABLE,
+    validation_version: str = "",
 ) -> Dict[str, List[Dict[str, str]]]:
+    if validation_version and not re.fullmatch(
+        r"[0-9]+\.[0-9]+\.[0-9]+", validation_version
+    ):
+        raise ValueError("PyTorch validation version must be X.Y.Z")
     includes = []
 
     package_types = package_type.split(",")
@@ -735,6 +747,7 @@ def generate_build_matrix(
                 operating_system,
                 build_python_only == ENABLE,
                 getting_started == "true",
+                validation_version if channel in (RELEASE, TEST) else "",
             )
             includes.extend(
                 GENERATING_FUNCTIONS_BY_PACKAGE_TYPE[package](
@@ -823,6 +836,9 @@ def main(args: List[str]) -> None:
         choices=["true", "false"],
         default=os.getenv("USE_ONLY_DL_PYTORCH_ORG", "false"),
     )
+    parser.add_argument(
+        "--validation-version", default=os.getenv("VALIDATION_VERSION", "")
+    )
     # Generates a single version python for building python packages only
     # This basically makes it so that we only generate a matrix including the oldest
     # version of python that we support
@@ -885,6 +901,7 @@ def main(args: List[str]) -> None:
         options.getting_started,
         python_versions,
         options.python_abi3,
+        options.validation_version,
     )
 
     print(json.dumps(build_matrix))

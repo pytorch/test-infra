@@ -23,7 +23,6 @@ from analytics.artifact_listing import (  # noqa: E402
     PYPI_WARNING_SIZE_BYTES,
 )
 from analytics.artifact_sources import download_wheels  # noqa: E402
-from github_analyze import release_step_states  # noqa: E402
 
 
 RELEASE = "2.16.0"
@@ -45,138 +44,6 @@ STEP = {
         "package_types": ["wheel", "libtorch"],
     },
 }
-
-
-class TestPromotionValidation(TestCase):
-    def scan(self, result=None, *, rc="", listing_error=None, validation_error=None):
-        step = {
-            "id": "4.1",
-            "check": {
-                **STEP["check"],
-                "channel": "release",
-                "validation": {
-                    "type": "github_workflow_run",
-                    "repo": "pytorch/test-infra",
-                    "workflow": "validate-binaries.yml",
-                    "ref": "{branch}",
-                    "channel": "release",
-                },
-            },
-        }
-        writer = Mock()
-        with patch.multiple(
-            scan,
-            release_target=Mock(return_value={**TARGET, "rc": rc}),
-            load_build_matrix=Mock(return_value=object()),
-            load_resolved=Mock(
-                return_value={"branch": "release/2.16", "steps": [step]}
-            ),
-            previous_release=Mock(return_value=None),
-            baseline_sizes=Mock(return_value={}),
-            rc_workflow_evidence=Mock(return_value=(EVIDENCE, [])),
-            collection_stop_reason=Mock(return_value=None),
-            open_release_milestones=Mock(return_value={RELEASE}),
-            workflow_runs=Mock(return_value=[{"id": 47131697555}]),
-            workflow_run_result=Mock(return_value=result, side_effect=validation_error),
-            collect_step=Mock(
-                return_value=(
-                    [ExpectedArtifact(KEY, URL)],
-                    [ListedArtifact(KEY, URL, 100)],
-                    [],
-                ),
-                side_effect=listing_error,
-            ),
-            insert_clickhouse_rows=writer,
-            write_step_summary=Mock(),
-        ), patch.dict(
-            scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"}
-        ), patch.object(
-            scan.subprocess, "check_output", return_value=TARGET["sha"]
-        ), redirect_stdout(io.StringIO()):
-            exit_code = scan.main(
-                [
-                    "--release",
-                    RELEASE,
-                    "--pytorch-path",
-                    "/unused",
-                    "--write-to-clickhouse",
-                ]
-            )
-            scan.workflow_run_result.assert_called_once_with(
-                {**step["check"]["validation"], "ref": "release/2.16"},
-                [{"id": 47131697555}],
-                version=RELEASE,
-            )
-        return exit_code, writer
-
-    def test_validation_controls_step_status_while_artifacts_are_still_recorded(self):
-        for status in ("done", "blocked", "todo"):
-            with self.subTest(status=status):
-                code, writer = self.scan(
-                    (
-                        status,
-                        "validation evidence",
-                        "https://run",
-                        {"channel": "release"},
-                    )
-                )
-                self.assertEqual(code, 0)
-                self.assertEqual(
-                    [call.args[0] for call in writer.call_args_list],
-                    ["misc.release_artifact_observation", "misc.release_event"],
-                )
-                artifact = writer.call_args_list[0].args[1][0]
-                event = writer.call_args_list[1].args[1][0]
-                self.assertEqual((artifact["channel"], artifact["rc"]), ("release", ""))
-                self.assertEqual(
-                    (event["status"], event["blocking"]),
-                    (status, int(status == "blocked")),
-                )
-                self.assertEqual(event["evidence_url"], "https://run")
-                self.assertIn("validation evidence", event["evidence_text"])
-                self.assertIn("1/1 expected present", event["evidence_text"])
-                self.assertEqual(
-                    json.loads(event["details"])["validation"], {"channel": "release"}
-                )
-                self.assertEqual(
-                    json.loads(event["details"])["artifact_status"], "done"
-                )
-
-    def test_promotion_validation_can_be_recorded_before_the_ga_tag(self):
-        code, writer = self.scan(("done", "validated", "https://run", {}), rc="rc1")
-        self.assertEqual(code, 0)
-        event = writer.call_args_list[-1].args[1][0]
-        self.assertEqual(
-            (event["step_id"], event["rc"], event["status"]), ("4.1", "", "done")
-        )
-        self.assertEqual(
-            [call.args[0] for call in writer.call_args_list], ["misc.release_event"]
-        )
-
-    def test_artifact_errors_do_not_hide_validation_or_replace_artifact_snapshots(self):
-        code, writer = self.scan(
-            ("done", "validated", "https://run", {}),
-            listing_error=ValueError("listing unavailable"),
-        )
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            [call.args[0] for call in writer.call_args_list], ["misc.release_event"]
-        )
-        event = writer.call_args.args[1][0]
-        self.assertEqual(event["status"], "done")
-        self.assertEqual(
-            json.loads(event["details"])["artifact_error"], "listing unavailable"
-        )
-
-    def test_validation_errors_preserve_step_state_and_still_record_artifacts(self):
-        code, writer = self.scan(
-            validation_error=ValueError("validation logs unavailable")
-        )
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            [call.args[0] for call in writer.call_args_list],
-            ["misc.release_artifact_observation"],
-        )
 
 
 class TestObservations(TestCase):
@@ -762,39 +629,18 @@ class TestCollectionLifetime(TestCase):
         )
         self.assertIsNone(scan.collection_stop_reason(TARGET, {RELEASE}))
 
-    @patch.dict(
-        scan.os.environ,
-        {"CLICKHOUSE_USERNAME": "test", "CLICKHOUSE_PASSWORD": "test"},
-    )
-    def test_validation_alone_does_not_stop_post_ga_artifact_collection(self):
-        self.final[0]["check"]["validation"] = {"channel": "release"}
-        scan.release_step_states.side_effect = release_step_states
-        for artifact_details, expected in (
-            ({"validation": {}}, None),
-            ({"artifact_status": "todo", "validation": {}}, None),
-            (
-                {"artifact_status": "done", "validation": {}},
-                "final artifact publication is complete",
-            ),
-        ):
-            rows = [
-                {
-                    "step_id": step["id"],
-                    "rc": "",
-                    "status": "done",
-                    "details": json.dumps(
-                        artifact_details if step == self.final[0] else {}
-                    ),
-                }
-                for step in self.final
-            ]
-            response = io.BytesIO("\n".join(map(json.dumps, rows)).encode())
-            with self.subTest(artifact_details=artifact_details), patch(
-                "github_analyze.urlopen", return_value=response
-            ):
-                self.assertEqual(
-                    scan.collection_stop_reason(self.target, {RELEASE}), expected
-                )
+    def test_promotion_status_and_listing_completion_are_independent(self):
+        self.final[0]["check"]["validation"] = {
+            "workflow": "validate-release-binaries.yml"
+        }
+        self.states.update({(step["id"], ""): "done" for step in self.final})
+        self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
+        self.states[("4.1:artifacts", "")] = "done"
+        self.states[("4.1", "")] = "blocked"
+        self.assertEqual(
+            scan.collection_stop_reason(self.target, {RELEASE}),
+            "final artifact publication is complete",
+        )
 
     def test_cancelled_and_closed_releases_stop_collection(self):
         self.assertIn("milestone", scan.collection_stop_reason(self.target, set()))
@@ -830,7 +676,7 @@ class TestCollectionLifetime(TestCase):
                     side_effect=lambda release: {**self.target, "release": release}
                 ),
                 release_step_states=Mock(
-                    side_effect=lambda release, **kwargs: self.states
+                    side_effect=lambda release: self.states
                     if release == "2.15.0"
                     else {}
                 ),
@@ -1066,9 +912,12 @@ class TestCommand(TestCase):
                 writer.assert_not_called()
 
     @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
-    def test_explicit_write_appends_artifacts_before_the_step(self):
+    def test_promotion_listing_requires_a_saved_snapshot_and_uses_its_own_status(self):
         sha = "a" * 40
-        step = {**STEP, "check": {**STEP["check"], "channel": "release"}}
+        step = {
+            "id": "4.1",
+            "check": {**STEP["check"], "channel": "release", "validation": {}},
+        }
         writer = Mock()
         with patch.multiple(
             scan,
@@ -1098,20 +947,26 @@ class TestCommand(TestCase):
         ), patch.object(
             scan.subprocess, "check_output", return_value=sha
         ), redirect_stdout(io.StringIO()):
-            result = scan.main(
-                [
-                    "--release",
-                    RELEASE,
-                    "--pytorch-path",
-                    "/unused",
-                    "--write-to-clickhouse",
-                ]
+            args = [
+                "--release",
+                RELEASE,
+                "--pytorch-path",
+                "/unused",
+                "--write-to-clickhouse",
+            ]
+            writer.side_effect = OSError("snapshot insert failed")
+            self.assertEqual(scan.main(args), 1)
+            self.assertEqual(
+                [call.args[0] for call in writer.call_args_list],
+                ["misc.release_artifact_observation"],
             )
-        self.assertEqual(result, 0)
-        self.assertEqual(
-            [call.args[0] for call in writer.call_args_list],
-            ["misc.release_artifact_observation", "misc.release_event"],
-        )
+            writer.reset_mock(side_effect=True)
+            self.assertEqual(scan.main(args), 0)
+            self.assertEqual(
+                [call.args[0] for call in writer.call_args_list],
+                ["misc.release_artifact_observation", "misc.release_event"],
+            )
+            self.assertEqual(writer.call_args.args[1][0]["step_id"], "4.1:artifacts")
 
     @patch.dict(
         scan.os.environ,
