@@ -352,14 +352,18 @@ on `main` with the exact PyTorch `version`. A versioned run tests torch wheels d
 from download.pytorch.org and uses the same version in the libtorch URLs. It builds the
 Linux x86_64, Linux aarch64, Windows x86_64, and macOS arm64 matrices from the PyTorch
 GA tag or the latest RC tag for that exact version, applying the promotion exclusions.
-The GitHub run title records the version, channel, OS selection, and index when the run is created.
+The Linux aarch64 smoke jobs test wheels. Libtorch smoke jobs run on the other three platforms.
+The artifact matrix also tracks published Linux s390x and Windows arm64 artifacts.
+Those platforms are outside step 4.1's smoke-test coverage.
 
-The daily `release-validation-scan` job reads those titles for configured releases,
-including historical releases and ones whose artifact collection has finished. It links
-to the latest matching completed run and blocks the step if it failed, including when
-the run failed before generating a matrix. Without a run that records this evidence,
-the step shows that promotion validation is unverified and links to the workflow to run.
-Scheduled stable-channel runs and old runs without the metadata do not qualify.
+The GitHub run title records the version, channel, OS selection, and index. Each
+promotion matrix job name records the PyTorch commit it checks out. The daily
+`release-validation-scan` job reads both for configured releases, including ones whose
+artifact collection has finished. A success counts only when all four matrices used
+the commit currently selected by the release's GA or newest RC tag. A new tag that
+points at another commit requires fresh validation. The step blocks on the latest
+applicable failure, including one that occurred before matrix generation. When no
+verified result is available, it links to the workflow to run.
 
 The validation job can record step 4.1 before GA. The artifact collector records
 release-channel snapshots after GA and only marks a listing complete after saving
@@ -369,8 +373,9 @@ affect the board's validation result.
 The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
 nightly-only ROCm preview lane. Libtorch expectations include the release's advertised
 installation-selector URLs and planned extraction builds. The selector generator supplies
-test URLs for the current candidate. Release-channel exclusions come from
-`release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
+test URLs for the current candidate. Release-channel exclusions come from the archived
+policy for releases such as 2.15.0, or `release_package_vars` in
+`release/release_versions.sh` for the active release line. PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
 default for the current candidate/stable release). RC Docker expectations use the test
 rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub

@@ -86,6 +86,8 @@ on:
 
 jobs:
   generate:
+    # Keep the tested PyTorch commit in GitHub's job metadata, even after logs expire.
+    name: ${{ inputs.promotion-matrix-ref && format('Promotion matrix {0} at PyTorch {1}', inputs.os, inputs.promotion-matrix-ref) || 'generate' }}
     outputs:
       matrix: ${{ steps.generate.outputs.matrix }}
     runs-on: ubuntu-latest

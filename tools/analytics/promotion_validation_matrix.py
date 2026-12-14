@@ -27,7 +27,12 @@ from scripts.generate_binary_build_matrix import (  # noqa: E402
 )
 
 
-PLATFORMS = ("linux", "linux-aarch64", "windows", MACOS_ARM64)
+PLATFORMS = {
+    "linux": "Linux x86_64",
+    "linux-aarch64": "Linux aarch64",
+    "windows": "Windows x86_64",
+    MACOS_ARM64: "macOS arm64",
+}
 
 
 def validation_row(

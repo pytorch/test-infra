@@ -30,6 +30,9 @@ PLATFORMS = {
     "macos-arm64": ("macos", "arm64"),
 }
 
+# The 2.15.0 promotion left out cu130 (release_versions.sh before #9721).
+ARCHIVED_PROMOTION_EXCLUSIONS = {"2.15.0": ("cu130",)}
+
 
 def load_build_matrix(pytorch_path: Path) -> Any:
     """Load the existing generator in a checkout at the release/RC commit.
@@ -322,7 +325,9 @@ def ghcr_docker_expectations(release: str) -> List[ExpectedArtifact]:
 
 
 def promotion_exclusions(release: str) -> List[str]:
-    """Use the same release_package_vars function as the promotion workflow."""
+    """Use archived policy for shipped versions and promotion policy for the active line."""
+    if release in ARCHIVED_PROMOTION_EXCLUSIONS:
+        return list(ARCHIVED_PROMOTION_EXCLUSIONS[release])
     script = Path(__file__).resolve().parents[2] / "release/release_versions.sh"
     result = subprocess.check_output(
         [

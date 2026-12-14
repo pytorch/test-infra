@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Refresh the portal's promotion validation from durable GitHub run titles."""
+"""Refresh the portal's promotion validation from durable GitHub run and job metadata."""
 
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import URLError
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from analytics.promotion_validation_matrix import PLATFORMS  # noqa: E402
 from github_analyze import (  # noqa: E402
     insert_clickhouse_rows,
     release_outcome,
@@ -21,7 +24,10 @@ from github_analyze import (  # noqa: E402
     write_step_summary,
 )
 from nightly_scan import (  # noqa: E402
+    release_target,
     resolved_workflow_check,
+    run_jobs,
+    run_started_at,
     step_row,
     workflow_run_result,
     workflow_runs,
@@ -29,32 +35,93 @@ from nightly_scan import (  # noqa: E402
 from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E402
 
 
+MATRIX_JOB = re.compile(r"Promotion matrix ([\w-]+) at PyTorch ([a-f0-9]{40})")
+SCOPE = f"Smoke tests cover {', '.join(PLATFORMS.values())}."
+
+
+def promotion_jobs(repo: str, run: Dict[str, Any]) -> Dict[str, Tuple[str, str]]:
+    """The latest matrix job per platform, including matrices reused on a retry."""
+    jobs = run_jobs(repo, run, all_attempts=run.get("run_attempt", 1) > 1)
+    matrices = {}
+    for job in sorted(jobs, key=lambda item: (item.get("run_attempt", 1), item["id"])):
+        match = MATRIX_JOB.fullmatch(job["name"].rsplit(" / ", 1)[-1])
+        if match and match[1] in PLATFORMS:
+            matrices[match[1]] = (match[2], job.get("conclusion") or "unknown")
+    return matrices
+
+
 def validation_result(
-    check: Dict[str, Any], release: str, runs: List[Dict[str, Any]]
+    check: Dict[str, Any],
+    release: str,
+    target: Optional[Dict[str, str]],
+    runs: List[Dict[str, Any]],
 ) -> Tuple[str, str, str, Dict[str, Any]]:
-    targets = f"Validate promoted PyTorch {release} (channel=release, os=all, index=download.pytorch.org)"
+    title = f"Validate promoted PyTorch {release} (channel=release, os=all, index=download.pytorch.org)"
+    current_sha = target["sha"] if target else None
     matching = [
         run
         for run in runs
         if run.get("event") == "workflow_dispatch"
-        and run.get("display_title") == targets
+        and run.get("display_title") == title
+        and run.get("status") == "completed"
     ]
-    status, evidence, url, details = workflow_run_result(check, matching)
-    details.update(
-        version=release, channel="release", os="all", index="download.pytorch.org"
+    details: Dict[str, Any] = {
+        **{key: check[key] for key in ("repo", "workflow", "ref")},
+        "version": release,
+        "channel": "release",
+        "index": "download.pytorch.org",
+        "smoke_test_platforms": list(PLATFORMS.values()),
+        "target_ref": target["ref"] if target else None,
+        "target_sha": current_sha,
+    }
+    reason = ""
+    for run in sorted(matching, key=run_started_at, reverse=True):
+        status, evidence, url, result = workflow_run_result(check, [run])
+        if status == "todo":  # Cancelled and skipped runs do not replace a result.
+            continue
+        try:
+            matrices = promotion_jobs(check["repo"], run)
+        except (URLError, TimeoutError) as error:
+            print(
+                f"::warning::{release}: cannot read validation jobs for run {run['id']}: {error}"
+            )
+            reason = "GitHub job metadata is unavailable. "
+            break
+        shas = {sha for sha, _ in matrices.values()}
+        if shas and shas != {current_sha}:
+            continue
+        success = result["conclusion"] == "success"
+        if success and (
+            not shas
+            or matrices.keys() != PLATFORMS.keys()
+            or any(conclusion != "success" for _, conclusion in matrices.values())
+        ):
+            continue
+        tested_sha = current_sha if shas else None
+        source = (
+            f"PyTorch {target['ref']} ({tested_sha[:12]})"
+            if target and tested_sha
+            else "no PyTorch commit recorded"
+        )
+        return (
+            "done" if success else "blocked",
+            f"{evidence} ({source}). {SCOPE}",
+            url,
+            {**details, **result, "tested_pytorch_sha": tested_sha},
+        )
+
+    target_label = f" at {target['ref']} ({target['sha'][:12]})" if target else ""
+    next_step = (
+        f"Run Release Binaries Validations on {check['ref']} with version={release}."
     )
-    if status == "todo":
-        evidence = (
-            f"No verified promotion validation for PyTorch {release}. "
-            f"Run Release Binaries Validations on {check['ref']} with version={release}."
-        )
-        url = (
-            f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}"
-        )
-        details["validation_evidence"] = "unavailable"
-    elif details["conclusion"] != "success":
-        status = "blocked"
-    return status, evidence, url, details
+    if target is None:
+        next_step = f"Wait for a PyTorch RC or GA tag, then run Release Binaries Validations on {check['ref']} with version={release}."
+    evidence = (
+        f"No verified promotion validation for PyTorch {release}{target_label}. "
+        f"{reason}{next_step} {SCOPE}"
+    )
+    url = f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}"
+    return "todo", evidence, url, {**details, "validation_evidence": "unavailable"}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -96,7 +163,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     release,
                     step["id"],
                     "github_workflow_run",
-                    validation_result(validation, release, cache[key]),
+                    validation_result(
+                        validation, release, release_target(release), cache[key]
+                    ),
                     os.environ.get("GITHUB_SHA", "0" * 40),
                     *workflow_run_info(),
                     datetime.now(timezone.utc),

@@ -483,7 +483,7 @@ steps:
   # ---------------------------------------------------------------- 4. Promotion and release day
   - id: "4.1"
     phase: 4
-    name: Wheels and libtorch promoted to the release channel
+    name: Release-channel wheels and libtorch validated on four platforms
     tier: S
     owner: release-manager
     due: {anchor: ga, offset_days: 0}

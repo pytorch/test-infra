@@ -364,14 +364,17 @@ def nightly_runs(repo: str, branch: str) -> List[Dict[str, Any]]:
     return found["workflow_runs"]
 
 
-def run_jobs(repo: str, run: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The jobs of the latest attempt of a run."""
+def run_jobs(
+    repo: str, run: Dict[str, Any], *, all_attempts: bool = False
+) -> List[Dict[str, Any]]:
+    """The jobs of a run, by default from its latest attempt."""
     jobs: List[Dict[str, Any]] = []
+    job_filter = "all" if all_attempts else "latest"
     page = 1
     while True:
         found = github_get(
             f"repos/{repo}/actions/runs/{run['id']}/jobs"
-            f"?filter=latest&per_page={JOBS_PER_PAGE}&page={page}"
+            f"?filter={job_filter}&per_page={JOBS_PER_PAGE}&page={page}"
         )["jobs"]
         jobs.extend(found)
         if len(found) < JOBS_PER_PAGE:
