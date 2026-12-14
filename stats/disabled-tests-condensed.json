@@ -1177,14 +1177,6 @@
       "xpu"
     ]
   ],
-  "test_pyobject_redispatch_requires_keyset (__main__.TestCustomOpWithCompiledAutograd)": [
-    "189067",
-    "https://github.com/pytorch/pytorch/issues/189067",
-    [
-      "linux",
-      "slow"
-    ]
-  ],
   "test_redispatch_nn_functional_conv_transpose3d_cuda_float32 (__main__.TestTorchFunctionRedispatchOpsDeviceCUDA)": [
     "196627",
     "https://github.com/pytorch/pytorch/issues/196627",
@@ -1453,17 +1445,6 @@
     "https://github.com/pytorch/pytorch/issues/159627",
     [
       "dynamo"
-    ]
-  ],
-  "test_unbacked_bindings_for_divisible_u_symint_training_ir_to_decomp_nonstrict (__main__.TrainingIRToRunDecompExportNonStrictTestExport)": [
-    "190882",
-    "https://github.com/pytorch/pytorch/issues/190882",
-    [
-      "asan",
-      "linux",
-      "mac",
-      "macos",
-      "rocm"
     ]
   ],
   "test_upper_bound_i64_cuda (__main__.AOTInductorTestDualWrapper)": [
