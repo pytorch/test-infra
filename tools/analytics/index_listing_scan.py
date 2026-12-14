@@ -228,6 +228,7 @@ def observed_wheels(
                 file.size_bytes,
                 file.uploaded_at,
                 200,
+                file.sha256,
             )
         )
     return observed
@@ -490,6 +491,41 @@ def observation_rows(
     return rows, event
 
 
+def checksum_event(
+    release: str,
+    step: Dict[str, Any],
+    expected: List[ExpectedArtifact],
+    observed: List[ListedArtifact],
+) -> Dict[str, Any]:
+    """The require_sha256 status: every expected wheel is listed with a SHA256."""
+    observed_by_key = {artifact.key: artifact for artifact in observed}
+    unlisted = [
+        f"{a.key.accelerator} py{a.key.python} {a.key.os}-{a.key.arch}"
+        for a in expected
+        if a.key not in observed_by_key
+    ]
+    listed = [observed_by_key[a.key] for a in expected if a.key in observed_by_key]
+    without = [artifact.url for artifact in listed if artifact.sha256 is None]
+    run_id, run_url = workflow_run_info()
+    observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return {
+        "release": release,
+        "rc": "",
+        "run_id": run_id,
+        "run_url": run_url,
+        "observed_at": observed_at,
+        "step_id": step["id"],
+        "status": "todo" if without or unlisted else "done",
+        "blocking": 0,
+        "evidence_text": f"{len(listed) - len(without)}/{len(expected)} expected wheels listed with a SHA256; {len(without)} without one; {len(unlisted)} not listed",
+        "evidence_url": "https://download.pytorch.org/whl/torch/",
+        "check_type": "index_listing",
+        "source": "collector",
+        "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
+        "details": json.dumps({"without_sha256": without, "not_listed": unlisted}),
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -576,6 +612,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             for warning in warnings:
                 print(f"::warning::{warning}")
+            if check.get("require_sha256"):
+                # No artifact rows: the artifact page shows the newest snapshot of a
+                # channel, and this wheel-only one would hide the libtorch rows.
+                event = checksum_event(args.release, step, expected, observed)
+                print(json.dumps({"table": "misc.release_event", "rows": [event]}))
+                if args.write_to_clickhouse:
+                    insert_clickhouse_rows("misc.release_event", [event])
+                events.append(event)
+                continue
             try:
                 sizes = baseline_sizes(previous, step, expected)
             except Exception as error:

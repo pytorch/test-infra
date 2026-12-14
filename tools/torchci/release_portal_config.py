@@ -109,7 +109,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "index_listing": {
         "required": {"index", "channel", "package_types"},
-        "optional": set(),
+        "optional": {"require_sha256"},
     },
     "crcr_summary": {"required": set(), "optional": set()},
     "nightly_binaries": {"required": {"repo", "branch"}, "optional": set()},
@@ -302,6 +302,16 @@ def _check_errors(where: str, check: Any) -> List[str]:
         ):
             errors.append(
                 f"{where}: check index_listing `package_types` must be a non-empty list from {list(PACKAGE_TYPES)}"
+            )
+        # only the release channel's download.pytorch.org wheel index carries hashes
+        if "require_sha256" in check and (
+            check["require_sha256"] is not True
+            or check.get("index") != "download.pytorch.org"
+            or check.get("channel") != "release"
+            or types != ["wheel"]
+        ):
+            errors.append(
+                f"{where}: check index_listing `require_sha256` must be true, on download.pytorch.org release wheels only"
             )
     elif ctype == "dev_discuss_post":
         errors.extend(_dev_discuss_post_errors(where, check))

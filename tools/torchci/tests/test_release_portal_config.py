@@ -81,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 53)
+        self.assertEqual(len(resolved["steps"]), 54)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -396,6 +396,25 @@ class TestChecks(TestCase):
         )
         errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
         self.assertTrue(any("non-empty string" in error for error in errors), errors)
+
+    def test_require_sha256_is_only_for_release_wheels(self):
+        check = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel"],
+            "require_sha256": True,
+        }
+        self.assertEqual(self.errors(check), [])
+        for change in (
+            {"require_sha256": False},
+            {"index": "pypi"},
+            {"channel": "test"},
+            {"package_types": ["wheel", "libtorch"]},
+        ):
+            with self.subTest(change=change):
+                errors = self.errors({**check, **change})
+                self.assertTrue(any("require_sha256" in e for e in errors), errors)
 
     def test_enumerated_parameters(self):
         bad = [

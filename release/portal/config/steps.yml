@@ -571,6 +571,16 @@ steps:
     due: {anchor: ga, offset_days: 0}
     depends_on: ["4.5"]
     check: {type: github_release_exists, repo: pytorch/pytorch, tag: "v{version}"}
+  - id: "4.12"
+    phase: 4
+    name: Release wheels listed with SHA256 checksums
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.1"]
+    runbook: {url: "https://github.com/pytorch/test-infra/actions/workflows/release-post-promotion.yml"}
+    # release-post-promotion.yml fills in the SHA256s missing from the promoted wheels
+    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel], require_sha256: true}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

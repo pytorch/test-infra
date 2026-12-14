@@ -127,7 +127,7 @@ cannot read the state, scans the release as before.
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
-| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
+| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `require_sha256` (below) | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
@@ -359,6 +359,14 @@ Container Registry package. Docker Hub expectations use the release rows and the
 workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
 configured candidate or stable version; otherwise the check leaves prior observations
 unchanged until the publishing policy is updated.
+
+Step 4.12 sets `require_sha256: true` on the release channel's download.pytorch.org
+wheels. It is `done` when every expected torch wheel is listed in
+`https://download.pytorch.org/whl/torch/` with a `#sha256=` fragment, which
+`release-post-promotion.yml` fills in after promotion. The event details list the wheels
+without one and the expected wheels that are not listed. This step writes no
+`misc.release_artifact_observation` rows: step 4.1 records the same wheels, and the
+artifact page shows only a channel's newest snapshot.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are

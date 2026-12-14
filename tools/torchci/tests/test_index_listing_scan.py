@@ -333,6 +333,46 @@ class TestObservations(TestCase):
         policy.assert_called_once_with(RELEASE)
 
 
+class TestChecksums(TestCase):
+    STEP = {
+        "id": "4.12",
+        "check": {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel"],
+            "require_sha256": True,
+        },
+    }
+    OTHER = replace(KEY, python="3.12")
+
+    def event(self, observed):
+        expected = [ExpectedArtifact(KEY, URL), ExpectedArtifact(self.OTHER, URL)]
+        return scan.checksum_event(RELEASE, self.STEP, expected, observed)
+
+    def test_every_expected_wheel_needs_a_listed_sha256(self):
+        listed = ListedArtifact(KEY, URL + "/a.whl", 100, sha256="0" * 64)
+        event = self.event([listed, ListedArtifact(self.OTHER, URL + "/b.whl", 100)])
+        self.assertEqual(event["status"], "todo")
+        self.assertEqual(
+            event["evidence_text"],
+            "1/2 expected wheels listed with a SHA256; 1 without one; 0 not listed",
+        )
+        self.assertEqual(
+            json.loads(event["details"]),
+            {"without_sha256": [URL + "/b.whl"], "not_listed": []},
+        )
+        done = replace(listed, key=self.OTHER)
+        self.assertEqual(self.event([listed, done])["status"], "done")
+
+    def test_an_unlisted_wheel_cannot_be_done(self):
+        event = self.event([ListedArtifact(KEY, URL, 100, sha256="0" * 64)])
+        self.assertEqual(event["status"], "todo")
+        self.assertEqual(
+            json.loads(event["details"])["not_listed"], ["cpu py3.12 linux-x86_64"]
+        )
+
+
 class TestRcEvidence(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -945,6 +985,58 @@ class TestCommand(TestCase):
             [call.args[0] for call in writer.call_args_list],
             ["misc.release_artifact_observation", "misc.release_event"],
         )
+
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    def test_a_sha256_step_writes_only_its_status(self):
+        sha = "a" * 40
+        check = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel"],
+            "require_sha256": True,
+        }
+        target = {"release": RELEASE, "ref": "v2.16.0", "sha": sha, "rc": ""}
+        steps = [{"id": "4.12", "check": check}]
+        writer, baseline = Mock(), Mock()
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=target),
+            load_build_matrix=Mock(return_value=object()),
+            load_resolved=Mock(return_value={"steps": steps}),
+            previous_release=Mock(return_value=None),
+            baseline_sizes=baseline,
+            open_release_milestones=Mock(return_value={RELEASE}),
+            collection_stop_reason=Mock(return_value=None),
+            collect_step=Mock(
+                return_value=(
+                    [ExpectedArtifact(KEY, URL)],
+                    [ListedArtifact(KEY, URL, 100, sha256="0" * 64)],
+                    [],
+                )
+            ),
+            insert_clickhouse_rows=writer,
+            write_step_summary=Mock(),
+        ), patch.object(
+            scan.subprocess, "check_output", return_value=sha
+        ), redirect_stdout(io.StringIO()):
+            result = scan.main(
+                [
+                    "--release",
+                    RELEASE,
+                    "--pytorch-path",
+                    "/unused",
+                    "--write-to-clickhouse",
+                ]
+            )
+        self.assertEqual(result, 0)
+        # artifact rows would replace the 4.1 snapshot shown on the artifact page
+        self.assertEqual(
+            [call.args[0] for call in writer.call_args_list], ["misc.release_event"]
+        )
+        event = writer.call_args.args[1][0]
+        self.assertEqual((event["step_id"], event["status"]), ("4.12", "done"))
+        baseline.assert_not_called()
 
     @patch.dict(
         scan.os.environ,
