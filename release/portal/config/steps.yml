@@ -489,7 +489,12 @@ steps:
     due: {anchor: ga, offset_days: 0}
     depends_on: ["3.4", "3.5", "3.7"]
     runbook: {script: release/promote.sh}
-    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel, libtorch]}
+    check:
+      type: index_listing
+      index: download.pytorch.org
+      channel: release
+      package_types: [wheel, libtorch]
+      validation: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release}
   - id: "4.2"
     phase: 4
     name: Wheels promoted to PyPI

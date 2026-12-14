@@ -46,6 +46,9 @@ jobs:
     needs: index-listing-targets
     if: needs.index-listing-targets.outputs.targets != '[]'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:

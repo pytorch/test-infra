@@ -2,7 +2,6 @@ import copy
 from unittest import main, TestCase
 
 from torchci import release_portal_config as cfg
-
 from torchci.release_portal_config import ConfigError, resolve, validate_shared
 
 
@@ -120,6 +119,24 @@ class TestCommittedConfig(TestCase):
     def test_every_step_id_is_unique_and_in_its_phase(self):
         steps = cfg.load_resolved("2.16.0")["steps"]
         self.assertEqual(len({s["id"] for s in steps}), len(steps))
+
+    def test_promotion_uses_release_channel_validation_and_keeps_artifact_collection(
+        self,
+    ):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        check = steps["4.1"]["check"]
+        self.assertEqual(check["type"], "index_listing")
+        self.assertEqual(check["package_types"], ["wheel", "libtorch"])
+        self.assertEqual(
+            check["validation"],
+            {
+                "type": "github_workflow_run",
+                "repo": "pytorch/test-infra",
+                "workflow": "validate-binaries.yml",
+                "ref": "{branch}",
+                "channel": "release",
+            },
+        )
 
 
 class TestValidateShared(TestCase):
@@ -366,6 +383,23 @@ class TestApplicability(TestCase):
 class TestChecks(TestCase):
     def errors(self, check):
         return validate_shared(_shared(_step("1.1", check=check)))
+
+    def test_index_validation_requires_a_matching_channel_and_workflow_check(self):
+        check = cfg.load_resolved("2.16.0")["steps"]
+        check = copy.deepcopy(
+            next(step["check"] for step in check if step["id"] == "4.1")
+        )
+        self.assertEqual(self.errors(check), [])
+        for validation in (
+            None,
+            {"type": "manual_link", "what_to_check": "x", "link": "https://x"},
+            {**check["validation"], "channel": "test"},
+            {**check["validation"], "channel": "nightly"},
+            {**check["validation"], "workflow": "pull.yml"},
+            {key: value for key, value in check["validation"].items() if key != "repo"},
+        ):
+            with self.subTest(validation=validation):
+                self.assertTrue(self.errors({**check, "validation": validation}))
 
     def test_unknown_type(self):
         self.assertTrue(

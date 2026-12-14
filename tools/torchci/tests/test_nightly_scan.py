@@ -25,13 +25,13 @@ from analytics.nightly_scan import (  # noqa: E402
     resolved_workflow_check,
     run_jobs,
     RUNS_PER_PAGE,
+    validation_run_targets,
     viable_strict_result,
     viable_strict_step_rows,
     workflow_run_result,
     workflow_runs,
     workflow_step_rows,
 )
-
 from torchci import release_portal_config as cfg  # noqa: E402
 
 
@@ -659,6 +659,170 @@ class TestWorkflowRunResult(TestCase):
         )
         self.assertEqual((status, url), ("todo", ""))
         self.assertIn("no qualifying validate-binaries.yml", text)
+
+    def test_channel_and_version_select_the_latest_matching_actual_result(self):
+        runs = [
+            workflow_run(1, "2026-11-17T07:00:00Z", "success"),
+            workflow_run(2, "2026-11-17T08:00:00Z", "failure"),
+            workflow_run(3, "2026-11-17T09:00:00Z", "success"),
+            workflow_run(4, "2026-11-17T10:00:00Z", "cancelled"),
+            workflow_run(5, "2026-11-17T11:00:00Z", "skipped"),
+            workflow_run(6, "2026-11-17T12:00:00Z", "success", status="in_progress"),
+            workflow_run(7, "2026-11-17T13:00:00Z", "success"),
+        ]
+        targets = {
+            1: {("release", "2.16.0")},
+            2: {("release", "2.16.0")},
+            3: {("test", "2.16.0")},
+            7: {("release", "2.16.1")},
+        }
+        with mock.patch(
+            "analytics.nightly_scan.validation_run_targets",
+            side_effect=lambda repo, run: targets[run["id"]],
+        ) as lookup:
+            status, text, url, details = workflow_run_result(
+                {**self.check, "channel": "release"}, runs, version="2.16.0"
+            )
+        self.assertEqual((status, url), ("blocked", runs[1]["html_url"]))
+        self.assertEqual(details["run_id"], 2)
+        self.assertEqual(details["channel"], "release")
+        self.assertEqual(details["version"], "2.16.0")
+        self.assertIn("channel=release", text)
+        self.assertEqual(
+            [call.args[1]["id"] for call in lookup.call_args_list], [7, 3, 2]
+        )
+
+    def test_test_and_mixed_channels_cannot_complete_release_validation(self):
+        for channels in (["test"], ["release", "test"]):
+            with self.subTest(channels=channels), mock.patch(
+                "analytics.nightly_scan.validation_run_targets",
+                return_value={(channel, "2.16.0") for channel in channels},
+            ):
+                status, text, url, _ = workflow_run_result(
+                    {**self.check, "channel": "release"},
+                    [workflow_run(1, "2026-11-17T07:00:00Z", "success")],
+                    version="2.16.0",
+                )
+                self.assertEqual((status, url), ("todo", ""))
+                self.assertIn("channel=release", text)
+
+    def test_a_successful_release_validation_is_done(self):
+        with mock.patch(
+            "analytics.nightly_scan.validation_run_targets",
+            return_value={("release", "2.16.0")},
+        ):
+            status, _, _, details = workflow_run_result(
+                {**self.check, "channel": "release"},
+                [workflow_run(1, "2026-11-17T07:00:00Z", "success")],
+                version="2.16.0",
+            )
+        self.assertEqual(status, "done")
+        self.assertEqual(details["run_id"], 1)
+
+    def test_unavailable_channel_evidence_does_not_fall_back_to_older_success(self):
+        with mock.patch(
+            "analytics.nightly_scan.validation_run_targets",
+            side_effect=ValueError("logs unavailable"),
+        ), self.assertRaisesRegex(ValueError, "logs unavailable"):
+            workflow_run_result(
+                {**self.check, "channel": "release"},
+                [workflow_run(1, "2026-11-17T07:00:00Z", "success")],
+                version="2.16.0",
+            )
+
+
+class TestValidationRunTargets(TestCase):
+    def log(self, *channels):
+        matrix = {
+            "include": [
+                {"channel": channel, "stable_version": "2.16.0"} for channel in channels
+            ]
+        }
+        return "2026-12-03T14:53:07Z " + json.dumps(matrix) + "\n"
+
+    def test_actual_matrix_rows_supply_channels_not_names_or_env_echoes(self):
+        jobs = [
+            {"id": 1, **job("generate-release-matrix / generate")},
+            {"id": 2, **job("linux / generate-linux-matrix / generate")},
+            {"id": 3, **job("win / generate-windows-matrix / generate")},
+            {"id": 4, **job("linux / libtorch-cpu-shared-with-deps-release")},
+            {
+                "id": 5,
+                **job("mac-arm64 / generate-macos-arm64-matrix / generate", "skipped"),
+            },
+        ]
+        with mock.patch(
+            "analytics.nightly_scan.run_jobs", return_value=jobs
+        ), mock.patch(
+            "analytics.nightly_scan.github_get",
+            side_effect=[
+                "2026-12-03T14:53:07Z   CHANNEL: release\n" + self.log("test"),
+                self.log("test", "test"),
+            ],
+        ) as get:
+            self.assertEqual(
+                validation_run_targets("pytorch/test-infra", {"id": 9}),
+                {("test", "2.16.0")},
+            )
+        self.assertEqual(
+            get.call_args_list,
+            [
+                mock.call("repos/pytorch/test-infra/actions/jobs/2/logs", as_text=True),
+                mock.call("repos/pytorch/test-infra/actions/jobs/3/logs", as_text=True),
+            ],
+        )
+
+    def test_mixed_channels_are_retained(self):
+        jobs = [{"id": 2, **job("linux / generate-linux-matrix / generate")}]
+        with mock.patch(
+            "analytics.nightly_scan.run_jobs", return_value=jobs
+        ), mock.patch(
+            "analytics.nightly_scan.github_get",
+            return_value=self.log("release", "test"),
+        ):
+            self.assertEqual(
+                validation_run_targets("pytorch/test-infra", {"id": 9}),
+                {("release", "2.16.0"), ("test", "2.16.0")},
+            )
+
+    def test_a_retry_can_reuse_a_matrix_from_an_earlier_attempt(self):
+        linux = job("linux / generate-linux-matrix / generate")
+        win = job("win / generate-windows-matrix / generate")
+        run = {"id": 9, "run_attempt": 2}
+        with mock.patch(
+            "analytics.nightly_scan.run_jobs",
+            return_value=[
+                {"id": 3, "run_attempt": 2, **linux},
+                {"id": 2, "run_attempt": 1, **win},
+                {"id": 1, "run_attempt": 1, **linux},
+            ],
+        ) as jobs, mock.patch(
+            "analytics.nightly_scan.github_get", return_value=self.log("release")
+        ) as get:
+            self.assertEqual(
+                validation_run_targets("pytorch/test-infra", run),
+                {("release", "2.16.0")},
+            )
+        jobs.assert_called_once_with("pytorch/test-infra", run, all_attempts=True)
+        self.assertCountEqual(
+            get.call_args_list,
+            [
+                mock.call("repos/pytorch/test-infra/actions/jobs/2/logs", as_text=True),
+                mock.call("repos/pytorch/test-infra/actions/jobs/3/logs", as_text=True),
+            ],
+        )
+
+    def test_missing_or_empty_matrices_are_inconclusive(self):
+        jobs = [{"id": 2, **job("linux / generate-linux-matrix / generate")}]
+        for log in ("", "2026-12-03T14:53:07Z   CHANNEL: release\n", self.log()):
+            with self.subTest(log=log), mock.patch(
+                "analytics.nightly_scan.run_jobs", return_value=jobs
+            ), mock.patch("analytics.nightly_scan.github_get", return_value=log):
+                with self.assertRaisesRegex(ValueError, "no validation matrix"):
+                    validation_run_targets("pytorch/test-infra", {"id": 9})
+        with mock.patch("analytics.nightly_scan.run_jobs", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "no validation matrix jobs"):
+                validation_run_targets("pytorch/test-infra", {"id": 9})
 
 
 class TestWorkflowStepRows(TestCase):

@@ -105,11 +105,11 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "github_workflow_run": {
         "required": {"repo", "workflow", "ref"},
-        "optional": set(),
+        "optional": {"channel"},
     },
     "index_listing": {
         "required": {"index", "channel", "package_types"},
-        "optional": set(),
+        "optional": {"validation"},
     },
     "crcr_summary": {"required": set(), "optional": set()},
     "nightly_binaries": {"required": {"repo", "branch"}, "optional": set()},
@@ -291,6 +291,10 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check github_release_exists `tag` must be a non-empty string"
             )
+    elif ctype == "github_workflow_run":
+        one_of("channel", CHANNELS)
+        if "channel" in check and check.get("workflow") != "validate-binaries.yml":
+            errors.append(f"{where}: channel filtering requires validate-binaries.yml")
     elif ctype == "index_listing":
         one_of("index", INDEXES)
         one_of("channel", CHANNELS)
@@ -303,6 +307,23 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check index_listing `package_types` must be a non-empty list from {list(PACKAGE_TYPES)}"
             )
+        if "validation" in check:
+            validation = check["validation"]
+            if (
+                not isinstance(validation, dict)
+                or validation.get("type") != "github_workflow_run"
+            ):
+                errors.append(
+                    f"{where}: validation must be a github_workflow_run check"
+                )
+            else:
+                errors.extend(_check_errors(f"{where} validation", validation))
+                if validation.get("channel") not in CHANNELS or validation.get(
+                    "channel"
+                ) != check.get("channel"):
+                    errors.append(
+                        f"{where}: validation channel must match the index channel"
+                    )
     elif ctype == "dev_discuss_post":
         errors.extend(_dev_discuss_post_errors(where, check))
     elif ctype == "nightly_binaries":

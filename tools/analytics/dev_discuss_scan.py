@@ -62,16 +62,24 @@ ANCHORS = ("branch_cut", "final_rc", "ga")
 
 
 def get(
-    url: str, headers: Optional[Dict[str, str]] = None, allow_404: bool = False
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    allow_404: bool = False,
+    as_text: bool = False,
 ) -> Any:
-    """The JSON at the URL; None for a 404 when allowed. A 5xx or a network error is
+    """JSON (or raw text) at the URL; None for a 404 when allowed. A 5xx or a network error is
     retried, since one failed request must not fail the scan of a release."""
     request_headers = {"User-Agent": "pytorch-test-infra-release-portal"}
     request_headers.update(headers or {})
+    authorization = request_headers.pop("Authorization", None)
+    request = Request(url, headers=request_headers)
+    if authorization:
+        # Job logs redirect to signed storage URLs; do not forward the API token.
+        request.add_unredirected_header("Authorization", authorization)
     for attempt in range(4):
         try:
-            with urlopen(Request(url, headers=request_headers), timeout=30) as data:
-                return json.load(data)
+            with urlopen(request, timeout=30) as data:
+                return data.read().decode() if as_text else json.load(data)
         except HTTPError as err:
             if err.code == 404 and allow_404:
                 return None
@@ -83,11 +91,11 @@ def get(
         time.sleep(2**attempt)
 
 
-def github_get(path: str, allow_404: bool = False) -> Any:
+def github_get(path: str, allow_404: bool = False, as_text: bool = False) -> Any:
     headers = {"Accept": "application/vnd.github+json"}
     if os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
-    return get(f"{GITHUB_API}/{path}", headers, allow_404)
+    return get(f"{GITHUB_API}/{path}", headers, allow_404, as_text)
 
 
 def releases_in_flight(release_lines: int = 3) -> List[str]:
