@@ -14,10 +14,29 @@ export const CODE_SKIP_UNSKIP_BRANCH = "unskip-code-skips-rerun-disabled-tests";
 export const CODE_SKIP_WINDOW_DAYS = 7;
 export const CODE_SKIP_MIN_GREEN = 150;
 
-// The only decorator that opts a test into rerun-disabled-tests in pytorch
-// (torch/testing/_internal/common_utils.py). Its reason argument is stored
-// verbatim as code_skip.
-const CODE_SKIP_DECORATORS = new Set(["known_failure_skip_if"]);
+// Decorators whose whole helper reruns in disabled-test mode. The stored
+// code_skip is the reason that helper emits, not a free-text classification.
+// Capability gates (arch, version floor, allow-list) are absent on purpose.
+const MSG_DECORATORS: Record<string, { prefix: string; defaultMsg: string }> = {
+  skipIfRocm: {
+    prefix: "skipIfRocm: ",
+    defaultMsg: "test doesn't currently work on the ROCm stack",
+  },
+  skipIfRocm_BUGGY: {
+    prefix: "skipIfRocm: ",
+    defaultMsg: "test doesn't currently work on the ROCm stack",
+  },
+  skipCUDAIfRocm: {
+    prefix: "skipCUDAIfRocm: ",
+    defaultMsg: "test doesn't currently work on the ROCm stack",
+  },
+};
+
+const FIXED_REASON_DECORATORS: Record<string, string> = {
+  skip_if_rocm_multiprocess: "Test skipped for ROCm",
+  skipRocmIfTorchInductor:
+    "test doesn't currently work with torchinductor on the ROCm stack",
+};
 
 export interface OmittedCodeSkip {
   row: PassingCodeSkipRow;
@@ -667,11 +686,81 @@ function extractStringLiterals(text: string): string[] {
   return literals;
 }
 
+function formatVersion(raw: string): string | null {
+  const nums = raw.match(/\d+/g);
+  if (nums === null || nums.length === 0) {
+    return null;
+  }
+  const inner = nums.join(", ");
+  if (raw.trim().startsWith("[")) {
+    return `[${inner}]`;
+  }
+  return `(${inner}${nums.length === 1 ? "," : ""})`;
+}
+
+function versionArg(text: string, name: string): string | null {
+  const match = text.match(
+    new RegExp(`${name}\\s*\\(\\s*(\\([^)]*\\)|\\[[^\\]]*\\])`)
+  );
+  return match === null ? null : formatVersion(match[1]);
+}
+
+function emittedReason(block: DecoratorBlock): string | null {
+  const name = baseName(block.name);
+  if (name === "known_failure_skip_if") {
+    const literals = extractStringLiterals(block.text);
+    return literals.length === 1 ? literals[0] : null;
+  }
+  const msg = MSG_DECORATORS[name];
+  if (msg !== undefined) {
+    const literals = extractStringLiterals(block.text);
+    if (literals.length > 1) {
+      return null;
+    }
+    return msg.prefix + (literals.length === 1 ? literals[0] : msg.defaultMsg);
+  }
+  if (Object.prototype.hasOwnProperty.call(FIXED_REASON_DECORATORS, name)) {
+    const literals = extractStringLiterals(block.text);
+    if (literals.length > 1) {
+      return null;
+    }
+    return literals.length === 1 ? literals[0] : FIXED_REASON_DECORATORS[name];
+  }
+  if (name === "skipIfRocmVersionAtLeast" || name === "skip_if_rocm_ver_atleast_multiprocess") {
+    const version = versionArg(block.text, name);
+    if (version === null) {
+      return null;
+    }
+    if (name === "skipIfRocmVersionAtLeast") {
+      return `ROCm version at least ${version}: known failure`;
+    }
+    return `${name}: known failure on ROCm >= ${version}`;
+  }
+  if (name === "skipIfRocmVersionInRange") {
+    const match = block.text.match(
+      /skipIfRocmVersionInRange\s*\(\s*(\([^)]*\)|\[[^\]]*\])\s*,\s*(\([^)]*\)|\[[^\]]*\])/
+    );
+    if (match === null) {
+      return null;
+    }
+    const firstBad = formatVersion(match[1]);
+    const firstGood = formatVersion(match[2]);
+    const literals = extractStringLiterals(block.text);
+    if (firstBad === null || firstGood === null || literals.length !== 1) {
+      return null;
+    }
+    const bad = (firstBad.match(/\d+/g) ?? []).join(".");
+    const good = (firstGood.match(/\d+/g) ?? []).join(".");
+    return `${literals[0]} (ROCm >= ${bad}, < ${good})`;
+  }
+  return null;
+}
+
 function decoratorMatches(block: DecoratorBlock, codeSkip: string): boolean {
-  if (block.unclosed || !CODE_SKIP_DECORATORS.has(baseName(block.name))) {
+  if (block.unclosed) {
     return false;
   }
-  return extractStringLiterals(block.text).includes(codeSkip);
+  return emittedReason(block) === codeSkip;
 }
 
 export function removeCodeSkipDecorator(
@@ -878,7 +967,7 @@ export function buildPullRequestBody(plan: CodeSkipPlan): string {
     "",
     `The bar is the same one that closes a DISABLED issue: the last ${CODE_SKIP_WINDOW_DAYS} days, at least ${CODE_SKIP_MIN_GREEN} greens, zero reds, and no failing row in that window.`,
     "",
-    "Only `known_failure_skip_if` decorators whose reason matches are removed. A decorator that cannot be isolated to this one test stays in the source.",
+    "Only a ROCm known-failure helper whose emitted reason matches is removed: skipIfRocm, skipIfRocm_BUGGY, skipCUDAIfRocm, skip_if_rocm_multiprocess, skipIfRocmVersionInRange, skipIfRocmVersionAtLeast, skip_if_rocm_ver_atleast_multiprocess, and skipRocmIfTorchInductor. Arch, version-floor, and allow-list helpers stay. A decorator that cannot be isolated to this one test stays in the source. A person reviews this draft before anything merges.",
     "",
     "## Removed",
     "",

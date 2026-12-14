@@ -154,19 +154,25 @@ describe("code skip decorator removal", () => {
     expect(result.ok).toBe(false);
   });
 
-  test("leaves plain skips, skipIfRocm, and ROCm arch/version helpers in place", () => {
-    const cases: [string, string][] = [
-      ["test_c", "unconditional"],
-      ["test_d", "https://github.com/pytorch/pytorch/issues/180007"],
+  test("removes a skipIfRocm whose emitted reason matches and leaves capability gates", () => {
+    const removed: [string, string][] = [
       [
         "test_d",
         "skipIfRocm: https://github.com/pytorch/pytorch/issues/180007",
       ],
       ["test_e", "skipIfRocm: test doesn't currently work on the ROCm stack"],
-      ["test_f", "skipIfRocm: test skipped on MI300_ARCH"],
       ["test_g", "ROCm version at least (7, 14): known failure"],
     ];
-    for (const [name, reason] of cases) {
+    for (const [name, reason] of removed) {
+      const result = removeCodeSkipDecorator(SOURCE, name, "TestFoo", reason);
+      expect(result.ok).toBe(true);
+    }
+    const kept: [string, string][] = [
+      ["test_c", "unconditional"],
+      ["test_d", "https://github.com/pytorch/pytorch/issues/180007"],
+      ["test_f", "skipIfRocm: test skipped on MI300_ARCH"],
+    ];
+    for (const [name, reason] of kept) {
       const result = removeCodeSkipDecorator(SOURCE, name, "TestFoo", reason);
       expect(result.ok).toBe(false);
       if (!result.ok) {
@@ -417,16 +423,16 @@ describe("code skip batch plan", () => {
     expect(plan.removed.map((item) => item.name).sort()).toEqual([
       "test_a",
       "test_b",
+      "test_d",
     ]);
     expect(plan.files).toHaveLength(1);
     expect(plan.files[0].content).not.toContain(
       '@known_failure_skip_if(lambda: True, "broken")'
     );
     expect(plan.files[0].content).not.toContain("issues/180006");
-    expect(plan.files[0].content).toContain("issues/180007");
+    expect(plan.files[0].content).not.toContain("issues/180007");
     expect(plan.files[0].content).toContain("def test_c(self):");
     expect(plan.omitted.map((item) => item.row.name).sort()).toEqual([
-      "test_d",
       "test_mixed",
     ]);
 
@@ -435,7 +441,7 @@ describe("code skip batch plan", () => {
     expect(body).toContain("test_b");
     expect(body).toContain("greens=160");
     expect(body).toContain("could not isolate");
-    expect(body).toContain("known_failure_skip_if");
+    expect(body).toContain("skipIfRocm");
     expect(body).toContain("more than one code_skip");
     expect(body).toContain(`${CODE_SKIP_WINDOW_DAYS} days`);
     expect(body).toContain(`${CODE_SKIP_MIN_GREEN} greens`);
@@ -707,14 +713,12 @@ describe("code skip pull request", () => {
     }
   });
 
-  test("opens no pull request when no candidate has an opt-in decorator", async () => {
+  test("opens no pull request when the only candidate is a capability gate", async () => {
     const { octokit, raw } = fakeOctokit();
     await handlePassingCodeSkips(octokit, [
       row({
-        name: "test_d",
-        code_skips: [
-          "skipIfRocm: https://github.com/pytorch/pytorch/issues/180007",
-        ],
+        name: "test_f",
+        code_skips: ["skipIfRocm: test skipped on MI300_ARCH"],
       }),
     ]);
     expect(raw.rest.pulls.create).not.toHaveBeenCalled();
@@ -736,6 +740,10 @@ describe("code skip pull request", () => {
           "skipIfRocm: test doesn't currently work on the ROCm stack",
         ],
       }),
+      row({
+        name: "test_f",
+        code_skips: ["skipIfRocm: test skipped on MI300_ARCH"],
+      }),
     ]);
     expect(raw.rest.pulls.create).toHaveBeenCalledTimes(1);
     const created = raw.rest.pulls.create.mock.calls[0][0] as {
@@ -753,6 +761,7 @@ describe("code skip pull request", () => {
     expect(created.body).toContain("test_b");
     expect(created.body).toContain("Left in place");
     expect(created.body).toContain("test_e");
+    expect(created.body).toContain("test_f");
     expect(created.body.toLowerCase()).not.toContain("jira");
   });
 
