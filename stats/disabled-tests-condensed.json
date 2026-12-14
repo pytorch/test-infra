@@ -831,13 +831,6 @@
       "rocm"
     ]
   ],
-  "test_host_tma_keeps_dynamic_epilogue_access_in_kernel (__main__.TestMaxAutotuneBlackwell)": [
-    "207492",
-    "https://github.com/pytorch/pytorch/issues/207492",
-    [
-      "xpu"
-    ]
-  ],
   "test_index_propagation_to_dtype_inf_cpu_halide (__main__.HalideCpuTests)": [
     "191009",
     "https://github.com/pytorch/pytorch/issues/191009",
@@ -994,6 +987,11 @@
   "test_main_loop_scaling_shape2_use_fast_accum_False_scaling_block_sizes1_cuda (__main__.TestFP8LoweringCUDA)": [
     "188716",
     "https://github.com/pytorch/pytorch/issues/188716",
+    []
+  ],
+  "test_main_loop_scaling_shape2_use_fast_accum_False_scaling_block_sizes2_cuda (__main__.TestFP8LoweringCUDA)": [
+    "188717",
+    "https://github.com/pytorch/pytorch/issues/188717",
     []
   ],
   "test_main_loop_scaling_shape2_use_fast_accum_True_scaling_block_sizes1_cuda (__main__.TestFP8LoweringCUDA)": [
