@@ -1,6 +1,7 @@
 WITH day_info AS (
     SELECT
         day,
+        max(timestamp) AS last_capture,
         lagInFrame(day, 1, day) OVER (
             ORDER BY
                 day ASC ROWS BETWEEN UNBOUNDED PRECEDING
@@ -28,9 +29,27 @@ tests AS (
     FROM
         misc.disabled_tests_historical t
         JOIN day_info d ON d.day = t.day
-        JOIN default .issues i ON i.number = t.issueNumber
+        JOIN (
+            SELECT
+                number,
+                html_url,
+                labels.name AS label_names
+            FROM default .issues
+            WHERE
+                number IN (
+                    SELECT issueNumber
+                    FROM misc.disabled_tests_historical
+                    WHERE
+                        day >= {startTime: DateTime64(3) }
+                        AND day <= {stopTime: DateTime64(3) }
+                )
+        ) i ON i.number = t.issueNumber
     WHERE
-        (
+        -- Use only the day's last capture so re-enabled tests drop out.
+        t.timestamp = d.last_capture
+        AND t.day >= {startTime: DateTime64(3) }
+        AND t.day <= {stopTime: DateTime64(3) }
+        AND (
             {platform: String } = ''
             OR arrayExists(
                 x -> x LIKE CONCAT('%', {platform: String }, '%'),
@@ -39,54 +58,82 @@ tests AS (
         )
         AND (
             {label: String } = ''
-            OR arrayExists(l -> l. 'name' = {label: String }, i.labels)
+            OR has(i.label_names, {label: String })
         )
         AND (
             {triaged: String } = ''
             OR (
                 {triaged: String } = 'yes'
-                AND arrayExists(l -> l. 'name' = 'triaged', i.labels)
+                AND has(i.label_names, 'triaged')
             )
             OR (
                 {triaged: String } = 'no'
-                AND NOT arrayExists(l -> l. 'name' = 'triaged', i.labels)
+                AND NOT has(i.label_names, 'triaged')
             )
         )
         AND i.html_url LIKE '%pytorch/pytorch%'
 ),
-new_tests AS (
+test_neighbours AS (
     SELECT
-        t.day AS day,
-        countIf(p.name = '') AS new,
-        count(*) AS curr
+        day,
+        name,
+        prev_day,
+        next_day,
+        lagInFrame(day, 1) OVER (
+            PARTITION BY name
+            ORDER BY
+                day ASC ROWS BETWEEN UNBOUNDED PRECEDING
+                AND UNBOUNDED FOLLOWING
+        ) AS name_prev_day,
+        leadInFrame(day, 1) OVER (
+            PARTITION BY name
+            ORDER BY
+                day ASC ROWS BETWEEN UNBOUNDED PRECEDING
+                AND UNBOUNDED FOLLOWING
+        ) AS name_next_day
     FROM
-        tests t
-        LEFT JOIN tests p ON p.name = t.name
-        AND p.day = t.prev_day
-    GROUP BY
-        t.day
+        tests
 ),
-deleted_tests AS (
+-- New if absent on prev_day, deleted on next_day if absent then (boundary
+-- days reference themselves). Empty name '' always counts as both.
+counts AS (
     SELECT
-        p.next_day AS day,
-        COUNT(*) AS deleted
+        e.1 AS counted_day,
+        sum(e.2) AS curr,
+        sum(e.3) AS new,
+        sum(e.4) AS deleted
     FROM
-        tests p
-        LEFT JOIN tests t ON t.name = p.name
-        AND t.day = p.next_day
-    WHERE
-        t.name = ''
+        test_neighbours
+        ARRAY JOIN [
+            (
+                day,
+                1,
+                toUInt8(
+                    name = ''
+                    OR NOT (prev_day = day OR name_prev_day = prev_day)
+                ),
+                0
+            ),
+            (
+                next_day,
+                0,
+                0,
+                toUInt8(
+                    name = ''
+                    OR NOT (next_day = day OR name_next_day = next_day)
+                )
+            )
+        ] AS e
     GROUP BY
-        p.next_day
+        counted_day
 )
 SELECT
     d.day AS day,
-    new .curr AS count,
-    new .new as new,
-    deleted.deleted as deleted
+    c.curr AS count,
+    c.new AS new,
+    c.deleted AS deleted
 FROM
     day_info d
-    LEFT JOIN new_tests new ON new .day = d.day
-    LEFT JOIN deleted_tests deleted ON deleted.day = d.day
+    LEFT JOIN counts c ON c.counted_day = d.day
 ORDER BY
     day

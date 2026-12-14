@@ -1,8 +1,8 @@
 WITH
     normalized_jobs AS (
         SELECT
-            extract(j.name, '[^,]*') AS job_name, -- Remove shard number and label from job names
-            match(l, '^lf[.-]') AS is_lf,
+            substringIndex(j.name, ',', 1) AS job_name, -- Remove shard number and label from job names
+            startsWith(l, 'lf.') OR startsWith(l, 'lf-') AS is_lf,
             DATE_TRUNC({granularity: String}, j.created_at) AS bucket
         FROM
             -- Deliberatly not adding FINAL to this workflow_job.
@@ -21,6 +21,9 @@ WITH
             j.created_at >= {startTime: DateTime64(3)}
             AND j.created_at < {stopTime: DateTime64(3)}
             AND j.status = 'completed'
+            -- Skipped or pre-runner cancelled jobs still show as completed
+            -- with requested labels, but ran on no runner.
+            AND j.runner_id > 0
             AND l != 'self-hosted'
             AND l NOT LIKE 'lf.c.%'
             AND l NOT LIKE '%.canary'

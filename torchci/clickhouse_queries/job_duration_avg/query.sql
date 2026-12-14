@@ -1,3 +1,24 @@
+-- Mean job duration (started_at -> completed_at) on first-attempt push runs.
+-- Bounds sort-key id via *_by_created_at (min/max instead of an id list), then
+-- re-filters created_at. Reads each table FINAL in its own subquery because
+-- ClickHouse's default analyzer does not apply FINAL to a joined table.
+WITH
+(
+    SELECT (min(id), max(id))
+    FROM materialized_views.workflow_run_by_created_at
+    WHERE
+        created_at >= {startTime: DateTime64(3)}
+        AND created_at < {stopTime: DateTime64(3)}
+) AS run_ids,
+
+(
+    SELECT (min(id), max(id))
+    FROM materialized_views.workflow_job_by_created_at
+    WHERE
+        created_at >= {startTime: DateTime64(3)}
+        AND created_at < {stopTime: DateTime64(3)}
+) AS job_ids
+
 SELECT
     AVG(
         DATE_DIFF(
@@ -8,30 +29,43 @@ SELECT
     ) AS duration_sec,
     COUNT(*) AS count,
     CONCAT(workflow.name, ' / ', job.name) AS name
-FROM
-    default.workflow_job job FINAL
-JOIN default.workflow_run workflow FINAL ON workflow.id = job.run_id
-WHERE
-    job.name != 'ciflow_should_run'
-    AND job.name != 'generate-test-matrix'
-    AND workflow.repository.'full_name' = 'pytorch/pytorch'
-    AND job.created_at >= {startTime: DateTime64(3)}
-    AND job.created_at < {stopTime: DateTime64(3)}
-    AND job.id IN (
-        SELECT id FROM materialized_views.workflow_job_by_created_at
-        WHERE
-            created_at >= {startTime: DateTime64(3)}
-            AND created_at < {stopTime: DateTime64(3)}
-    )
-    AND workflow.id IN (
-        SELECT id FROM materialized_views.workflow_run_by_created_at
-        WHERE
-            created_at >= {startTime: DateTime64(3)}
-            AND created_at < {stopTime: DateTime64(3)}
-    )
-    AND workflow.head_branch LIKE {branch: String}
-    AND workflow.run_attempt = 1
-    AND workflow.event = 'push'
+FROM (
+    SELECT
+        name,
+        run_id,
+        started_at,
+        completed_at
+    FROM default.workflow_job FINAL
+    PREWHERE
+        id >= tupleElement(job_ids, 1)
+        AND id <= tupleElement(job_ids, 2)
+    WHERE
+        created_at >= {startTime: DateTime64(3)}
+        AND created_at < {stopTime: DateTime64(3)}
+        AND created_at != toDateTime64(0, 9)
+        AND name != 'ciflow_should_run'
+        AND name != 'generate-test-matrix'
+        -- Exclude unfinished jobs by timestamp (epoch), not status: a finished
+        -- job's status can still say in_progress.
+        AND completed_at != toDateTime64(0, 9)
+) job
+JOIN (
+    SELECT
+        id,
+        name,
+        created_at
+    FROM default.workflow_run FINAL
+    PREWHERE
+        id >= tupleElement(run_ids, 1)
+        AND id <= tupleElement(run_ids, 2)
+    WHERE
+        created_at >= {startTime: DateTime64(3)}
+        AND created_at < {stopTime: DateTime64(3)}
+        AND repository.full_name = 'pytorch/pytorch'
+        AND head_branch LIKE {branch: String}
+        AND run_attempt = 1
+        AND event = 'push'
+) workflow ON workflow.id = job.run_id
 GROUP BY
     name
 ORDER BY

@@ -10,45 +10,50 @@
 --                 entire time range AS one big bucket and returns percnetiles accordingly
 
 WITH
+-- PR head SHAs with a pull/trunk/Lint run and job starting in [startTime,
+-- stopTime). Uses event = 'pull_request' instead of pull_requests because
+-- GitHub attaches none to fork PR runs. Omits FINAL because no PR run of this
+-- repo has a stored version with another event, repository, name, or head_sha
+-- (only a dozen runs of other kinds changed name or repo); ANY deduplicates.
+pr_run_shas AS (
+  SELECT DISTINCT r.head_sha AS sha
+  FROM materialized_views.workflow_job_by_started_at j
+  ANY INNER JOIN (
+    SELECT id, head_sha
+    FROM default.workflow_run
+    WHERE
+      id in (
+        select id from
+        materialized_views.workflow_run_by_run_started_at
+        where run_started_at >= {startTime: DateTime64(3)}
+        and run_started_at < {stopTime: DateTime64(3)}
+      )
+      AND event = 'pull_request' -- Only measure TTRS against PRs
+      AND repository.full_name = 'pytorch/pytorch'
+      AND name IN ('pull', 'trunk', 'Lint') -- Ensure we don't pull in random PRs we don't care about
+  ) r ON j.run_id = r.id
+  WHERE
+    j.started_at >= {startTime: DateTime64(3)}
+    and j.started_at < {stopTime: DateTime64(3)}
+),
 -- Get all PRs that were merged into master, and get all the SHAs for commits from that PR which CI jobs ran against
 -- We need the shas because some jobs (like trunk) don't have a PR they explicitly ran against, but they _were_ run against
 -- a commit from a PR
+--
+-- pr_by_sha records every head_sha a PR has held, without repository (scoped
+-- to pytorch/pytorch in merged_pr_shas).
 pr_shas AS (
   SELECT
-    r.pull_requests[1].'number' AS pr_number,
+    p.number AS pr_number,
     CONCAT(
       'https://github.com/pytorch/pytorch/pull/',
-      r.pull_requests[1].'number'
+      p.number
     ) AS url,
-    j.head_sha AS sha
+    p.head_sha AS sha
   FROM
-    default.workflow_job j final
-    INNER JOIN default.workflow_run r final ON j.run_id = r.id
+    materialized_views.pr_by_sha p
   WHERE
-    1 = 1
-    and j.id in (
-      select id from
-      materialized_views.workflow_job_by_started_at
-      where started_at > {startTime: DateTime64(3)}
-      and started_at < {stopTime: DateTime64(3)}
-    )
-    and r.id in (
-      select id from
-      materialized_views.workflow_run_by_run_started_at
-      where run_started_at > {startTime: DateTime64(3)}
-      and run_started_at < {stopTime: DateTime64(3)}
-    )
-    AND LENGTH(r.pull_requests) = 1
-    AND r.pull_requests[1].'head'.'repo'.'name' = 'pytorch'
-    AND r.name IN ('pull', 'trunk', 'Lint') -- Ensure we don't pull in random PRs we don't care about
-    AND r.head_branch NOT IN (
-      'master', 'main', 'nightly', 'viable/strict'
-    ) -- Only measure TTRS against PRs
-    AND (
-      r.pull_requests[1].'base'.'ref' = 'master'
-      OR r.pull_requests[1].'base'.'ref' = 'main'
-      OR r.pull_requests[1].'base'.'ref' like 'gh/%/base'
-    )
+    p.head_sha in (select sha from pr_run_shas)
   GROUP BY
     pr_number,
     url,
@@ -68,12 +73,79 @@ merged_pr_shas AS (
   WHERE
     pr.closed_at != '' -- Ensure the PR was actaully merged
     AND label.name = 'Merged'
+    -- A PR of this repository (the trailing slash keeps out the likes of
+    -- pytorch/pytorch-canary), into its main branch or a ghstack base
+    AND pr.dynamoKey LIKE 'pytorch/pytorch/%'
+    AND (
+      pr.base.ref = 'master'
+      OR pr.base.ref = 'main'
+      OR pr.base.ref like 'gh/%/base'
+    )
+),
+-- Scalar subquery evaluates once; a CTE re-executes at every reference.
+merged_pr_sha_rows AS (
+  SELECT
+    tupleElement(s, 1) AS pr_number,
+    tupleElement(s, 2) AS url,
+    tupleElement(s, 3) AS sha
+  FROM (
+    SELECT
+      arrayJoin(
+        (SELECT groupArray((pr_number, url, sha)) FROM merged_pr_shas)
+      ) AS s
+  )
+),
+-- Evaluated once via scalar subquery, as in merged_pr_sha_rows.
+workflow_runs AS (
+  SELECT
+    tupleElement(r, 1) AS id,
+    tupleElement(r, 2) AS name,
+    tupleElement(r, 3) AS html_url,
+    tupleElement(r, 4) AS run_attempt
+  FROM (
+    SELECT
+      arrayJoin(
+        (
+          SELECT groupArray((id, name, html_url, run_attempt))
+          FROM default.workflow_run final
+          -- A run's id is the same in every version of it, so it is tested
+          -- before FINAL picks one
+          PREWHERE
+            id in (
+              select id from materialized_views.workflow_run_by_head_sha
+              where head_sha in (select sha from merged_pr_sha_rows)
+            )
+          WHERE
+            name = {workflow: String} -- Stick to pull workflows to reduce noise. Trendlines are the same within other workflows
+        )
+      ) AS r
+  )
+),
+-- First pass on narrow columns without FINAL: every kept final row appears in
+-- stored versions, and commit_job_durations re-tests all filters after FINAL.
+failed_jobs AS (
+  SELECT id
+  FROM default.workflow_job
+  PREWHERE
+    run_id in (select id from workflow_runs)
+    AND conclusion = 'failure'
+    AND run_attempt = 1
+    AND name NOT LIKE 'lintrunner%'
+    AND name NOT LIKE '%unstable%'
 ),
 -- Get all the workflows run against the PR and find the steps & stats we care about
 commit_job_durations AS (
   SELECT
     s.pr_number as pr_number,
-    j.steps as steps,
+    CAST(
+      arrayZip(
+        j.step_names,
+        j.step_conclusions,
+        j.step_started_at,
+        j.step_completed_at
+      ),
+      'Array(Tuple(name String, conclusion String, started_at DateTime64(9), completed_at DateTime64(9)))'
+    ) as steps,
     r.name AS workflow_name,
     j.name AS job_name,
     r.html_url AS workflow_url,
@@ -88,15 +160,20 @@ commit_job_durations AS (
     r.id AS workflow_run_id,
     s.url as url -- for debugging
   FROM
-     default.workflow_job j final
-     JOIN merged_pr_shas s ON j.head_sha = s.sha
-     JOIN default.workflow_run r final ON j.run_id = r.id
+     (
+       SELECT
+         id, run_id, head_sha, name, conclusion, run_attempt,
+         steps.name AS step_names,
+         steps.conclusion AS step_conclusions,
+         steps.started_at AS step_started_at,
+         steps.completed_at AS step_completed_at
+       FROM default.workflow_job final
+       WHERE id in (select id from failed_jobs)
+     ) j
+     JOIN merged_pr_sha_rows s ON j.head_sha = s.sha
+     JOIN workflow_runs r ON j.run_id = r.id
   WHERE
-    r.name = {workflow: String} -- Stick to pull workflows to reduce noise. Trendlines are the same within other workflows
-    and j.id in (
-      select id from materialized_views.workflow_job_by_head_sha mv
-      where mv.head_sha in (select sha from merged_pr_shas)
-    )
+    1 = 1
     AND j.conclusion = 'failure' -- we just care about failed jobs
     AND j.run_attempt = 1 -- only look at the first run attempt since reruns will either 1) succeed, so are irrelevant or 2) repro the failure, biasing our data
     and j.name NOT LIKE 'lintrunner%'

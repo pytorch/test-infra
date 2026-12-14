@@ -12,9 +12,8 @@ export function getS3Client() {
 
 const s3client = getS3Client();
 
-// Keep this scope in sync with QUEUED_JOBS_SCOPE in
-// components/metrics/panels/QueuedJobsTable.tsx and with get_jobs_interval in
-// aws/lambda/ci-queue-pct
+// Keep this scope in sync with QUEUED_JOBS_SCOPE in lib/ciMetrics/queue.ts
+// and with get_jobs_interval in aws/lambda/ci-queue-pct
 const params = encodeURIComponent(
   JSON.stringify({ orgs: ["pytorch", "meta-pytorch"], repo: "" })
 );
