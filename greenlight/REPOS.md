@@ -4,6 +4,25 @@ Each repo GreenLight serves holds its own config at `.github/greenlight/config.y
 branch. The directory also holds the repo's GreenLight review policy file. The modules involved are
 listed under "Modules" below.
 
+For `pytorch/pytorch` the review policy is `.github/greenlight/SKILL.md`. The reviewer workflow reads
+it from the repo's default branch (a trusted sparse checkout of `main`) and stages it at
+`.claude/skills/greenlight-review/SKILL.md` before the model runs, so a PR cannot change the policy
+it is reviewed under; a PR that touches `.github/greenlight/` is declined with a NO_LAND before any
+model runs. The drift tests that parse the policy read it from `GREENLIGHT_SKILL_PATH` when set,
+else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one. The reusable action
+`.github/actions/greenlight-config-check`, run by pytorch/pytorch's `greenlight-config-check`
+workflow on changes to `.github/greenlight/`, runs them against the PR's policy, and test-infra's
+`greenlight-tests.yml` runs them against pytorch/pytorch main's policy. Each side checks against the
+other's `main`, so the checks only bind in the direction that keeps live reviews working:
+
+- Reason codes: the policy may offer only codes GreenLight accepts. A new code lands in test-infra
+  first, then in the policy; a retired code leaves the policy first, then test-infra.
+- Budget figures and the final-tier wording (`test_budget_reminder.py`): pytorch/pytorch's check
+  enforces them, test-infra CI only warns. A budget change lands in test-infra first, then in the
+  policy.
+
+A PR checked before the other side's change reached `main` needs its check re-run.
+
 A repo's own config decides whom GreenLight approves there, so its owners should protect the
 directory with both a CODEOWNERS line for `/.github/greenlight/` and branch protection's "Require
 review from Code Owners" on the default branch: a CODEOWNERS line alone only requests their review.

@@ -31,7 +31,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = ROOT / ".claude" / "hooks" / "greenlight" / "budget-reminder.sh"
 _STOP_HOOK = ROOT / ".claude" / "hooks" / "greenlight" / "validate-on-stop.sh"
-_SKILL = ROOT / ".claude" / "skills" / "greenlight-review" / "SKILL.md"
+_SKILL_PATH_ENV = "GREENLIGHT_SKILL_PATH"
+_SKILL = Path(os.environ.get(_SKILL_PATH_ENV) or ROOT / ".claude" / "skills" / "greenlight-review" / "SKILL.md")
 _WORKFLOW = ROOT / ".github" / "workflows" / "greenlight-pr-review.yml"
 _README = ROOT / "greenlight" / "README.md"
 _BASH = shutil.which("bash") or "bash"
@@ -835,9 +836,19 @@ def test_every_budget_leaves_the_model_time_to_write_its_verdict():
         )
 
 
+def _skill_text() -> str:
+    """The review policy; a missing file fails when GREENLIGHT_SKILL_PATH names it and skips otherwise."""
+    if not os.environ.get(_SKILL_PATH_ENV) and not _SKILL.is_file():
+        pytest.skip(
+            f"no review policy at {_SKILL}; set {_SKILL_PATH_ENV} to a copy of pytorch/pytorch's "
+            ".github/greenlight/SKILL.md"
+        )
+    return _SKILL.read_text(encoding="utf-8")
+
+
 def _skill_section(name: str) -> str:
     """The text of one `## ` section of the skill, up to the next same-level heading."""
-    text = _SKILL.read_text(encoding="utf-8")
+    text = _skill_text()
     start = text.find(f"## {name}")
     assert start != -1, f"{_SKILL.name} has no '## {name}' section"
     end = text.find("\n## ", start + 1)
@@ -896,7 +907,7 @@ def test_final_tier_defers_to_a_section_the_skill_actually_has():
     assert named is not None, "the final tier no longer defers to a named skill section"
     section = named.group(1)
     assert section == _CRITERIA_SECTION
-    headings = re.findall(r"^#+ (.+)$", _SKILL.read_text(encoding="utf-8"), re.MULTILINE)
+    headings = re.findall(r"^#+ (.+)$", _skill_text(), re.MULTILINE)
     assert section in headings, f"{_SKILL.name} has no '{section}' section; its headings are {headings}"
 
 

@@ -55,9 +55,9 @@ Runtime requirements:
   reachable from `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`; the sweep checks
   this before it starts. On Bedrock, `AWS_REGION` and credentials in `~/.aws`.
 - Disk: one blobless pytorch clone plus a worktree per `--parallelism`, a second
-  sparse clone of pytorch main for the sanitize step, and the policy tree.
-  Roughly 1.2-1.8 GB per policy pull request at the default parallelism, kept
-  under `--workdir` and never cleaned up automatically.
+  sparse clone of pytorch main for the sanitize step and the review policy, and
+  the policy tree. Roughly 1.2-1.8 GB per policy pull request at the default
+  parallelism, kept under `--workdir` and never cleaned up automatically.
 
 Everything the tool does to GitHub and ClickHouse is read-only. It writes only
 under `--workdir`, to `--output` and, run as `collect.py`, to `--answers`. In CI,
@@ -292,7 +292,7 @@ consequences:
 <workdir>/pr-8830/runs/<pr>/       diff, metadata, stack JSON and directory, settings, verdict
 <workdir>/pr-8830/checkpoint.jsonl
 <workdir>/pr-8830/pytorch.git      bare clone, with the reviewer slots beside it
-<workdir>/pr-8830/pytorch-main-skills/   sparse checkout for the sanitize step
+<workdir>/pr-8830/pytorch-main-skills/   pytorch main's .claude/skills and .github/greenlight
 ```
 
 Stack context lands in the run directory as `greenlight-stack.json`, with each
@@ -315,8 +315,8 @@ silent: the reviewer would read a missing file, or an earlier sweep's stack, and
 return a verdict that looks real.
 
 The reviewer's workspace root is **a pool slot**, not the policy tree: a slot
-holds the checkout at `pytorch` and a per-slot *copy* of the policy's `.claude`
-beside it, which is the whole of what `restrict-read.py` will let it read.
+holds the checkout at `pytorch`, a *copy* of the policy's `.claude` beside it and,
+if that tree has no review skill, pytorch main's: all `restrict-read.py` allows.
 
 `runs/` is a sibling of the slots rather than a child, and that is load-bearing.
 Each run directory is passed to the reviewer as its own `--add-dir`, and
