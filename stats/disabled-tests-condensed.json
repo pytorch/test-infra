@@ -824,6 +824,13 @@
       "mac"
     ]
   ],
+  "test_hook_exception_with_reduce_buffers_in_current_stream (__main__.TestFullyShardMemory)": [
+    "209442",
+    "https://github.com/pytorch/pytorch/issues/209442",
+    [
+      "rocm"
+    ]
+  ],
   "test_host_tma_keeps_dynamic_epilogue_access_in_kernel (__main__.TestMaxAutotuneBlackwell)": [
     "207492",
     "https://github.com/pytorch/pytorch/issues/207492",
