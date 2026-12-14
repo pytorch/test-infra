@@ -1010,6 +1010,13 @@
       "win"
     ]
   ],
+  "test_mark_dynamic_with_hint_override_cuda (__main__.GPUTests)": [
+    "209605",
+    "https://github.com/pytorch/pytorch/issues/209605",
+    [
+      "linux"
+    ]
+  ],
   "test_matmul_output_precision (__main__.TestNativeMatmulRowReduction)": [
     "203499",
     "https://github.com/pytorch/pytorch/issues/203499",
