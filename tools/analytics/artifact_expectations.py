@@ -47,19 +47,28 @@ def load_build_matrix(pytorch_path: Path) -> Any:
     return module
 
 
-def wheel_expectations(matrix: Any, channel: str) -> List[ExpectedArtifact]:
-    """The complete planned torch wheel set, including builds that failed."""
+def wheel_builds(matrix: Any, platform: str, channel: str) -> List[Dict[str, str]]:
+    # linux_binary_build_workflow.yml.j2 disables the preview lane on tags.
+    return [
+        build
+        for build in matrix.generate_wheels_matrix(platform)
+        if channel == "nightly" or build.get("gpu_arch_version") != "preview"
+    ]
+
+
+def wheel_index_url(build: Dict[str, str], channel: str) -> str:
     base = "https://download.pytorch.org/whl"
     if channel != "release":
         base += f"/{channel}"
+    return f"{base}/{build.get('upload_subfolder', build['desired_cuda'])}"
+
+
+def wheel_expectations(matrix: Any, channel: str) -> List[ExpectedArtifact]:
+    """The complete planned torch wheel set, including builds that failed."""
     expected = []
     for platform, (os_name, arch) in PLATFORMS.items():
-        for build in matrix.generate_wheels_matrix(platform):
-            # linux_binary_build_workflow.yml.j2 disables the preview lane on tags.
-            if channel != "nightly" and build.get("gpu_arch_version") == "preview":
-                continue
+        for build in wheel_builds(matrix, platform, channel):
             accelerator = build["desired_cuda"]
-            folder = build.get("upload_subfolder", accelerator)
             expected.append(
                 ExpectedArtifact(
                     ArtifactKey(
@@ -70,7 +79,7 @@ def wheel_expectations(matrix: Any, channel: str) -> List[ExpectedArtifact]:
                         os_name,
                         arch,
                     ),
-                    f"{base}/{folder}/torch/",
+                    f"{wheel_index_url(build, channel)}/torch/",
                 )
             )
     return expected
@@ -333,34 +342,37 @@ def promotion_exclusions(release: str) -> List[str]:
     )
 
 
+def libtorch_download_url(
+    build: Dict[str, str], platform: str, release: str, channel: str
+) -> str:
+    base = "https://download.pytorch.org/libtorch" + (
+        "/test" if channel == "test" else ""
+    )
+    accelerator = build["desired_cuda"]
+    if platform == "macos-arm64":
+        filename = f"libtorch-macos-arm64-{release}.zip"
+    else:
+        prefix = {"windows-arm64": "libtorch-win-arm64", "windows": "libtorch-win"}.get(
+            platform, "libtorch"
+        )
+        filename = f"{prefix}-{build['libtorch_variant']}-{release}%2B{accelerator}.zip"
+    return f"{base}/{accelerator}/{filename}"
+
+
 def built_libtorch_expectations(
     matrix: Any, release: str, channel: str
 ) -> List[ExpectedArtifact]:
     """Recognize planned extraction builds in addition to advertised selector links."""
     expected = []
-    base = "https://download.pytorch.org/libtorch" + (
-        "/test" if channel == "test" else ""
-    )
     for platform in ("linux", "windows", "windows-arm64", "macos-arm64"):
         wheels = matrix.generate_wheels_matrix(platform)
         for build in matrix.generate_libtorch_extraction_configs(platform, wheels):
             if build.get("gpu_arch_version") == "preview":
                 continue
-            accelerator = build["desired_cuda"]
-            variant = build["libtorch_variant"]
-            if platform == "macos-arm64":
-                filename = f"libtorch-macos-arm64-{release}.zip"
-            else:
-                prefix = (
-                    "libtorch-win-arm64"
-                    if platform == "windows-arm64"
-                    else "libtorch-win"
-                    if platform == "windows"
-                    else "libtorch"
-                )
-                filename = f"{prefix}-{variant}-{release}%2B{accelerator}.zip"
-            key = libtorch_key(unquote(filename), accelerator, release)
+            url = libtorch_download_url(build, platform, release, channel)
+            filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+            key = libtorch_key(filename, build["desired_cuda"], release)
             if key is None:
                 raise ValueError(f"unsupported libtorch build: {build}")
-            expected.append(ExpectedArtifact(key, f"{base}/{accelerator}/{filename}"))
+            expected.append(ExpectedArtifact(key, url))
     return expected

@@ -295,10 +295,6 @@ def initialize_globals(
     CURRENT_VERSION = validation_version or (
         CURRENT_CANDIDATE_VERSION if channel == TEST else CURRENT_STABLE_VERSION
     )
-    # A promoted candidate may reach the public index before the stable matrix is bumped.
-    if channel == RELEASE and validation_version == CURRENT_CANDIDATE_VERSION:
-        channel = TEST
-
     CUDA_ARCHES = CUDA_ARCHES_DICT[channel]
     CUDA_AARCH64_ARCHES = [f"{arch}-aarch64" for arch in CUDA_ARCHES]
     ROCM_ARCHES = ROCM_ARCHES_DICT[channel]

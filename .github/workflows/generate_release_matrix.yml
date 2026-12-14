@@ -11,6 +11,10 @@ on:
         description: "Validate PyTorch without the accompanying domain libraries"
         default: false
         type: boolean
+      promotion:
+        description: "Find the PyTorch build matrix commit for release promotion validation"
+        default: false
+        type: boolean
       test-infra-repository:
         description: "Test infra repository to use"
         default: "pytorch/test-infra"
@@ -23,11 +27,15 @@ on:
       matrix:
         description: "Release matrix for PyTorch version"
         value: ${{ jobs.generate.outputs.matrix }}
+      promotion-matrix-ref:
+        description: "PyTorch GA or latest RC commit for the requested version"
+        value: ${{ jobs.generate.outputs.promotion-matrix-ref }}
 
 jobs:
   generate:
     outputs:
       matrix: ${{ steps.generate.outputs.matrix }}
+      promotion-matrix-ref: ${{ steps.promotion.outputs.ref }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -48,7 +56,17 @@ jobs:
           MATRIX_BLOB="$(python3 tools/scripts/generate_release_matrix.py)"
           echo "${MATRIX_BLOB}"
           echo "matrix=${MATRIX_BLOB}" >> "${GITHUB_OUTPUT}"
+      - name: Resolve the promoted release's PyTorch commit
+        id: promotion
+        if: inputs.promotion
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ref="$(python3 tools/analytics/promotion_validation_matrix.py --release "${VERSION}" --resolve-target)"
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-release-matrix-${{ inputs.version != '' && github.run_id || github.event.pull_request.number || github.sha }}
   cancel-in-progress: true

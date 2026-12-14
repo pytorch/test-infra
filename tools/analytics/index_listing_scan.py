@@ -61,8 +61,8 @@ from github_analyze import (  # noqa: E402
 )
 from nightly_scan import (  # noqa: E402
     BINARY_WORKFLOW,
-    latest_rc,
     rc_runs,
+    release_target,
     run_started_at,
 )
 from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E402
@@ -70,20 +70,6 @@ from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E
 
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 REPO = "pytorch/pytorch"
-
-
-def release_target(release: str) -> Optional[Dict[str, str]]:
-    ref = github_get(f"repos/{REPO}/git/ref/tags/v{release}", allow_404=True)
-    if ref:
-        obj = ref["object"]
-        while obj["type"] == "tag":
-            obj = github_get(f"repos/{REPO}/git/tags/{obj['sha']}")["object"]
-        return {"release": release, "ref": f"v{release}", "sha": obj["sha"], "rc": ""}
-    candidate = latest_rc(REPO, release)
-    if candidate is None:
-        return None
-    rc, tag, sha = candidate
-    return {"release": release, "ref": tag, "sha": sha, "rc": rc}
 
 
 def open_release_milestones() -> Set[str]:

@@ -349,16 +349,17 @@ It records individual artifacts in
 
 For step 4.1, manually run **Release Binaries Validations** (`validate-release-binaries.yml`)
 on `main` with the exact PyTorch `version`. A versioned run tests torch wheels directly
-from download.pytorch.org and uses the same version in the libtorch URLs. It runs the
-Linux x86_64, Linux aarch64, Windows, and macOS arm64 matrices. The GitHub run title
-records the version, channel, OS selection, and index when the run is created.
+from download.pytorch.org and uses the same version in the libtorch URLs. It builds the
+Linux x86_64, Linux aarch64, Windows x86_64, and macOS arm64 matrices from the PyTorch
+GA tag or the latest RC tag for that exact version, applying the promotion exclusions.
+The GitHub run title records the version, channel, OS selection, and index when the run is created.
 
 The daily `release-validation-scan` job reads those titles for configured releases,
 including historical releases and ones whose artifact collection has finished. It links
 to the latest matching completed run and blocks the step if it failed, including when
 the run failed before generating a matrix. Without a run that records this evidence,
-the step shows that promotion validation is unverified. Scheduled stable-channel runs
-and old runs without the metadata do not qualify.
+the step shows that promotion validation is unverified and links to the workflow to run.
+Scheduled stable-channel runs and old runs without the metadata do not qualify.
 
 The validation job can record step 4.1 before GA. The artifact collector records
 release-channel snapshots after GA and only marks a listing complete after saving

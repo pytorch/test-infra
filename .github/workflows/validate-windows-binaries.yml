@@ -3,6 +3,10 @@ name: Validate Windows binary images
 on:
   workflow_call:
     inputs:
+      promotion-matrix-ref:
+        description: 'PyTorch commit for promotion validation'
+        default: ""
+        type: string
       channel:
         description: "Channel to use (nightly, test, release, all)"
         required: true
@@ -50,6 +54,10 @@ on:
 
   workflow_dispatch:
     inputs:
+      promotion-matrix-ref:
+        description: 'Optional PyTorch commit for promotion validation'
+        default: ""
+        type: string
       channel:
         description: "Channel to use (nightly, test, release, all)"
         required: true
@@ -109,6 +117,7 @@ jobs:
       os: windows
       channel: ${{ inputs.channel }}
       validation-version: ${{ inputs.version }}
+      promotion-matrix-ref: ${{ inputs.promotion-matrix-ref }}
       test-infra-ref: ${{ inputs.version && inputs.test-infra-ref || 'main' }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
       with-xpu: enable

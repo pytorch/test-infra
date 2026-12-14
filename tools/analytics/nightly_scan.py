@@ -396,6 +396,22 @@ def latest_rc(repo: str, version: str) -> Optional[Tuple[str, str, str]]:
     return f"rc{number}", f"v{version}-rc{number}", sha
 
 
+def release_target(release: str) -> Optional[Dict[str, str]]:
+    """The PyTorch GA commit, or newest tag for this exact version before GA."""
+    repo = "pytorch/pytorch"
+    ref = github_get(f"repos/{repo}/git/ref/tags/v{release}", allow_404=True)
+    if ref:
+        obj = ref["object"]
+        while obj["type"] == "tag":
+            obj = github_get(f"repos/{repo}/git/tags/{obj['sha']}")["object"]
+        return {"release": release, "ref": f"v{release}", "sha": obj["sha"], "rc": ""}
+    candidate = latest_rc(repo, release)
+    if candidate is None:
+        return None
+    rc, tag, sha = candidate
+    return {"release": release, "ref": tag, "sha": sha, "rc": rc}
+
+
 def rc_runs(repo: str, tag: str, sha: str) -> List[Dict[str, Any]]:
     """The binary build runs the push of a release candidate tag started."""
     runs = []

@@ -128,6 +128,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       torchonly: ${{ inputs.torchonly }}
+      promotion: ${{ inputs.version != '' && inputs.channel == 'release' && inputs.torchonly && inputs.use-only-dl-pytorch-org == 'true' }}
       test-infra-ref: ${{ inputs.version && inputs.test-infra-ref || 'main' }}
 
   win:
@@ -139,6 +140,7 @@ jobs:
       torchonly: ${{ inputs.torchonly }}
       version: ${{ inputs.version }}
       release-matrix: ${{ needs.generate-release-matrix.outputs.matrix }}
+      promotion-matrix-ref: ${{ needs.generate-release-matrix.outputs.promotion-matrix-ref }}
       include-torchaudio: ${{ inputs.include-torchaudio }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
       use-extra-index-url: ${{ inputs.use-extra-index-url }}
@@ -154,6 +156,7 @@ jobs:
       torchonly: ${{ inputs.torchonly }}
       version: ${{ inputs.version }}
       release-matrix: ${{ needs.generate-release-matrix.outputs.matrix }}
+      promotion-matrix-ref: ${{ needs.generate-release-matrix.outputs.promotion-matrix-ref }}
       include-test-ops: ${{ inputs.include-test-ops }}
       include-torchaudio: ${{ inputs.include-torchaudio }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
@@ -170,6 +173,7 @@ jobs:
       torchonly: ${{ inputs.torchonly }}
       version: ${{ inputs.version }}
       release-matrix: ${{ needs.generate-release-matrix.outputs.matrix }}
+      promotion-matrix-ref: ${{ needs.generate-release-matrix.outputs.promotion-matrix-ref }}
       include-torchaudio: ${{ inputs.include-torchaudio }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
       use-extra-index-url: ${{ inputs.use-extra-index-url }}
@@ -185,6 +189,7 @@ jobs:
       torchonly: ${{ inputs.torchonly }}
       version: ${{ inputs.version }}
       release-matrix: ${{ needs.generate-release-matrix.outputs.matrix }}
+      promotion-matrix-ref: ${{ needs.generate-release-matrix.outputs.promotion-matrix-ref }}
       include-torchaudio: ${{ inputs.include-torchaudio }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
       use-extra-index-url: ${{ inputs.use-extra-index-url }}

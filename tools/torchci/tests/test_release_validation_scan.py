@@ -63,13 +63,18 @@ class TestPromotionValidation(TestCase):
         )
 
     def test_legacy_success_without_metadata_is_written_as_unverified(self):
-        status, text, _, details = scan.validation_result(
+        status, text, url, details = scan.validation_result(
             CHECK, "2.15.0", [run(1, "Release Binaries Validations")]
         )
         self.assertEqual(
             (status, details["validation_evidence"]), ("todo", "unavailable")
         )
         self.assertIn("No verified promotion validation for PyTorch 2.15.0", text)
+        self.assertIn("on main with version=2.15.0", text)
+        self.assertEqual(
+            url,
+            "https://github.com/pytorch/test-infra/actions/workflows/validate-release-binaries.yml",
+        )
 
     def test_finished_artifacts_and_a_ga_tag_do_not_prevent_a_new_validation_write(
         self,

@@ -46,7 +46,10 @@ def validation_result(
     if status == "todo":
         evidence = (
             f"No verified promotion validation for PyTorch {release}. "
-            "Historical runs without recorded version and index evidence cannot verify this step."
+            f"Run Release Binaries Validations on {check['ref']} with version={release}."
+        )
+        url = (
+            f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}"
         )
         details["validation_evidence"] = "unavailable"
     elif details["conclusion"] != "success":

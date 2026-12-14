@@ -8,8 +8,6 @@ from contextlib import redirect_stdout
 from unittest import main, mock, TestCase
 
 from tools.scripts.generate_binary_build_matrix import (
-    CUDA_ARCHES_DICT,
-    CURRENT_CANDIDATE_VERSION,
     generate_build_matrix,
     OSDC_RUNNERS,
     parse_version,
@@ -26,55 +24,6 @@ ASSETS_DIR = "tools/tests/assets"
 
 
 class PromotionValidationMatrixTest(TestCase):
-    def test_candidate_validation_uses_the_promoted_version_and_index_on_every_os(self):
-        version = CURRENT_CANDIDATE_VERSION
-        for os_name in ("linux", "linux-aarch64", "windows", "macos-arm64"):
-            with self.subTest(os=os_name):
-                packages = "wheel" if os_name == "linux-aarch64" else "wheel,libtorch"
-                rows = generate_build_matrix(
-                    packages,
-                    os_name,
-                    "release",
-                    "enable",
-                    "enable",
-                    "enable",
-                    "disable",
-                    "false",
-                    "true",
-                    "disable",
-                    validation_version=version,
-                )["include"]
-                wheels = [row for row in rows if row["package_type"] != "libtorch"]
-                self.assertTrue(wheels)
-                if os_name == "linux":
-                    self.assertEqual(
-                        {
-                            row["gpu_arch_version"]
-                            for row in wheels
-                            if row["gpu_arch_type"] == "cuda"
-                        },
-                        set(CUDA_ARCHES_DICT["test"]),
-                    )
-                if "libtorch" in packages:
-                    self.assertTrue(
-                        any(row["package_type"] == "libtorch" for row in rows)
-                    )
-                for row in rows:
-                    self.assertEqual(
-                        (row["channel"], row["stable_version"]), ("release", version)
-                    )
-                    if row["package_type"] == "libtorch":
-                        self.assertRegex(
-                            row["installation"],
-                            rf"-{version.replace('.', '[.]')}(?:%2B|\.zip)",
-                        )
-                    else:
-                        self.assertIn(
-                            " --index-url https://download.pytorch.org/whl/",
-                            row["installation"],
-                        )
-                    self.assertNotIn("/test/", row["installation"])
-
     def test_modern_promotion_version_is_available_to_the_torch_smoke_test(self):
         with mock.patch.dict(os.environ, {"TORCH_ONLY": "true"}), redirect_stdout(
             io.StringIO()

@@ -3,6 +3,10 @@ name: Validate linux binaries
 on:
   workflow_call:
     inputs:
+      promotion-matrix-ref:
+        description: 'PyTorch commit for promotion validation'
+        default: ""
+        type: string
       channel:
         description: "Channel to use (nightly, test, release, all)"
         required: true
@@ -55,6 +59,10 @@ on:
 
   workflow_dispatch:
     inputs:
+      promotion-matrix-ref:
+        description: 'Optional PyTorch commit for promotion validation'
+        default: ""
+        type: string
       channel:
         description: "Channel to use (nightly, test, release, all)"
         required: true
@@ -120,6 +128,7 @@ jobs:
       runner-fleet: osdc
       channel: ${{ inputs.channel }}
       validation-version: ${{ inputs.version }}
+      promotion-matrix-ref: ${{ inputs.promotion-matrix-ref }}
       test-infra-ref: ${{ inputs.version && inputs.test-infra-ref || 'main' }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
       with-xpu: enable
@@ -207,6 +216,8 @@ jobs:
         source ../../test-infra/.github/scripts/validate_poetry.sh
 
   linux-amazon-2023:
+    # This extra smoke test uses the stable CUDA default, outside the pinned matrix.
+    if: inputs.promotion-matrix-ref == ''
     needs: generate-linux-matrix
     uses: ./.github/workflows/linux_job_v3.yml
     name: amazon-linux-2023-test
