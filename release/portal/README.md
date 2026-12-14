@@ -361,9 +361,10 @@ promotion matrix job name records the PyTorch commit it checks out. The daily
 `release-validation-scan` job reads both for configured releases, including ones whose
 artifact collection has finished. A success counts only when all four matrices used
 the commit currently selected by the release's GA or newest RC tag. A new tag that
-points at another commit requires fresh validation. The step blocks on the latest
-applicable failure, including one that occurred before matrix generation. When no
-verified result is available, it links to the workflow to run.
+points at another commit requires fresh validation. A failure blocks the step only
+when its matrix jobs record the current commit. If a dispatch failed before recording
+a commit and no matching result exists, the step stays pending and links to that run
+for diagnosis. With neither kind of evidence, it links to the workflow to run.
 
 The validation job can record step 4.1 before GA. The artifact collector records
 release-channel snapshots after GA and only marks a listing complete after saving

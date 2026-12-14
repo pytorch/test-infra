@@ -82,14 +82,28 @@ class TestPromotionValidation(TestCase):
         self.assertEqual(details["tested_pytorch_sha"], SHA)
         self.assertIn("Linux x86_64, Linux aarch64, Windows x86_64, macOS arm64", text)
 
-    def test_run_that_failed_before_matrix_generation_still_blocks(self):
+    def test_failure_before_the_rc_exists_stays_linked_and_pending_after_tagging(self):
+        failed = run(1, TITLE, "failure")
+        failed["jobs"] = []
+        for target in (None, TARGET):
+            with self.subTest(target=target):
+                status, text, url, details = scan.validation_result(
+                    CHECK, "2.16.0", target, [failed]
+                )
+                self.assertEqual((status, url), ("todo", failed["html_url"]))
+                self.assertEqual(details["diagnostic_run_id"], 1)
+                self.assertIsNone(details.get("tested_pytorch_sha"))
+                self.assertIn("before recording a PyTorch commit", text)
+
+    def test_unattributed_failure_does_not_replace_a_current_success(self):
         newer = run(2, TITLE, "failure")
         newer["jobs"] = []
+        verified = run(1, TITLE)
         status, _, url, details = scan.validation_result(
-            CHECK, "2.16.0", TARGET, [newer, run(1, TITLE)]
+            CHECK, "2.16.0", TARGET, [newer, verified]
         )
         self.assertEqual(
-            (status, url, details["run_id"]), ("blocked", newer["html_url"], 2)
+            (status, url, details["run_id"]), ("done", verified["html_url"], 1)
         )
 
     def test_legacy_success_without_metadata_is_written_as_unverified(self):
@@ -186,8 +200,10 @@ class TestPromotionValidation(TestCase):
     def test_scan_writes_todo_over_the_old_rcs_green_result(self):
         previous = run(1, TITLE)
         previous["jobs"] = jobs(OLD_SHA)
+        failed = run(2, TITLE, "failure")
+        failed["jobs"] = []
         with mock.patch.object(
-            scan, "workflow_runs", return_value=[previous]
+            scan, "workflow_runs", return_value=[previous, failed]
         ), mock.patch.object(
             scan, "release_target", return_value=TARGET
         ), mock.patch.object(
@@ -202,3 +218,4 @@ class TestPromotionValidation(TestCase):
         self.assertEqual(
             (row["step_id"], row["status"], row["blocking"]), ("4.1", "todo", 0)
         )
+        self.assertEqual(row["evidence_url"], failed["html_url"])

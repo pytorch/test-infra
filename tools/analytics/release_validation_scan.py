@@ -75,6 +75,7 @@ def validation_result(
         "target_sha": current_sha,
     }
     reason = ""
+    diagnostic = None
     for run in sorted(matching, key=run_started_at, reverse=True):
         status, evidence, url, result = workflow_run_result(check, [run])
         if status == "todo":  # Cancelled and skipped runs do not replace a result.
@@ -88,21 +89,18 @@ def validation_result(
             reason = "GitHub job metadata is unavailable. "
             break
         shas = {sha for sha, _ in matrices.values()}
-        if shas and shas != {current_sha}:
-            continue
         success = result["conclusion"] == "success"
+        if not target or shas != {target["sha"]}:
+            if not shas and not success and diagnostic is None:
+                diagnostic = (url, result)
+            continue
         if success and (
-            not shas
-            or matrices.keys() != PLATFORMS.keys()
+            matrices.keys() != PLATFORMS.keys()
             or any(conclusion != "success" for _, conclusion in matrices.values())
         ):
             continue
-        tested_sha = current_sha if shas else None
-        source = (
-            f"PyTorch {target['ref']} ({tested_sha[:12]})"
-            if target and tested_sha
-            else "no PyTorch commit recorded"
-        )
+        tested_sha = target["sha"]
+        source = f"PyTorch {target['ref']} ({tested_sha[:12]})"
         return (
             "done" if success else "blocked",
             f"{evidence} ({source}). {SCOPE}",
@@ -116,11 +114,19 @@ def validation_result(
     )
     if target is None:
         next_step = f"Wait for a PyTorch RC or GA tag, then run Release Binaries Validations on {check['ref']} with version={release}."
+    url = f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}"
+    if diagnostic is not None:
+        failed_url, failed_run = diagnostic
+        details["diagnostic_run_id"] = failed_run["run_id"]
+        reason += (
+            f"Run {failed_run['run_id']} reported {failed_run['conclusion']} "
+            "before recording a PyTorch commit. "
+        )
+        url = failed_url or url
     evidence = (
         f"No verified promotion validation for PyTorch {release}{target_label}. "
         f"{reason}{next_step} {SCOPE}"
     )
-    url = f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}"
     return "todo", evidence, url, {**details, "validation_evidence": "unavailable"}
 
 
