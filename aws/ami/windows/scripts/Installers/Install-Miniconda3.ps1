@@ -12,7 +12,7 @@ if (-Not (Test-Path -Path $parentDir)) {
   New-Item -Path $parentDir -ItemType "directory"
 }
 
-$condaFilename = "Miniconda3-py311_25.3.1-1-Windows-x86_64.exe"
+$condaFilename = "Miniconda3-py311_26.10.0-0-Windows-x86_64.exe"
 $condaURI = "https://repo.anaconda.com/miniconda/$condaFileName"
 
 Write-Output "Downloading Miniconda from $condaURI to $downloadDir, please wait ..."

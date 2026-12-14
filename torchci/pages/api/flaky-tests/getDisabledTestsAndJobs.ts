@@ -75,7 +75,9 @@ async function getDisabledTestsAndJobs(octokit: Octokit) {
     filterDisableIssues(disableIssues);
 
   return {
-    disabledTests: getDisabledTests(disableTestIssues),
+    disabledTests: getDisabledTests(
+      await filterAuthorizedIssues(octokit, disableTestIssues)
+    ),
     disabledJobs: await condenseJobs(octokit, disableJobIssues, "DISABLED"),
     unstableJobs: await condenseJobs(octokit, unstableIssues, "UNSTABLE"),
   };
@@ -195,6 +197,23 @@ const hasPermission = _.memoize(async (username: string, octokit: Octokit) => {
     PYTORCH
   );
 });
+
+// The bot closes disable issues from authors without write access, but it can miss
+// some (e.g. an issue reopened after being edited while closed), so check here too
+async function filterAuthorizedIssues(octokit: Octokit, issues: IssueData[]) {
+  const authorized = [];
+  for (const issue of issues) {
+    // author is null for deleted accounts
+    const login = issue.author?.login;
+    if (
+      login !== undefined &&
+      (login === "pytorch-bot" || (await hasPermission(login, octokit)))
+    ) {
+      authorized.push(issue);
+    }
+  }
+  return authorized;
+}
 
 async function condenseJobs(
   octokit: Octokit,

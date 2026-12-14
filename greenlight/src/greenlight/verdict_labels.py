@@ -9,10 +9,11 @@ greenlight will not review it again; from then on it carries ``GL/superseded`` a
 also keeps the label of a verdict recorded on the PR's head when the scan recorded the ``REVERTED``
 row.
 
-The verdict labels its own PR, on the verdict's repo, as it records (``label_verdict``). Only ``TARGET_REPO``
-PRs get the scan's supersede and restore: every listing tick that reaches its dispatch phase without a
-rate limit relabels the PRs it listed that are reverted, kept by the recency filter or Stale-skipped
-(``label_listed_prs``), restoring a removed label on any whose rows imply labels.
+The verdict labels its own PR, on the verdict's repo, as it records (``label_verdict``). The scan
+supersedes and restores labels on the PRs of the repo it scans (``LabelPass.repo``): every listing
+tick that reaches its dispatch phase without a rate limit relabels the PRs it listed that are
+reverted, kept by the recency filter or Stale-skipped (``label_listed_prs``), restoring a removed
+label on any whose rows imply labels.
 """
 
 from __future__ import annotations
@@ -36,7 +37,6 @@ from greenlight.constants import (
     STATUS_LAND,
     STATUS_NO_LAND,
     STATUS_REVERTED,
-    TARGET_REPO,
     carries_any_label,
 )
 from greenlight.github_client import is_rate_limit_error
@@ -80,15 +80,17 @@ def _same_commit(left: str, right: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class LabelPass:
-    """What the label pass reads from one listing tick.
+    """What the label pass reads from one listing tick of ``repo``.
 
     ``reverted`` holds the PRs the revert guard excluded, ``recent`` those the recency filter kept,
-    and ``eligible`` and ``ineligible`` the ``recent`` PRs whose author is determined eligible or
-    not; an undetermined PR is in neither. ``skips`` holds the PRs a human decided, and ``labels``
-    and ``heads`` each listed PR's labels and head. An in-flight gate row counts as a review in
-    progress for ``timeout``, and a PR is started only while ``clock()`` reads less than
-    ``LABEL_PASS_DEADLINE`` after ``listed_at``.
+    and ``eligible`` and ``ineligible`` hold the ``recent`` PRs found eligible and ineligible; a PR
+    whose files read failed, was skipped or was inconclusive is in neither.
+    ``skips`` holds the PRs a human decided, and ``labels`` and ``heads`` each listed PR's labels and
+    head. An in-flight gate row counts as a review in progress for ``timeout``, and a PR is started
+    only while ``clock()`` reads less than ``LABEL_PASS_DEADLINE`` after ``listed_at``.
     """
+
+    repo: str
 
     fetch_pr: Callable[[int], _RelabelPR]
     reverted: Collection[int]
@@ -120,7 +122,7 @@ def desired_labels(
     ``gate`` is the PR's latest non-shadow row and ``verdict`` its latest non-shadow LAND or
     NO_LAND; ``head`` is its listed head. The verdict is current when it is the gate row and was
     recorded on that head, compared case-insensitively. ``final`` marks a PR greenlight will not
-    review again: human-decided, author determined ineligible, or skipped for its ``Stale`` label. A
+    review again: human-decided, ineligible, or skipped for its ``Stale`` label. A
     reverted PR waits until its gate row is the ``REVERTED`` row, whose head is the PR's head when
     the scan recorded it.
     """
@@ -224,7 +226,7 @@ def label_listed_prs(
     if now - scan.listed_at >= LABEL_PASS_DEADLINE:
         logger.info("label pass skipped: the tick is past its %s deadline", LABEL_PASS_DEADLINE)
         return
-    gates, verdicts = read_gate_rows(TARGET_REPO, candidates)
+    gates, verdicts = read_gate_rows(scan.repo, candidates)
     failures = 0
     for number in candidates:
         try:

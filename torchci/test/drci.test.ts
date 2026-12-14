@@ -1,4 +1,12 @@
 import { TIME_0 } from "lib/bot/utils";
+import {
+  crcrSectionForSweep,
+  crcrSectionHasBlocks,
+  extractCrcrSection,
+  notifiedHandles,
+  pinLedger,
+  withoutControlMarkers,
+} from "lib/crcr/crcrComment";
 import { CrcrAllowlist } from "lib/crcrAllowlist";
 import * as drciUtils from "lib/drciUtils";
 import {
@@ -278,6 +286,8 @@ function constructResultsCommentHelper({
   repo = "pytorch",
   prNumber = 123,
   greenlightSection = "",
+  advisorLines = new Map(),
+  crcrSection = "",
 }: {
   pending?: number;
   failedJobs?: RecentWorkflowsData[];
@@ -296,6 +306,8 @@ function constructResultsCommentHelper({
   repo?: string;
   prNumber?: number;
   greenlightSection?: string;
+  advisorLines?: Map<number, string>;
+  crcrSection?: string;
 }) {
   return updateDrciBot.constructResultsComment(
     pending,
@@ -317,8 +329,9 @@ function constructResultsCommentHelper({
     owner,
     repo,
     prNumber,
-    new Map(),
-    greenlightSection
+    advisorLines,
+    greenlightSection,
+    crcrSection
   );
 }
 
@@ -383,6 +396,167 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(failureInfo.includes(expectedFailureOrder)).toBeTruthy();
   });
 
+  test("Check that the pre-rendered CRCR section replaces the generic job list", () => {
+    const crcrJob = getDummyJob({
+      name: "crcr/pytorch/crcr-test/CRCR L3 CI/test-L3-checkrun-creation",
+      conclusion: "failure",
+      completed_at: "2022-07-13 19:34:03",
+      html_url: "https://github.com/pytorch/crcr-test/actions/runs/555",
+      head_sha: "abcdefg",
+      pr_number: 1001,
+      id: 999,
+      downstreamLevel: "L3",
+      downstreamRepo: "pytorch/crcr-test",
+    });
+    // The real section, not a fixture: the renderer's header, the delimiters and
+    // the pin have to come through the splice into the comment as written.
+    const crcrSection = crcrSectionForSweep(
+      "",
+      new Map([["pytorch/crcr-test", [crcrJob]]]),
+      new Map([["pytorch/crcr-test", 1]]),
+      `${HUD_URL}/pr/pytorch/pytorch/1001`,
+      () => ["oncall_a"],
+      true
+    );
+
+    const grouped = constructResultsCommentHelper({
+      crcrL3Jobs: [crcrJob],
+      crcrSection,
+    });
+
+    // The grouped section is spliced in as rendered, and the flat list that the
+    // generic renderer would have produced for the same jobs is gone.
+    expect(grouped).toContain(crcrSection);
+    expect(grouped).toContain(
+      "<b>pytorch/crcr-test</b> · L3 · 1 of 1 jobs failed · on-call @oncall_a"
+    );
+    expect(grouped).toContain(
+      "<!-- crcr-pinned:pytorch/crcr-test:oncall_a -->"
+    );
+    expect(notifiedHandles(grouped)).toEqual(new Set(["oncall_a"]));
+    // The generic list's header is what the grouped section replaces.
+    expect(grouped).not.toContain("<b>CRCR (non-blocking)</b>");
+    // The failure still counts towards the unrelated-failure tally.
+    expect(grouped).toContain("1 Unrelated Failure");
+  });
+
+  test("Check that CRCR failures fall back to the generic list without a section", () => {
+    const crcrJob = getDummyJob({
+      name: "crcr/pytorch/crcr-test/CRCR L3 CI/test-L3-checkrun-creation",
+      conclusion: "failure",
+      completed_at: "2022-07-13 19:34:03",
+      html_url: "https://github.com/pytorch/crcr-test/actions/runs/555",
+      head_sha: "abcdefg",
+      pr_number: 1001,
+      id: 999,
+      downstreamLevel: "L3",
+      downstreamRepo: "pytorch/crcr-test",
+    });
+
+    const flat = constructResultsCommentHelper({ crcrL3Jobs: [crcrJob] });
+
+    expect(flat).toContain("<b>CRCR (non-blocking)</b>");
+    expect(flat).toContain("crcr/pytorch/crcr-test/CRCR L3 CI");
+  });
+
+  test("Check that a bare pin ledger does not hide the generic CRCR list", () => {
+    const crcrJob = getDummyJob({
+      name: "crcr/pytorch/crcr-test/CRCR L3 CI/test-L3-checkrun-creation",
+      conclusion: "failure",
+      completed_at: "2022-07-13 19:34:03",
+      html_url: "https://github.com/pytorch/crcr-test/actions/runs/555",
+      head_sha: "abcdefg",
+      pr_number: 1001,
+      id: 999,
+      downstreamLevel: "L3",
+      downstreamRepo: "pytorch/crcr-test",
+    });
+    const failedByRepo = new Map([["pytorch/crcr-test", [crcrJob]]]);
+    const totals = new Map([["pytorch/crcr-test", 1]]);
+    const hudPrUrl = `${HUD_URL}/pr/pytorch/pytorch/1001`;
+
+    // A push rewrote the comment, leaving the pins behind as a ledger.
+    const ledger = pinLedger(
+      crcrSectionForSweep(
+        "",
+        failedByRepo,
+        totals,
+        hudPrUrl,
+        () => ["oncall_a"],
+        true
+      )
+    );
+    expect(ledger).toContain("<!-- crcr-pinned:pytorch/crcr-test:oncall_a -->");
+    expect(ledger).not.toContain("<details");
+
+    // The next sweep reads the rows but not the allowlist, so it keeps the
+    // ledger. A ledger renders nothing, so the failures still need the generic
+    // list -- counting them in the title and listing none of them is the hole
+    // this covers -- while the markers have to stay for the pin to survive.
+    const comment = constructResultsCommentHelper({
+      crcrL3Jobs: [crcrJob],
+      crcrSection: crcrSectionForSweep(
+        ledger,
+        failedByRepo,
+        totals,
+        hudPrUrl,
+        null,
+        true
+      ),
+    });
+
+    expect(comment).toContain("<b>CRCR (non-blocking)</b>");
+    expect(comment).toContain("crcr/pytorch/crcr-test/CRCR L3 CI");
+    expect(comment).toContain("1 Unrelated Failure");
+    expect(notifiedHandles(comment)).toEqual(new Set(["oncall_a"]));
+  });
+
+  test("Check that a job name cannot fake the section delimiters in the fallback list", () => {
+    // Defused at the row (lib/fetchRecentWorkflows.ts), so this is the text that
+    // actually reaches the comment. Without that, the start delimiter in this
+    // name would sit in the generic list, which round 3 renders alongside the
+    // ledger, and extractCrcrSection would parse from there instead of the ledger.
+    const taintedName = withoutControlMarkers(
+      "crcr/pytorch/crcr-test/<!-- crcr-section-start -->/<!-- crcr-pinned:alice -->"
+    );
+    const crcrJob = getDummyJob({
+      name: taintedName,
+      conclusion: "failure",
+      completed_at: "2022-07-13 19:34:03",
+      html_url: "https://github.com/pytorch/crcr-test/actions/runs/555",
+      head_sha: "abcdefg",
+      pr_number: 1001,
+      id: 999,
+      downstreamLevel: "L3",
+      downstreamRepo: "pytorch/crcr-test",
+    });
+    const failedByRepo = new Map([["pytorch/crcr-test", [crcrJob]]]);
+    const ledger = pinLedger(
+      crcrSectionForSweep(
+        "",
+        failedByRepo,
+        new Map([["pytorch/crcr-test", 1]]),
+        `${HUD_URL}/pr/pytorch/pytorch/1001`,
+        () => ["oncall_a"],
+        true
+      )
+    );
+
+    const comment = constructResultsCommentHelper({
+      crcrL3Jobs: [crcrJob],
+      crcrSection: ledger,
+    });
+
+    // The forged marker is rendered as inert text, the real section is still
+    // found whole, and the forged handle never becomes a pin.
+    expect(comment).toContain("<!- -crcr-section-start -->");
+    expect(comment).toContain("<!- -crcr-pinned:alice -->");
+    expect(comment).not.toContain("<!-- crcr-pinned:alice -->");
+    expect(comment).toContain("crcr/pytorch/crcr-test");
+    expect(extractCrcrSection(comment)).toBe(ledger);
+    expect(notifiedHandles(comment)).toEqual(new Set(["oncall_a"]));
+  });
+
   test("Check that reorganizeWorkflows works correctly", async () => {
     const originalWorkflows = [successfulA, pendingA, failedA];
     const workflowsByPR = await updateDrciBot.reorganizeWorkflows(
@@ -396,6 +570,37 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(workflowsByPR.size).toBe(2);
     expect(pr_1000.jobs.length).toBe(1);
     expect(pr_1001.jobs.length).toBe(2);
+  });
+
+  describe("reorganizeWorkflows picks one run per workflow", () => {
+    // A workflow run on the PR head, plus one of its jobs.
+    function run(runId: number, conclusion: string) {
+      return [
+        getDummyJob({ workflowId: 0, id: runId, name: "Lint", conclusion }),
+        getDummyJob({
+          workflowId: runId,
+          id: runId * 10,
+          name: "Lint / pr-sanity-checks",
+          conclusion,
+        }),
+      ];
+    }
+    const cases: [string, string, string, number][] = [
+      ["older success over newer cancelled", "success", "cancelled", 1],
+      ["older success over newer failure", "success", "failure", 1],
+      ["newer success over older failure", "failure", "success", 2],
+      ["older failure over newer cancelled", "failure", "cancelled", 1],
+    ];
+    test.each(cases)("%s", async (_name, older, newer, keptRun) => {
+      const workflowsByPR = await updateDrciBot.reorganizeWorkflows(
+        "pytorch",
+        "pytorch",
+        [...run(1, older), ...run(2, newer)]
+      );
+      expect(
+        workflowsByPR.get(1001)!.jobs.map((job) => job.workflowId)
+      ).toEqual([keptRun]);
+    });
   });
 
   test("Check that getWorkflowJobsStatuses works correctly", async () => {
@@ -676,6 +881,46 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     ).toBeTruthy();
   });
 
+  test("test CRCR L4 jobs stay blocking and L3 jobs non-blocking, each with its triage line", async () => {
+    const l4 = getDummyJob({
+      id: 7001,
+      name: "crcr/org/l4-repo/CI/test",
+      conclusion: "failure",
+      downstreamLevel: "L4",
+    });
+    const l3 = getDummyJob({
+      id: 7002,
+      name: "crcr/Ascend/pytorch/CI/test",
+      conclusion: "failure",
+      downstreamLevel: "L3",
+    });
+    const failureInfoComment = constructResultsCommentHelper({
+      pending: 0,
+      failedJobs: [l4],
+      crcrL3Jobs: [l3],
+      advisorLines: new Map([
+        [7001, "  L4 TRIAGE LINE\n"],
+        [7002, "  L3 TRIAGE LINE\n"],
+      ]),
+    });
+
+    const newFailuresAt = failureInfoComment.indexOf("NEW FAILURE");
+    const nonBlockingAt = failureInfoComment.indexOf("CRCR (non-blocking)");
+    expect(newFailuresAt).toBeGreaterThan(-1);
+    expect(nonBlockingAt).toBeGreaterThan(newFailuresAt);
+    // The L4 job and its line sit under NEW FAILURES, the L3 pair under CRCR.
+    const blocking = failureInfoComment.slice(newFailuresAt, nonBlockingAt);
+    const nonBlocking = failureInfoComment.slice(nonBlockingAt);
+    expect(blocking).toContain("l4-repo");
+    expect(blocking).toContain("L4 TRIAGE LINE");
+    expect(blocking).not.toContain("L3 TRIAGE LINE");
+    expect(nonBlocking).toContain("Ascend/pytorch");
+    expect(nonBlocking).toContain("L3 TRIAGE LINE");
+    expect(nonBlocking).not.toContain("L4 TRIAGE LINE");
+    expect(failureInfoComment).toContain("1 New Failure, 1 Unrelated Failure");
+    expect(failureInfoComment).not.toContain("CLEARED BY DOWNSTREAM TRIAGE");
+  });
+
   test("test the Green Light section is absent unless one is supplied", async () => {
     const failureInfoComment = constructResultsCommentHelper({
       pending: 1,
@@ -843,9 +1088,7 @@ describe("Update Dr. CI Bot Unit Tests", () => {
   });
 
   test("test formDrciHeader links Auto PR Triage runs by head branch", async () => {
-    const header = formDrciHeader("pytorch", "pytorch", 42, "fix/foo-1.2_x", [
-      "open source",
-    ]);
+    const header = formDrciHeader("pytorch", "pytorch", 42, "fix/foo-1.2_x");
 
     expect(header).toContain(
       "* :robot: See [Auto PR Triage runs for this PR](https://github.com/pytorch/pytorch/actions/workflows/auto-pr-triage.yml?query=branch%3Afix%2Ffoo-1.2_x%20-is%3Askipped%20-is%3Acancelled)\n"
@@ -853,29 +1096,14 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(header).toContain("bot commands wiki");
   });
 
-  test("test formDrciHeader omits the Auto PR Triage link without the open source label", async () => {
-    for (const labels of [[], ["triaged", "ciflow/trunk"]]) {
-      const header = formDrciHeader(
-        "pytorch",
-        "pytorch",
-        42,
-        "fix-foo",
-        labels
-      );
-      expect(header).not.toContain("Auto PR Triage");
-    }
-  });
-
   test("test formDrciHeader omits the Auto PR Triage link without a plain head branch", async () => {
     for (const headRef of ["", "fix)(evil", "a b", "x]\n* injected"]) {
-      const header = formDrciHeader("pytorch", "pytorch", 42, headRef, [
-        "open source",
-      ]);
+      const header = formDrciHeader("pytorch", "pytorch", 42, headRef);
       expect(header).not.toContain("Auto PR Triage");
     }
-    expect(
-      formDrciHeader("pytorch", "vision", 42, "fix-foo", ["open source"])
-    ).not.toContain("Auto PR Triage");
+    expect(formDrciHeader("pytorch", "vision", 42, "fix-foo")).not.toContain(
+      "Auto PR Triage"
+    );
   });
 
   test("test formDrciHeader for pytorch/vision", async () => {
@@ -1040,6 +1268,18 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     ).toBeTruthy();
   });
 
+  test("Cancelled jobs block merging, so their section is expanded", async () => {
+    const failureInfoComment = constructResultsCommentHelper({
+      pending: 0,
+      failedJobs: [
+        getDummyJob({ name: "cancelledJob", conclusion: "cancelled" }),
+      ],
+    });
+    expect(
+      failureInfoComment.includes("<details open><summary><b>CANCELLED JOB")
+    ).toBeTruthy();
+  });
+
   test("test similar failures marked as flaky", async () => {
     const mock = jest.spyOn(drciUtils, "hasSimilarFailures");
     mock.mockImplementation(() =>
@@ -1131,7 +1371,7 @@ describe("Update Dr. CI Bot Unit Tests", () => {
     expect(unstableJobs.length).toBe(0);
   });
 
-  test("test new failed workflow overrides old succeeding workflow", async () => {
+  test("test old succeeding workflow overrides new failed workflow", async () => {
     const newFailedWorkflow = getDummyJob({
       workflowId: 0,
       id: 2,
@@ -1172,10 +1412,178 @@ describe("Update Dr. CI Bot Unit Tests", () => {
       await updateDrciBot.getWorkflowJobsStatuses(pr_1001, [], new Map());
 
     expect(pending).toBe(0);
-    expect(failedJobs.length).toBe(1);
+    expect(failedJobs.length).toBe(0);
     expect(brokenTrunkJobs.length).toBe(0);
     expect(flakyJobs.length).toBe(0);
     expect(unstableJobs.length).toBe(0);
+  });
+});
+
+describe("pinBodyForSweep", () => {
+  const hudPrUrl = `${HUD_URL}/pr/pytorch/pytorch/1001`;
+
+  const failedByRepo = () =>
+    new Map([
+      [
+        "pytorch/crcr-test",
+        [
+          getDummyJob({
+            name: "crcr/pytorch/crcr-test/CRCR L3 CI/test-L3-checkrun-creation",
+            conclusion: "failure",
+            completed_at: "2022-07-13 19:34:03",
+            html_url: "https://github.com/pytorch/crcr-test/actions/runs/555",
+            head_sha: "abcdefg",
+            pr_number: 1001,
+            id: 999,
+            downstreamLevel: "L3",
+            downstreamRepo: "pytorch/crcr-test",
+          }),
+        ],
+      ],
+    ]);
+
+  test("does not read GitHub for a PR with nothing to pin", async () => {
+    const readLive = jest.fn();
+
+    // No failures and the rows were read: the section is cleared, so there is
+    // nothing to carry and nothing to read.
+    expect(
+      await updateDrciBot.pinBodyForSweep(new Map(), true, "replica", readLive)
+    ).toBe("replica");
+    expect(readLive).not.toHaveBeenCalled();
+  });
+
+  test("carries the pins through a failed CRCR query, reading them live", async () => {
+    // A failed query leaves no failures to report, but the sweep still carries the
+    // previous pins forward -- the ledger is the only thing it can put back. That
+    // ledger is built from whatever body the pins were read from, and the replica
+    // can lag the write that spent them: read the replica here and the marker is
+    // gone, so the next healthy sweep mentions alice again. This is the call site
+    // (updateDrciComments passes exactly these facts).
+    const pinSpent = crcrSectionForSweep(
+      "",
+      failedByRepo(),
+      new Map([["pytorch/crcr-test", 2]]),
+      hudPrUrl,
+      () => ["alice"],
+      true
+    );
+    const replicaBody = "## results, no crcr section";
+    const readLive = jest.fn(async () => pinSpent);
+
+    const section = await updateDrciBot.crcrSectionForPr({
+      failedByRepo: new Map(),
+      totalByRepo: new Map(),
+      rowsRead: false,
+      hudPrUrl,
+      onCallsFor: () => ["alice"],
+      replicaBody,
+      readLive,
+    });
+
+    expect(readLive).toHaveBeenCalledTimes(1);
+    expect(crcrSectionHasBlocks(section)).toBe(false);
+    expect(notifiedHandles(section)).toEqual(new Set(["alice"]));
+
+    // What a replica-only build would have put back, for contrast: no pin at all,
+    // which is what re-pages alice on the next sweep.
+    expect(
+      notifiedHandles(
+        crcrSectionForSweep(
+          replicaBody,
+          new Map(),
+          new Map(),
+          hudPrUrl,
+          () => ["alice"],
+          false
+        )
+      )
+    ).toEqual(new Set());
+
+    // The next healthy sweep renders her bare.
+    const recovered = crcrSectionForSweep(
+      section,
+      failedByRepo(),
+      new Map([["pytorch/crcr-test", 2]]),
+      hudPrUrl,
+      () => ["alice"],
+      true
+    );
+    expect(recovered).toContain("On-call alice has been notified.");
+    expect(recovered).not.toContain("@alice");
+  });
+
+  test("prefers the live comment, where a fresh pin is", async () => {
+    // The replica lags GitHub by a sweep at worst; drciBot writes the pin ledger
+    // straight to GitHub on every push. Reading the replica here would render
+    // alice with an `@` again for a failure she was already told about.
+    const replicaBody = "## results, no crcr section";
+    const ledger = pinLedger(
+      crcrSectionForSweep(
+        "",
+        failedByRepo(),
+        new Map([["pytorch/crcr-test", 2]]),
+        `${HUD_URL}/pr/pytorch/pytorch/1001`,
+        () => ["alice"],
+        true
+      )
+    );
+
+    const body = await updateDrciBot.pinBodyForSweep(
+      failedByRepo(),
+      true,
+      replicaBody,
+      async () => ledger
+    );
+    expect(body).toBe(ledger);
+
+    const reRendered = crcrSectionForSweep(
+      body,
+      failedByRepo(),
+      new Map([["pytorch/crcr-test", 2]]),
+      `${HUD_URL}/pr/pytorch/pytorch/1001`,
+      () => ["alice"],
+      true
+    );
+    expect(reRendered).not.toContain("@alice");
+    expect(reRendered).toContain("On-call alice has been notified.");
+    // What the replica alone would have produced, for contrast.
+    expect(
+      crcrSectionForSweep(
+        replicaBody,
+        failedByRepo(),
+        new Map([["pytorch/crcr-test", 2]]),
+        `${HUD_URL}/pr/pytorch/pytorch/1001`,
+        () => ["alice"],
+        true
+      )
+    ).toContain("@alice");
+  });
+
+  test("falls back to the replica rather than dropping pins", async () => {
+    expect(
+      await updateDrciBot.pinBodyForSweep(
+        failedByRepo(),
+        true,
+        "replica",
+        async () => {
+          throw new Error("GitHub is down");
+        }
+      )
+    ).toBe("replica");
+  });
+
+  test("falls back when there is no comment to read", async () => {
+    // getDrciComment answers {id: 0, body: ""} when the PR has no Dr. CI comment
+    // yet; the replica may still hold one written since the last query.
+    expect(
+      await updateDrciBot.pinBodyForSweep(
+        failedByRepo(),
+        true,
+        "replica",
+        async () => ""
+      )
+    ).toBe("replica");
   });
 });
 
@@ -1216,6 +1624,62 @@ L4:
     );
     expect(crcrL3Jobs).toEqual([]);
     expect(crcrL4Jobs).toEqual([]);
+  });
+
+  // The in-flight marker is visibility-gated with the same predicate: an
+  // unlabeled L3 leg in progress must not write crcr-jobs-in-flight, or the
+  // marker pins the PR into every sweep for a job the comment never shows.
+  describe("isCrcrJobPrVisible", () => {
+    function inFlightJob(
+      overrides: Partial<RecentWorkflowsData>
+    ): RecentWorkflowsData {
+      return crcrJob({
+        conclusion: "",
+        completed_at: "1970-01-01 00:00:00",
+        ...overrides,
+      });
+    }
+
+    test("drops an unlabeled L3 row that is still in flight", () => {
+      const job = inFlightJob({});
+      expect(
+        updateDrciBot.isCrcrJobPrVisible(job, ["ciflow/crcr/npu"], allowlist)
+      ).toBe(false);
+    });
+
+    test("keeps a labeled L3 row, any L4 row, and no other level", () => {
+      expect(
+        updateDrciBot.isCrcrJobPrVisible(
+          inFlightJob({}),
+          ["ciflow/crcr/crcr-test"],
+          allowlist
+        )
+      ).toBe(true);
+      expect(
+        updateDrciBot.isCrcrJobPrVisible(
+          inFlightJob({ downstreamLevel: "L4", downstreamRepo: "org/l4-repo" }),
+          [],
+          allowlist
+        )
+      ).toBe(true);
+      expect(
+        updateDrciBot.isCrcrJobPrVisible(
+          inFlightJob({ downstreamLevel: "L1" }),
+          ["ciflow/crcr/crcr-test"],
+          allowlist
+        )
+      ).toBe(false);
+    });
+
+    test("fails closed for L3 when the allowlist could not be read", () => {
+      expect(
+        updateDrciBot.isCrcrJobPrVisible(
+          inFlightJob({}),
+          ["ciflow/crcr/crcr-test"],
+          null
+        )
+      ).toBe(false);
+    });
   });
 
   test("keeps an L3 job when the PR carries the matching ciflow/crcr/<device> label", () => {
@@ -1339,5 +1803,22 @@ describe("isCiGoodForReview", () => {
         ...input,
       })
     ).toBe(expected);
+  });
+});
+
+describe("withoutLiveOnlyCategories", () => {
+  test("keeps AI_PENDING out of the check-run summary and nothing else", () => {
+    const job = getDummyJob({ id: 1 });
+    const failures = {
+      FAILED: [job],
+      AI_NOT_RELATED: [],
+      AI_PENDING: [job],
+    };
+    expect(updateDrciBot.withoutLiveOnlyCategories(failures)).toEqual({
+      FAILED: [job],
+      AI_NOT_RELATED: [],
+    });
+    // The live answer itself is untouched.
+    expect(failures.AI_PENDING).toEqual([job]);
   });
 });

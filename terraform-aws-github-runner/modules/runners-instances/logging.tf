@@ -54,12 +54,14 @@ locals {
   }] : []
 
   loggroups_names_windows = distinct([for l in local.logfiles_windows : l.log_group_name])
+
+  cloudwatch_agent_config_parameter_prefix = "${var.environment}-cloudwatch_agent_config_runner"
 }
 
 
 resource "aws_ssm_parameter" "cloudwatch_agent_config_runner_linux" {
   count = var.enable_cloudwatch_agent ? 1 : 0
-  name  = "${var.environment}-cloudwatch_agent_config_runner_linux"
+  name  = "${local.cloudwatch_agent_config_parameter_prefix}_linux"
   type  = "String"
   value = jsonencode(
     jsondecode(
@@ -79,7 +81,7 @@ resource "aws_ssm_parameter" "cloudwatch_agent_config_runner_linux" {
 
 resource "aws_ssm_parameter" "cloudwatch_agent_config_runner_linux_nvidia" {
   count = var.enable_cloudwatch_agent ? 1 : 0
-  name  = "${var.environment}-cloudwatch_agent_config_runner_linux_nvidia"
+  name  = "${local.cloudwatch_agent_config_parameter_prefix}_linux_nvidia"
   type  = "String"
   value = jsonencode(
     jsondecode(
@@ -99,7 +101,7 @@ resource "aws_ssm_parameter" "cloudwatch_agent_config_runner_linux_nvidia" {
 
 resource "aws_ssm_parameter" "cloudwatch_agent_config_runner_linux_arm64" {
   count = var.enable_cloudwatch_agent ? 1 : 0
-  name  = "${var.environment}-cloudwatch_agent_config_runner_linux_arm64"
+  name  = "${local.cloudwatch_agent_config_parameter_prefix}_linux_arm64"
   type  = "String"
   value = jsonencode(
     jsondecode(
@@ -159,7 +161,7 @@ resource "aws_iam_role_policy" "cloudwatch_linux_arm64" {
 
 resource "aws_ssm_parameter" "cloudwatch_agent_config_runner_windows" {
   count = var.enable_cloudwatch_agent ? 1 : 0
-  name  = "${var.environment}-cloudwatch_agent_config_runner_windows"
+  name  = "${local.cloudwatch_agent_config_parameter_prefix}_windows"
   type  = "String"
   value = jsonencode(
     jsondecode(

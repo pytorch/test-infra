@@ -126,6 +126,13 @@ for pkg in ${pkgs_to_promote}; do
     pushd "${tmp_dir}" > /dev/null
     mkdir -p unpacked
     unzip -q "${orig_pkg}" -d unpacked
+    # unzip keeps every entry inside the directory, but it restores symlinks, and
+    # `wheel pack` would copy what they point at (any file on the runner) into the
+    # repacked wheel. Real wheels have none, so refuse the wheel.
+    if [[ -n "$(find unpacked -type l -print -quit)" ]]; then
+        echo "ERROR: symlink in ${orig_pkg}"
+        exit 1
+    fi
     rm "${orig_pkg}"
     wheel pack unpacked -d "${tmp_dir}" > /dev/null
     rm -rf unpacked

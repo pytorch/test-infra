@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -34,7 +34,11 @@ if TYPE_CHECKING:
 
     class _PullRequest(_ListedPR, Protocol):
         @property
-        def head(self) -> _PRBase: ...
+        def head(self) -> _PRHead: ...
+        @property
+        def base(self) -> _PRRef: ...
+        @property
+        def _rawData(self) -> Mapping[str, object]: ...
 
     class _ListedIssue(_ListedPR, Protocol):
         @property
@@ -115,14 +119,20 @@ if TYPE_CHECKING:
     class _PRFile(Protocol):
         @property
         def filename(self) -> str: ...
+        @property
+        def previous_filename(self) -> str | None: ...
 
-    class _FilesPR(Protocol):
+    class _BasedPR(Protocol):
         @property
         def head(self) -> _PRHead: ...
         @property
         def base(self) -> _PRRef: ...
         @property
         def raw_data(self) -> Mapping[str, object]: ...
+
+    class _FilesPR(_BasedPR, Protocol):
+        @property
+        def changed_files(self) -> int: ...
         def get_files(self) -> Iterable[_PRFile]: ...
 
     class _LabelledPR(Protocol):
@@ -137,7 +147,7 @@ if TYPE_CHECKING:
 
     class VerdictPR(_FilesPR, _RelabelPR, Protocol):
         @property
-        def user(self) -> _PRUser | None: ...
+        def user(self) -> _PRActor | None: ...
         def create_review(self, *, body: str, event: str) -> object: ...
         def create_issue_comment(self, body: str) -> object: ...
         def get_issue_comments(self) -> Iterable[_VerdictComment]: ...
@@ -149,11 +159,25 @@ if TYPE_CHECKING:
     class _LabelRepo(Protocol):
         def get_pull(self, number: int) -> _LabelledPR: ...
 
+    class _Requester(Protocol):
+        def requestJsonAndCheck(self, verb: str, url: str) -> tuple[dict[str, Any], Any]: ...
+
+
+class IdentityClient(Protocol):
+    """Structural GitHub client exposing ``requester`` for raw GitHub REST reads."""
+
+    @property
+    def requester(self) -> _Requester: ...
+
 
 class VerdictClient(Protocol):
     """Structural GitHub client for the verdict path; the real ``github.Github`` satisfies it."""
 
     def get_repo(self, full_name_or_id: str) -> _VerdictRepo: ...
+
+
+class VerdictIdentityClient(VerdictClient, IdentityClient, Protocol):
+    """Structural GitHub client for ``verdict.run``: PR reads/writes plus repo identity checks."""
 
 
 class ScanClient(Protocol):

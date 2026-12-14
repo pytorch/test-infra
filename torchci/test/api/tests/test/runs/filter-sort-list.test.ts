@@ -15,10 +15,8 @@ import * as clickhouse from "lib/clickhouse";
 import { callRoute } from "../../../routes";
 import {
   attemptRow,
-  bundleOutcomes,
   groupedRunRecord,
   runRecord,
-  runStats,
   SORT_CASES,
   TEST_ID,
 } from "./fixtures";
@@ -433,23 +431,16 @@ function groupFixtures(rows: Fixture[]): Fixture[] {
 }
 
 function matchingAttempts(params: Record<string, unknown>, rows = fixtures) {
-  const tests = Object.keys(params).filter((key) =>
-    /^group_\d+_tests_id$/.test(key)
-  );
+  const ids = params as Record<string, string[]>;
   return finalFixtures(rows)
     .filter(({ run }) =>
-      tests.some((parameter) => {
-        const prefix = parameter.slice(0, -"tests_id".length);
-        return [
-          "tests_id",
-          "environments_id",
-          "env_vars_id",
-          "github_workflow_job_id",
-        ].every(
-          (field) =>
-            run[field as keyof RunFields] === params[`${prefix}${field}`]
-        );
-      })
+      ids.tests_ids.some(
+        (testId, bundle) =>
+          run.tests_id === testId &&
+          run.environments_id === ids.environments_ids[bundle] &&
+          run.env_vars_id === ids.env_vars_ids[bundle] &&
+          run.github_workflow_job_id === ids.github_workflow_job_ids[bundle]
+      )
     )
     .map(({ run }) => attemptRow(run));
 }
@@ -487,8 +478,6 @@ describe.each([false, true])(
               ? []
               : queryId === "api_run_attempts"
               ? matchingAttempts(params)
-              : queryId === "api_commit_runs_stats"
-              ? [runStats(bundleOutcomes(fixtures.map(({ run }) => run)))]
               : answerFixtureQuery([...fixtures].reverse(), sql, params)
           );
         const identity = [
@@ -561,14 +550,7 @@ describe.each([false, true])(
           const limit = pages++ % 2 === 0 ? 1 : 2;
           const page = await readPage(token, limit);
           expect(pages).toBeLessThanOrEqual(fixtures.length);
-          if (commit) {
-            expect(page).toHaveProperty(
-              "stats",
-              runStats(bundleOutcomes(fixtures.map(({ run }) => run)))
-            );
-          } else {
-            expect(page).not.toHaveProperty("stats");
-          }
+          expect(page).not.toHaveProperty("stats");
           expect(page).not.toHaveProperty("total_runs");
           expect(page.pagination.previous === null).toBe(actual.length === 0);
           actual.push(...page.runs);
@@ -666,7 +648,6 @@ describe.each([false, true])("last-attempt filtering (commit=%s)", (commit) => {
     { ...first(8, { outcome: "passed" }), insert_order: 2 },
   ];
   const retained = finalFixtures(stored);
-  const stats = runStats(bundleOutcomes(retained.map(({ run }) => run)));
   const cases: {
     name: string;
     filters: Pick<
@@ -724,13 +705,6 @@ describe.each([false, true])("last-attempt filtering (commit=%s)", (commit) => {
             expect(params).not.toHaveProperty("rerun_number");
             return matchingAttempts(params, stored).reverse();
           }
-          if (queryId === "api_commit_runs_stats") {
-            expect(params).toEqual({
-              repo: "pytorch/pytorch",
-              sha: "0123456789abcdef0123456789abcdef01234567",
-            });
-            return [stats];
-          }
           return answerFixtureQuery([...stored].reverse(), sql, params);
         });
       let token: string | null = null;
@@ -765,12 +739,9 @@ describe.each([false, true])("last-attempt filtering (commit=%s)", (commit) => {
         const attemptParams = queryClickhouse.mock.calls.find(
           (call) => call[2] === "api_run_attempts"
         )![1];
-        expect(
-          Object.entries(attemptParams)
-            .filter(([key]) => key.endsWith("github_workflow_job_id"))
-            .map(([, job]) => job)
-        ).toEqual(expectedJobs.map(String));
-        if (commit) expect(page).toHaveProperty("stats", stats);
+        expect(attemptParams.github_workflow_job_ids).toEqual(
+          expectedJobs.map(String)
+        );
         offset += page.runs.length;
         expect(offset).toBeLessThanOrEqual(jobs.length);
         expect(page.next_cursor !== null).toBe(offset < jobs.length);

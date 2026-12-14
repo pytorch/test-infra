@@ -50,6 +50,9 @@ _GITHUB_AUTHZ_RETRY_BACKOFF_MAX_SECONDS: float = 5.0
 _GITHUB_AUTHZ_RETRY_AFTER_MAX_SECONDS: int = 60
 _GITHUB_AUTHZ_RETRY_STATUSES: frozenset[int] = _SERVER_ERROR_STATUSES | frozenset({429})
 
+RETRY_AFTER_HEADER = "retry-after"
+RATELIMIT_REMAINING_HEADER = "x-ratelimit-remaining"
+
 
 def _build_retry() -> Retry:
     # Not PyGithub's default GithubRetry: it force-lists 403 and sleeps in-call until the
@@ -70,7 +73,7 @@ def _build_retry() -> Retry:
 
 def _build_authz_retry() -> Retry:
     # Serves the scan's merge-rules refresh (merge_rules.yaml + team expansion) and the verdict's
-    # eligibility check (merge rules, PR files): a handful of reads whose failure can cost a
+    # eligibility check (merge rules, the PR): a handful of reads whose failure can cost a
     # whole pass or verdict, so a 429 is waited out rather than raised as the scan's fail-fast retry does.
     # respect_retry_after_header honors a 429/5xx Retry-After capped at retry_after_max: at worst
     # total x cap (<=120s), inside the scan's runtime budget, on the SIGALRM-interruptible main
@@ -122,12 +125,28 @@ def close_client(client: object) -> None:
             logger.warning("failed to close GitHub client", exc_info=True)
 
 
+def _is_exhausted_429_retry(exc: BaseException) -> bool:
+    # The patient authz client force-lists 429: once its retries run out urllib3 raises MaxRetryError
+    # whose reason is a ResponseError naming the status, and requests wraps that in a RetryError.
+    from requests.exceptions import RetryError
+    from urllib3.exceptions import MaxRetryError, ResponseError
+
+    if isinstance(exc, RetryError) and exc.args:
+        exc = exc.args[0]
+    if not isinstance(exc, MaxRetryError):
+        return False
+    reason = exc.reason
+    return isinstance(reason, ResponseError) and str(reason) == ResponseError.SPECIFIC_ERROR.format(status_code=429)
+
+
 def is_rate_limit_error(exc: BaseException) -> bool:
     # GitHub delivers a rate limit as 403 (usually -> RateLimitExceededException) or 429 (-> base
     # GithubException); 429 must stay off _build_retry's forcelist or it surfaces as a RetryError.
     from github import GithubException, RateLimitExceededException
 
-    if isinstance(exc, RateLimitExceededException):
+    from greenlight.quota import RateLimitActiveError  # lazy: quota imports this module
+
+    if isinstance(exc, RateLimitExceededException | RateLimitActiveError) or _is_exhausted_429_retry(exc):
         return True
     if not isinstance(exc, GithubException):
         return False
@@ -139,7 +158,7 @@ def is_rate_limit_error(exc: BaseException) -> bool:
     # GithubException; key off the rate-limit headers GitHub sends with it instead of the message.
     if status == 403:
         headers = getattr(exc, "headers", None) or {}
-        return "retry-after" in headers or headers.get("x-ratelimit-remaining") == "0"
+        return RETRY_AFTER_HEADER in headers or headers.get(RATELIMIT_REMAINING_HEADER) == "0"
     return False
 
 

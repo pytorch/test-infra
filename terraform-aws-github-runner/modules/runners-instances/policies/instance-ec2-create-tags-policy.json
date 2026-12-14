@@ -1,12 +1,26 @@
 {
-    "Version": "2012-10-17",
-    "Statement": [
-      {
-        "Effect": "Allow",
-        "Action": [
-           "ec2:CreateTags"
-        ],
-        "Resource": "*"
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {
+        "StringLike": {
+          "aws:userid": "*:${ec2:InstanceID}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "GithubRunnerID",
+            "EphemeralRunnerFinished"
+          ]
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        }
       }
-    ]
-  }
+    }
+  ]
+}

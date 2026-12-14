@@ -1,5 +1,6 @@
 import { GET as getOpenApiDocument } from "app/api/openapi.json/route";
 import { buildOpenApiDocument } from "lib/api/openapi";
+import { isPublicApiPath } from "lib/api/public";
 import { ErrorResponseSchema } from "lib/api/schema";
 import {
   FILTER_DEFINITIONS,
@@ -8,7 +9,7 @@ import {
 import { testDetailPathParameters } from "lib/api/tests/test/parameters";
 import { TestListPageSchema } from "lib/api/tests/types";
 import * as clickhouse from "lib/clickhouse";
-import { routeFiles } from "./routes";
+import { pageFiles, routeFiles } from "./routes";
 import { answerQueries, entityRow, getTests } from "./tests/fixtures";
 
 // The routes are behind the GitHub gate, which has its own tests (auth.test.ts);
@@ -29,13 +30,22 @@ function* walk(
   }
 }
 
-// The three lists run heavy queries: they alone document the 429 of a refused
-// query (app/api/README.md, Heavy queries).
+// The tests list, a test file's cost cases and the cost banner's jobs run
+// heavy queries: they alone document the 429 of a refused query
+// (app/api/README.md, Heavy queries).
 const HEAVY_PATHS = [
   "/api/tests",
-  "/api/tests/test/{test_id}/runs",
-  "/api/tests/commit/{sha}",
+  "/api/tests/cost/cases",
+  "/api/tests/cost/coverage/jobs",
 ];
+
+// The document's paths under one tag: `tests` for the JSON API served by
+// app/api, `pages` for the HUD pages under pages/tests built on it.
+function pathsTagged(document: any, tag: string): [string, any][] {
+  return Object.entries<any>(document.paths).filter(([, item]) =>
+    item.get.tags.includes(tag)
+  );
+}
 
 describe("GET /api/openapi.json", () => {
   let document: any;
@@ -74,11 +84,22 @@ describe("GET /api/openapi.json", () => {
     }
   });
 
-  test("documents exactly the routes under app/api, with their path parameter names", () => {
+  test("documents exactly the routes under app/api as the API, with their path parameter names", () => {
     const served = routeFiles()
       .map(({ path }) => path)
       .filter((path) => path !== "/api/openapi.json");
-    expect(Object.keys(document.paths).sort()).toEqual(served.sort());
+    // The public routes are the release portal's, tagged `releases`; the rest are
+    // behind the GitHub gate and tagged `tests`.
+    expect(
+      pathsTagged(document, "tests")
+        .map(([path]) => path)
+        .sort()
+    ).toEqual(served.filter((path) => !isPublicApiPath(path)).sort());
+    expect(
+      pathsTagged(document, "releases")
+        .map(([path]) => path)
+        .sort()
+    ).toEqual(served.filter(isPublicApiPath).sort());
     for (const [route, item] of Object.entries<any>(document.paths)) {
       const templated = Array.from(
         route.matchAll(/\{(\w+)\}/g),
@@ -89,6 +110,21 @@ describe("GET /api/openapi.json", () => {
         .map((parameter: any) => parameter.name);
       expect(declared).toEqual(templated);
     }
+  });
+
+  test("documents exactly the hub's pages under pages/tests as pages, and nothing else", () => {
+    const served = pageFiles().map(({ path }) => path);
+    const pages = pathsTagged(document, "pages").map(([path]) => path);
+    expect(pages.sort()).toEqual(served.sort());
+    expect(Object.keys(document.paths).sort()).toEqual(
+      [
+        ...pathsTagged(document, "tests"),
+        ...pathsTagged(document, "releases"),
+        ...pathsTagged(document, "pages"),
+      ]
+        .map(([path]) => path)
+        .sort()
+    );
   });
 
   test("routes export only GET and dynamic = force-dynamic, so they never run at build time", async () => {
@@ -174,7 +210,7 @@ describe("GET /api/openapi.json", () => {
     });
     expect(byName.window.schema).toMatchObject({
       type: "string",
-      default: "12h",
+      default: "3h",
       enum: ["3h", "12h", "1d", "3d", "7d", "14d"],
     });
     expect(byName.sort).toMatchObject({
@@ -252,7 +288,7 @@ describe("GET /api/openapi.json", () => {
     expect(document.components.securitySchemes.githubToken.description).toMatch(
       /signed in to HUD/
     );
-    for (const [path, item] of Object.entries<any>(document.paths)) {
+    for (const [path, item] of pathsTagged(document, "tests")) {
       expect({ path, security: item.get.security }).toEqual({
         path,
         security: undefined,
@@ -261,9 +297,90 @@ describe("GET /api/openapi.json", () => {
       expect(item.get.responses["403"].description).toMatch(/forbidden/);
       expect(item.get.responses["503"].description).toMatch(/Retry-After/);
     }
+    // The pages are public: they need no token.
+    for (const [path, item] of pathsTagged(document, "pages")) {
+      expect({ path, security: item.get.security }).toEqual({
+        path,
+        security: [],
+      });
+      expect(Object.keys(item.get.responses)).toEqual(["200"]);
+    }
   });
 
-  test("documents the 429 of a refused heavy query on the lists alone", () => {
+  test("documents the release portal endpoints as public: no security, no gate errors", () => {
+    expect(
+      pathsTagged(document, "releases")
+        .map(([path]) => path)
+        .sort()
+    ).toEqual([
+      "/api/releases",
+      "/api/releases/{version}",
+      "/api/releases/{version}/artifacts",
+      "/api/releases/{version}/cherry-picks",
+      "/api/releases/{version}/config",
+      "/api/releases/{version}/crcr",
+      "/api/releases/{version}/milestone",
+      "/api/releases/{version}/reverts",
+    ]);
+    for (const [path, item] of pathsTagged(document, "releases")) {
+      expect({ path, security: item.get.security }).toEqual({
+        path,
+        security: [],
+      });
+      expect(item.get.tags).toEqual(["releases"]);
+      expect(item.get.responses).not.toHaveProperty("401");
+      expect(item.get.responses).not.toHaveProperty("403");
+      expect(item.get.responses).not.toHaveProperty("429");
+      expect(item.get.responses).not.toHaveProperty("503");
+      for (const [status, response] of Object.entries<any>(
+        item.get.responses
+      )) {
+        if (status !== "200") {
+          expect(response.content["application/json"].schema).toEqual({
+            $ref: "#/components/schemas/ErrorResponse",
+          });
+        }
+      }
+    }
+  });
+
+  test("documents the release artifacts from the parameter registry", () => {
+    const operation = document.paths["/api/releases/{version}/artifacts"].get;
+    expect(operation.operationId).toBe("listReleaseArtifacts");
+    expect(operation.parameters.map((p: any) => `${p.in}:${p.name}`)).toEqual([
+      "path:version",
+      "query:channel",
+      "query:rc",
+      "query:package",
+      "query:os",
+      "query:verdict",
+      "query:limit",
+      "query:cursor",
+    ]);
+    const byName = Object.fromEntries(
+      operation.parameters.map((p: any) => [p.name, p])
+    );
+    expect(byName.verdict.schema.enum).toEqual([
+      "present",
+      "missing",
+      "size_anomalous",
+      "unexpected",
+    ]);
+    expect(byName.limit.schema).toMatchObject({
+      type: "integer",
+      default: 50,
+      minimum: 1,
+      maximum: 500,
+    });
+    for (const parameter of operation.parameters) {
+      expect(parameter.description).toBeTruthy();
+    }
+    expect(
+      operation.responses["200"].content["application/json"].schema
+    ).toEqual({ $ref: "#/components/schemas/ReleaseArtifactPage" });
+  });
+
+  test("documents the 429 of a refused heavy query on the heavy endpoints alone", () => {
     for (const [path, item] of Object.entries<any>(document.paths)) {
       const overloaded = item.get.responses["429"];
       expect({ path, documented: overloaded !== undefined }).toEqual({
@@ -288,7 +405,6 @@ describe("GET /api/openapi.json", () => {
         "TestDetail",
         "RunDetail",
         "CommitRunListPage",
-        "RunStats",
       ])
     );
     for (const [path, value] of walk(document)) {
@@ -352,6 +468,7 @@ describe("GET /api/openapi.json", () => {
     expect(schemas.TestListPage.required).toEqual([
       "tests",
       "pagination",
+      "hud_url",
       "refreshed_at",
       "query_duration_ms",
     ]);
@@ -459,6 +576,36 @@ describe("GET /api/openapi.json", () => {
         operation.responses[status].content["application/json"].schema
       ).toEqual({ $ref: "#/components/schemas/ErrorResponse" });
     }
+  });
+
+  test("an endpoint about one commit documents its own parameters: one's fields are not another's", () => {
+    const documented = (path: string) =>
+      document.paths[path].get.parameters.map((parameter: any) => [
+        parameter.name,
+        parameter.schema.items?.enum,
+      ]);
+    const commit = [
+      ["sha", undefined],
+      ["repo", undefined],
+    ];
+    expect(documented("/api/tests/commit/{sha}/greenlight")).toEqual(commit);
+    expect(documented("/api/tests/commit/{sha}/summary")).toEqual([
+      ...commit,
+      [
+        "fields",
+        [
+          "commit",
+          "counts",
+          "first_started_at",
+          "last_ended_at",
+          "retention_starts_at",
+        ],
+      ],
+    ]);
+    expect(documented("/api/tests/commit/{sha}/jobs")).toEqual([
+      ...commit,
+      ["fields", ["jobs", "tests"]],
+    ]);
   });
 
   test("detail responses reuse the list's test, owner and health shapes", () => {

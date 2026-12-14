@@ -1,5 +1,4 @@
 import {
-  buildAssignedReviewers,
   extractPrStatusSection,
   fetchLiveLabels,
   fetchPrStatusState,
@@ -13,6 +12,7 @@ import {
   PR_STATUS_LABEL_REVIEW_OPT_OUT,
   PR_STATUS_LABEL_TRIAGED,
   PR_STATUS_START,
+  PR_STATUS_START_DATE,
   PrStatusState,
   renderPrStatusSection,
   splicePrStatusSection,
@@ -27,7 +27,6 @@ function state(overrides: Partial<PrStatusState> = {}): PrStatusState {
   return {
     labels: [],
     isApproved: false,
-    assignedReviewers: [],
     ...overrides,
   };
 }
@@ -37,23 +36,82 @@ describe("getPrStatusStage", () => {
     expect(getPrStatusStage(state({ labels: ["module: cuda"] }))).toBe("none");
   });
 
-  test("triaged with pending reviewers is pre-review", () => {
+  test("triaged with assigned reviewers is queued", () => {
     expect(
       getPrStatusStage(
         state({
           labels: [PR_STATUS_LABEL_TRIAGED],
-          assignedReviewers: ["alice"],
+          requestedReviewers: ["alice"],
         })
       )
-    ).toBe("preReview");
+    ).toBe("triaged");
   });
 
-  test("triaged with no reviewer assigned is still pre-review", () => {
+  test("triaged with no reviewer assigned is still queued", () => {
     expect(
       getPrStatusStage(
-        state({ labels: [PR_STATUS_LABEL_TRIAGED], assignedReviewers: [] })
+        state({ labels: [PR_STATUS_LABEL_TRIAGED], requestedReviewers: [] })
       )
-    ).toBe("preReview");
+    ).toBe("triaged");
+  });
+
+  test.each([true, false, undefined])(
+    "an approval with merge rights %s cannot hide the automated review queue",
+    (isMergeApproved) => {
+      expect(
+        getPrStatusStage(
+          state({ labels: ["triaged"], isApproved: true, isMergeApproved })
+        )
+      ).toBe("triaged");
+    }
+  );
+
+  test("drafts pause promotion", () => {
+    expect(
+      getPrStatusStage(
+        state({ labels: ["triaged"], pullRequest: { draft: true } })
+      )
+    ).toBe("draft");
+  });
+
+  test.each<[string, Partial<PrStatusState>]>([
+    ["triaged", { labels: ["triaged"] }],
+    ["draft", { labels: ["triaged"], pullRequest: { draft: true } }],
+    ["inProgress", { labels: ["in progress"] }],
+    ["readyForReview", { labels: ["ready for review"] }],
+    ["missingActionableIssue", { labels: ["missing actionable issue"] }],
+    [
+      "approved",
+      { labels: ["ready for review"], isApproved: true, isMergeApproved: true },
+    ],
+    [
+      "needsAdditionalApproval",
+      {
+        labels: ["ready for review"],
+        isApproved: true,
+        isMergeApproved: false,
+      },
+    ],
+  ])("the rollout date applies before the %s stage", (stage, overrides) => {
+    const atRollout = state({
+      ...overrides,
+      pullRequest: {
+        ...overrides.pullRequest,
+        created_at: PR_STATUS_START_DATE!,
+      },
+    });
+    expect(getPrStatusStage(atRollout)).toBe(stage);
+    const beforeRollout = {
+      ...atRollout,
+      pullRequest: {
+        ...atRollout.pullRequest,
+        created_at: new Date(
+          Date.parse(PR_STATUS_START_DATE!) - 1
+        ).toISOString(),
+      },
+    };
+    expect(getPrStatusStage(beforeRollout)).toBe("none");
+    expect(renderPrStatusSection(beforeRollout)).toBe("");
   });
 
   test("approval outranks every label", () => {
@@ -62,7 +120,7 @@ describe("getPrStatusStage", () => {
         state({
           labels: [PR_STATUS_LABEL_TRIAGED, PR_STATUS_LABEL_IN_PROGRESS],
           isApproved: true,
-          assignedReviewers: ["alice"],
+          requestedReviewers: ["alice"],
         })
       )
     ).toBe("approved");
@@ -95,7 +153,7 @@ describe("getPrStatusStage", () => {
             PR_STATUS_LABEL_TRIAGED,
             PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE,
           ],
-          assignedReviewers: ["alice"],
+          requestedReviewers: ["alice"],
         })
       )
     ).toBe("missingActionableIssue");
@@ -149,71 +207,110 @@ describe("getPrStatusStage", () => {
     ).toBe("missingActionableIssue");
   });
 
-  test("an unknown merge rule result reports a plain approval", () => {
-    expect(
-      getPrStatusStage(
-        state({
-          labels: [PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE],
-          isApproved: true,
-          isMergeApproved: undefined,
-        })
-      )
-    ).toBe("approved");
-  });
+  test.each([
+    { labels: ["ready for review"], stage: "readyForReview" },
+    { labels: ["in progress"], stage: "inProgress" },
+    {
+      labels: ["triaged", "missing actionable issue"],
+      stage: "missingActionableIssue",
+    },
+    { labels: ["triaged"], stage: "triaged" },
+  ])(
+    "failed merge verification preserves the workflow phase: %j",
+    ({ labels, stage }) => {
+      const current = state({
+        labels,
+        isApproved: true,
+        mergeApprovalLookupFailed: true,
+      });
+      expect(getPrStatusStage(current)).toBe(stage);
+      const message = getPrStatusMessage(current);
+      expect(message).toContain("merge eligibility could not be verified");
+      expect(message).not.toContain("## PR Status: Approved");
+      expect(message).not.toContain("@pytorchbot merge");
+    }
+  );
 });
 
 describe("getPrStatusMessage", () => {
-  test("pre-review names the assigned reviewers", () => {
-    expect(
-      getPrStatusMessage(
+  test.each([true, false])(
+    "triaged PRs (approved=%s) are queued without waiting for acceptance",
+    (isApproved) => {
+      const message = getPrStatusMessage(
         state({
-          labels: [PR_STATUS_LABEL_TRIAGED],
-          assignedReviewers: ["blah", "blahb", "pytorch/team"],
+          labels: ["triaged"],
+          isApproved,
+          isMergeApproved: isApproved,
+          requestedReviewers: ["alice", "bob"],
         })
-      )
-    ).toBe(
-      "## PR Status: in pre-review\n\n" +
-        "All assigned reviewers " +
-        "(@blah, @blahb, @pytorch/team) must agree by reacting to the PR " +
-        "description that this change is worth pursuing before the PR will be " +
-        'marked "in progress".'
+      );
+      expect(message).toContain("## PR Status: triaged");
+      expect(message).toContain("queued for automated review");
+      expect(message).toContain('should add "in progress" shortly');
+      expect(message).toContain(
+        'a maintainer can remove and re-add "triaged" to retry'
+      );
+      expect(message).not.toMatch(/deadline|👍|👎|@alice|@bob/i);
+    }
+  );
+
+  test("triaged automated-review opt-outs queue maintainer review", () => {
+    const message = getPrStatusMessage(
+      state({
+        labels: ["triaged", "no automated review"],
+        isApproved: true,
+        isMergeApproved: true,
+      })
     );
+    expect(message).toContain("## PR Status: triaged");
+    expect(message).toContain(
+      "queued for maintainer review without automated review"
+    );
+    expect(message).toContain('automatically advance it to "ready for review"');
+    expect(message).not.toMatch(/queued for automated review/i);
   });
 
-  test("in progress explains maintainer feedback and CI readiness criteria", () => {
+  test("in progress explains review feedback and CI readiness criteria", () => {
     const message = getPrStatusMessage(
       state({ labels: [PR_STATUS_LABEL_IN_PROGRESS] })
     );
-    expect(message).toContain("The overall direction of the change is good.");
-    expect(message).toContain("every maintainer comment must be addressed");
-    expect(message).toContain("a reply explaining why no change is needed");
+    expect(message).toContain("Please address review feedback on your PR");
+    expect(message).toContain("a code/PR description change");
     expect(message).toContain(
-      "Dr. CI must classify every failure as unrelated to your PR"
+      "The change must pass any running CI and existing failures must be classified as unrelated"
     );
     expect(message).toContain(
-      "Workflows waiting for a maintainer to approve their run do not block this"
-    );
-    expect(message).toContain(
-      "If you address comments without pushing, comment `@pytorchbot review`"
+      "To trigger a fresh automated review, make a new push or comment @pytorchbot review."
     );
   });
 
-  test("an outstanding change request explains how to return to maintainer review", () => {
-    const message = getPrStatusMessage(
-      state({
-        labels: [PR_STATUS_LABEL_IN_PROGRESS],
-        hasChangesRequested: true,
-      })
-    );
-    expect(message).toContain(
-      "A maintainer requested changes. Please address their feedback before the PR returns to maintainer review."
-    );
-    expect(message).toContain(
-      "A fresh automated review checks that the feedback has been addressed"
-    );
-    expect(message).toContain("the change must pass automated review");
-    expect(message).not.toContain("The overall direction");
-  });
+  test.each([false, true])(
+    "in progress explains thumbs-down feedback when changes requested is %s",
+    (hasChangesRequested) => {
+      const message = getPrStatusMessage(
+        state({ labels: [PR_STATUS_LABEL_IN_PROGRESS], hasChangesRequested })
+      );
+      expect(message).toBe(
+        "## PR Status: in progress\n\n" +
+          "Please address review feedback on your PR either with a " +
+          "code/PR description change. If a review " +
+          "comment is irrelevant, react with 👎 on that specific comment to " +
+          "reject it, and leave a short reply explaining why. The change " +
+          "must pass any running CI and existing failures must be classified " +
+          "as unrelated (see status below in this comment).\n\n" +
+          "Passing automated review does not guarantee that this PR will be " +
+          "merged. It still requires maintainer review and may be closed if " +
+          "its design or direction does not align with the project.\n\n" +
+          "To minimize iteration time, feel free to run the pr-review skill " +
+          "from the repo locally. To trigger a fresh automated review, make " +
+          "a new push or comment @pytorchbot review. To bypass automated " +
+          'review, please add the "no automated review" label.'
+      );
+      expect(message.indexOf("react with 👎")).toBeLessThan(
+        message.indexOf("@pytorchbot review")
+      );
+    }
+  );
 
   test("opted-out ready PRs keep maintainer review guidance after a change request", () => {
     const message = getPrStatusMessage(
@@ -227,7 +324,7 @@ describe("getPrStatusMessage", () => {
     );
     expect(message).toBe(
       "## PR Status: ready for maintainer review\n\n" +
-        "Please address comments left by our maintainers until the PR is accepted."
+        "A maintainer requested changes. Please address their feedback and ask for another review."
     );
   });
 
@@ -236,9 +333,25 @@ describe("getPrStatusMessage", () => {
       getPrStatusMessage(state({ labels: [PR_STATUS_LABEL_READY_FOR_REVIEW] }))
     ).toBe(
       "## PR Status: ready for maintainer review\n\n" +
-        "Please address comments " +
-        "left by our maintainers until the PR is accepted."
+        "Waiting for a maintainer with merge rights for the changed paths " +
+        "to review this PR. Please address any feedback they leave."
     );
+  });
+
+  test("ready status names reviewers actually asked for re-review without mentions", () => {
+    const message = getPrStatusMessage(
+      state({
+        labels: [PR_STATUS_LABEL_READY_FOR_REVIEW],
+        hasChangesRequested: true,
+        reReviewers: ["bob", "alice", "@unsafe"],
+      })
+    );
+    expect(message).toContain("**Waiting for re-review:** `bob`, `alice`.");
+    expect(message).toContain(
+      "These reviewers have been asked to review the latest updates."
+    );
+    expect(message).not.toContain("@");
+    expect(message).not.toContain("ask for another review");
   });
 
   test("missing actionable issue explains how to link one", () => {
@@ -261,7 +374,16 @@ describe("getPrStatusMessage", () => {
       "Such PRs are a low priority for maintainers to review"
     );
     expect(message).toContain("add the matching line to the PR description");
-    expect(message).toContain("then remove and re-add `open source`.");
+    expect(message).toContain(
+      "already-linked issue automatically requests re-triage"
+    );
+    expect(message).toContain(
+      "Adding a valid actionable-issue link or `Supported by` line to the description also requests re-triage automatically."
+    );
+    expect(message).toContain("rechecks existing links and support");
+    expect(message).toContain(
+      "If re-triage is still needed, comment `@pytorchbot triage`"
+    );
   });
 
   test("needs additional approval", () => {
@@ -282,30 +404,6 @@ describe("getPrStatusMessage", () => {
         'merge by commenting "@pytorchbot merge".'
     );
   });
-
-  test("pre-review renders an empty list when no reviewer is assigned", () => {
-    expect(
-      getPrStatusMessage(
-        state({ labels: [PR_STATUS_LABEL_TRIAGED], assignedReviewers: [] })
-      )
-    ).toBe(
-      "## PR Status: in pre-review\n\n" +
-        "All assigned reviewers () must agree by " +
-        "reacting to the PR description that this change is worth pursuing " +
-        'before the PR will be marked "in progress".'
-    );
-  });
-
-  test("reviewer names that did not come from GitHub are dropped", () => {
-    expect(
-      getPrStatusMessage(
-        state({
-          labels: [PR_STATUS_LABEL_TRIAGED],
-          assignedReviewers: ["alice", "](https://evil.example) [x", "bob"],
-        })
-      )
-    ).toContain("(@alice, @bob)");
-  });
 });
 
 describe("hasPrStatusLabel", () => {
@@ -313,7 +411,7 @@ describe("hasPrStatusLabel", () => {
     expect(hasPrStatusLabel([])).toBe(false);
     expect(hasPrStatusLabel(["module: cuda"])).toBe(false);
     expect(hasPrStatusLabel(["module: cuda", PR_STATUS_LABEL_TRIAGED])).toBe(
-      false // change to true after rolling out the triaged label
+      true
     );
     expect(hasPrStatusLabel([PR_STATUS_LABEL_IN_PROGRESS])).toBe(true);
     expect(hasPrStatusLabel([PR_STATUS_LABEL_READY_FOR_REVIEW])).toBe(true);
@@ -448,90 +546,6 @@ describe("extractPrStatusSection", () => {
   });
 });
 
-describe("buildAssignedReviewers", () => {
-  test("unions requested reviewers with people who already reviewed", () => {
-    expect(
-      buildAssignedReviewers(
-        "pytorch",
-        [{ login: "alice" }],
-        [],
-        [approvingReview("bob")],
-        "author"
-      )
-    ).toEqual(["alice", "bob"]);
-  });
-
-  test("dedupes someone who is both requested and has reviewed", () => {
-    expect(
-      buildAssignedReviewers(
-        "pytorch",
-        [{ login: "alice" }],
-        [],
-        [approvingReview("alice")],
-        "author"
-      )
-    ).toEqual(["alice"]);
-  });
-
-  test("teams are rendered as org/team and listed after users", () => {
-    expect(
-      buildAssignedReviewers(
-        "pytorch",
-        [{ login: "alice" }],
-        [{ slug: "core" }],
-        [],
-        "author"
-      )
-    ).toEqual(["alice", "pytorch/core"]);
-  });
-
-  test("entries with no login or slug are dropped, not rendered as undefined", () => {
-    expect(
-      buildAssignedReviewers(
-        "pytorch",
-        [{}, { login: "alice" }],
-        [{}],
-        [],
-        "author"
-      )
-    ).toEqual(["alice"]);
-  });
-
-  test("recovers only review authors with repository access", () => {
-    expect(
-      buildAssignedReviewers(
-        "pytorch",
-        [],
-        [],
-        [
-          {
-            user: { login: "alice" },
-            author_association: "MEMBER",
-          },
-          {
-            user: { login: "alice" },
-            author_association: "MEMBER",
-          },
-          {
-            user: { login: "past-contributor" },
-            author_association: "CONTRIBUTOR",
-          },
-          {
-            user: { login: "drive-by" },
-            author_association: "NONE",
-          },
-          { user: null, author_association: "MEMBER" },
-          {
-            user: { login: "author" },
-            author_association: "OWNER",
-          },
-        ] as any,
-        "author"
-      )
-    ).toEqual(["alice"]);
-  });
-});
-
 // Lets alice and greenlight approve anything, bob only docs, and dev-infra
 // members CI.
 const MERGE_RULES = `
@@ -631,6 +645,40 @@ describe("fetchPrStatusState", () => {
     jest.restoreAllMocks();
   });
 
+  test("re-review lists only outstanding change requests with a current assignment", async () => {
+    const review = (login: string, state: string, day = 1) => ({
+      user: { login },
+      state,
+      author_association: "MEMBER",
+      submitted_at: `2026-01-0${day}T00:00:00Z`,
+    });
+    const octokit = octokitStub({
+      reviews: [
+        review("alice", "CHANGES_REQUESTED"),
+        review("alice", "COMMENTED", 2),
+        review("bob", "CHANGES_REQUESTED"),
+        review("cleared", "CHANGES_REQUESTED"),
+        review("cleared", "DISMISSED", 2),
+        review("author", "CHANGES_REQUESTED"),
+        review("automation[bot]", "CHANGES_REQUESTED"),
+      ],
+      pull: {
+        user: { login: "author" },
+        requested_reviewers: [
+          { login: "Alice" },
+          { login: "cleared" },
+          { login: "new-reviewer" },
+          { login: "author" },
+          { login: "automation[bot]" },
+        ],
+      },
+    });
+    const result = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
+      "ready for review",
+    ]);
+    expect(result!.reReviewers).toEqual(["Alice"]);
+  });
+
   test.each([
     ["a catch-all approver", ["alice"], ["torch/foo.py"], [], true],
     ["an approver of every changed file", ["bob"], ["docs/a.md"], [], true],
@@ -694,6 +742,11 @@ describe("fetchPrStatusState", () => {
 
     expect(state!.isApproved).toBe(true);
     expect(state!.isMergeApproved).toBeUndefined();
+    expect(state!.mergeApprovalLookupFailed).toBe(true);
+    expect(getPrStatusStage(state!)).toBe("inProgress");
+    expect(getPrStatusMessage(state!)).toContain(
+      "merge eligibility could not be verified"
+    );
   });
 
   test("does not read the merge rules without an approval", async () => {
@@ -714,102 +767,9 @@ describe("fetchPrStatusState", () => {
 
     expect(state!.isApproved).toBe(true);
     expect(state!.isMergeApproved).toBeUndefined();
+    expect(state!.mergeApprovalLookupFailed).toBe(false);
+    expect(getPrStatusStage(state!)).toBe("approved");
     expect(octokit._getContent).not.toHaveBeenCalled();
-  });
-
-  test("reads approval for a non-triaged PR without fetching reviewers", async () => {
-    const octokit = octokitStub({ reviews: [approvingReview("alice")] });
-    const state = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
-      "in progress",
-    ]);
-
-    expect(state!.isApproved).toBe(true);
-    expect(state!.hasChangesRequested).toBe(false);
-    expect(state!.assignedReviewers).toEqual([]);
-    expect(octokit._get).not.toHaveBeenCalled();
-  });
-
-  test("fetches reviewers for a triaged PR", async () => {
-    const octokit = octokitStub({
-      reviews: [],
-      pull: {
-        user: { login: "author" },
-        requested_reviewers: [{ login: "alice" }],
-        requested_teams: [{ slug: "core" }],
-      },
-    });
-    const state = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
-      "triaged",
-    ]);
-
-    expect(state!.assignedReviewers).toEqual(["alice", "pytorch/core"]);
-    expect(octokit._get).toHaveBeenCalled();
-  });
-
-  test("a reviewer GitHub dropped from requested_reviewers is recovered", async () => {
-    const octokit = octokitStub({
-      reviews: [
-        {
-          user: { login: "bob" },
-          state: "COMMENTED",
-          author_association: "MEMBER",
-          submitted_at: "2026-01-01T00:00:00Z",
-        },
-      ],
-      pull: {
-        user: { login: "author" },
-        requested_reviewers: [{ login: "alice" }],
-        requested_teams: [],
-      },
-    });
-    const state = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
-      "triaged",
-    ]);
-    expect(state!.assignedReviewers).toEqual(["alice", "bob"]);
-  });
-
-  test("the PR author is not listed as a reviewer of their own PR", async () => {
-    const octokit = octokitStub({
-      reviews: [
-        {
-          user: { login: "author" },
-          state: "COMMENTED",
-          author_association: "OWNER",
-          submitted_at: "2026-01-01T00:00:00Z",
-        },
-      ],
-      pull: {
-        user: { login: "author" },
-        requested_reviewers: [{ login: "alice" }],
-        requested_teams: [],
-      },
-    });
-    const state = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
-      "triaged",
-    ]);
-    expect(state!.assignedReviewers).toEqual(["alice"]);
-  });
-
-  test("a drive-by commenter cannot insert themselves into the reviewer list", async () => {
-    const octokit = octokitStub({
-      reviews: [
-        {
-          user: { login: "drive-by" },
-          state: "COMMENTED",
-          author_association: "NONE",
-          submitted_at: "2026-01-01T00:00:00Z",
-        },
-      ],
-      pull: {
-        user: { login: "author" },
-        requested_reviewers: [{ login: "alice" }],
-        requested_teams: [],
-      },
-    });
-    const state = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
-      "triaged",
-    ]);
-    expect(state!.assignedReviewers).toEqual(["alice"]);
   });
 
   test("an unauthorized approval does not mark the PR approved", async () => {
@@ -916,62 +876,6 @@ describe("fetchPrStatusState", () => {
         "in progress",
       ])
     ).toBeNull();
-  });
-
-  test("a failed reviewer lookup degrades to reviewers seen in reviews when the author is known", async () => {
-    const octokit = octokitStub({
-      reviews: [approvingReview("alice")],
-      pullError: new Error("boom"),
-    });
-    const state = await fetchPrStatusState(
-      octokit,
-      "pytorch",
-      "pytorch",
-      1,
-      ["triaged"],
-      "author"
-    );
-    expect(state!.isApproved).toBe(true);
-    expect(state!.assignedReviewers).toEqual(["alice"]);
-  });
-
-  test("a failed reviewer lookup with no known author drops the list rather than risking the author", async () => {
-    const octokit = octokitStub({
-      reviews: [approvingReview("author")],
-      pullError: new Error("boom"),
-    });
-    const state = await fetchPrStatusState(octokit, "pytorch", "pytorch", 1, [
-      "triaged",
-    ]);
-    expect(state!.isApproved).toBe(true);
-    expect(state!.assignedReviewers).toEqual([]);
-  });
-
-  test("an explicit author wins over the one in the fetched PR", async () => {
-    const octokit = octokitStub({
-      reviews: [
-        {
-          user: { login: "real-author" },
-          state: "COMMENTED",
-          author_association: "MEMBER",
-          submitted_at: "2026-01-01T00:00:00Z",
-        },
-      ],
-      pull: {
-        user: { login: "stale" },
-        requested_reviewers: [{ login: "alice" }],
-        requested_teams: [],
-      },
-    });
-    const state = await fetchPrStatusState(
-      octokit,
-      "pytorch",
-      "pytorch",
-      1,
-      ["triaged"],
-      "real-author"
-    );
-    expect(state!.assignedReviewers).toEqual(["alice"]);
   });
 
   test("both reads failing returns unknown, not a false status", async () => {

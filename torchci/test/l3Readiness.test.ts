@@ -1,12 +1,14 @@
 import {
   buildCriteriaRows,
   buildDemotionRows,
+  buildOperationalBaselineRows,
   getL3ProtectionStatus,
   L3SummaryRow,
   mergeCriteriaRows,
   RepoTenure,
   summarizeReadiness,
   TenureInfo,
+  tenureInfoFromL2Since,
   tenureInfoFromRow,
 } from "../lib/crcr/l3Readiness";
 import { evaluateL3Threshold, L3_THRESHOLDS } from "../lib/crcr/l3Thresholds";
@@ -34,6 +36,14 @@ describe("tenureInfoFromRow", () => {
 
   it("returns null when the repo was never seen at L2", () => {
     expect(tenureInfoFromRow(repoTenure({ l2_since: EPOCH }))).toBeNull();
+  });
+
+  it("uses the same l2_since calculation for all-repository summaries", () => {
+    const l2Since = new Date(
+      Date.now() - 60 * 24 * 60 * 60 * 1000
+    ).toISOString();
+
+    expect(tenureInfoFromL2Since(l2Since)?.tenureDays).toBeCloseTo(60, 0);
   });
 
   it("computes tenure from l2_since regardless of current level", () => {
@@ -157,6 +167,21 @@ describe("buildCriteriaRows / summarizeReadiness", () => {
     const result = summarizeReadiness(rows);
     expect(result.judgedCount).toBe(0);
     expect(result.ready).toBe(false);
+  });
+});
+
+describe("buildOperationalBaselineRows", () => {
+  it("contains the five operational metrics but never the L2-tenure prerequisite", () => {
+    const rows = buildOperationalBaselineRows(summaryRow({}));
+
+    expect(rows.map((r) => r.key)).toEqual([
+      "e2eTimeS",
+      "overrunRate",
+      "avgQueueTimeS",
+      "timeoutRate",
+      "passRate",
+    ]);
+    expect(rows).toHaveLength(5);
   });
 });
 

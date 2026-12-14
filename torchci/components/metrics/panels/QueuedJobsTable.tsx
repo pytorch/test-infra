@@ -6,6 +6,15 @@ import { TablePanelWithData } from "components/metrics/panels/TablePanel";
 import { fetcher } from "lib/GeneralUtils";
 import useSWR from "swr";
 
+// Shared with QueuedJobsByMachineTypeTable so the summary and the job list it
+// drills into always cover the same repos. repo = "" means every repo in the
+// listed orgs. Keep in sync with scripts/updateQueueTimes.mjs, which snapshots
+// the same scope into the queue times history.
+export const QUEUED_JOBS_SCOPE = {
+  orgs: ["pytorch", "meta-pytorch"],
+  repo: "",
+};
+
 export default function QueuedJobsTable({
   machineTypeFilter,
   onClearFilter,
@@ -13,8 +22,10 @@ export default function QueuedJobsTable({
   machineTypeFilter: string | null;
   onClearFilter: () => void;
 }) {
+  // Every repo in the pytorch and meta-pytorch orgs, not only pytorch/pytorch
+  // (the query's default, kept for out-of-repo callers of the public endpoint).
   const url = `/api/clickhouse/queued_jobs?parameters=${encodeURIComponent(
-    JSON.stringify({})
+    JSON.stringify(QUEUED_JOBS_SCOPE)
   )}`;
 
   const { data } = useSWR(url, fetcher, {
@@ -61,6 +72,15 @@ export default function QueuedJobsTable({
         },
         { field: "machine_type", headerName: "Machine Type", flex: 1 },
         {
+          field: "repo",
+          headerName: "Repo",
+          flex: 1,
+          // Drop the owner only for pytorch repos so meta-pytorch ones stay
+          // distinguishable, e.g. "vision" vs "meta-pytorch/monarch".
+          valueFormatter: (value: string) =>
+            value?.startsWith("pytorch/") ? value.substring(8) : value,
+        },
+        {
           field: "source",
           headerName: "Source",
           flex: 2,
@@ -85,7 +105,8 @@ export default function QueuedJobsTable({
             const fullSha = row.head_sha || "";
             const sourceType = row.source_type;
             const ciflowId = row.ciflow_id;
-            const hudCommitUrl = `https://hud.pytorch.org/pytorch/pytorch/commit/${fullSha}`;
+            const repo = row.repo || "pytorch/pytorch";
+            const hudCommitUrl = `https://hud.pytorch.org/${repo}/commit/${fullSha}`;
 
             if (sourceType === "autorevert") {
               return (
@@ -106,7 +127,7 @@ export default function QueuedJobsTable({
                 <span>
                   ciflow{" "}
                   <a
-                    href={`https://github.com/pytorch/pytorch/pull/${ciflowId}`}
+                    href={`https://github.com/${repo}/pull/${ciflowId}`}
                     target="_blank"
                     rel="noopener noreferrer"
                   >

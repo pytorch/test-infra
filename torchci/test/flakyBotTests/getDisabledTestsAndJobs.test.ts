@@ -202,6 +202,44 @@ describe("Get disable/unstable job/test jsons", () => {
     handleScope(scope);
   });
 
+  test("Drop test issues from authors without write permission", async () => {
+    const issue = genSingleIssueFor(flakyTestA, {});
+    const scope = [
+      mockGraphQLQuery([
+        {
+          number: 1,
+          title: issue.title,
+          body: "Platforms: linux",
+          url: "url",
+          authorLogin: "write-user",
+        },
+        {
+          number: 2,
+          title: issue.title,
+          body: "Platforms: win",
+          url: "url2",
+          authorLogin: "read-user",
+        },
+      ]),
+      mockGraphQLQuery([]),
+      utils.mockPermissions("pytorch/pytorch", "write-user", "write"),
+      utils.mockPermissions("pytorch/pytorch", "read-user", "read"),
+    ];
+
+    const result = await getDisabledTestsAndJobs.getDisabledTestsAndJobs(
+      octokit
+    );
+    expect(result).toEqual({
+      disabledTests: {
+        "test_a (__main__.suite_a)": ["1", "url", ["linux"]],
+      },
+      disabledJobs: {},
+      unstableJobs: {},
+    });
+
+    handleScope(scope);
+  });
+
   test("Malformed test -> job", async () => {
     const issue = genSingleIssueFor(flakyTestA, {});
     const scope = [

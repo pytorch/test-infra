@@ -7,7 +7,11 @@ from utils.jwt_helper import (
     BUILDKITE_ISSUER,
     BUILDKITE_REPO_MAP,
     GITHUB_ISSUER,
+    is_release_dispatcher,
+    LATE_REPORT_DELEGATES,
     load_ci_provider_mappings,
+    RELEASE_DISPATCHERS,
+    resolve_reporting_repo,
     verify_oidc_token,
 )
 from utils.misc import HTTPException
@@ -440,6 +444,231 @@ class TestTrustAnchorsCompiledIn(unittest.TestCase):
         }
         load_ci_provider_mappings(raw)
         self.assertNotIn(fake_issuer, _jwks_clients)
+
+
+TRIAGE_WORKFLOW = (
+    "pytorch/test-infra/.github/workflows/vllm-torch-nightly-triage.yml@refs/heads/main"
+)
+
+
+def _delegate(**overrides):
+    entry = {
+        "repository": "pytorch/test-infra",
+        "job_workflow_ref": TRIAGE_WORKFLOW,
+        "on_behalf_of": "vllm-project/vllm",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _load_delegates(*entries):
+    load_ci_provider_mappings(
+        {"providers": {"github": {"late_report_delegates": list(entries)}}}
+    )
+
+
+class TestLateReportDelegates(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(LATE_REPORT_DELEGATES.clear)
+        _load_delegates(_delegate())
+
+    def _claims(self, **overrides):
+        return _fake_github_claims(
+            **{
+                "repository": "pytorch/test-infra",
+                "job_workflow_ref": TRIAGE_WORKFLOW,
+                **overrides,
+            }
+        )
+
+    def test_the_claims_of_a_direct_workflow_run_match(self):
+        # The triage workflow is a plain workflow, not a called reusable one. For
+        # such a job GitHub still sets job_workflow_ref, to the workflow's own file
+        # at the ref (the same as workflow_ref). This is the claim set of a push
+        # run of a direct workflow in a repo, captured from a real OIDC token.
+        claims = {
+            "iss": GITHUB_ISSUER,
+            "repository": "pytorch/test-infra",
+            "sub": "repo:pytorch/test-infra:ref:refs/heads/main",
+            "ref": "refs/heads/main",
+            "event_name": "schedule",
+            "workflow": "vLLM torch-nightly triage",
+            "workflow_ref": TRIAGE_WORKFLOW,
+            "job_workflow_ref": TRIAGE_WORKFLOW,
+            "job_workflow_sha": "83906d9a8b764cbbadbe9ab5eb5ffb641a69bfea",
+        }
+        self.assertEqual(
+            resolve_reporting_repo(claims, "late-report"), "vllm-project/vllm"
+        )
+
+    def test_late_report_from_the_delegate_reports_for_the_other_repo(self):
+        self.assertEqual(
+            resolve_reporting_repo(self._claims(), "late-report"), "vllm-project/vllm"
+        )
+
+    def test_other_events_from_the_delegate_stay_its_own(self):
+        for event in ("", "nightly", "periodic", "workflow_run"):
+            with self.subTest(event):
+                self.assertEqual(
+                    resolve_reporting_repo(self._claims(), event), "pytorch/test-infra"
+                )
+
+    def test_another_workflow_of_the_same_repo_is_not_a_delegate(self):
+        claims = self._claims(
+            job_workflow_ref="pytorch/test-infra/.github/workflows/other.yml"
+            "@refs/heads/main"
+        )
+        self.assertEqual(
+            resolve_reporting_repo(claims, "late-report"), "pytorch/test-infra"
+        )
+
+    def test_the_workflow_on_another_ref_is_not_a_delegate(self):
+        for ref in ("refs/heads/my-branch", "refs/pull/1/merge", "refs/tags/v1"):
+            with self.subTest(ref):
+                claims = self._claims(
+                    job_workflow_ref=TRIAGE_WORKFLOW.replace("refs/heads/main", ref)
+                )
+                self.assertEqual(
+                    resolve_reporting_repo(claims, "late-report"),
+                    "pytorch/test-infra",
+                )
+
+    def test_a_fork_with_the_same_workflow_is_not_a_delegate(self):
+        claims = self._claims()
+        claims["repository"] = "someone/test-infra"
+        self.assertEqual(
+            resolve_reporting_repo(claims, "late-report"), "someone/test-infra"
+        )
+
+    def test_a_token_without_job_workflow_ref_is_not_a_delegate(self):
+        # Buildkite tokens have no job_workflow_ref.
+        claims = {"repository": "pytorch/test-infra"}
+        self.assertEqual(
+            resolve_reporting_repo(claims, "late-report"), "pytorch/test-infra"
+        )
+
+    def test_nobody_is_a_delegate_without_config(self):
+        LATE_REPORT_DELEGATES.clear()
+        self.assertEqual(
+            resolve_reporting_repo(self._claims(), "late-report"), "pytorch/test-infra"
+        )
+
+    def test_reloading_the_config_replaces_the_delegates(self):
+        load_ci_provider_mappings({})
+        self.assertEqual(LATE_REPORT_DELEGATES, [])
+
+    def test_incomplete_or_unpinned_entries_are_skipped(self):
+        _load_delegates(
+            _delegate(on_behalf_of=""),
+            _delegate(repository="test-infra"),
+            _delegate(on_behalf_of="vllm"),
+            # No ref: would trust every version of the workflow.
+            _delegate(job_workflow_ref="pytorch/test-infra/.github/workflows/x.yml"),
+            "not-a-map",
+        )
+        self.assertEqual(LATE_REPORT_DELEGATES, [])
+
+
+DISPATCH_WORKFLOW = (
+    "pytorch/test-infra/.github/workflows/crcr-release-dispatch.yml@refs/heads/main"
+)
+
+
+def _dispatcher(**overrides):
+    entry = {"repository": "pytorch/test-infra", "job_workflow_ref": DISPATCH_WORKFLOW}
+    entry.update(overrides)
+    return entry
+
+
+def _load_dispatchers(*entries):
+    load_ci_provider_mappings(
+        {"providers": {"github": {"release_dispatchers": list(entries)}}}
+    )
+
+
+class TestReleaseDispatchers(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(RELEASE_DISPATCHERS.clear)
+        _load_dispatchers(_dispatcher())
+
+    def _claims(self, **overrides):
+        return _fake_github_claims(
+            **{
+                "repository": "pytorch/test-infra",
+                "job_workflow_ref": DISPATCH_WORKFLOW,
+                **overrides,
+            }
+        )
+
+    def test_the_listed_workflow_is_a_dispatcher(self):
+        self.assertTrue(is_release_dispatcher(self._claims()))
+
+    def test_another_workflow_of_the_same_repo_is_not(self):
+        claims = self._claims(
+            job_workflow_ref=DISPATCH_WORKFLOW.replace("crcr-release-dispatch", "x")
+        )
+        self.assertFalse(is_release_dispatcher(claims))
+
+    def test_the_workflow_on_another_ref_is_not(self):
+        for ref in ("refs/heads/my-branch", "refs/pull/1/merge", "refs/tags/v1"):
+            with self.subTest(ref):
+                claims = self._claims(
+                    job_workflow_ref=DISPATCH_WORKFLOW.replace("refs/heads/main", ref)
+                )
+                self.assertFalse(is_release_dispatcher(claims))
+
+    def test_a_fork_with_the_same_workflow_is_not(self):
+        self.assertFalse(
+            is_release_dispatcher(self._claims(repository="someone/test-infra"))
+        )
+
+    def test_a_token_without_job_workflow_ref_is_not(self):
+        # Buildkite tokens have no job_workflow_ref.
+        self.assertFalse(is_release_dispatcher({"repository": "pytorch/test-infra"}))
+
+    def test_nobody_is_a_dispatcher_without_config(self):
+        RELEASE_DISPATCHERS.clear()
+        self.assertFalse(is_release_dispatcher(self._claims()))
+
+    def test_a_late_report_delegate_is_not_a_dispatcher(self):
+        load_ci_provider_mappings(
+            {
+                "providers": {
+                    "github": {
+                        "late_report_delegates": [_delegate()],
+                    }
+                }
+            }
+        )
+        self.addCleanup(LATE_REPORT_DELEGATES.clear)
+        self.assertFalse(
+            is_release_dispatcher(self._claims(job_workflow_ref=TRIAGE_WORKFLOW))
+        )
+
+    def test_reloading_the_config_replaces_the_dispatchers(self):
+        load_ci_provider_mappings({})
+        self.assertEqual(RELEASE_DISPATCHERS, [])
+
+    def test_incomplete_or_unpinned_entries_are_skipped(self):
+        _load_dispatchers(
+            _dispatcher(repository=""),
+            _dispatcher(repository="test-infra"),
+            # No ref: would trust every version of the workflow.
+            _dispatcher(job_workflow_ref="pytorch/test-infra/.github/workflows/x.yml"),
+            "not-a-map",
+        )
+        self.assertEqual(RELEASE_DISPATCHERS, [])
+
+    def test_the_checked_in_config_lists_the_dispatch_workflow(self):
+        from pathlib import Path
+
+        import yaml
+
+        raw = yaml.safe_load(
+            (Path(__file__).parents[1] / "config" / "ci_providers.yml").read_text()
+        )
+        load_ci_provider_mappings(raw)
+        self.assertEqual(RELEASE_DISPATCHERS, [_dispatcher()])
 
 
 if __name__ == "__main__":

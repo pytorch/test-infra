@@ -10,7 +10,8 @@ import {
 import { mocked } from 'jest-mock';
 import { v4 as uuidv4 } from 'uuid';
 import nock from 'nock';
-import { RedisClientType, createClient } from 'redis';
+import { RedisClientType } from 'redis';
+import { connectRedisClient } from './redis-client';
 import { Config } from './config';
 
 jest.mock('uuid', () => ({
@@ -23,7 +24,6 @@ const mockedRedisClient = {
   sendCommand: jest.fn(),
   eval: jest.fn(),
   on: jest.fn(),
-  connect: jest.fn(),
   scanIterator: jest.fn(),
 };
 
@@ -38,7 +38,7 @@ const config = {
   environment: 'gh-ci',
 };
 
-jest.mock('redis');
+jest.mock('./redis-client');
 
 beforeEach(() => {
   jest.resetModules();
@@ -47,8 +47,7 @@ beforeEach(() => {
   jest.restoreAllMocks();
   nock.disableNetConnect();
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (mocked(createClient) as any).mockImplementation(produceMockedRedis);
+  mocked(connectRedisClient).mockImplementation(async () => produceMockedRedis());
 
   jest.spyOn(Config, 'Instance', 'get').mockImplementation(() => config as unknown as Config);
 });
@@ -137,6 +136,26 @@ describe('locallyCached', () => {
     expect(await req2).toEqual(returnValue);
 
     expect(fn).toBeCalledTimes(1);
+  });
+});
+
+describe('redis pool', () => {
+  beforeEach(async () => {
+    await shutdownRedisPool();
+    clearLocalCache();
+  });
+
+  afterEach(async () => {
+    await shutdownRedisPool();
+  });
+
+  it('creates pool clients with connectRedisClient', async () => {
+    mockedRedisClient.get.mockResolvedValueOnce(null);
+
+    await getExperimentValue('pool-experiment', 'default');
+
+    expect(connectRedisClient).toBeCalled();
+    expect(mockedRedisClient.get).toBeCalled();
   });
 });
 

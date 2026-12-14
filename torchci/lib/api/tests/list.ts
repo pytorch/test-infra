@@ -1,5 +1,6 @@
 import { queryPage } from "lib/api/pagination";
 import type { ListPageData } from "lib/api/schema";
+import { queryClickhouse } from "lib/api/tests/clickhouse";
 import {
   encodeCursor,
   listIdentity,
@@ -7,10 +8,10 @@ import {
 } from "lib/api/tests/cursor";
 import { CI_DATABASE, CI_WORKLOAD_HEAVY } from "lib/api/tests/database";
 import { EntityRow, toEntry } from "lib/api/tests/mapping";
+import { testsPageLink } from "lib/api/tests/pages/links";
 import { TestListQuery } from "lib/api/tests/parameters";
 import { buildListQuery, sortKeys } from "lib/api/tests/query";
 import { TestListPage } from "lib/api/tests/types";
-import { queryClickhouse } from "lib/clickhouse";
 
 // Empty results have no health row from which to read a generation. Observe
 // the current generation afterward; a refresh may have occurred in between.
@@ -37,10 +38,12 @@ export async function listTests({
     await queryPage<EntityRow, TestListCursor>({
       build: (cursor, limit) => buildListQuery({ ...query, limit }, cursor),
       queryId: "api_tests_page",
-      // The page aggregates a whole health partition, seconds of CPU per
-      // request, so it and its probe run in the heavy workload; the
-      // generation lookup above reads one row and stays outside it.
+      // The page reads and sorts a whole health partition, combining two
+      // when both code sources are selected, seconds of CPU per request, so
+      // it and its probe run in the heavy workload; the generation lookup
+      // above reads one row and stays outside it.
       settings: CI_WORKLOAD_HEAVY,
+      query: queryClickhouse,
       cursor,
       limit: query.limit,
       afterQuery: async (rows) => {
@@ -65,6 +68,9 @@ export async function listTests({
     tests: page.map((row) => toEntry(row, query)),
     next_cursor,
     previous_cursor,
+    // The page that shows this selection, or null when the request used a
+    // parameter the page has no equivalent for (pages/links.ts).
+    hud_url: testsPageLink(query),
     refreshed_at: generation || null,
     query_duration_ms,
   };

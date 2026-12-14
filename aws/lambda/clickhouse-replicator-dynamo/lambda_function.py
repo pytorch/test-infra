@@ -68,7 +68,10 @@ def handle_event(event: Any, dry_run: bool) -> None:
                 event_name == EventType.INSERT.value
                 or event_name == EventType.MODIFY.value
             ):
-                table, id, doc = get_doc_for_upsert(record)
+                upsert = get_doc_for_upsert(record)
+                if upsert is None:
+                    continue
+                table, id, doc = upsert
                 docs_to_upsert[table].append((id, doc))
             elif event_name == EventType.REMOVE.value:
                 remove_document(record, dry_run)
@@ -166,13 +169,23 @@ def handle_workflow_job(record: Any) -> Any:
     return record
 
 
+# Tables sorted by id, where a row without one lands as id = 0 and is never
+# replaced by the full row (it has the real id, so it sorts elsewhere).
+TABLES_REQUIRING_ID = {"default.workflow_job", "default.workflow_run"}
+
+
 def get_doc_for_upsert(record: Any) -> Optional[Tuple[str, str, Any]]:
     table = extract_dynamodb_table(record)
     if not table:
         return
 
+    event_id = record.get("eventID")
     body = unmarshal({"M": record.get("dynamodb", {}).get("NewImage", {})})
     if not body:
+        warn(
+            f"Skipping {table} record {event_id} ({extract_dynamodb_key(record)}): "
+            "no NewImage to upsert"
+        )
         return
     if table == "workflow_job":
         body = handle_workflow_job(body)
@@ -180,6 +193,10 @@ def get_doc_for_upsert(record: Any) -> Optional[Tuple[str, str, Any]]:
     id = extract_dynamodb_key(record)
     print(f"Parsing {id}: {json.dumps(body)}")
     if not id:
+        warn(f"Skipping {table} record {event_id}: no dynamoKey")
+        return
+    if table in TABLES_REQUIRING_ID and not body.get("id"):
+        warn(f"Skipping {table} record {event_id} ({id}): no id, partial item")
         return
     return table, id, body
 

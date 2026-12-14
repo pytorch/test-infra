@@ -12,7 +12,9 @@ import {
   renderInProgressLine,
   renderVerdictLine,
   selectAdvisorLines,
+  staticVerdictBadge,
   verdictBadge,
+  verdictBadgeForBucket,
   verdictCoversRun,
 } from "lib/advisor/advisorBadge";
 
@@ -49,6 +51,43 @@ describe("verdictBadge", () => {
     expect(verdictBadge("related", 0.8).label).toBe("probably related");
     expect(verdictBadge("related", 0.5).label).toBe("related (uncertain)");
   });
+
+  it("verdictBadgeForBucket gives the badge verdictBadge gives for that bucket's scores", () => {
+    for (const verdict of ["related", "not_related", "infra_issue", "unsure"]) {
+      expect(verdictBadgeForBucket(verdict, "high")).toEqual(
+        verdictBadge(verdict, 0.95)
+      );
+      expect(verdictBadgeForBucket(verdict, "med")).toEqual(
+        verdictBadge(verdict, 0.8)
+      );
+      expect(verdictBadgeForBucket(verdict, "low")).toEqual(
+        verdictBadge(verdict, 0.5)
+      );
+    }
+  });
+
+  it("staticVerdictBadge draws the advisor's badge for a verdict and bucket", () => {
+    expect(staticVerdictBadge("not_related", "high")).toEqual(
+      verdictBadgeForBucket("not_related", "high")
+    );
+    expect(staticVerdictBadge("related", "med")?.label).toBe(
+      "probably related"
+    );
+  });
+
+  it.each([
+    ["", "high"],
+    ["<script>", "high"],
+    ["revert", "high"],
+    ["not_related", ""],
+    ["not_related", "medium"],
+    ["not_related", "0.95"],
+  ])(
+    "staticVerdictBadge rejects verdict %j at bucket %j",
+    (verdict, bucket) => {
+      expect(staticVerdictBadge(verdict, bucket)).toBeNull();
+    }
+  );
 
   it("treats legacy 'revert' as the related pole", () => {
     expect(verdictBadge("revert", 0.95).label).toBe("related");

@@ -2,6 +2,7 @@ import { Client } from "@opensearch-project/opensearch";
 import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 import { isEligibleCommitForSimilarFailureCheck } from "lib/commitUtils";
+import { pinLedger } from "lib/crcr/crcrComment";
 import { buildGreenlightOpenedLine } from "lib/greenlight/greenlightComment";
 import {
   hasS3Log,
@@ -10,8 +11,10 @@ import {
 } from "lib/jobUtils";
 import {
   extractPrStatusSection,
+  fetchLiveLabels,
   fetchPrStatusState,
   hasPrStatusLabel,
+  PrStatusState,
   renderPrStatusSection,
   splicePrStatusSection,
 } from "lib/prStatus";
@@ -97,11 +100,10 @@ export const CANCELLED_STEP_ERROR = "##[error]The operation was canceled.";
 
 // Auto PR Triage runs on pull_request_target, so GitHub does not link a fork
 // PR's runs to the PR; the run list filtered by head branch finds them, even
-// after later pushes. The link is only shown for PRs with the label that starts
-// triage, and the list leaves out the runs every other label starts and skips.
+// after later pushes. The list leaves out the runs that unrelated label events
+// start and skip.
 // Only plain branch names are linked, so a branch name cannot break or inject
 // Markdown into the comment.
-const AUTO_PR_TRIAGE_LABEL = "open source";
 const AUTO_PR_TRIAGE_RUNS_URL =
   "https://github.com/pytorch/pytorch/actions/workflows/auto-pr-triage.yml";
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._\/-]+$/;
@@ -110,18 +112,16 @@ export function formDrciHeader(
   owner: string,
   repo: string,
   prNum: number,
-  headRef: string = "",
-  labels: string[] = []
+  headRef: string = ""
 ): string {
   // For PyTorch only
   if (isPyTorchPyTorch(owner, repo)) {
     const triageQuery = encodeURIComponent(
       `branch:${headRef} -is:skipped -is:cancelled`
     );
-    const triageLink =
-      labels.includes(AUTO_PR_TRIAGE_LABEL) && SAFE_BRANCH_RE.test(headRef)
-        ? `* :robot: See [Auto PR Triage runs for this PR](${AUTO_PR_TRIAGE_RUNS_URL}?query=${triageQuery})\n`
-        : "";
+    const triageLink = SAFE_BRANCH_RE.test(headRef)
+      ? `* :robot: See [Auto PR Triage runs for this PR](${AUTO_PR_TRIAGE_RUNS_URL}?query=${triageQuery})\n`
+      : "";
     return `## :link: Helpful Links
 ### :test_tube: See artifacts and rendered test results at [hud.pytorch.org/pr/${prNum}](${HUD_URL}/pr/${prNum})
 * :page_facing_up: Preview [Python docs built from this PR](${DOCS_URL}/${owner}/${repo}/${prNum}/${PYTHON_DOCS_PATH})
@@ -151,13 +151,12 @@ export function formDrciComment(
   // the comment rather than sitting below the CI results.
   prStatusSection: string = "",
   headRef: string = "",
-  labels: string[] = [],
   // Pre-rendered automated PR review section, carrying its own leading newline
   // (empty when the PR has no review). It sits right below the PR Status so a
   // finished verdict is visible next to the stage it explains.
   prReviewSection: string = ""
 ): string {
-  const header = formDrciHeader(owner, repo, pr_num, headRef, labels);
+  const header = formDrciHeader(owner, repo, pr_num, headRef);
   // The section ends in an HTML block, which a blank line must close before the
   // header's markdown heading.
   const review = prReviewSection ? `${prReviewSection}\n` : "";
@@ -175,18 +174,24 @@ export async function getDrciComment(
   repo: string,
   prNum: number
 ): Promise<{ id: number; body: string }> {
-  const commentsRes = await octokit.rest.issues.listComments({
-    owner: owner,
-    repo: repo,
-    issue_number: prNum,
-  });
-  for (const comment of commentsRes.data) {
-    if (
-      comment.user?.login === DRCI_COMMENT_AUTHOR &&
-      comment.body!.includes(DRCI_COMMENT_START)
-    ) {
-      return { id: comment.id, body: comment.body! };
+  const comments = await octokit.paginate(
+    octokit.rest.issues.listComments,
+    { owner, repo, issue_number: prNum },
+    (response, done) => {
+      const comment = response.data.find(
+        (comment) =>
+          comment.user?.login === DRCI_COMMENT_AUTHOR &&
+          comment.body?.includes(DRCI_COMMENT_START)
+      );
+      if (comment) {
+        done();
+        return [comment];
+      }
+      return [];
     }
+  );
+  if (comments.length) {
+    return { id: comments[0].id, body: comments[0].body! };
   }
   return { id: 0, body: "" };
 }
@@ -272,20 +277,20 @@ export async function upsertDrCiComment(
   const sev = getActiveSEVs(
     await fetchIssuesByLabel("ci: sev", /*cache*/ true)
   );
-  const prLabels: string[] = (context.payload.pull_request?.labels ?? []).map(
-    (label: { name: string }) => label.name
-  );
   // Open and synchronize events do not recalculate status, so preserve it while
-  // rebuilding the rest of the comment.
+  // rebuilding the rest of the comment. The CRCR results are rebuilt by the next
+  // sweep and the push may have invalidated them, so only the pin ledger is kept:
+  // it is invisible, and losing it would make that sweep page every on-call
+  // again for a failure they were already told about. The greenlight line is the
+  // only other thing this event has to say, and it shares the results slot.
   const drciComment = formDrciComment(
     prNum,
     owner,
     repo,
-    greenlightLine,
+    pinLedger(existingDrciComment) + greenlightLine,
     formDrciSevBody(sev),
     extractPrStatusSection(existingDrciComment),
-    context.payload.pull_request?.head?.ref ?? "",
-    prLabels
+    context.payload.pull_request?.head?.ref ?? ""
   );
 
   if (existingDrciComment === drciComment) {
@@ -320,8 +325,9 @@ export async function upsertDrCiComment(
 }
 
 /**
- * Updates only PR Status after a label or review webhook. Does nothing until
- * the sweep creates the Dr.CI comment, avoiding a resultless placeholder.
+ * Updates only PR Status, preserving the existing CI results. A precomputed
+ * state lets a status sweep reuse its policy reads and its dedicated app.
+ * Creation is opt-in: recovery can publish status before any CI results exist.
  */
 export async function upsertPrStatusSection(
   octokit: Octokit,
@@ -330,17 +336,24 @@ export async function upsertPrStatusSection(
   prNum: number,
   labels: string[],
   // Used to exclude the author from recovered reviewers if PR lookup fails.
-  authorLogin?: string
+  authorLogin?: string,
+  options: {
+    reader?: Octokit;
+    state?: PrStatusState;
+    createIfMissing?: boolean;
+  } = {}
 ) {
   if (!isPyTorchPyTorch(owner, repo)) {
     return;
   }
 
+  const reader = options.reader ?? octokit;
   // No workflow label means remove stale status without fetching reviews.
   let section = "";
+  let state: PrStatusState | null | undefined = options.state;
   if (hasPrStatusLabel(labels)) {
-    const state = await fetchPrStatusState(
-      octokit,
+    state ??= await fetchPrStatusState(
+      reader,
       owner,
       repo,
       prNum,
@@ -348,15 +361,36 @@ export async function upsertPrStatusSection(
       authorLogin
     );
     // Preserve published status when review state is unavailable.
-    if (state === null) {
+    if (state === null || state.reviewerLookupFailed) {
       return;
     }
-    section = renderPrStatusSection(state);
+    if (state.pullRequest?.state === "closed") {
+      return;
+    }
+    section = hasPrStatusLabel(state.labels)
+      ? renderPrStatusSection(state)
+      : "";
   }
 
   // Read the comment last to reduce lost updates from the concurrent CI sweep.
-  const { id, body } = await getDrciComment(octokit, owner, repo, prNum);
+  const { id, body } = await getDrciComment(reader, owner, repo, prNum);
   if (id === 0) {
+    if (options.createIfMissing && section && state) {
+      await octokit.rest.issues.createComment({
+        owner,
+        repo,
+        issue_number: prNum,
+        body: formDrciComment(
+          prNum,
+          owner,
+          repo,
+          "",
+          "",
+          section,
+          state.pullRequest?.headRef
+        ),
+      });
+    }
     return;
   }
 
@@ -371,6 +405,60 @@ export async function upsertPrStatusSection(
     repo,
     comment_id: id,
   });
+}
+
+/**
+ * Refresh the status for a full CI-comment rebuild using the dedicated reader.
+ * Null means preserve the existing section while still updating CI results;
+ * never fall back to PyTorchBot for status reads if the reader is unavailable.
+ * Live labels render queued status directly, without consulting reviewer
+ * responses or preserving stale workflow instructions.
+ */
+export async function getPrStatusForCi(
+  reader: Octokit | null,
+  owner: string,
+  repo: string,
+  prNumber: number
+): Promise<{
+  section: string;
+} | null> {
+  if (!isPyTorchPyTorch(owner, repo)) {
+    return { section: "" };
+  }
+  if (!reader) {
+    return null;
+  }
+  try {
+    // A pre-triage mirror cannot tell us whether labels have advanced yet.
+    const liveLabels = await fetchLiveLabels(reader, owner, repo, prNumber);
+    if (!hasPrStatusLabel(liveLabels)) {
+      return { section: "" };
+    }
+    const state = await fetchPrStatusState(
+      reader,
+      owner,
+      repo,
+      prNumber,
+      liveLabels
+    );
+    if (
+      !state ||
+      state.reviewerLookupFailed ||
+      state.pullRequest?.state === "closed"
+    ) {
+      return null;
+    }
+    if (!hasPrStatusLabel(state.labels)) {
+      return { section: "" };
+    }
+    return { section: renderPrStatusSection(state) };
+  } catch (error) {
+    console.error(
+      `PR status read failed for ${owner}/${repo}#${prNumber}`,
+      error
+    );
+    return null;
+  }
 }
 
 export async function hasSimilarFailures(

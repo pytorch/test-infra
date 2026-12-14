@@ -2,9 +2,13 @@
 // CI-driven sweep. Only that section changes, preserving existing CI results.
 
 import { upsertPrStatusSection } from "lib/drciUtils";
+import { requestOutstandingChangesReviewers } from "lib/prReview/reReviewRequests";
 import {
+  AUTO_PR_TRIAGE_OUTCOME_LABELS,
   fetchLiveLabels,
   hasPrStatusLabel,
+  isAwaitingInProgress,
+  isPrStatusEligible,
   PR_STATUS_LABEL_IN_PROGRESS,
   PR_STATUS_LABEL_READY_FOR_REVIEW,
   PR_STATUS_LABEL_REVIEW_OPT_OUT,
@@ -13,7 +17,7 @@ import {
 } from "lib/prStatus";
 import { PR_CHANGES_REQUESTED } from "lib/reviewApproval";
 import { Context, Probot } from "probot";
-import { isInPreReview, markInProgressIfAccepted } from "./preReviewUtils";
+import { markTriagedInProgress } from "./triagedPromotion";
 import { hasVerifiedHumanWritePermissions, isPyTorchPyTorch } from "./utils";
 
 async function removeLabelIfPresent(
@@ -51,6 +55,55 @@ async function handle(
 
   const payload = context.payload as any;
 
+  // A draft leaves the PR workflow. Clearing its stage and triage outcome lets
+  // Auto PR Triage run again on ready_for_review; the opt-out labels stay.
+  const draftResetLabels = [
+    PR_STATUS_LABEL_IN_PROGRESS,
+    PR_STATUS_LABEL_READY_FOR_REVIEW,
+    ...AUTO_PR_TRIAGE_OUTCOME_LABELS,
+  ];
+  if (
+    payload.action === "converted_to_draft" &&
+    draftResetLabels.some((label) => labels.includes(label))
+  ) {
+    // A delayed webhook can arrive after the PR is marked ready again.
+    const live = (
+      await context.octokit.pulls.get({
+        owner,
+        repo,
+        pull_number: pullRequest.number,
+      })
+    ).data;
+    if (live.state !== "open" || !live.draft) return;
+    labels = live.labels.map((label) => label.name);
+    const toRemove = draftResetLabels.filter((label) => labels.includes(label));
+    if (toRemove.length === 0) return;
+    context.log(
+      `Clearing ${toRemove.join(", ")} from ${owner}/${repo}#${
+        pullRequest.number
+      }, moved back to draft`
+    );
+    for (const name of toRemove) {
+      await removeLabelIfPresent(context, name);
+    }
+    // The workflow filter below would skip a PR left without status labels,
+    // whose stale section must still be removed.
+    await upsertPrStatusSection(
+      context.octokit as any,
+      owner,
+      repo,
+      pullRequest.number,
+      await fetchLiveLabels(
+        context.octokit as any,
+        owner,
+        repo,
+        pullRequest.number
+      ),
+      pullRequest.user?.login
+    );
+    return;
+  }
+
   const isOptOutLabelEvent =
     payload.action === "labeled" &&
     (payload.label?.name === PR_STATUS_LABEL_REVIEW_OPT_OUT ||
@@ -70,8 +123,11 @@ async function handle(
     payload.action === "review_requested" ||
     payload.action === "review_request_removed"
   ) {
-    // Reviewer assignments only affect pre-review status.
-    if (!labels.includes(PR_STATUS_LABEL_TRIAGED)) {
+    // Assignments also change the live list of maintainers asked for re-review.
+    if (
+      !labels.includes(PR_STATUS_LABEL_TRIAGED) &&
+      !labels.includes(PR_STATUS_LABEL_READY_FOR_REVIEW)
+    ) {
       return;
     }
   } else if (payload.action === "edited" && !payload.changes?.base) {
@@ -105,22 +161,52 @@ async function handle(
   }
 
   // Opting out skips the readiness checks, whichever of the two labels
-  // arrived second. Opted-out ready PRs stay ready after a change request.
+  // arrived second. Draft/closed PRs resume on ready/reopen. Opted-out ready
+  // PRs stay ready after a change request.
   if (
-    isOptOutLabelEvent &&
+    (isOptOutLabelEvent ||
+      payload.action === "ready_for_review" ||
+      payload.action === "reopened") &&
     labels.includes(PR_STATUS_LABEL_REVIEW_OPT_OUT) &&
     labels.includes(PR_STATUS_LABEL_IN_PROGRESS)
   ) {
-    await context.octokit.issues.addLabels(
-      context.issue({ labels: [PR_STATUS_LABEL_READY_FOR_REVIEW] })
-    );
-    await removeLabelIfPresent(context, PR_STATUS_LABEL_IN_PROGRESS);
-    labels = await fetchLiveLabels(
-      context.octokit as any,
-      owner,
-      repo,
-      pullRequest.number
-    );
+    // GitHub rejects review requests on drafts. A delayed webhook can predate
+    // a draft conversion or label change, so verify eligibility before writes.
+    const live = (
+      await context.octokit.pulls.get({
+        owner,
+        repo,
+        pull_number: pullRequest.number,
+      })
+    ).data;
+    if (live.state !== "open") return;
+    labels = live.labels.map((label) => label.name);
+    if (
+      !live.draft &&
+      live.user?.login &&
+      labels.includes(PR_STATUS_LABEL_REVIEW_OPT_OUT) &&
+      labels.includes(PR_STATUS_LABEL_IN_PROGRESS)
+    ) {
+      if (!labels.includes(PR_STATUS_LABEL_READY_FOR_REVIEW)) {
+        await requestOutstandingChangesReviewers(
+          context.octokit as any,
+          owner,
+          repo,
+          pullRequest.number,
+          live.user.login
+        );
+      }
+      await context.octokit.issues.addLabels(
+        context.issue({ labels: [PR_STATUS_LABEL_READY_FOR_REVIEW] })
+      );
+      await removeLabelIfPresent(context, PR_STATUS_LABEL_IN_PROGRESS);
+      labels = await fetchLiveLabels(
+        context.octokit as any,
+        owner,
+        repo,
+        pullRequest.number
+      );
+    }
   }
 
   // A maintainer requesting changes sends a ready PR back to in progress,
@@ -150,6 +236,17 @@ async function handle(
     );
   }
 
+  if (isAwaitingInProgress(labels) && isPrStatusEligible(pullRequest)) {
+    await markTriagedInProgress(
+      context.octokit as any,
+      context.octokit as any,
+      owner,
+      repo,
+      pullRequest.number
+    );
+    return;
+  }
+
   await upsertPrStatusSection(
     context.octokit as any,
     owner,
@@ -158,25 +255,6 @@ async function handle(
     labels,
     pullRequest.user?.login
   );
-
-  // Removing a pending reviewer, or assigning one who already commented an
-  // accept, can complete agreement without a reaction or accept command. This
-  // runs after the upsert so the labeled webhook renders the newer status.
-  if (
-    (payload.action === "review_requested" ||
-      payload.action === "review_request_removed") &&
-    pullRequest.user?.login &&
-    isInPreReview(pullRequest)
-  ) {
-    await markInProgressIfAccepted(
-      context.octokit as any,
-      owner,
-      repo,
-      pullRequest.number,
-      labels,
-      pullRequest.user.login
-    );
-  }
 }
 
 export default function prStatusBot(app: Probot): void {
@@ -184,11 +262,14 @@ export default function prStatusBot(app: Probot): void {
     [
       "pull_request.labeled",
       "pull_request.unlabeled",
-      // Reviewer requests affect pre-review status.
+      // Reviewer requests affect re-review status.
       "pull_request.review_requested",
       // Retargeting changes the files an approval must cover.
       "pull_request.edited",
       "pull_request.review_request_removed",
+      "pull_request.converted_to_draft",
+      "pull_request.ready_for_review",
+      "pull_request.reopened",
       // Submitted or dismissed reviews can change approval.
       "pull_request_review.submitted",
       "pull_request_review.dismissed",

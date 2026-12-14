@@ -3,14 +3,20 @@ import _ from "lodash";
 import { updateDrciComments } from "pages/api/drci/drci";
 import shlex from "shlex";
 import { queryClickhouseSaved } from "../clickhouse";
+import { downstreamRepoFromCheckRunName } from "../crcr/crcrUtils";
 import { fetchCrcrAllowlist } from "../crcrAllowlist";
 import {
+  AUTO_PR_TRIAGE_OPT_OUT_LABEL,
+  AUTO_PR_TRIAGE_OUTCOME_LABELS,
+  AUTO_PR_TRIAGE_RETRIGGER_LABEL,
+  fetchLiveLabels,
   PR_STATUS_LABEL_IN_PROGRESS,
   PR_STATUS_LABEL_READY_FOR_REVIEW,
   PR_STATUS_LABEL_REVIEW_OPT_OUT,
 } from "../prStatus";
 import {
   getApprovalStatusFromReviews,
+  isAutomatedReview,
   PR_APPROVED,
   PR_CHANGES_REQUESTED,
 } from "../reviewApproval";
@@ -20,13 +26,12 @@ import {
   BOT_MANAGED_PR_LABELS,
   cherryPickClassifications,
 } from "./Constants";
-import { downstreamRepoFromCheckRunName } from "./crcrOncallBot";
-import { isInPreReview, markInProgressIfAccepted } from "./preReviewUtils";
+import { addCiflowLabelsAtMerge } from "./mergeCiflowLabels";
 import PytorchBotLogger from "./pytorchbotLogger";
 import {
   hasWritePermissions as _hasWP,
   addLabels,
-  CachedConfigTracker,
+  CachedLabelerConfigTracker,
   hasApprovedPullRuns,
   hasVerifiedHumanWritePermissions,
   isFirstTimeContributor,
@@ -38,8 +43,6 @@ import {
 
 export const CIFLOW_TRUNK_LABEL = "ciflow/trunk";
 export const CIFLOW_PULL_LABEL = "ciflow/pull";
-// The automated PR review posts its reviews as this GitHub App.
-export const AUTOMATED_REVIEWER_LOGIN = "github-actions[bot]";
 // ShipIt (codesync) posts the merge command for a co-dev PR as this App once
 // its Phabricator diff has landed.
 export const SHIPIT_MERGE_LOGIN = "meta-codesync[bot]";
@@ -54,7 +57,7 @@ export interface PytorchbotParams {
   commentId: number;
   commentBody: string;
   useReactions: boolean;
-  cachedConfigTracker: CachedConfigTracker;
+  cachedConfigTracker: CachedLabelerConfigTracker;
 }
 
 class PytorchBotHandler {
@@ -68,7 +71,7 @@ class PytorchBotHandler {
   login: string;
   commentBody: string;
   headSha: string | undefined;
-  cachedConfigTracker: CachedConfigTracker;
+  cachedConfigTracker: CachedLabelerConfigTracker;
 
   forceMergeMessagePat = new RegExp("^\\s*\\S+\\s+\\S+.*");
 
@@ -190,6 +193,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
   // With ignoreAutomatedReview, the automated PR review's reviews are dropped
   // when its own verdict is changes requested, so that request cannot block the
   // merge. Any other verdict of its (e.g. an approval) is kept and still counts.
+  // Its logins count as one reviewer: a change request by either drops both.
   async getApprovalStatus(ignoreAutomatedReview = false): Promise<string> {
     let reviews: PullRequestReview[] = await this.ctx.octokit.paginate(
       this.ctx.octokit.pulls.listReviews,
@@ -203,7 +207,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
     const isPyTorchPyTorchRepo = isPyTorchPyTorch(this.owner, this.repo);
     if (ignoreAutomatedReview) {
       const isAutomated = (review: PullRequestReview) =>
-        review.user?.login === AUTOMATED_REVIEWER_LOGIN;
+        isAutomatedReview(review, isPyTorchPyTorchRepo);
       const automatedVerdict = getApprovalStatusFromReviews(
         reviews.filter(isAutomated),
         isPyTorchPyTorchRepo
@@ -316,6 +320,7 @@ The explanation needs to be clear on why this is needed. Here are some good exam
         return;
       }
 
+      const addedLabels: string[] = [];
       let labels: string[] = this.ctx.payload?.issue?.labels.map(
         (e: any) => e["name"]
       );
@@ -341,10 +346,22 @@ The explanation needs to be clear on why this is needed. Here are some good exam
           return;
         }
         await addLabels(this.ctx, [CIFLOW_TRUNK_LABEL]);
+        addedLabels.push(CIFLOW_TRUNK_LABEL);
       }
       if (!(await this.hasCiFlowPull())) {
         await addLabels(this.ctx, [CIFLOW_PULL_LABEL]);
+        addedLabels.push(CIFLOW_PULL_LABEL);
       }
+      await addCiflowLabelsAtMerge({
+        octokit: this.ctx.octokit,
+        owner: this.owner,
+        repo: this.repo,
+        prNumber: this.prNum,
+        addedLabels,
+        loadLabelerConfig: () =>
+          this.cachedConfigTracker.loadLabelsConfig(this.ctx),
+        log: this.ctx.log,
+      });
     }
 
     await this.dispatchEvent("try-merge", {
@@ -577,50 +594,6 @@ The explanation needs to be clear on why this is needed. Here are some good exam
     await updateDrciComments(ctx.octokit, owner, repo, [prNum]);
   }
 
-  async handlePreReviewAccept() {
-    await this.logger.log("pre-review accept");
-    const { ctx, owner, repo, prNum } = this;
-    if (!isPyTorchPyTorch(owner, repo)) {
-      return;
-    }
-
-    const login = this.getCommandAuthor();
-    const pr = ctx.payload?.issue ?? ctx.payload?.pull_request;
-    if (!login || !pr?.user?.login) {
-      return;
-    }
-    if (!isInPreReview(pr)) {
-      return await this.rejectComment();
-    }
-    // The scheduled run only checks PRs with a thumbs-up, so this lets it retry
-    // accepts that don't complete agreement now, such as a failed check or a
-    // reviewer who is removed or triaged added later
-    await ctx.octokit.rest.reactions.createForIssue({
-      owner,
-      repo,
-      issue_number: prNum,
-      content: "+1",
-    });
-    // Only acknowledge accepts that count toward the in progress label
-    if (
-      (
-        await markInProgressIfAccepted(
-          ctx.octokit,
-          owner,
-          repo,
-          prNum,
-          pr.labels.map((label: any) => label.name),
-          pr.user.login,
-          [login]
-        )
-      ).countedFrom.includes(login)
-    ) {
-      await this.ackComment();
-    } else {
-      await this.rejectComment();
-    }
-  }
-
   // The review workflow treats `in progress` being labeled by pytorch-bot as a
   // request to review again, so cycling the label re-runs it.
   async handleReview() {
@@ -658,6 +631,55 @@ The explanation needs to be clear on why this is needed. Here are some good exam
       repo,
       issue_number: prNum,
       labels: [PR_STATUS_LABEL_IN_PROGRESS],
+    });
+    await this.ackComment();
+  }
+
+  // Follows the rerun steps of Auto PR Triage: a run is a no-op while its
+  // outcome labels or opt-out are present, and a `bot-retriage` labeled event
+  // starts one. Anyone may run it, so abuse is visible in the PR's timeline.
+  async handleTriage() {
+    await this.logger.log("triage");
+    const { ctx, owner, repo, prNum } = this;
+    const reject = async (message: string) => {
+      await this.rejectComment();
+      await this.addComment(message);
+    };
+    if (!isPyTorchPyTorch(owner, repo)) {
+      return await reject("Auto PR Triage only runs on pytorch/pytorch.");
+    }
+
+    const labels = await fetchLiveLabels(ctx.octokit, owner, repo, prNum);
+    if (labels.includes(AUTO_PR_TRIAGE_OPT_OUT_LABEL)) {
+      return await reject(
+        `Auto PR Triage skips PRs labeled \`${AUTO_PR_TRIAGE_OPT_OUT_LABEL}\`.`
+      );
+    }
+
+    const labelsToRemove = [
+      ...AUTO_PR_TRIAGE_OUTCOME_LABELS,
+      AUTO_PR_TRIAGE_RETRIGGER_LABEL,
+    ].filter((label) => labels.includes(label));
+    for (const name of labelsToRemove) {
+      try {
+        await ctx.octokit.issues.removeLabel({
+          owner,
+          repo,
+          issue_number: prNum,
+          name,
+        });
+      } catch (error) {
+        // Already removed, e.g. by a concurrent triage command
+        if ((error as { status?: number }).status !== 404) {
+          throw error;
+        }
+      }
+    }
+    await ctx.octokit.issues.addLabels({
+      owner,
+      repo,
+      issue_number: prNum,
+      labels: [AUTO_PR_TRIAGE_RETRIGGER_LABEL],
     });
     await this.ackComment();
   }
@@ -707,9 +729,6 @@ The explanation needs to be clear on why this is needed. Here are some good exam
       split_args = shlex.split(inputArgs);
       args = parser.parse_args(split_args);
     } catch (err: any) {
-      if (split_args[0] === "pre-review") {
-        await this.rejectComment();
-      }
       // If the args are invalid, comment with the error + some help.
       await this.addComment(
         "❌ 🤖 pytorchbot command failed: \n```\n" +
@@ -750,11 +769,11 @@ The explanation needs to be clear on why this is needed. Here are some good exam
         case "drci": {
           return await this.handleDrCI();
         }
-        case "pre-review": {
-          return await this.handlePreReviewAccept();
-        }
         case "review": {
           return await this.handleReview();
+        }
+        case "triage": {
+          return await this.handleTriage();
         }
         case "lint":
         case "fix-lint":

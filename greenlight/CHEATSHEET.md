@@ -6,11 +6,14 @@ directory. `just` is the front-end for every workflow — run `just` or
 
 PyTorch Green Light runs one iteration of its `review` phase and exits (cron-like), or
 loops as a daemon with `--loop`; in production the scheduled scan runs as the `greenlight-scan`
-AWS Lambda (EventBridge `rate(5 minutes)`), with the CLI modes kept for local use. It also has the
-one-shot `verdict` and `drci-poke` subcommands:
+AWS Lambda (EventBridge `rate(2 minutes)`; a planner invokes one worker per configured repo), with
+the CLI modes kept for local use. It also has the
+one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
 
-- `review` — scan the open PRs from the evaluation cohort in `pytorch/pytorch` (every
-  `approved_by` login in `merge_rules.yaml`, team refs expanded, minus bots and minus greenlight
+- `review` — scan the open PRs from the evaluation cohort in `--repo` (default `pytorch/pytorch`;
+  its `.github/greenlight/config.yml` decides the mode, `check-config PATH --repo R` validates one, [REPOS.md](REPOS.md)) (every
+  `approved_by` login in `merge_rules.yaml`, team refs expanded, or on a `write_permission` repo every
+  User account with push access, or maintain with `minimum_role: maintain`, minus bots and minus greenlight
   itself); for each, compute its fingerprint (`eval_hash`), read its latest state from
   `misc.greenlight_pr_state`, and dispatch the reviewer workflow
   (`greenlight-pr-review.yml` on `pytorch/test-infra`) for new or changed eligible PRs. A full tick
@@ -36,8 +39,8 @@ one-shot `verdict` and `drci-poke` subcommands:
   full tick. Each bump, a bot's comment edit such as Dr. CI's included, costs a fresh fetch on every
   tick until one finds it at least two minutes old: at most two with ticks two minutes or more apart,
   more on a `--loop` daemon (60 s apart by default). A change to the approver set refetches every PR
-  on the next tick, and a `--loop` host needs a synced clock. A warm Lambda keeps the tick memory,
-  kept fingerprints included, between invocations; a CLI one-shot always lists in full, and `--pr`
+  on the next tick, and a `--loop` host needs a synced clock. The Lambda keeps each repo's tick
+  memory, kept fingerprints included, in its DynamoDB state table between invocations; a CLI one-shot always lists in full, and `--pr`
   never lists or touches the kept fingerprints. A reverted PR —
   labeled `Reverted`, or with a `REVERTED` row already recorded — is excluded permanently on every
   path: greenlight revokes its own approving review, records the `REVERTED` row unless it is
@@ -48,23 +51,28 @@ one-shot `verdict` and `drci-poke` subcommands:
   `updated_at` is older than `PYTORCH_GREENLIGHT_REVIEW_WINDOW_HOURS` (default 24), or that carries
   the `Stale` label, is skipped without fingerprinting unless a review is in-flight or retry-eligible
   (cancelled/failed); an explicit `@greenlight recheck` (the `--pr` path) reviews it regardless. A PR a
-  human has already decided — approved by a `merge_rules.yaml` approver (bots excluded) or with
+  human has already decided — approved by a `merge_rules.yaml` approver or, on a `write_permission` repo,
+  a holder of its minimum role (bots excluded) or with
   changes requested by any non-bot reviewer — is also skipped without fingerprinting or dispatch,
   and no state is written, so the scan resumes if that changes. Needs
   `PYTORCH_GREENLIGHT_GITHUB_TOKEN`; any scan with at least one PR also reads ClickHouse
-  (`CLICKHOUSE_*`). Only a PR whose author is named by a `merge_rules.yaml` rule that covers every
-  file the PR changes — for a path-scoped rule, only on a PR based on `main`, on a ghstack PR or on a
-  PR in a GitHub-native stack whose trunk is `main` — is
-  fingerprinted and dispatched. Every other listed PR is still state-read and revert-guarded but
-  never dispatched, and when it is inside the review window and not labelled `Stale`, and its
-  latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — the
+  (`CLICKHOUSE_*`). Only a PR on a base trymerge accepts by branch name — `main`, a ghstack PR's, or
+  a GitHub-native stack's whose trunk is `main` — and whose author is named by one valid
+  `merge_rules.yaml` rule that covers every file it changes (or, on a `write_permission` repo, a User
+  with write access, or maintain per `minimum_role`, covering every path) is fingerprinted and dispatched: the same
+  rule the verdict and the `--pr` gate apply, checked at the head the files were read at, so a review
+  it dispatches is recorded in shadow only after a retarget, a push past that head, or a `--pr` race. An author no catch-all rule names costs one files read per PR per pass. Every other listed PR is still
+  state-read and revert-guarded but not dispatched, and when it is inside the review window and not labelled `Stale`, and its
+  latest recorded row is a `LAND`, the scan dismisses greenlight's approval. A shadow review — a
+  repo whose config is not served and `active` (`mode: shadow`, `mode: off`, or safety-only), the
   verdict's record-time downgrade, `verdict --shadow`, or a local `--allow-untrusted-author` run —
-  is never approved, always dismisses any prior greenlight approval, is filtered out of both
-  Dr. CI's render and the land-time merge gate, and is not poked to Dr. CI; a `REVERTED` row on a
-  PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
-  `--pr` needs a target whose author is eligible for that PR (see below). Onboarding or offboarding
-  an author is a `merge_rules.yaml` change in `pytorch/pytorch`, live on the scheduled scan's next
-  pass (a `--loop` daemon caches the rules for `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS`); an
+  is never approved, always dismisses any prior greenlight approval, posts no GreenLight status
+  comment (shadow markers included), is filtered out of both Dr. CI's render and the land-time merge
+  gate, and is not poked to Dr. CI; a `REVERTED` row on a PR with a recorded row is never shadow. `--requester` needs a login in the evaluation cohort, and
+  `--pr` needs an eligible target (see below). Onboarding or offboarding
+  an author is a `merge_rules.yaml` change in the repo (on a `write_permission` repo, a change to who holds
+  its minimum role: push access, or maintain with `minimum_role: maintain`), live on the scan once its cached rules are
+  `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS` old (kept between scans in one process); an
   author no rule names drops out of the listing and keeps any approval until it is dismissed by
   hand. [TRUSTED_AUTHORS.md](TRUSTED_AUTHORS.md) has the details. Every listing tick that reaches its
   dispatch phase without a rate limit also supersedes, restores or re-applies the `GL/*` labels of its
@@ -74,20 +82,25 @@ one-shot `verdict` and `drci-poke` subcommands:
 - `verdict` — record a PR-review verdict to `misc.greenlight_pr_state` (storing the
   passed-in `eval_hash` verbatim) and, for `LAND`/`NO_LAND`, act on the PR (approve, or
   dismiss greenlight's prior approval, then set the `GL/approved` or `GL/human` label unless
-  shadow). It also upserts the status comment, except on
-  `pytorch/pytorch`, where Dr. CI renders that state in its own comment instead. `--shadow`
-  records the verdict with no authority; for `LAND`/`NO_LAND` the flag is OR-ed with a merge-rule
-  check at record time (one rule naming the author and covering every file the reviewed commit
-  changes), so a disagreement withholds the approval, and a check that cannot complete fails the
+  shadow). It also upserts the status comment, except for a shadow row and on a `status_comment: drci`
+  repo (`pytorch/pytorch`), where Dr. CI renders that state in its own comment instead. `--shadow`
+  records the verdict with no authority, as does a repo whose config, read at record time, is not served and
+  `active`; for `LAND`/`NO_LAND` the flag is OR-ed with an eligibility
+  check at record time (one valid rule naming the author covering every changed file, or on a `write_permission`
+  repo a User holding its minimum role, and the PR still at the reviewed head on a
+  base trymerge accepts), so a disagreement withholds the approval, and a check that cannot complete fails the
   command with no row emitted. Runs once, never as a daemon.
 - `drci-poke` — ask Dr. CI to rebuild one PR's comment now rather than at its next
   15-minute sweep. Waits `PYTORCH_GREENLIGHT_DRCI_POKE_DELAY_SECONDS` first so the
   just-written state row reaches ClickHouse. Never fails: every error is logged and
   swallowed. Runs once, never as a daemon.
+- `check-config` — validate a repo's `.github/greenlight/config.yml` offline (`check-config PATH
+  --repo OWNER/NAME`), reporting every problem and, for `pytorch/pytorch`, every value its built-in
+  entry pins or ignores. Exits non-zero on any problem ([REPOS.md](REPOS.md)).
 
 The delegation has a side the greenlight repo does not control: the HUD renders the Green Light
 section for the repos in `GREENLIGHT_REPOS` (`torchci/lib/greenlight/greenlightConfig.ts`), and
-greenlight suppresses its own comment for the repos in `constants.DRCI_STATUS_COMMENT_REPOS`. A
+greenlight suppresses its own comment for its `drci` entries, held to `constants.DRCI_STATUS_COMMENT_REPOS`. A
 repo in the second list but not the first is auto-approved with no status anywhere, so change
 both together; `greenlight/tests/test_render_sync.py` fails when they drift apart.
 
@@ -111,8 +124,8 @@ pytest, yamllint) into `.venv`.
 ```bash
 just review                          # one scan + dispatch iteration, then exit
 just run <args>                      # pass arbitrary args to the greenlight CLI (review is a shortcut)
-just review --pr 123                 # scan only PR #123 (its author must be eligible for it)
-just review --pr 123 --requester alice  # recheck PR #123 for alice (author eligible for it, alice in the evaluation cohort)
+just review --pr 123                 # scan only PR #123 (it must be eligible)
+just review --pr 123 --requester alice  # recheck PR #123 for alice (PR eligible, alice in the evaluation cohort)
 just review --max 5                  # cap this iteration at 5 dispatches
 just review --ref my-branch          # dispatch the reviewer workflow at this test-infra ref (default main)
 just review --timeout-minutes 60     # re-dispatch an in-flight review after 60 min (default 45)
@@ -139,7 +152,7 @@ re-dispatches, rather than cancelling and restarting one that is still running; 
 
 A recheck dispatches `greenlight-review.yml` as `--pr N --requester <login>`, by hand: no
 `pytorch/pytorch` workflow turns an `@greenlight recheck` comment into that dispatch. The scan
-is the sole authorizer: `--pr` refuses unless PR N's author is eligible for it, and `--requester`
+is the sole authorizer: `--pr` refuses unless PR N is eligible, and `--requester`
 refuses unless the commenter is in the evaluation cohort, matched case-insensitively. A refusal is
 a clean exit 0, but a refused target with an author login still goes through the revert guard,
 which can revoke and record, and a failure there fails the run. The
@@ -149,15 +162,12 @@ approved) while an eligible one behaves exactly as in production. It is never a 
 recheck skips a PR already reviewed at its current fingerprint. Eligibility is not part of the
 fingerprint, so a PR already reviewed in shadow, or one whose approval the scan dismissed while it
 was ineligible, is not re-reviewed when it becomes eligible, whatever the cause: a rule naming its
-author or covering its files, a retarget to `main`, or a change to the eligibility check. A push, a
-comment the fingerprint covers, or a local `just review --pr N --force` re-reviews it.
-A path-scoped author's PR pushed between the gate's
-files read and its fingerprint is deferred: the run exits 0 without dispatching, and can be run
-again. Unlike the listing scan, `--pr` ignores an existing approval and reviews anyway; if the PR
+author or covering its files, a retarget to `main`, or a change to the eligibility check. A push, a comment the
+fingerprint covers, or a local `just review --pr N --force` re-reviews it. Unlike the listing scan, `--pr` ignores an existing approval and reviews anyway; if the PR
 has a changes-requested review it does not review but posts a single comment that it will not
 re-review while a reviewer's requested changes stand, reconsidering once the reviewer dismisses or
 resolves that review. That refusal comment carries its own marker and is posted by greenlight on
-every repo, `pytorch/pytorch` included — only the status comment is delegated to Dr. CI. The
+every non-shadow repo, `pytorch/pytorch` included — only the status comment is delegated to Dr. CI. The
 command is not yet advertised in the status surface.
 
 Daemon mode loops the phase on an interval:
@@ -174,12 +184,12 @@ only between iterations.
 
 Config comes from `PYTORCH_GREENLIGHT_*` env vars plus the unprefixed `BOT_LOGIN`; CLI flags
 `--interval`, `--log-level`, and `--lock-path` override the matching env vars, and `review` adds
-the scan flags `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
+the scan flags `--repo`, `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BOT_LOGIN` | unset | The App's own `<slug>[bot]` login; author-scopes the recheck-refusal comment and picks out greenlight's approvals to revoke on a reverted or ineligible PR. Must be App-shaped when set; either revocation refuses the scan without it |
-| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra` plus PR write on `pytorch/pytorch` (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels); `verdict` needs PR write (approval, dismissal, `GL/*` label) plus Contents: read on `pytorch/pytorch` and Members: read on the `pytorch` org (for its merge-rule check) |
+| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra` plus Contents: read (its `.github/greenlight/config.yml`) and PR write on the scanned repo (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels); `verdict` needs PR write (approval, dismissal, `GL/*` label) plus Contents: read on the PR's repo and Members: read on the `pytorch` org (for its merge-rule check) |
 | `PYTORCH_GREENLIGHT_INTERVAL_SECONDS` | `60` | Seconds between iterations in `--loop` mode |
 | `PYTORCH_GREENLIGHT_LOG_LEVEL` | `INFO` | Logging level (`INFO`, `DEBUG`, ...) |
 | `PYTORCH_GREENLIGHT_LOCK_PATH` | unset | Single-instance lock file (unset = no lock) |
@@ -191,6 +201,9 @@ the scan flags `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 | `PYTORCH_GREENLIGHT_DRCI_TOKEN` | unset | Dr. CI endpoint key for `drci-poke` and `review`'s dispatch poke (`DRCI_BOT_KEY`); unset skips the poke |
 | `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN` | unset | Optional `x-hud-internal-bot` header value for either poke (`HUD_API_TOKEN`); clears HUD's bot challenge, not an endpoint credential |
 | `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | `greenlight-scan` Lambda only: dispatch cap for the scheduled pass, passed through as `review --max` (`0` fingerprints nothing afresh and dispatches nothing; the scan still lists, still revokes on reverted or ineligible PRs, and still runs its `GL/*` label pass, which then supersedes a human-decided PR only on a fast tick, from its kept result). Non-negative integer, with no upper bound enforced — roughly 30-50 is what fits the 300 s timeout; elsewhere use `--max` |
+| `PYTORCH_GREENLIGHT_STATE_TABLE` | unset (required) | `greenlight-scan` Lambda only: DynamoDB table for leases, the rate-limit latch, discovery and per-repo scan state |
+| `PYTORCH_GREENLIGHT_MAX_WORKERS` | `8` | `greenlight-scan` Lambda only: repo workers running at once (reserved concurrency = this + 2) |
+| `PYTORCH_GREENLIGHT_DISCOVERY_TTL_SECONDS` | `600` | `greenlight-scan` Lambda only: how long the planner reuses its configured-repo list |
 
 Raise verbosity with `--log-level DEBUG` (or `PYTORCH_GREENLIGHT_LOG_LEVEL=DEBUG`); DEBUG also
 logs the resolved `Config`.
@@ -202,8 +215,10 @@ just package   # build dist/greenlight-scan.zip (linux x86_64 / cp313 wheels) fo
 ```
 
 In production the scheduled scan runs as the `greenlight-scan` AWS Lambda
-(`pytorch-gha-infra-2`, `us-east-1`, EventBridge `rate(5 minutes)`), not via the CLI or a GHA
-workflow. The zip ships in test-infra's shared lambda release: a push to `main` touching
+(`pytorch-gha-infra-2`, `us-east-1`, EventBridge `rate(2 minutes)`), not via the CLI or a GHA
+workflow: each tick's planner invokes one worker per configured repo with no live lease (at most
+`PYTORCH_GREENLIGHT_MAX_WORKERS`), every repo through the same path, state in the DynamoDB table
+`PYTORCH_GREENLIGHT_STATE_TABLE` ([REPOS.md](REPOS.md) "Which repos the scheduled scan serves"). The zip ships in test-infra's shared lambda release: a push to `main` touching
 `greenlight/**` cuts a `v<timestamp>` tag whose Release carries `greenlight-scan.zip` alongside
 the other lambda zips -> pin that tag in the `pytorch-gha-infra-2` `runners/common/Terrafile`
 -> `terraform apply` in `runners/regions/us-east-1`.
@@ -212,7 +227,7 @@ the other lambda zips -> pin that tag in the `pytorch-gha-infra-2` `runners/comm
 
 The end-to-end flow, per cohort PR:
 
-1. `review` reads `merge_rules.yaml`, then scans the open PRs it lists (every one on a full tick;
+1. `review` reads `merge_rules.yaml` (or a `write_permission` repo's writers), then scans the open PRs it lists (every one on a full tick;
    on a fast tick, the recently updated ones plus the open `Reverted`-labelled ones),
    dropping any draft PR from the listing outright — never fingerprinted or dispatched, though
    a `--pr` run still reviews a draft. It
@@ -223,10 +238,11 @@ The end-to-end flow, per cohort PR:
    For each remaining PR it computes its fingerprint (`eval_hash`) — unless
    the PR's `updated_at` is older than `PYTORCH_GREENLIGHT_REVIEW_WINDOW_HOURS` (default 24) or it
    carries the `Stale` label, and it has no in-flight or retry-eligible (cancelled/failed) review,
-   or a human has already decided it (approved by a `merge_rules.yaml` approver with bots excluded,
+   or a human has already decided it (approved by a `merge_rules.yaml` approver or, on a
+   `write_permission` repo, a holder of its minimum role, bots excluded,
    or changes requested by any non-bot reviewer), in which case it is skipped without fingerprinting
-   (an explicit `@greenlight recheck` via `--pr` reviews it regardless). A PR whose author is not
-   eligible for it is held out before that human-decision check — after the revert guard, so the
+   (an explicit `@greenlight recheck` via `--pr` reviews it regardless). A PR that is not
+   eligible is held out before that human-decision check — after the revert guard, so the
    exclusion above still applies to it, and never on the `--pr` path, where the target-author gate
    has already decided — and when it is inside the review window and not labelled `Stale`, and its
    latest recorded row is a `LAND`, the scan dismisses greenlight's approval instead of dispatching

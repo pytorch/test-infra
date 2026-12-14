@@ -106,6 +106,10 @@ export interface RecentWorkflowsData extends BasicJobData {
   // to run (ex .github/workflows/trunk.yml) together even when they have
   // different names.
   workflowUniqueId: number;
+  // Provenance of the trusted capture workflow, used by PR review recovery.
+  workflowPath?: string;
+  workflowEvent?: string;
+  prDraft?: boolean;
   jobName: string;
   id: number;
   completed_at: string;
@@ -122,6 +126,23 @@ export interface RecentWorkflowsData extends BasicJobData {
   downstreamLevel?: string;
   /** CRCR downstream repo ("org/repo") — set by fetchCrcrWorkflows. */
   downstreamRepo?: string;
+  /** CRCR downstream triage verdict JSON, "" when none — set by fetchCrcrWorkflows. */
+  triageVerdictJson?: string;
+  /**
+   * CRCR workflow run attempt — set by fetchCrcrWorkflows. A re-run of a run
+   * produces a separate row at a higher attempt, so a consumer that wants the
+   * job's current state reads it with runId: attempts number inside one run and
+   * start over at 1 for the next.
+   */
+  runAttempt?: number;
+  /**
+   * CRCR downstream workflow run id (github.run_id) — set by
+   * fetchCrcrWorkflows. Stable across a run's re-runs, so with runAttempt it
+   * identifies the attempt. 0 when the reporter sent none.
+   */
+  runId?: number;
+  /** CRCR callback start time — set by fetchCrcrWorkflows for run selection. */
+  startedAt?: string;
 }
 
 export interface Artifact {

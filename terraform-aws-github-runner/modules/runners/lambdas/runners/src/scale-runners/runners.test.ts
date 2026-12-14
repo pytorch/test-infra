@@ -233,6 +233,42 @@ describe('list instances', () => {
     });
   });
 
+  it('keeps only past or clock-skew EphemeralRunnerFinished tag values', async () => {
+    const nowSeconds = Math.floor(new Date().getTime() / 1000);
+    const tagValues: Record<string, string> = {
+      'i-past': `${nowSeconds - 600}`,
+      'i-skew': `${nowSeconds + 120}`,
+      'i-future': `${nowSeconds + 3600}`,
+      'i-garbage': 'not-a-number',
+      'i-partial': `${nowSeconds - 600}abc`,
+    };
+    mockDescribeInstances.mockResolvedValue({
+      Reservations: [
+        {
+          Instances: Object.entries(tagValues).map(([instanceId, value]) => ({
+            InstanceId: instanceId,
+            Tags: [
+              { Key: 'Application', Value: 'github-action-runner' },
+              { Key: 'EphemeralRunnerFinished', Value: value },
+            ],
+          })),
+        },
+      ],
+      $metadata: {},
+    });
+
+    const resp = await listRunners(metrics);
+    const finished = Object.fromEntries(resp.map((r) => [r.instanceId, r.ephemeralRunnerFinished]));
+
+    expect(finished).toEqual({
+      'i-past': nowSeconds - 600,
+      'i-skew': nowSeconds + 120,
+      'i-future': undefined,
+      'i-garbage': undefined,
+      'i-partial': undefined,
+    });
+  });
+
   it('calls EC2 describe instances', async () => {
     await listRunners(metrics);
     expect(mockEC2.describeInstances).toBeCalled();
@@ -846,6 +882,13 @@ describe('tryReuseRunner', () => {
         DeleteReplacedRootVolume: true,
         InstanceId: 'i-0113',
       });
+      expect(mockSSM.putParameter).toBeCalledWith({
+        Name: 'wg113-i-0113',
+        Value: expect.any(String),
+        Type: 'SecureString',
+        Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-0113' }],
+      });
     });
 
     it('has a runner, and fail', async () => {
@@ -1050,6 +1093,13 @@ describe('tryReuseRunner', () => {
       expect(mockEC2.createReplaceRootVolumeTask).toBeCalledWith({
         DeleteReplacedRootVolume: true,
         InstanceId: 'i-0113',
+      });
+      expect(mockSSM.putParameter).toBeCalledWith({
+        Name: 'wg113-i-0113',
+        Value: expect.any(String),
+        Type: 'SecureString',
+        Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-0113' }],
       });
     });
 
@@ -1365,6 +1415,7 @@ describe('createRunner', () => {
         Value: 'us-east-1-BLAH',
         Type: 'SecureString',
         Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-1234' }],
       });
       // Verify the Policies parameter contains the correct expiration policy structure
       const putParameterCall = mockSSM.putParameter.mock.calls[0][0];
@@ -1429,6 +1480,7 @@ describe('createRunner', () => {
         Value: 'us-east-1-BLAH #ON_AMI_EXPERIMENT',
         Type: 'SecureString',
         Policies: expect.any(String),
+        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-1234' }],
       });
       expect(mockEC2.runInstances).toBeCalledTimes(1);
       expect(mockEC2.runInstances).toBeCalledWith(

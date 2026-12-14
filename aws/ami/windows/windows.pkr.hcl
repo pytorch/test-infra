@@ -1,8 +1,8 @@
 data "amazon-ami" "windows_root_ami" {
   filters = {
-    # Pin the last base AMI whose OpenSSH sshd service starts (used for the
-    # 20260826001402 image); newer ones fail Install-SSH.ps1. Remove to unpin.
-    image-id            = "ami-07fede2e6cf6d7f22"
+    # Pin the base AMI so a new Amazon release can't break Install-SSH.ps1 unseen.
+    # Windows_Server-2019-English-Full-Base-2026.12.09. Remove to unpin.
+    image-id            = "ami-0f12a410663b181af"
     name                = "Windows_Server-2019-English-Full-Base-*"
     root-device-type    = "ebs"
     virtualization-type = "hvm"
@@ -36,6 +36,23 @@ source "amazon-ebs" "windows_ebs_builder" {
   winrm_use_ssl   = true
   winrm_username  = "Administrator"
   skip_create_ami = var.skip_create_ami
+
+  # Allow WinRM (5986) only from the machine running packer, not 0.0.0.0/0.
+  temporary_security_group_source_public_ip = true
+
+  # Packer applies run_tags to the instance and to its temporary security
+  # group and key pair (the AMI inherits them too), so build-windows-ami.yml
+  # can find and remove this run's resources if the job is cancelled or fails
+  # before packer cleans up after itself.
+  run_tags = {
+    "packer-build"  = "windows-gha-ci"
+    "packer-run-id" = var.run_id
+  }
+  run_volume_tags = {
+    "packer-build"  = "windows-gha-ci"
+    "packer-run-id" = var.run_id
+  }
+
   aws_polling {
     # Check every minute for up to 30 min for the AMI to become available.
     # The AWS credentials must outlive provisioning plus this wait (see
@@ -113,6 +130,13 @@ build {
       "${path.root}/scripts/Installers/Install-CUDA-Tools.ps1",
     ]
   }
+
+  provisioner "powershell" {
+    environment_vars = ["CUDA_VERSION=13.5"]
+    scripts = [
+      "${path.root}/scripts/Installers/Install-CUDA-Tools.ps1",
+    ]
+}
 
   # Uninstall Windows Defender, it brings more trouble than it's worth. Do this
   # last as it screws up the installation of other services like sshd somehow

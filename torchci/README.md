@@ -72,6 +72,14 @@ them to your local server.
 
 ## Deployment and monitoring
 
+### PR Status reader configuration
+
+Configure `PR_STATUS_APP_ID` and `PR_STATUS_PRIVATE_KEY` using the existing
+dedicated read-only GitHub App. See [`.env.example`](.env.example) for setup and
+required permissions.
+
+### Deployment
+
 We use [Vercel](https://vercel.com/torchci) as our deployment platform. Pushes
 to `main` and any other branches will automatically be deployed to Vercel; check out
 the bot comments for how to view.

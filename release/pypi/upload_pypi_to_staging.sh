@@ -38,6 +38,22 @@ output_tmp_dir="$(mktemp -d)"
 trap 'rm -rf ${tmp_dir} ${output_tmp_dir}' EXIT
 pushd "${output_tmp_dir}"
 
+prep_args=(--output-dir .)
+# The Linux and Windows torch wheels on PyPI declare the same Requires-Dist: the Linux
+# CUDA wheels drop the Windows CUDA requirements (the PyPI Windows wheel is a CPU
+# build) and the Windows wheel gets the Linux ones,
+# PYTORCH_EXTRA_INSTALL_REQUIREMENTS[CUDA_STABLE]["linux"] and triton, read from the
+# release branch (see requires_dist.py). macOS wheels have no version suffix and are
+# staged as they are. check_staged_metadata.py --record checks that they all agree.
+if [[ "${PACKAGE_NAME}" == "torch" && -n "${VERSION_SUFFIX}" ]]; then
+    python -c "import packaging.requirements" 2>/dev/null || pip install packaging==24.2
+    requires_dist_file="${tmp_dir}/requires-dist.txt"
+    python "${DIR}/requires_dist.py" --branch "release/${PACKAGE_VERSION%.*}" > "${requires_dist_file}"
+    echo "Platform requirements for the Linux and Windows torch wheels:"
+    cat "${requires_dist_file}"
+    prep_args+=(--requires-dist-file "${requires_dist_file}")
+fi
+
 # Dry run by default
 DRY_RUN=${DRY_RUN:-enabled}
 # On dry run just echo the commands that are meant to be run
@@ -57,9 +73,18 @@ for pkg in ${pkgs_to_promote}; do
 
 
     if [[ -n "${VERSION_SUFFIX}" ]]; then
-        OUTPUT_DIR="${output_tmp_dir}" python "${DIR}/prep_binary_for_pypi.py" "${orig_pkg}" --output-dir .
+        OUTPUT_DIR="${output_tmp_dir}" python "${DIR}/prep_binary_for_pypi.py" "${orig_pkg}" "${prep_args[@]}"
     else
         mv "${orig_pkg}" "${output_tmp_dir}/"
+    fi
+
+    # Keep the METADATA and size of what is staged (also on a dry run) for
+    # check_staged_metadata.py, and stop before uploading a wheel whose metadata
+    # differs from the first wheel's; the wheels themselves are removed below
+    if [[ -n "${STAGED_METADATA_DIR:-}" ]]; then
+        for whl in *.whl; do
+            python "${DIR}/check_staged_metadata.py" --record "${whl}" --dir "${STAGED_METADATA_DIR}" --version "${PACKAGE_VERSION}"
+        done
     fi
 
     (

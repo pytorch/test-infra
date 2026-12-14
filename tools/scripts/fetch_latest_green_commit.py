@@ -1,6 +1,7 @@
 import json
 import re
 import sys
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast, Dict, List, NamedTuple, Optional, Tuple
@@ -67,18 +68,7 @@ def print_commit_status(commit: str, results: Dict[str, Any]) -> None:
 def get_commit_results(
     commit: str, results: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
-    workflow_checks = []
-    for check in results:
-        if check["sha"] == commit:
-            workflow_checks.append(
-                WorkflowCheck(
-                    workflowName=check["workflowName"],
-                    name=check["name"],
-                    jobName=check["jobName"],
-                    conclusion=check["conclusion"],
-                )._asdict()
-            )
-    return workflow_checks
+    return [check for check in results if check["sha"] == commit]
 
 
 @lru_cache
@@ -109,39 +99,55 @@ def is_unstable(job: dict[str, Any]) -> bool:
     return False
 
 
+def iter_blockers(
+    workflow_checks: List[Dict[str, Any]], requires: List[str]
+) -> Iterator[tuple[str, dict[str, Any] | None]]:
+    # A failed required job is present (not missing), even if no attempt passed.
+    matched = {check: False for check in requires if check}
+    for check in workflow_checks:
+        if is_unstable(check):
+            continue
+        workflow_name = check["workflowName"]
+        reported = False
+        for required_check in matched:
+            # Full match: "pull" won't also match "pull-test-sandbox".
+            if re.fullmatch(required_check, workflow_name, flags=re.IGNORECASE):
+                matched[required_check] = True
+                if not reported and check["conclusion"] not in ["success", "skipped"]:
+                    yield (
+                        f"{workflow_name} was not successful, {check['name']} failed",
+                        check,
+                    )
+                    reported = True
+
+    missing = [name for name, seen in matched.items() if not seen]
+    if missing:
+        yield "missing required workflows: " + ", ".join(missing), None
+
+
 def is_green(
     commit: str, requires: List[str], results: List[Dict[str, Any]]
 ) -> Tuple[bool, str]:
-    workflow_checks = get_commit_results(commit, results)
+    checks = get_commit_results(commit, results)
+    first = next(iter_blockers(checks, requires), None)
+    return (False, first[0]) if first is not None else (True, "")
 
-    # Skip empty entries; fullmatch("") never matches a real workflow name.
-    regex = {check: False for check in requires if check}
 
-    for check in workflow_checks:
-        jobName = check["name"]
-        # Ignore result from unstable job, be it success or failure
-        if is_unstable(check):
-            continue
-
-        workflow_name = check["workflowName"]
-        conclusion = check["conclusion"]
-        for required_check in regex:
-            # Full match: "pull" won't also match "pull-test-sandbox".
-            # Explicit regex still works (e.g. "^Apple$").
-            if re.fullmatch(required_check, workflow_name, flags=re.IGNORECASE):
-                if conclusion not in ["success", "skipped"]:
-                    return (
-                        False,
-                        f"{workflow_name} was not successful, {jobName} failed",
-                    )
-                else:
-                    regex[required_check] = True
-
-    missing_workflows = [x for x in regex.keys() if not regex[x]]
-    if len(missing_workflows) > 0:
-        return False, "missing required workflows: " + ", ".join(missing_workflows)
-
-    return True, ""
+def format_blocker(message: str, check: dict[str, Any] | None) -> str:
+    if check is None:
+        return " ".join(message.split())
+    name = " ".join(str(check["name"]).split())
+    status = " ".join(str(check["conclusion"]).split())
+    line = f"{status}: {name}"
+    attempt = check.get("run_attempt")
+    if isinstance(attempt, int):
+        line += f" (attempt {attempt})"
+    url = check.get("htmlUrl")
+    if isinstance(url, str) and re.fullmatch(
+        r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/job/\d+", url
+    ):
+        line += f" — {url}"
+    return line
 
 
 def get_latest_green_commit(
@@ -149,12 +155,20 @@ def get_latest_green_commit(
 ) -> Optional[str]:
     for commit in commits:
         eprint(f"Checking {commit}")
-        green, msg = is_green(commit, requires, results)
-        if green:
+        blockers = iter_blockers(get_commit_results(commit, results), requires)
+        first = next(blockers, None)
+        if first is None:
             eprint("GREEN")
             return commit
-        else:
-            eprint("RED: " + msg)
+        # The first blocker already rejects this candidate. Looking for more
+        # diagnostic rows must not affect selection.
+        eprint("RED:")
+        try:
+            eprint(f"  {format_blocker(*first)}")
+            for message, check in blockers:
+                eprint(f"  {format_blocker(message, check)}")
+        except Exception:
+            eprint("  Could not log all blockers for this candidate.")
     return None
 
 
@@ -177,8 +191,7 @@ def main() -> None:
         required_checks = json.loads(args.required_checks)
     except json.JSONDecodeError:
         required_checks = args.required_checks.split(",")
-    latest_viable_commit = get_latest_green_commit(commits, required_checks, results)
-    print(latest_viable_commit)
+    print(get_latest_green_commit(commits, required_checks, results))
 
 
 if __name__ == "__main__":

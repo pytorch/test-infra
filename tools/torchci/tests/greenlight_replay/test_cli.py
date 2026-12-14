@@ -70,6 +70,7 @@ class TestArgumentParsing(unittest.TestCase):
         self.assertIsNone(args.output)
         self.assertFalse(args.resume)
         self.assertFalse(args.dry_run)
+        self.assertFalse(args.presampled)
 
     def test_input_is_required(self):
         self.assertIn("--input", self.rejected(["--policy-pr", "1", "--sample-n", "1"]))
@@ -102,21 +103,25 @@ class TestArgumentParsing(unittest.TestCase):
             "one of the arguments --sample-frac --sample-n is required", message
         )
 
-    def test_two_sample_sizes_are_refused(self):
-        message = self.rejected(
+    def test_a_presampled_input_needs_no_sample_size(self):
+        args = self.parse(["--input", "s.csv", "--policy-pr", "1", "--presampled"])
+        self.assertTrue(args.presampled)
+        self.assertEqual((args.sample_frac, args.sample_n), (None, None))
+
+    def test_a_fraction_and_a_cap_are_accepted_together(self):
+        args = options.build_parser().parse_args(
             [
                 "--input",
                 "c.csv",
                 "--policy-pr",
                 "1",
                 "--sample-frac",
-                "0.1",
+                "0.2",
                 "--sample-n",
-                "5",
+                "1000",
             ]
         )
-        self.assertIn("not allowed with argument", message)
-        self.assertIn("--sample-frac", message)
+        self.assertEqual((args.sample_frac, args.sample_n), (0.2, 1000))
 
     def test_a_fraction_outside_the_unit_interval_is_refused(self):
         message = self.rejected(

@@ -7,11 +7,30 @@
 // Pure: takes an already-fetched review list that the caller is responsible for.
 
 import { PullRequestReview } from "@octokit/webhooks-types";
+import { isBot } from "lib/greenlight/greenlightReviewGate";
 
 export const PR_COMMENTED = "commented";
 export const PR_DISMISSED = "dismissed";
 export const PR_CHANGES_REQUESTED = "changes_requested";
 export const PR_APPROVED = "approved";
+
+// The automated PR review posts as GitHub Actions and, with
+// pytorch/pytorch#208212, as the PR Review GitHub App.
+const ACTIONS_REVIEWER_LOGIN = "github-actions[bot]";
+const PR_REVIEW_APP_LOGIN = "pytorch-pr-review[bot]";
+
+/** Whether the automated PR review posted `review`. The App reviews only
+ * pytorch/pytorch, so elsewhere its login is not taken as the review's. */
+export function isAutomatedReview(
+  review: { user: { login: string } | null },
+  isPyTorchPyTorchRepo: boolean
+): boolean {
+  const login = review.user?.login;
+  return (
+    login === ACTIONS_REVIEWER_LOGIN ||
+    (isPyTorchPyTorchRepo && login === PR_REVIEW_APP_LOGIN)
+  );
+}
 
 // The latest decision of each authorized reviewer, keyed by login.
 function getLatestReviewStates(
@@ -34,6 +53,12 @@ function getLatestReviewStates(
   // review -- other supported orgs/repos must not honor the exemption.
   const ALLOWED_APPROVER_BOT_LOGINS = ["pytorchgreenlight[bot]"];
 
+  // The automated PR review's App is exempt on pytorch/pytorch too, so its
+  // change requests count as GitHub Actions' (CONTRIBUTOR) do. It never
+  // approves, so an approval from it is never honored, whatever its association.
+  const isPrReviewApp = (review: PullRequestReview) =>
+    review.user?.login === PR_REVIEW_APP_LOGIN;
+
   // Find the latest review offered by each authorized reviewer
   // But first sort them in case Github ever returns the list unsorted
   return [...reviews]
@@ -48,12 +73,22 @@ function getLatestReviewStates(
         curr_review: PullRequestReview
       ) => {
         if (
+          isPrReviewApp(curr_review) &&
+          curr_review.state.toLocaleLowerCase() === PR_APPROVED
+        ) {
+          return latest_reviews;
+        }
+
+        if (
           !ALLOWED_APPROVER_ASSOCIATIONS.includes(
             curr_review.author_association
           ) &&
           !(
             isPyTorchPyTorchRepo &&
-            ALLOWED_APPROVER_BOT_LOGINS.includes(curr_review.user?.login ?? "")
+            (ALLOWED_APPROVER_BOT_LOGINS.includes(
+              curr_review.user?.login ?? ""
+            ) ||
+              isPrReviewApp(curr_review))
           )
         ) {
           // Not an authorized approver
@@ -136,4 +171,47 @@ export function getApprovingReviewers(
   )
     .filter(([_, state]) => state.toLocaleLowerCase() === PR_APPROVED)
     .map(([login]) => login);
+}
+
+// Shared by pulls.listReviews and the already-fetched maintainer activity.
+export interface ReReviewReview {
+  id?: number;
+  state: string;
+  submitted_at?: string | null;
+  user: { login: string; type?: string } | null;
+}
+
+// A comment-only review does not withdraw a request for changes. Approval or
+// dismissal does. Association on an old review does not establish permission
+// today; the caller verifies each remaining reviewer's current permissions.
+export function getOutstandingChangesReviewers(
+  reviews: ReReviewReview[],
+  author: string
+): string[] {
+  const outstanding = new Map<string, string>();
+  for (const review of [...reviews].sort(
+    (a, b) =>
+      Date.parse(a.submitted_at ?? "") - Date.parse(b.submitted_at ?? "") ||
+      (a.id ?? 0) - (b.id ?? 0)
+  )) {
+    const login = review.user?.login;
+    if (
+      !login ||
+      login.toLowerCase() === author.toLowerCase() ||
+      isBot(login, review.user?.type)
+    ) {
+      continue;
+    }
+    const key = login.toLowerCase();
+    switch (review.state.toLowerCase()) {
+      case "changes_requested":
+        outstanding.set(key, login);
+        break;
+      case "approved":
+      case "dismissed":
+        outstanding.delete(key);
+        break;
+    }
+  }
+  return [...outstanding.values()].sort();
 }

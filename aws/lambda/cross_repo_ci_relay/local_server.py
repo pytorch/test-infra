@@ -36,6 +36,7 @@ async def github_webhook(req: Request):
 
 
 @relay_router.post("/github/callback")
+@relay_router.post("/github/release-dispatch")
 async def github_callback(req: Request):
     body = await req.body()
     event = {

@@ -30,9 +30,10 @@ export type TestLanguage = (typeof LANGUAGES)[number];
 export type HealthStatus = (typeof HEALTH_STATUSES)[number];
 export type SortOrder = "asc" | "desc";
 
-// The last 12 hours: short enough to show what is failing now, long enough
-// to cover the periodic workflows, which run every few hours.
-export const DEFAULT_WINDOW: HealthWindow = "12h";
+// The last 3 hours: what is failing now. It was the last 12 hours until
+// 2026-11-24, long enough to cover the periodic workflows, which run every
+// few hours; a reader who wants those in view widens the window.
+export const DEFAULT_WINDOW: HealthWindow = "3h";
 export const DEFAULT_RAN_ON: readonly RanOn[] = ["main"];
 // Worst health first: the status, then the failure rate, the failed runs and
 // the newest failure, then the skip rate and the passing mean, which only
@@ -366,6 +367,16 @@ const RAN_ON_ERROR = `ran_on must be a comma-separated or repeated subset of: ${
 )}`;
 const LIMIT_ERROR = `limit must be an integer between 1 and ${MAX_LIMIT}`;
 
+// The values of ran_on and of window as every endpoint validates them,
+// undecorated: the list adds its defaults below, the runs grouped by commit
+// (test/runs/parameters.ts) their optionality.
+export const RanOnValuesSchema = z
+  .array(z.enum(RAN_ONS, { error: RAN_ON_ERROR }))
+  .min(1, { error: RAN_ON_ERROR });
+export const WindowSchema = z.enum(WINDOWS, {
+  error: `window must be one of: ${WINDOWS.join(", ")}`,
+});
+
 export const PARAMETER_DEFINITIONS = {
   repo: {
     encoding: "single",
@@ -405,10 +416,7 @@ export const PARAMETER_DEFINITIONS = {
   },
   ran_on: {
     encoding: "csv",
-    schema: z
-      .array(z.enum(RAN_ONS, { error: RAN_ON_ERROR }))
-      .min(1, { error: RAN_ON_ERROR })
-      .default([...DEFAULT_RAN_ON])
+    schema: RanOnValuesSchema.default([...DEFAULT_RAN_ON])
       .transform(canonicalValues)
       .describe(
         "Code sources whose health to combine, comma-separated or repeated. main covers pushes and schedules on main; pull_request covers pull requests and ciflow tag pushes."
@@ -416,12 +424,9 @@ export const PARAMETER_DEFINITIONS = {
   },
   window: {
     encoding: "single",
-    schema: z
-      .enum(WINDOWS, { error: `window must be one of: ${WINDOWS.join(", ")}` })
-      .default(DEFAULT_WINDOW)
-      .describe(
-        "Rolling health window ending at the queried health data's refresh time. Returns configurations observed in this window on the selected code sources."
-      ),
+    schema: WindowSchema.default(DEFAULT_WINDOW).describe(
+      "Rolling health window ending at the queried health data's refresh time. Returns configurations observed in this window on the selected code sources."
+    ),
   },
   sort: {
     encoding: "csv",

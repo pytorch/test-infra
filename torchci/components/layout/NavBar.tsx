@@ -1,13 +1,52 @@
 import { benchmarkNavGroup } from "components/benchmark_v3/pages/BenchmarkListPage";
 import styles from "components/layout/NavBar.module.css";
 import Link from "next/link";
+import { ReactNode } from "react";
 import { AiFillGithub } from "react-icons/ai";
 import ThemeModePicker from "../common/ThemeModePicker";
 import LoginSection from "./LoginSection";
 import { NavBarGroupDropdown, NavItem } from "./NavBarGroupDropdown";
 
+// The title of a dropdown that is also a link. A click follows it; on a touch
+// device the tap is what opens the dropdown, so there it leads nowhere.
+function DropdownTitleLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: ReactNode;
+}) {
+  return (
+    <Link
+      href={href}
+      prefetch={false}
+      onClick={(e) => {
+        const isTouchDevice =
+          typeof window !== "undefined" &&
+          ("ontouchstart" in window || navigator.maxTouchPoints > 0);
+        if (isTouchDevice) {
+          e.preventDefault();
+        }
+      }}
+    >
+      {children}
+    </Link>
+  );
+}
+
 function NavBar() {
   const benchmarkDropdown = benchmarkNavGroup;
+
+  // The test hub's page of each repository, named as owner/name. The
+  // dropdown's title opens the first, which is where /tests redirects.
+  const testsDropdown: NavItem[] = [
+    "pytorch/pytorch",
+    "pytorch/executorch",
+  ].map((repo) => ({
+    label: repo,
+    route: `/tests/${repo}`,
+    type: "item",
+  }));
 
   const devInfraDropdown: NavItem[] = [
     {
@@ -17,18 +56,6 @@ function NavBar() {
     {
       name: "Queue Time Analysis",
       href: "/queue_time_analysis",
-    },
-    {
-      name: "Nightly Branch",
-      href: "/hud/pytorch/pytorch/nightly",
-    },
-    {
-      name: "Nightly Dashboard",
-      href: "/nightlies",
-    },
-    {
-      name: "Cancelled Jobs",
-      href: "/job_cancellation_dashboard",
     },
     {
       name: "Reliability Metrics",
@@ -41,6 +68,10 @@ function NavBar() {
     {
       name: "Flaky Trunk",
       href: "/flaky_trunk",
+    },
+    {
+      name: "Target Determinator",
+      href: "/target_determinator",
     },
     {
       name: "Failures Classifier",
@@ -107,10 +138,6 @@ function NavBar() {
       href: "/metrics/autorevert",
     },
     {
-      name: "Claude Billing",
-      href: "/claude_billing",
-    },
-    {
       name: "CRCR Metrics",
       href: "/crcr/metrics",
     },
@@ -121,6 +148,10 @@ function NavBar() {
     {
       name: "AI Suppression Quality",
       href: "/metrics/ai_suppression",
+    },
+    {
+      name: "Module Triage",
+      href: "/triage/modules",
     },
   ].map((item) => ({
     label: item.name,
@@ -157,11 +188,6 @@ function NavBar() {
               Helion
             </Link>
           </li>
-          <li>
-            <Link prefetch={false} href="/crcr">
-              CRCR
-            </Link>
-          </li>
         </ul>
       </div>
       <div
@@ -173,14 +199,25 @@ function NavBar() {
         }}
       >
         <ul className={styles.navbarlinkslist}>
+          <NavBarGroupDropdown
+            title={
+              <DropdownTitleLink href={testsDropdown[0].route}>
+                Tests ▾
+              </DropdownTitleLink>
+            }
+            // showCarrot false since the spacing is unusual if we use the
+            // default
+            showCarrot={false}
+            items={testsDropdown}
+          />
           <li>
-            <Link href="https://github.com/pytorch/pytorch/wiki/Using-hud.pytorch.org">
-              Help
+            <Link prefetch={false} href="/crcr">
+              CRCR
             </Link>
           </li>
           <li>
-            <Link href="https://github.com/pytorch/test-infra/issues/new?assignees=&labels=&template=feature_request.yaml&title=%5Bfeature%5D%3A+">
-              Requests
+            <Link prefetch={false} href="/release">
+              Release
             </Link>
           </li>
           <li>
@@ -191,20 +228,7 @@ function NavBar() {
           <NavBarGroupDropdown title="Benchmarks" items={benchmarkDropdown} />
           <NavBarGroupDropdown
             title={
-              <Link
-                href="/metrics"
-                prefetch={false}
-                onClick={(e) => {
-                  const isTouchDevice =
-                    typeof window !== "undefined" &&
-                    ("ontouchstart" in window || navigator.maxTouchPoints > 0);
-                  if (isTouchDevice) {
-                    e.preventDefault();
-                  }
-                }}
-              >
-                Metrics ▾
-              </Link>
+              <DropdownTitleLink href="/metrics">Metrics ▾</DropdownTitleLink>
             }
             // showCarrot false since the spacing is unusual if we use the
             // default
@@ -212,6 +236,11 @@ function NavBar() {
             items={metricsDropdown}
           />
           <NavBarGroupDropdown title="Dev Infra" items={devInfraDropdown} />
+          <li>
+            <Link href="https://github.com/pytorch/pytorch/wiki/Using-hud.pytorch.org">
+              Help
+            </Link>
+          </li>
           <li
             style={{ cursor: "pointer", display: "flex", alignItems: "center" }}
           >

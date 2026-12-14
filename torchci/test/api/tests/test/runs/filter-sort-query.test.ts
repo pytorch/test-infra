@@ -1,7 +1,4 @@
-import {
-  buildCommitRunsQuery,
-  buildCommitRunsStatsQuery,
-} from "lib/api/tests/commit/query";
+import { buildCommitRunsQuery } from "lib/api/tests/commit/query";
 import { CI_DATABASE } from "lib/api/tests/database";
 import { searchPredicateSql } from "lib/api/tests/shared-sql";
 import { runsIdentity } from "lib/api/tests/test/runs/cursor";
@@ -65,23 +62,28 @@ describe.each(
       { ...shared, sha: SHA, repo: "pytorch/pytorch" },
       null
     );
-    const statsForCommit = buildCommitRunsStatsQuery({
-      ...shared,
-      sha: SHA,
-      repo: "pytorch/pytorch",
-    });
     const { test_id: _testParameter, ...testParams } = forTest.params;
-    const { sha: _sha, repo: _repo, ...commitParams } = forCommit.params;
+    const {
+      sha: _sha,
+      repo: _repo,
+      candidate_outcomes: candidateOutcomes,
+      ...commitParams
+    } = forCommit.params;
     expect(testParams).toEqual(commitParams);
-    // Supplying every filter family still counts the whole commit. The stats
-    // boundary only reads repository and SHA, even from a full page request.
-    expect(statsForCommit).toEqual(
-      buildCommitRunsStatsQuery({ sha: SHA, repo: "pytorch/pytorch" })
+    // The commit's page reads FINAL pruned to the starts of the rows of the
+    // tests that hold a row of the rare outcomes the outcome filter admits;
+    // a test's page, pinned by its key, needs no such pruning.
+    expect(candidateOutcomes).toEqual(["error", "failed"]);
+    expect(forCommit.sql).toContain(
+      "PREWHERE (run.tests_id, run.environments_id, run.env_vars_id, run.started_at) IN (SELECT run.tests_id, run.environments_id, run.env_vars_id, run.started_at"
     );
-    expect(statsForCommit.params).toEqual({
-      sha: SHA,
-      repo: "pytorch/pytorch",
-    });
+    expect(forCommit.sql).toContain(
+      "AND identity(run.tests_id) IN (SELECT run.tests_id"
+    );
+    expect(forCommit.sql).toContain(
+      "AND run.outcome IN {candidate_outcomes: Array(String)}"
+    );
+    expect(forTest.sql).not.toContain("candidate_outcomes");
     expect(testParams).toMatchObject({
       entries_limit: 2,
       filter_file: query.file,
@@ -147,10 +149,18 @@ describe.each(
       if (sort.includes("file")) {
         expect(sql).toContain("run_test.has_catalog = 1");
         expect(sql).toContain("run_environment.has_catalog = 1");
-      } else {
-        expect(sql).toMatch(/run\.tests_id IN \(\s*SELECT test\.id/);
+      } else if (result === forCommit) {
+        // A commit's filters hold the run's ID through identity().
         expect(sql).toMatch(
-          /run\.environments_id IN \(\s*SELECT environment\.id/
+          /identity\(run\.tests_id\) IN \(\s*SELECT test\.id/
+        );
+        expect(sql).toMatch(
+          /identity\(run\.environments_id\) IN \(\s*SELECT environment\.id/
+        );
+      } else {
+        expect(sql).toMatch(/[^(]run\.tests_id IN \(\s*SELECT test\.id/);
+        expect(sql).toMatch(
+          /[^(]run\.environments_id IN \(\s*SELECT environment\.id/
         );
       }
       expect(sql).toContain(`FROM ${CI_DATABASE}.runs AS run FINAL`);
@@ -162,8 +172,14 @@ describe.each(
 
     expect(forTest.sql).toContain("WHERE test.id = {test_id: UInt64}");
     expect(forTest.sql).not.toContain("SELECT DISTINCT run.tests_id");
-    // DISTINCT would read tests_id in sorting-key order instead of by_job.
-    expect(forCommit.sql).toContain("SELECT run.tests_id\n");
+    // A sort joins the catalog bounded by the commit's tests, found without
+    // DISTINCT, which would read tests_id in sorting-key order instead of
+    // by_job; a filter alone reads the catalog whole.
+    if (sort.includes("file")) {
+      expect(forCommit.sql).toContain("SELECT run.tests_id\n");
+    } else {
+      expect(forCommit.sql).not.toContain("test.id IN (");
+    }
     expect(forCommit.sql).not.toContain("DISTINCT");
   });
 });

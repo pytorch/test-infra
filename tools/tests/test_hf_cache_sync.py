@@ -95,8 +95,19 @@ class TestCacheDir(TestCase):
         for spec in ("datasets/kalomaze/alpha", "dataset/kalomaze/alpha"):
             self.assertEqual(m.cache_dir(spec), "datasets--kalomaze--alpha")
 
+    def test_kernel_repo(self) -> None:
+        # The `kernels` library caches with repo_type="kernel".
+        self.assertEqual(
+            m.cache_dir("kernels/kernels-community/rotary"),
+            "kernels--kernels-community--rotary",
+        )
+
+    def test_rejects_bare_kernel_name(self) -> None:
+        with self.assertRaises(ValueError):
+            m.cache_dir("kernels/rotary")
+
     def test_already_encoded_passes_through(self) -> None:
-        for name in ("models--a--b", "datasets--a--b", "spaces--a--b"):
+        for name in ("models--a--b", "datasets--a--b", "spaces--a--b", "kernels--a--b"):
             self.assertEqual(m.cache_dir(name), name)
 
     def test_trailing_slash_is_stripped(self) -> None:
@@ -153,6 +164,7 @@ class TestListRepos(TestCase):
             {
                 "hub/models--a--b/refs/main": 1,
                 "hub/datasets--c--d/refs/main": 1,
+                "hub/kernels--e--f/refs/v2": 1,
                 "hub/blobs/deadbeef": 1,
                 "hub/.locks/whatever": 1,
             }
@@ -160,8 +172,41 @@ class TestListRepos(TestCase):
         with fake_clients({"meta-prod-aws-ue1": s3}):
             self.assertEqual(
                 m.list_repos("meta-prod-aws-ue1"),
-                {"models--a--b", "datasets--c--d"},
+                {"models--a--b", "datasets--c--d", "kernels--e--f"},
             )
+
+
+class TestSplitRevision(TestCase):
+    def test_no_revision(self) -> None:
+        self.assertEqual(m.split_revision("Qwen/Qwen3-0.6B"), ("Qwen/Qwen3-0.6B", None))
+
+    def test_revision(self) -> None:
+        self.assertEqual(
+            m.split_revision("kernels/kernels-community/rotary@v2"),
+            ("kernels/kernels-community/rotary", "v2"),
+        )
+
+    def test_rejects_empty_revision(self) -> None:
+        with self.assertRaises(ValueError):
+            m.split_revision("Qwen/Qwen3-0.6B@")
+
+
+class TestDownloadFromHub(TestCase):
+    def download(self, repo_dir: str, revision: Optional[str]) -> Dict[str, Any]:
+        calls: List[Dict[str, Any]] = []
+        fake = mock.MagicMock(snapshot_download=lambda **kw: calls.append(kw))
+        hub = mock.patch.dict(sys.modules, {"huggingface_hub": fake})
+        with hub, tempfile.TemporaryDirectory() as tmp:
+            local = m.download_from_hub(repo_dir, tmp, revision)
+            self.assertEqual(local, os.path.join(tmp, repo_dir))
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
+    def test_kernel_branch(self) -> None:
+        kw = self.download("kernels--kernels-community--rotary", "v2")
+        self.assertEqual(kw["repo_id"], "kernels-community/rotary")
+        self.assertEqual(kw["repo_type"], "kernel")
+        self.assertEqual(kw["revision"], "v2")
 
 
 class TestCopyRepo(TestCase):
@@ -219,25 +264,71 @@ class TestCopyRepo(TestCase):
 
 class TestCopyDatasets(TestCase):
     def test_copies_the_top_level_datasets_prefix(self) -> None:
-        src = FakeS3({"datasets/json/default-abc/0.0.0/cache-1.arrow": 5})
+        src = FakeS3({"datasets/org___name/default/0.0.0/abc/name-train.arrow": 5})
         dst = FakeS3({})
         with fake_clients({"src": src, "dst": dst}):
             n, size = m.copy_datasets("src", "dst", apply=True)
         self.assertEqual((n, size), (1, 5))
-        self.assertEqual(dst.copied, ["datasets/json/default-abc/0.0.0/cache-1.arrow"])
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
 
     def test_does_not_pick_up_hub_dataset_repos(self) -> None:
         """hub/datasets--x--y is a repo; datasets/ is the arrow cache. Distinct."""
         src = FakeS3(
             {
-                "datasets/json/a.arrow": 1,
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
                 "hub/datasets--x--y/refs/main": 1,
             }
         )
         dst = FakeS3({})
         with fake_clients({"src": src, "dst": dst}):
             m.copy_datasets("src", "dst", apply=True)
-        self.assertEqual(dst.copied, ["datasets/json/a.arrow"])
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
+
+
+class TestHubDatasetCache(TestCase):
+    def test_keeps_hub_datasets(self) -> None:
+        for key in (
+            "datasets/openai___gsm8k/main/0.0.0/740312a/gsm8k-train.arrow",
+            "datasets/openai___gsm8k/main/0.0.0/740312a/dataset_info.json",
+        ):
+            self.assertTrue(m.is_hub_dataset_cache(key), key)
+
+    def test_drops_per_run_builds_and_locks(self) -> None:
+        for key in (
+            "datasets/json/default-f68c091e/0.0.0/2752a09/json-train.arrow",
+            "datasets/parquet/default-ff469ede/0.0.0/abc/parquet-train.arrow",
+            "datasets/release/default/0.0.0/00f72b14/release-train.arrow",
+            "datasets/___w__temp_hf_datasets_openai___gsm8k_main_0.0.0_740312a.lock",
+            "datasets/openai___gsm8k/main/0.0.0/740312a_builder.lock",
+            "datasets/openai___gsm8k/main/0.0.0/740312a.incomplete/gsm8k-train.arrow",
+            "datasets/timm___oxford-iiit-pet/default/0.0.0/0896/cache-07f9149c.arrow",
+        ):
+            self.assertFalse(m.is_hub_dataset_cache(key), key)
+
+    def test_copy_datasets_skips_the_rest(self) -> None:
+        src = FakeS3(
+            {
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
+                "datasets/json/default-abc/0.0.0/h/json-train.arrow": 1,
+            }
+        )
+        dst = FakeS3({})
+        with fake_clients({"src": src, "dst": dst}):
+            m.copy_datasets("src", "dst", apply=True)
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
+
+    def test_sync_skips_the_rest(self) -> None:
+        listings = {
+            "a": entries({"datasets/json/default-abc/0.0.0/h/json-train.arrow": 1}),
+            "b": entries({}),
+        }
+        self.assertEqual(m.plan_sync(listings, never_called), [])
 
 
 class TestMirrorCoversBothPrefixes(TestCase):
@@ -263,25 +354,40 @@ class TestMirrorCoversBothPrefixes(TestCase):
             m.main()
 
     def test_repos_and_datasets_are_both_copied(self) -> None:
-        src = FakeS3({"hub/models--a--b/f": 1, "datasets/json/a.arrow": 1})
+        src = FakeS3(
+            {
+                "hub/models--a--b/f": 1,
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
+            }
+        )
         dst = FakeS3({})
         self._run_mirror(src, dst)
         self.assertEqual(
             sorted(dst.copied),
-            ["datasets/json/a.arrow", "hub/models--a--b/f"],
+            [
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow",
+                "hub/models--a--b/f",
+            ],
         )
 
     def test_list_repos_alone_would_miss_the_datasets_cache(self) -> None:
         """The gap this guards: list_repos is hub-only by construction."""
-        src = FakeS3({"hub/models--a--b/f": 1, "datasets/json/a.arrow": 1})
+        src = FakeS3(
+            {
+                "hub/models--a--b/f": 1,
+                "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1,
+            }
+        )
         with fake_clients({"src": src}):
             self.assertEqual(m.list_repos("src"), {"models--a--b"})
 
     def test_datasets_only_source_still_mirrors(self) -> None:
-        src = FakeS3({"datasets/json/a.arrow": 1})
+        src = FakeS3({"datasets/org___name/default/0.0.0/abc/name-train.arrow": 1})
         dst = FakeS3({})
         self._run_mirror(src, dst)
-        self.assertEqual(dst.copied, ["datasets/json/a.arrow"])
+        self.assertEqual(
+            dst.copied, ["datasets/org___name/default/0.0.0/abc/name-train.arrow"]
+        )
 
 
 class TestInterruptedMirrorResumes(TestCase):
@@ -482,7 +588,11 @@ def never_called(key: str, have: Dict[str, Any]) -> str:
 
 class TestPlanSync(TestCase):
     def test_identical_clusters_plan_nothing(self) -> None:
-        same = {REF: (40, '"abc"', 1.0), BLOB: 7, "datasets/x/y.arrow": 3}
+        same = {
+            REF: (40, '"abc"', 1.0),
+            BLOB: 7,
+            "datasets/org___name/default/0.0.0/abc/name-train.arrow": 3,
+        }
         listings = {"a": entries(same), "b": entries(same), "c": entries(same)}
         self.assertEqual(m.plan_sync(listings, never_called), [])
 
@@ -496,14 +606,19 @@ class TestPlanSync(TestCase):
     def test_union_runs_in_every_direction(self) -> None:
         listings = {
             "a": entries({BLOB: 7}),
-            "b": entries({"datasets/x/y.arrow": 3}),
+            "b": entries({"datasets/org___name/default/0.0.0/abc/name-train.arrow": 3}),
         }
         self.assertEqual(
             sorted(m.plan_sync(listings, never_called)),
             sorted(
                 [
                     m.Copy(BLOB, "a", "b", 7),
-                    m.Copy("datasets/x/y.arrow", "b", "a", 3),
+                    m.Copy(
+                        "datasets/org___name/default/0.0.0/abc/name-train.arrow",
+                        "b",
+                        "a",
+                        3,
+                    ),
                 ]
             ),
         )
@@ -535,12 +650,35 @@ class TestPlanSync(TestCase):
 
     def test_differing_non_ref_takes_the_newest(self) -> None:
         listings = {
-            "a": entries({"datasets/x/lock": (0, '"e"', 5.0)}),
-            "b": entries({"datasets/x/lock": (9, '"f"', 1.0)}),
+            "a": entries(
+                {
+                    "datasets/org___name/default/0.0.0/abc/dataset_info.json": (
+                        0,
+                        '"e"',
+                        5.0,
+                    )
+                }
+            ),
+            "b": entries(
+                {
+                    "datasets/org___name/default/0.0.0/abc/dataset_info.json": (
+                        9,
+                        '"f"',
+                        1.0,
+                    )
+                }
+            ),
         }
         self.assertEqual(
             m.plan_sync(listings, never_called),
-            [m.Copy("datasets/x/lock", "a", "b", 0)],
+            [
+                m.Copy(
+                    "datasets/org___name/default/0.0.0/abc/dataset_info.json",
+                    "a",
+                    "b",
+                    0,
+                )
+            ],
         )
 
     def test_same_size_blob_with_other_etag_is_equal(self) -> None:
@@ -638,6 +776,10 @@ class TestHfRevision(TestCase):
             self.fetch("datasets--org--name", "pr/1"),
             base + "datasets/org/name/revision/pr%2F1",
         )
+        self.assertEqual(
+            self.fetch("kernels--kernels-community--rotary", "v2"),
+            base + "kernels/kernels-community/rotary/revision/v2",
+        )
 
     def test_errors_mean_no_answer(self) -> None:
         with mock.patch.object(
@@ -692,7 +834,12 @@ class TestRunSync(TestCase):
         self.assertEqual(order[2:], [REF])
 
     def test_failed_copies_are_counted_not_raised(self) -> None:
-        a, b = FakeS3({BLOB: 7, "datasets/x": 1}), FakeS3({})
+        a, b = (
+            FakeS3(
+                {BLOB: 7, "datasets/org___name/default/0.0.0/abc/name-train.arrow": 1}
+            ),
+            FakeS3({}),
+        )
 
         def flaky(_s: str, _d: str, key: str) -> None:
             if key == BLOB:
@@ -700,6 +847,37 @@ class TestRunSync(TestCase):
 
         with fake_clients({"a": a, "b": b}), mock.patch.object(m, "copy_object", flaky):
             self.assertEqual(m.run_sync(["a", "b"], apply=True), 1)
+
+
+class TestRepoArgs(TestCase):
+    def run_main(self, *args: str) -> None:
+        with mock.patch.object(sys, "argv", ["hf_cache_sync.py", *args]):
+            m.main()
+
+    def test_revision_needs_from_hub(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_main("--repo", "kernels/kernels-community/rotary@v2")
+
+    def test_revision_is_passed_to_the_download(self) -> None:
+        with mock.patch.object(
+            m, "download_from_hub", return_value="/nowhere"
+        ) as download, mock.patch.object(m, "upload_tree", return_value=(0, 0)):
+            self.run_main(
+                "--repo",
+                "kernels/kernels-community/rotary@v2",
+                "--repo",
+                "Qwen/Qwen3-0.6B",
+                "--from-hub",
+                "--to",
+                "meta-prod-aws-ue1",
+            )
+        self.assertEqual(
+            [(c.args[0], c.args[2]) for c in download.call_args_list],
+            [
+                ("kernels--kernels-community--rotary", "v2"),
+                ("models--Qwen--Qwen3-0.6B", None),
+            ],
+        )
 
 
 class TestSyncArgs(TestCase):

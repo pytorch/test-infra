@@ -1672,6 +1672,96 @@ some other text lol
         reviews
       );
     });
+
+    describe("posted by the PR review App on pytorch/pytorch", () => {
+      // The App reviews with author_association NONE, which reviewApproval
+      // honors only on pytorch/pytorch.
+      function appReviews() {
+        const reviews = reviewsWithAutomatedChangesRequested();
+        reviews[1].user.login = "pytorch-pr-review[bot]";
+        reviews[1].author_association = "NONE";
+        return reviews;
+      }
+
+      function pytorchEvent(body: string, commenter: string) {
+        const event = mergeEvent(body, commenter);
+        event.payload.repository.name = "pytorch";
+        return event;
+      }
+
+      test("ShipIt's merge -i ignores the App's changes requested", async () => {
+        const event = pytorchEvent("@pytorchbot merge -i", SHIPIT_MERGE_LOGIN);
+        const owner = event.payload.repository.owner.login;
+        const repo = event.payload.repository.name;
+        const pr_number = event.payload.issue.number;
+        const comment_number = event.payload.comment.id;
+        const scope = nock("https://api.github.com")
+          .get(
+            `/repos/${owner}/${repo}/pulls/${pr_number}/reviews?per_page=100`
+          )
+          .reply(200, appReviews())
+          .post(`/repos/${owner}/${repo}/issues/${pr_number}/labels`)
+          .reply(200, {})
+          .post(
+            `/repos/${owner}/${repo}/issues/comments/${comment_number}/reactions`,
+            (body) => {
+              expect(JSON.stringify(body)).toContain('{"content":"+1"}');
+              return true;
+            }
+          )
+          .reply(200, {})
+          .post(`/repos/${owner}/${repo}/dispatches`, (body) => {
+            expect(JSON.stringify(body)).toContain(
+              `{"event_type":"try-merge","client_payload":{"pr_num":${pr_number},"comment_id":${comment_number},"ignore_current":true}}`
+            );
+            return true;
+          })
+          .reply(200, {});
+        const permissions = utils.mockPermissions(
+          `${owner}/${repo}`,
+          event.payload.issue.user.login,
+          "write"
+        );
+        await probot.receive(event);
+        handleScope(scope);
+        handleScope(permissions);
+      });
+
+      test("A plain merge is refused for the App's changes requested", async () => {
+        await expectRefused(
+          pytorchEvent("@pytorchbot merge", SHIPIT_MERGE_LOGIN),
+          appReviews()
+        );
+      });
+
+      test("A human's merge -i is refused for the App's changes requested", async () => {
+        await expectRefused(
+          pytorchEvent("@pytorchbot merge -i", "some-maintainer"),
+          appReviews(),
+          "write"
+        );
+      });
+
+      test("Off pytorch/pytorch, ShipIt's merge -i does not ignore the App's changes requested", async () => {
+        const reviews = appReviews();
+        reviews[1].author_association = "CONTRIBUTOR";
+        await expectRefused(
+          mergeEvent("@pytorchbot merge -i", SHIPIT_MERGE_LOGIN),
+          reviews
+        );
+      });
+
+      test("The App's changes requested also drops an earlier GitHub Actions approval", async () => {
+        const reviews = appReviews();
+        reviews[0].user.login = "github-actions[bot]";
+        await expectRefused(
+          pytorchEvent("@pytorchbot merge -i", SHIPIT_MERGE_LOGIN),
+          reviews,
+          undefined,
+          "This PR needs to be approved by an authorized maintainer before merge."
+        );
+      });
+    });
   });
 
   test("Comment only workflows don't let a PR get merged in pytorch org", async () => {

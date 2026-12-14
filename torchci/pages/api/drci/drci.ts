@@ -14,6 +14,7 @@ import {
   toDispatchMark,
 } from "lib/advisor/advisorDispatch";
 import {
+  awaitingVerdictJobIds,
   extractSuppressed,
   suppressibleJobIds,
 } from "lib/advisor/advisorSuppression";
@@ -22,9 +23,16 @@ import {
   shouldReadAdvisorVerdicts,
 } from "lib/advisor/advisorVerdictSource";
 import { AdvisorVerdictRow } from "lib/advisorVerdictUtils";
-import { updateInProgressLabels } from "lib/bot/preReviewUtils";
 import { fetchJSON, isPyTorchPyTorch, isTime0 } from "lib/bot/utils";
 import { queryClickhouse, queryClickhouseSaved } from "lib/clickhouse";
+import {
+  CRCR_JOBS_IN_FLIGHT,
+  crcrSectionForSweep,
+  crcrSectionHasBlocks,
+  isCrcrInFlight,
+  latestAttemptsForHead,
+} from "lib/crcr/crcrComment";
+import { buildCrcrTriageLines } from "lib/crcr/crcrTriage";
 import { CrcrAllowlist, fetchCrcrAllowlist } from "lib/crcrAllowlist";
 import {
   CANCELLED_STEP_ERROR,
@@ -36,6 +44,7 @@ import {
   getActiveSEVs,
   getDrciComment,
   getPRMergeCommits,
+  getPrStatusForCi,
   getSuppressedLabels,
   hasSimilarFailures,
   hasSimilarFailuresInSamePR,
@@ -53,12 +62,17 @@ import { fetchCommitTimestamp } from "lib/fetchCommit";
 import fetchIssuesByLabel from "lib/fetchIssuesByLabel";
 import fetchPR from "lib/fetchPR";
 import {
+  fetchCrcrActivityPRs,
   fetchCrcrWorkflows,
   fetchFailedJobsFromCommits,
   fetchJobNamesFromCommits,
   fetchRecentWorkflows,
 } from "lib/fetchRecentWorkflows";
-import { getOctokit, getOctokitWithUserToken } from "lib/github";
+import {
+  getOctokit,
+  getOctokitWithUserToken,
+  getPrStatusOctokit,
+} from "lib/github";
 import { buildGreenlightSections } from "lib/greenlight/greenlightComment";
 import {
   GREENLIGHT_PENDING_ALT_ATTR,
@@ -76,7 +90,10 @@ import {
   removeCancelledJobAfterRetry,
   removeJobNameSuffix,
 } from "lib/jobUtils";
-import { buildPrReviewSections } from "lib/prReview/prReviewComment";
+import {
+  buildPrReviewSections,
+  prReviewSectionForLabels,
+} from "lib/prReview/prReviewComment";
 import {
   fetchPrReviewHeadVerdicts,
   maybePromoteToReadyForReview,
@@ -84,14 +101,7 @@ import {
   PrReviewHeadVerdictRow,
   withStaleReviewNote,
 } from "lib/prReview/readyForReviewPromotion";
-import {
-  extractPrStatusSection,
-  fetchLiveLabels,
-  fetchPrStatusState,
-  hasPrStatusLabel,
-  PR_STATUS_START,
-  renderPrStatusSection,
-} from "lib/prStatus";
+import { extractPrStatusSection } from "lib/prStatus";
 import { drCIRateLimitExceeded, incrementDrCIRateLimit } from "lib/rateLimit";
 import { getS3Client } from "lib/s3";
 import { IssueData, PRandJobs, RecentWorkflowsData } from "lib/types";
@@ -216,20 +226,6 @@ export default async function handler(
       repo,
       prNumber ? [parseInt(prNumber as string)] : []
     );
-
-    // Reactions don't trigger webhooks, so the scheduled run also checks
-    // whether triaged PRs are ready to be marked in progress
-    if (
-      authorization == process.env.DRCI_BOT_KEY &&
-      prNumber === undefined &&
-      isPyTorchPyTorch(validatedOrg, repo)
-    ) {
-      try {
-        await updateInProgressLabels(octokit, validatedOrg, repo);
-      } catch (error) {
-        console.error("Failed to update in progress labels:", error);
-      }
-    }
     return res.status(200).json(failures);
   } catch (error) {
     console.error("Error in Dr.CI handler:", error);
@@ -248,12 +244,30 @@ export async function updateDrciComments(
   // longer to run on CH
   const [recentWorkflows, workflowsFromPendingComments] = await Promise.all([
     fetchRecentWorkflows(`${owner}/${repo}`, prNumbers, NUM_MINUTES + ""),
-    // Only fetch if we are not updating a specific PR
+    // Only fetch if we are not updating a specific PR. The backfill set is the
+    // PRs whose comment still shows a pending state, plus the PRs the CRCR
+    // relay reported on recently: a downstream callback is not upstream
+    // workflow activity, so without the second half a PR whose only fresh
+    // signal is the relay is swept only when something else happens on it --
+    // and a failure landing after upstream CI has gone quiet waits for that
+    // something. One fetchRecentWorkflows call carries both, because with
+    // prNumbers set the saved query resolves those PRs' head SHAs and returns
+    // their jobs with no time window (see relevant_shas); a PR the CRCR query
+    // woke whose head has no upstream jobs at all drops out here, as it would
+    // for the marker set alone.
     prNumbers.length != 0
       ? []
       : fetchRecentWorkflows(
           `${owner}/${repo}`,
-          await getPRsNeedingCommentRefresh(`${owner}/${repo}`),
+          Array.from(
+            new Set([
+              ...(await getPRsNeedingCommentRefresh(`${owner}/${repo}`)),
+              ...(await fetchCrcrActivityPRs(
+                `${owner}/${repo}`,
+                NUM_MINUTES + ""
+              )),
+            ])
+          ),
           NUM_MINUTES + ""
         ),
   ]);
@@ -292,10 +306,13 @@ export async function updateDrciComments(
   const prReviewSectionsPromise = buildPrReviewSections(
     owner,
     repo,
-    headShaByPr
+    headShaByPr,
+    recentWorkflows.concat(workflowsFromPendingComments)
   ).catch((e) => {
     console.error("pr review section build threw for", owner, repo, e);
-    return new Map<number, string>();
+    // Unknown is not evidence that a new request has no status, nor that an
+    // old passing verdict can promote the PR past that request.
+    return null;
   });
   // Read only for pytorch/pytorch. Empty otherwise or on error, which
   // promotes nothing.
@@ -314,6 +331,16 @@ export async function updateDrciComments(
   // breaking the whole comment.
   const crcrAllowlistPromise = fetchCrcrAllowlist(octokit).catch((e) => {
     console.error("CRCR allowlist fetch failed for", owner, repo, e);
+    return null;
+  });
+  // Reuse one dedicated reader for the sweep. Missing credentials or a failed
+  // app lookup must not move status reads back onto PyTorchBot's rate limit.
+  const prStatusReaderPromise = (
+    isPyTorchPyTorch(owner, repo) && workflowsByPR.size > 0
+      ? getPrStatusOctokit(owner, repo)
+      : Promise.resolve(null)
+  ).catch((e) => {
+    console.error("PR status reader unavailable for", owner, repo, e);
     return null;
   });
 
@@ -346,7 +373,12 @@ export async function updateDrciComments(
   const greenlightSections = await greenlightSectionsPromise;
   const prReviewSections = await prReviewSectionsPromise;
   const prReviewHeadVerdicts = await prReviewHeadVerdictsPromise;
+  // Null is "could not read", which is not the same as an allowlist with no
+  // on-calls in it -- see the section build below. The on-call pin needs it, so
+  // it is read once for the whole sweep, before any PR is rendered: a read that
+  // fails once would otherwise be retried for every PR with CRCR failures.
   const crcrAllowlist = await crcrAllowlistPromise;
+  const prStatusReader = await prStatusReaderPromise;
 
   // Return the list of all failed jobs grouped by their classification
   const failures: { [pr: number]: { [cat: string]: RecentWorkflowsData[] } } =
@@ -412,6 +444,8 @@ export async function updateDrciComments(
       // render an "analyzing" line for a job with a dispatch in flight, since
       // that state is read separately below.
       let advisorVerdictRows: AdvisorVerdictRow[] = [];
+      // False when the read below failed, as opposed to finding no verdicts.
+      let advisorVerdictsRead = true;
       if (shouldReadAdvisorVerdicts(owner, repo, advisorJobs)) {
         try {
           advisorVerdictRows = await fetchAdvisorVerdictRows(
@@ -420,6 +454,7 @@ export async function updateDrciComments(
             pr_info.pr_number
           );
         } catch (e) {
+          advisorVerdictsRead = false;
           console.error(
             "advisor verdict fetch threw for PR",
             pr_info.pr_number,
@@ -547,23 +582,134 @@ export async function updateDrciComments(
         failures[pr_info.pr_number].AI_NOT_RELATED = aiNotRelatedJobs;
       }
 
+      // Failures still blocking whose advisor verdict has not landed. The merge
+      // bot waits on these, for a bounded time, rather than failing a merge a
+      // verdict may clear minutes later. They stay in FAILED/UNKNOWN: this list
+      // only says an answer is coming, so the comment is unchanged. It is live
+      // state, so it is left out of the check-run summary (see
+      // LIVE_ONLY_CATEGORIES). Fails to an empty list, which is today's
+      // behavior: the merge bot does not wait.
+      try {
+        const awaiting = awaitingVerdictJobIds(
+          owner,
+          repo,
+          pr_info.head_sha,
+          advisorJobs,
+          advisorVerdictsRead ? advisorVerdictRows : null,
+          advisorDispatches
+        );
+        const aiPendingJobs = [...failedJobs, ...unknownJobs].filter((job) =>
+          awaiting.has(job.id)
+        );
+        if (aiPendingJobs.length > 0) {
+          failures[pr_info.pr_number].AI_PENDING = aiPendingJobs;
+        }
+      } catch (e) {
+        console.error(
+          "advisor pending lookup threw for PR",
+          pr_info.pr_number,
+          e
+        );
+      }
+
       // Classify CRCR downstream CI jobs (L3 = non-blocking, L4 = blocking).
       // These jobs live in oot_workflow_job, not workflow_job, so they are fetched
       // separately and classified based on their downstream_repo_level.
+      //
+      // fetchCrcrWorkflows returns every job that reported, still-running ones
+      // included, so `totalByRepo` can report how much of a repo's matrix
+      // failed. Only the failures reach a bucket or a block.
+      //
+      // Rows are scoped to the commit the comment reports on, the way the normal
+      // workflow rows are (see getWorkflowJobsStatuses). A row from a superseded
+      // push is not what the checks UI shows, and left in it would keep a red
+      // block alive in a comment that claims to describe the newer commit.
       let crcrL3Jobs: RecentWorkflowsData[] = [];
+      const crcrFailedByRepo = new Map<string, RecentWorkflowsData[]>();
+      const crcrTotalByRepo = new Map<string, number>();
+      // False when the rows could not be read at all, which is not the same as
+      // "this PR has no failing downstream jobs" -- see the section build below.
+      let crcrRowsRead = true;
+      // This commit's rows that have not concluded yet. They write the
+      // in-flight marker into the section, which is what keeps the sweep
+      // visiting the PR while a matrix outlasts the wake window. The marker is
+      // visibility-gated exactly like the failures: an unlabeled L3 shadow leg
+      // or an L1/L2 row in flight is invisible, and writing the marker for it
+      // would pin the PR into every sweep for a job the comment never shows.
+      // With the allowlist unreadable the gate fails closed for L3 -- the
+      // marker returns on the next sweep, the way the section itself does.
+      let crcrInFlightJobs: RecentWorkflowsData[] = [];
       try {
-        const crcrWorkflows = await fetchCrcrWorkflows(`${owner}/${repo}`, [
-          pr_info.pr_number,
-        ]);
+        const crcrWorkflows = latestAttemptsForHead(
+          await fetchCrcrWorkflows(
+            `${owner}/${repo}`,
+            [pr_info.pr_number],
+            pr_info.head_sha
+          ),
+          pr_info.head_sha
+        );
+        crcrInFlightJobs = crcrWorkflows.filter(
+          (job) =>
+            isCrcrInFlight(job) &&
+            isCrcrJobPrVisible(job, labels || [], crcrAllowlist)
+        );
+        for (const job of crcrWorkflows) {
+          const downstreamRepo = job.downstreamRepo || "";
+          if (downstreamRepo) {
+            crcrTotalByRepo.set(
+              downstreamRepo,
+              (crcrTotalByRepo.get(downstreamRepo) ?? 0) + 1
+            );
+          }
+        }
+
+        // classifyCrcrJobs owns the ciflow/crcr/<device> label gate that keeps
+        // unlabeled shadow runs off the PR (see its docstring), and it sees only
+        // the failures: the query now returns every job that reported, because
+        // the ratio above needs the denominator. L4 failures also stay in
+        // `failedJobs`, where they block the merge.
+        const crcrFailures = crcrWorkflows.filter(isCrCrFailure);
         const classified = classifyCrcrJobs(
-          crcrWorkflows,
+          crcrFailures,
           labels || [],
           crcrAllowlist
         );
         crcrL3Jobs = classified.crcrL3Jobs;
-        // L4 failures are blocking — merge them into failedJobs
         failedJobs.push(...classified.crcrL4Jobs);
+
+        // What the section may show. With no allowlist the device label cannot be
+        // looked up, so the gate cannot be applied and the un-gated failures
+        // stand in: the section treats an unreadable allowlist as "carry the
+        // pins, render nothing", while an empty map would read as "the failures
+        // cleared" and free them, paging every on-call again once the allowlist
+        // comes back.
+        const crcrSectionJobs =
+          crcrAllowlist === null
+            ? crcrFailures
+            : [...classified.crcrL3Jobs, ...classified.crcrL4Jobs];
+        for (const job of crcrSectionJobs) {
+          const downstreamRepo = job.downstreamRepo || "";
+          if (downstreamRepo) {
+            const repoJobs = crcrFailedByRepo.get(downstreamRepo) ?? [];
+            repoJobs.push(job);
+            crcrFailedByRepo.set(downstreamRepo, repoJobs);
+          }
+        }
+
+        // The downstream repo's own triage verdict is shown under each CRCR job,
+        // L3 and L4 alike. It is advisory: it never moves a job between
+        // sections, so an L4 failure blocks whatever the verdict says.
+        for (const [id, line] of buildCrcrTriageLines(
+          [...classified.crcrL3Jobs, ...classified.crcrL4Jobs],
+          HUD_URL,
+          owner,
+          repo,
+          pr_info.pr_number
+        )) {
+          advisorLines.set(id, line);
+        }
       } catch (err) {
+        crcrRowsRead = false;
         // If CRCR fetch fails, log and proceed — don't block the Dr.CI update
         console.error("Failed to fetch CRCR workflows:", err);
       }
@@ -571,6 +717,42 @@ export async function updateDrciComments(
       if (crcrL3Jobs.length > 0) {
         failures[pr_info.pr_number].CRCR_L3 = crcrL3Jobs;
       }
+
+      // The Dr. CI comment as GitHub has it, read at most once per PR per sweep:
+      // the pins below and the id further down both want it. Read-only
+      // (listComments) -- it never creates a comment.
+      let liveCommentPromise: Promise<{ id: number; body: string }> | undefined;
+      const readLiveComment = () =>
+        (liveCommentPromise ??= getDrciComment(
+          octokit,
+          owner,
+          repo,
+          pr_info.pr_number
+        ));
+      const replicaComment = existingDrCiComments.get(pr_info.pr_number);
+
+      // One block per downstream repo, with the on-call pin. Repos already
+      // pinned in the current comment keep their handles un-mentioned, so a
+      // rewrite does not re-notify anyone. `crcrSectionForPr` reads those pins
+      // from the live comment rather than the replica, and decides what a sweep
+      // that could not read the rows, or the allowlist, leaves behind -- see its
+      // docstring. Still-running rows also write the in-flight marker, so the
+      // PR keeps being swept until they resolve.
+      const allowlist = crcrAllowlist;
+      const crcrSection = await crcrSectionForPr({
+        failedByRepo: crcrFailedByRepo,
+        totalByRepo: crcrTotalByRepo,
+        rowsRead: crcrRowsRead,
+        hudPrUrl: `${HUD_URL}/pr/${owner}/${repo}/${pr_info.pr_number}`,
+        onCallsFor:
+          allowlist === null
+            ? null
+            : (downstreamRepo) => allowlist.getOncallsForRepo(downstreamRepo),
+        replicaBody: replicaComment?.body ?? "",
+        readLive: async () => (await readLiveComment()).body,
+        pendingJobs: crcrInFlightJobs,
+        advisorLines,
+      });
 
       const failureInfo = constructResultsComment(
         pending,
@@ -593,13 +775,18 @@ export async function updateDrciComments(
         repo,
         pr_info.pr_number,
         advisorLines,
-        greenlightSections.get(pr_info.pr_number) ?? ""
+        greenlightSections.get(pr_info.pr_number) ?? "",
+        crcrSection
       );
 
       // Runs before the PR status section below so it renders the new stage.
       const review = prReviewHeadVerdicts.get(pr_info.pr_number);
       let promotion: PromotionOutcome = "not_eligible";
-      if (review !== undefined) {
+      if (
+        review !== undefined &&
+        prReviewSections !== null &&
+        !prReviewSections.get(pr_info.pr_number)?.missingRequest
+      ) {
         try {
           promotion = await maybePromoteToReadyForReview(
             octokit,
@@ -624,46 +811,17 @@ export async function updateDrciComments(
         }
       }
 
-      // Use live labels so a lagging ClickHouse snapshot cannot overwrite a
-      // newer webhook update. Mirrored labels and an existing section only gate
-      // the GitHub read; live labels determine what renders. On an API failure,
-      // preserve the existing section and let a later update retry.
-      let prStatusSection = "";
-      if (isPyTorchPyTorch(owner, repo)) {
-        const existingComment =
-          existingDrCiComments.get(pr_info.pr_number)?.body ?? "";
-        prStatusSection = extractPrStatusSection(existingComment);
-        try {
-          if (
-            hasPrStatusLabel(labels || []) ||
-            existingComment.includes(PR_STATUS_START)
-          ) {
-            const liveLabels = await fetchLiveLabels(
-              octokit,
-              owner,
-              repo,
-              pr_info.pr_number
-            );
-
-            if (hasPrStatusLabel(liveLabels)) {
-              const state = await fetchPrStatusState(
-                octokit,
-                owner,
-                repo,
-                pr_info.pr_number,
-                liveLabels
-              );
-              if (state !== null) {
-                prStatusSection = renderPrStatusSection(state);
-              }
-            } else {
-              prStatusSection = "";
-            }
-          }
-        } catch (e) {
-          console.error("PR status build threw for PR", pr_info.pr_number, e);
-        }
-      }
+      const status = await getPrStatusForCi(
+        prStatusReader,
+        owner,
+        repo,
+        pr_info.pr_number
+      );
+      // The live read is memoized and shared with the section's pin read, so a
+      // PR costs at most one GitHub comment read per sweep.
+      const { id, body } =
+        existingDrCiComments.get(pr_info.pr_number) ??
+        (await readLiveComment());
 
       const comment = formDrciComment(
         pr_info.pr_number,
@@ -671,18 +829,17 @@ export async function updateDrciComments(
         repo,
         failureInfo,
         formDrciSevBody(sevs),
-        prStatusSection,
+        // Status read failures must not suppress CI comments or check runs.
+        status?.section ?? extractPrStatusSection(body),
         pr_info.headRef,
-        labels,
         withStaleReviewNote(
-          prReviewSections.get(pr_info.pr_number) ?? "",
+          prReviewSectionForLabels(
+            prReviewSections?.get(pr_info.pr_number),
+            labels || []
+          ),
           promotion
         )
       );
-
-      const { id, body } =
-        existingDrCiComments.get(pr_info.pr_number) ||
-        (await getDrciComment(octokit, owner, repo, pr_info.pr_number));
 
       // The comment is there and remains unchanged, so there is no need to do anything
       if (body === comment) {
@@ -723,7 +880,9 @@ export async function updateDrciComments(
           // NB: the summary contains the classification result from Dr.CI,
           // so that it can be queried elsewhere
           summary: JSON.stringify(
-            removeFailureContext(failures[pr_info.pr_number])
+            removeFailureContext(
+              withoutLiveOnlyCategories(failures[pr_info.pr_number])
+            )
           ),
         },
       });
@@ -734,6 +893,23 @@ export async function updateDrciComments(
   );
 
   return failures;
+}
+
+// Categories that only mean something at the moment Dr.CI computes them. The
+// check-run summary is a snapshot read when the live endpoint is unavailable,
+// and it is not rewritten while the comment body is unchanged, so it can lag
+// the live answer by hours: a stale "verdict still coming" there would make the
+// merge bot wait for an analysis that finished long ago.
+export const LIVE_ONLY_CATEGORIES: ReadonlySet<string> = new Set([
+  "AI_PENDING",
+]);
+
+export function withoutLiveOnlyCategories(failure: {
+  [cat: string]: RecentWorkflowsData[];
+}): { [cat: string]: RecentWorkflowsData[] } {
+  return Object.fromEntries(
+    Object.entries(failure).filter(([cat]) => !LIVE_ONLY_CATEGORIES.has(cat))
+  );
 }
 
 /**
@@ -764,7 +940,7 @@ function removeFailureContext(failure: {
  * @returns A list of PR numbers
  */
 // PRs whose Dr.CI comment is in a transient state that warrants a re-render
-// even with no recent (< NUM_MINUTES) workflow activity. Four cases:
+// even with no recent (< NUM_MINUTES) workflow activity. Five cases:
 //   - `\d Pending`: the comment still shows pending jobs that may resolve.
 //   - the advisor pending sentinel: a NEW/unclassified failure was dispatched
 //     to the AI advisor but its verdict had not landed at the last render, so
@@ -781,6 +957,11 @@ function removeFailureContext(failure: {
 //     self-clears the same way (see GREENLIGHT_PENDING_ALT_ATTR).
 //   - the PR review pending sentinel: the same for the automated PR review
 //     section (see PR_REVIEW_PENDING_ALT_ATTR).
+//   - the CRCR in-flight sentinel: a downstream job that has started but not
+//     concluded (see CRCR_JOBS_IN_FLIGHT). CRCR rows are not upstream workflow
+//     activity, so a matrix outlasting upstream CI would otherwise land its
+//     failure on a comment nobody re-renders; the marker self-clears when the
+//     last job concludes.
 // All four stay gated by the open-PR + 1-month freshness guards below, and by
 // the comment author: the marker and the sentinels are plain text any user can
 // put in a comment body, and a comment Dr.CI does not own is one it cannot
@@ -809,6 +990,7 @@ where
         or position(body, {pendingAltAttr: String}) > 0
         or position(body, {greenlightPendingAltAttr: String}) > 0
         or position(body, {prReviewPendingAltAttr: String}) > 0
+        or position(body, {crcrInFlightMark: String}) > 0
     )
     and issue_comment.updated_at > now() - interval 1 month
     and issue_url like {repo: String }
@@ -820,6 +1002,7 @@ where
     pendingAltAttr: ADVISOR_PENDING_ALT_ATTR,
     greenlightPendingAltAttr: GREENLIGHT_PENDING_ALT_ATTR,
     prReviewPendingAltAttr: PR_REVIEW_PENDING_ALT_ATTR,
+    crcrInFlightMark: CRCR_JOBS_IN_FLIGHT,
   });
   return results.map((v) => parseInt(v.issue_url.split("/").pop()));
 }
@@ -997,6 +1180,93 @@ export async function getBaseCommitJobNames(
     namesBySha.get(row.head_sha)!.add(removeJobNameSuffix(row.name));
   }
   return namesBySha;
+}
+
+/**
+ * The comment body the CRCR pins are read from.
+ *
+ * `getExistingDrCiComments` is a batched ClickHouse query, and the replica can
+ * lag the live comment -- the webhook rewrite (drciBot) writes it directly to
+ * GitHub. A pin that only GitHub knows about is invisible to the sweep, which
+ * then mentions every on-call again for a failure they have already been told
+ * about. So a sweep that has to carry pins reads the live comment, and only falls
+ * back to the replica's body: when the read fails, because dropping pins is the
+ * worse error, and when GitHub has no comment at all, because then there is
+ * nothing to read.
+ *
+ * "Has to carry pins" is not the same as "has failures". A sweep whose CRCR query
+ * failed has no failures to report, but it still carries the previous pins
+ * forward -- the ledger is the only thing it can put back -- and that ledger is
+ * only as good as the body it was read from. Reading the replica there would
+ * rebuild it without a marker that the sweep it was written by had spent, and the
+ * next healthy sweep would mention that on-call all over again.
+ */
+export async function pinBodyForSweep(
+  failedByRepo: Map<string, RecentWorkflowsData[]>,
+  rowsRead: boolean,
+  replicaBody: string,
+  readLive: () => Promise<string>
+): Promise<string> {
+  // A sweep that found no failures and read the rows is done with the pins: the
+  // section is cleared, so it does not pay for the extra GitHub call.
+  if (failedByRepo.size === 0 && rowsRead) {
+    return replicaBody;
+  }
+  try {
+    return (await readLive()) || replicaBody;
+  } catch (err) {
+    console.error("Failed to read the Dr. CI comment for pins:", err);
+    return replicaBody;
+  }
+}
+
+/**
+ * The CRCR section for one PR: the pins come from the best body available, the
+ * blocks from this sweep's rows.
+ *
+ * The two steps are one function because they have to agree on what this sweep is
+ * doing. Which body the pins are read from depends on the same two facts that
+ * decide what the section can say -- whether there are failures and whether the
+ * rows were readable -- and a sweep that carries the pins forward while reading
+ * them from a body that has none spends them again on the next sweep.
+ */
+export async function crcrSectionForPr(opts: {
+  failedByRepo: Map<string, RecentWorkflowsData[]>;
+  totalByRepo: Map<string, number>;
+  // False when the CRCR rows could not be read at all.
+  rowsRead: boolean;
+  hudPrUrl: string;
+  // Null when the allowlist could not be read this sweep.
+  onCallsFor: ((_repo: string) => string[]) | null;
+  // The body from the batched ClickHouse query, which can lag GitHub.
+  replicaBody: string;
+  // Reads the comment as GitHub has it.
+  readLive: () => Promise<string>;
+  // This commit's CRCR rows with no conclusion yet; non-empty writes the
+  // in-flight marker, which is what keeps a matrix that outlasts upstream CI
+  // in the sweep set -- see CRCR_JOBS_IN_FLIGHT.
+  pendingJobs?: RecentWorkflowsData[];
+  // job.id -> the downstream triage verdict line for that job, drawn under its
+  // bullet. Without it the grouped section would drop the verdict the generic
+  // list shows.
+  advisorLines?: Map<number, string>;
+}): Promise<string> {
+  const pinBody = await pinBodyForSweep(
+    opts.failedByRepo,
+    opts.rowsRead,
+    opts.replicaBody,
+    opts.readLive
+  );
+  return crcrSectionForSweep(
+    pinBody,
+    opts.failedByRepo,
+    opts.totalByRepo,
+    opts.hudPrUrl,
+    opts.onCallsFor,
+    opts.rowsRead,
+    opts.pendingJobs ?? [],
+    opts.advisorLines
+  );
 }
 
 async function getExistingDrCiComments(
@@ -1194,7 +1464,12 @@ export function constructResultsComment(
   advisorLines: Map<number, string> = new Map(),
   // Pre-rendered Green Light section or eligibility line for this PR, already
   // carrying its own leading newline (empty when the PR has neither).
-  greenlightSection: string = ""
+  greenlightSection: string = "",
+  // Pre-rendered CRCR section for this PR, already carrying its own delimiters
+  // (empty unless the PR has failing downstream CRCR jobs). It groups the
+  // failures by downstream repo and carries the on-call pins, so it replaces the
+  // generic job list the crcrL3Jobs bucket would otherwise produce.
+  crcrSection: string = ""
 ): string {
   let output = `\n`;
   // Filter out unstable pending jobs
@@ -1333,9 +1608,10 @@ export function constructResultsComment(
 
   // advisorLines is threaded only into the NEW FAILURES, UNCLASSIFIED and
   // advisor-cleared sections -- those are the only failures the advisor
-  // dispatches on. Broken-trunk / flaky / unstable / awaiting-approval jobs are
-  // already explained by their own section, so they intentionally get no
-  // verdict line.
+  // dispatches on -- and into CRCR (non-blocking), where it carries the
+  // downstream repo's own triage verdict (CRCR L4 jobs are in NEW FAILURES).
+  // Broken-trunk / flaky / unstable / awaiting-approval jobs are already
+  // explained by their own section, so they intentionally get no verdict line.
   if (newFailedJobs.length) {
     output += constructResultsJobsSections(
       hudBaseUrl,
@@ -1424,7 +1700,7 @@ export function constructResultsComment(
       } cancelled. Please retry`,
       cancelledJobs,
       "",
-      true,
+      false,
       relatedJobs,
       relatedIssues,
       relatedInfo
@@ -1488,23 +1764,46 @@ export function constructResultsComment(
     relatedIssues,
     relatedInfo
   );
-  output += constructResultsJobsSections(
-    hudBaseUrl,
-    owner,
-    repo,
-    prNumber,
-    "CRCR (non-blocking)",
-    `The following CRCR downstream CI ${pluralize(
-      "job",
-      crcrL3Jobs.length
-    )} failed but ${pluralize("is", crcrL3Jobs.length, "are")} non-blocking`,
-    crcrL3Jobs,
-    "",
-    true,
-    relatedJobs,
-    relatedIssues,
-    relatedInfo
-  );
+  // The CRCR section is rendered by lib/crcr/crcrComment so the failures can be
+  // grouped by downstream repo and pinned to that repo's on-calls. It is empty
+  // unless the PR has failing downstream jobs, in which case crcrL3Jobs is
+  // non-empty too -- keeping the fallback means a CRCR section is still shown if
+  // the pre-rendered one was dropped by the caller.
+  //
+  // Only a section with blocks replaces the generic list, not merely a non-empty
+  // one: a sweep that could not rebuild the section passes on the pin ledger,
+  // which renders nothing at all. Treating that as the section would count the
+  // failures in the title and list none of them, so it keeps the list -- and is
+  // spliced anyway, because its markers are the only record of who has been
+  // paged.
+  const crcrBlocks = crcrSectionHasBlocks(crcrSection);
+  output += crcrBlocks
+    ? `\n${crcrSection}`
+    : constructResultsJobsSections(
+        hudBaseUrl,
+        owner,
+        repo,
+        prNumber,
+        "CRCR (non-blocking)",
+        `The following CRCR downstream CI ${pluralize(
+          "job",
+          crcrL3Jobs.length
+        )} failed but ${pluralize(
+          "is",
+          crcrL3Jobs.length,
+          "are"
+        )} non-blocking`,
+        crcrL3Jobs,
+        "",
+        true,
+        relatedJobs,
+        relatedIssues,
+        relatedInfo,
+        advisorLines
+      );
+  if (crcrSection && !crcrBlocks) {
+    output += `\n${crcrSection}`;
+  }
   return output;
 }
 
@@ -1554,6 +1853,15 @@ function isPending(job: RecentWorkflowsData): boolean {
   return job.conclusion === "" && isTime0(job.completed_at);
 }
 
+// fetchCrcrWorkflows returns every job that reported, of every conclusion --
+// still-running ones have none, so they are never one of these -- and the CRCR
+// section reports how much of a repo's matrix failed from them; only these reach
+// a failure bucket. `cancelled` and `timed_out` count, matching the query's old
+// SQL filter and the check runs crcrOncallBot used to page on.
+function isCrCrFailure(job: RecentWorkflowsData): boolean {
+  return ["failure", "cancelled", "timed_out"].includes(job.conclusion ?? "");
+}
+
 /**
  * Split CRCR downstream job results (from fetchCrcrWorkflows) into the
  * PR-visible L3 bucket and the always-blocking L4 bucket.
@@ -1569,6 +1877,29 @@ function isPending(job: RecentWorkflowsData): boolean {
  * though the PR never opted in and no check run was ever created for it.
  * L4 has no such gate: it always blocks, regardless of labels.
  */
+/**
+ * Whether a CRCR job can become PR-visible at all: an L4 failure always blocks,
+ * and an L3 repo only surfaces when the PR carries that repo's
+ * `ciflow/crcr/<device>` label -- the same gate classifyCrcrJobs applies to
+ * failures. Rows of any other level never render, so neither their failures nor
+ * their in-flight state may spend a wake or write the in-flight marker.
+ */
+export function isCrcrJobPrVisible(
+  job: RecentWorkflowsData,
+  labels: string[],
+  crcrAllowlist: CrcrAllowlist | null
+): boolean {
+  const level = job.downstreamLevel || "";
+  if (level === "L4") {
+    return true;
+  }
+  if (level !== "L3") {
+    return false;
+  }
+  const device = crcrAllowlist?.getDeviceForRepo(job.downstreamRepo || "");
+  return Boolean(device && labels.includes(`ciflow/crcr/${device}`));
+}
+
 export function classifyCrcrJobs(
   crcrWorkflows: RecentWorkflowsData[],
   labels: string[],
@@ -1577,15 +1908,10 @@ export function classifyCrcrJobs(
   const crcrL3Jobs: RecentWorkflowsData[] = [];
   const crcrL4Jobs: RecentWorkflowsData[] = [];
   for (const job of crcrWorkflows) {
-    const level = job.downstreamLevel || "";
-    if (level === "L3") {
-      const device = crcrAllowlist?.getDeviceForRepo(job.downstreamRepo || "");
-      if (device && labels.includes(`ciflow/crcr/${device}`)) {
-        crcrL3Jobs.push(job);
-      }
-    } else if (level === "L4") {
-      crcrL4Jobs.push(job);
+    if (!isCrcrJobPrVisible(job, labels, crcrAllowlist)) {
+      continue;
     }
+    (job.downstreamLevel === "L4" ? crcrL4Jobs : crcrL3Jobs).push(job);
   }
   return { crcrL3Jobs, crcrL4Jobs };
 }
@@ -1872,6 +2198,15 @@ export async function getWorkflowJobsStatuses(
   };
 }
 
+// Runs of one workflow on the PR head test the same commit: a run that
+// succeeded is a complete verdict on it, and a cancelled one tested nothing.
+function workflowRunRank(workflow: RecentWorkflowsData): number {
+  if (workflow.conclusion === "success") {
+    return 2;
+  }
+  return workflow.conclusion === "cancelled" ? 0 : 1;
+}
+
 export async function reorganizeWorkflows(
   owner: string,
   repo: string,
@@ -1960,13 +2295,17 @@ export async function reorganizeWorkflows(
       (job) => job.workflowId === 0
     );
 
-    // Get most recent workflow run based on workflowUniqueId (workflow_id in webhooks)
+    // Pick one run per workflowUniqueId (workflow_id in webhooks): a successful
+    // run, else one that wasn't cancelled, else the most recent
     const recentWorkflows: Map<number, RecentWorkflowsData> = new Map();
     for (const workflow of workflows) {
       // Check that this is a workflow, not a job
       const workflowUniqueId = workflow.workflowUniqueId;
-      const existingWorkflowId = recentWorkflows.get(workflowUniqueId)?.id;
-      if (!existingWorkflowId || existingWorkflowId < workflow.id) {
+      const existing = recentWorkflows.get(workflowUniqueId);
+      const rankDiff = existing
+        ? workflowRunRank(workflow) - workflowRunRank(existing)
+        : 1;
+      if (rankDiff > 0 || (rankDiff === 0 && existing!.id < workflow.id)) {
         recentWorkflows.set(workflowUniqueId, workflow);
       }
     }

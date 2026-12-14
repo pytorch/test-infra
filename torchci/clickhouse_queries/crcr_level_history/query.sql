@@ -1,6 +1,6 @@
 -- The level is stamped on every dispatched CRCR job. Collapse jobs from the
 -- same workflow run before looking for a change, so a matrix fan-out remains
--- one observed level transition.
+-- one observed level transition. Release runs are not level observations.
 WITH runs AS (
     SELECT
         min(started_at) AS observed_at,
@@ -9,6 +9,7 @@ WITH runs AS (
     WHERE
         downstream_repo = {repo: String}
         AND started_at > 0
+        AND event_type != 'release'
     GROUP BY run_id
 ),
 

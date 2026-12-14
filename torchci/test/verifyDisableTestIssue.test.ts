@@ -202,6 +202,34 @@ describe("Verify disable issues integration tests", () => {
     });
   });
 
+  test("reopened issue from random user is closed again", async () => {
+    const { payload, owner, repo, number } = defaultE2ETestInputs({
+      userLogin: "randomuser",
+    });
+    payload.action = "reopened";
+
+    const scope = [
+      mockFetchExistingComment(owner, repo, number),
+      nock("https://api.github.com")
+        .get(`/repos/${owner}/${repo}/collaborators/randomuser/permission`)
+        .reply(200, {
+          permission: "read",
+        }),
+      mockCommentHas(
+        owner,
+        repo,
+        number,
+        ["don't have permission", "<!-- validation-comment-start -->"],
+        []
+      ),
+      mockCloseIssue(owner, repo, number),
+    ];
+
+    await probot.receive({ name: "issues", payload: payload, id: "2" });
+
+    handleScope(scope);
+  });
+
   describe("single disable test issues", () => {
     test("issue with missing labels adds labels", async () => {
       const { payload, owner, repo, number } = defaultE2ETestInputs({

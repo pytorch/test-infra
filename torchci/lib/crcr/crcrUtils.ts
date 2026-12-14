@@ -3,12 +3,22 @@ import { getDynamoClient } from "lib/dynamo";
 
 const CRCR_TABLE = "torchci-oot-workflow-job";
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2MB
+// The relay caps the raw verdict at 16 KiB and only shrinks it while
+// normalizing, so double that never drops a verdict the relay accepted. Over
+// the cap it is dropped.
+const MAX_TRIAGE_VERDICT_BYTES = 32 * 1024;
 
 // ---- Types ----
 
 export interface RelayTrusted {
   verified_repo: string;
   downstream_repo_level?: string; // "L1" | "L2" | "L3" | "L4" — relay-determined from allowlist
+  // A release callback only: the release ("2.16.0") and candidate ("rc9"; "" for the
+  // release's own tag). The relay reads them from the tag the downstream names, after
+  // checking that it points at the delivery_id; HUD takes them from here and nowhere
+  // else.
+  release?: string;
+  rc?: string;
   ci_metrics?: {
     queue_time?: number | null;
     execution_time?: number | null;
@@ -93,6 +103,9 @@ export interface CrcrWorkflowJobRecord {
   skipped_tests?: number;
   downstream_repo_level?: string;
   event_type?: string;
+  // Release callbacks only; the columns default to '' for every other row.
+  release?: string;
+  rc?: string;
   artifact_url?: string;
   failed_tests_json?: string;
   environment?: string;
@@ -109,6 +122,19 @@ export function validatePayloadSize(bodyString: string): void {
 
 // ---- Extraction ----
 
+// A late report must land on exactly the row the original callback created, so
+// both build the key here. Nightly/periodic rows have no check run: checkRunId
+// is empty.
+export function buildDynamoKey(
+  verifiedRepo: string,
+  deliveryId: string,
+  workflowName: string,
+  jobName: string,
+  checkRunId: string
+): string {
+  return `${verifiedRepo}/${deliveryId}/${workflowName}/${jobName}/${checkRunId}`;
+}
+
 // The tag `@pytorchbot merge` pushes to trigger trunk validation before
 // landing, e.g. refs/tags/ciflow/trunk/12345 -- the PR number is the
 // trailing path segment.
@@ -116,7 +142,12 @@ const CIFLOW_TRUNK_REF_RE = /\/ciflow\/trunk\/(\d+)$/;
 
 // Event types that self-report a finished run in one callback, with no
 // upstream check run behind them (see _handle_nightly_callback in the relay).
-const NIGHTLY_EVENT_TYPES = new Set(["nightly", "periodic"]);
+export const RELEASE_EVENT_TYPE = "release";
+const NIGHTLY_EVENT_TYPES = new Set([
+  "nightly",
+  "periodic",
+  RELEASE_EVENT_TYPE,
+]);
 
 // Returns (prNumber, headSha) for a callback's payload. Prefers the
 // pull_request shape. Falls back to a push event: PR number is recovered
@@ -162,7 +193,13 @@ export function extractDynamoRecord(
   const jobName = wf.job_name;
   const checkRunId = wf.check_run_id == null ? "" : String(wf.check_run_id);
   const runAttempt = Number(wf.run_attempt ?? 1) || 1;
-  const dynamoKey = `${trusted.verified_repo}/${cb.delivery_id}/${wf.name}/${jobName}/${checkRunId}`;
+  const dynamoKey = buildDynamoKey(
+    trusted.verified_repo,
+    cb.delivery_id,
+    wf.name,
+    jobName,
+    checkRunId
+  );
 
   const record: CrcrWorkflowJobRecord = {
     dynamoKey,
@@ -186,6 +223,19 @@ export function extractDynamoRecord(
 
   if (cb.event_type) {
     record.event_type = cb.event_type;
+  }
+
+  if (cb.event_type === RELEASE_EVENT_TYPE) {
+    // A release row that does not say which release it is for belongs to no release
+    // view, so it is refused rather than stored. Both come from `trusted`: what the
+    // downstream wrote in its own body is never read.
+    if (!trusted.release) {
+      throw new ApiError(400, "Missing required field: trusted.release");
+    }
+    record.release = trusted.release;
+    if (trusted.rc) {
+      record.rc = trusted.rc;
+    }
   }
 
   // Only set timing metrics when the relay provides a non-null value.
@@ -261,10 +311,6 @@ export function extractDynamoRecord(
       }
     }
 
-    // The relay caps the raw verdict at 16 KiB and only shrinks it while
-    // normalizing, so double that never drops a verdict the relay accepted.
-    // Over the cap it is dropped.
-    const MAX_TRIAGE_VERDICT_BYTES = 32 * 1024;
     const verdict = wf.triage_verdict;
     if (verdict && typeof verdict === "object" && !Array.isArray(verdict)) {
       const verdictJson = JSON.stringify(verdict);
@@ -327,6 +373,200 @@ export async function writeToDynamo(
   }
 }
 
+// ---- Late report: triage verdicts added after the results were reported ----
+//
+// A row is write-once (writeToDynamo), but a downstream's triage can finish long
+// after it was reported. A late report fills in `triage_verdict_json` on an
+// existing, finalized row that has none and changes nothing else. It works for PR
+// and nightly/periodic rows; for a PR row the verdict only reaches the HUD (the
+// check run and comment are not redone).
+
+export const LATE_REPORT_EVENT_TYPE = "late-report";
+// Same cap as the relay, so a request cannot make HUD do unbounded work.
+export const MAX_LATE_REPORTS = 100;
+
+export function isLateReport(body: any): boolean {
+  return (
+    body?.untrusted?.callback_payload?.event_type === LATE_REPORT_EVENT_TYPE
+  );
+}
+
+export interface LateReport {
+  dynamoKey: string;
+  triage_verdict_json: string;
+  // Identify the report in its result.
+  delivery_id: string;
+  job_name: string;
+  check_run_id?: string;
+}
+
+// Only "error" is a failure of ours. The rest describe the row, and sending a
+// report again is always safe.
+export type LateReportOutcome =
+  | "attached"
+  | "no_such_row"
+  | "not_finalized"
+  | "already_has_verdict"
+  | "error";
+
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ApiError(400, `Missing required field: ${field}`);
+  }
+  return value;
+}
+
+function extractOneLateReport(
+  verifiedRepo: string,
+  entry: any,
+  index: number
+): LateReport {
+  const at = (field: string) => `reports[${index}].${field}`;
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    throw new ApiError(400, `reports[${index}] must be an object`);
+  }
+  const deliveryId = requireString(entry.delivery_id, at("delivery_id"));
+  const workflowName = requireString(entry.workflow_name, at("workflow_name"));
+  const jobName = requireString(entry.job_name, at("job_name"));
+  const checkRunId = entry.check_run_id ?? "";
+  if (typeof checkRunId !== "string" && typeof checkRunId !== "number") {
+    throw new ApiError(
+      400,
+      `${at("check_run_id")} must be a string or a number`
+    );
+  }
+
+  const verdict = entry.triage_verdict;
+  if (
+    typeof verdict !== "object" ||
+    verdict === null ||
+    Array.isArray(verdict)
+  ) {
+    throw new ApiError(400, `${at("triage_verdict")} must be an object`);
+  }
+  const verdictJson = JSON.stringify(verdict);
+  if (Buffer.byteLength(verdictJson, "utf-8") > MAX_TRIAGE_VERDICT_BYTES) {
+    throw new ApiError(
+      400,
+      `${at("triage_verdict")} is over the ${MAX_TRIAGE_VERDICT_BYTES} byte cap`
+    );
+  }
+
+  return {
+    dynamoKey: buildDynamoKey(
+      verifiedRepo,
+      deliveryId,
+      workflowName,
+      jobName,
+      String(checkRunId)
+    ),
+    triage_verdict_json: verdictJson,
+    delivery_id: deliveryId,
+    job_name: jobName,
+    ...(checkRunId === "" ? {} : { check_run_id: String(checkRunId) }),
+  };
+}
+
+// `trusted.verified_repo` (the OIDC-verified repo) owns every row, so a repo can
+// only reach its own. `untrusted.callback_payload.reports` names each row by the
+// values that keyed its original callback (see extractDynamoRecord) and carries
+// its verdict, which the relay has validated. One bad entry rejects the whole
+// request before anything is written.
+export function extractLateReports(body: any): LateReport[] {
+  const verifiedRepo = requireString(
+    body?.trusted?.verified_repo,
+    "trusted.verified_repo"
+  );
+  const reports = body?.untrusted?.callback_payload?.reports;
+  if (!Array.isArray(reports) || reports.length === 0) {
+    throw new ApiError(400, "reports must be a non-empty array");
+  }
+  if (reports.length > MAX_LATE_REPORTS) {
+    throw new ApiError(
+      400,
+      `reports has ${reports.length} entries, over the ${MAX_LATE_REPORTS} cap`
+    );
+  }
+  return reports.map((entry, i) =>
+    extractOneLateReport(verifiedRepo, entry, i)
+  );
+}
+
+export async function writeLateReport(
+  report: LateReport
+): Promise<LateReportOutcome> {
+  const client = getDynamoClient();
+  const key = { dynamoKey: report.dynamoKey };
+  const names = { "#verdict": "triage_verdict_json", "#status": "status" };
+
+  try {
+    await client.update({
+      TableName: CRCR_TABLE,
+      Key: key,
+      UpdateExpression: "SET #verdict = :verdict",
+      // attribute_exists keeps UpdateItem from creating a row for a job that was
+      // never reported.
+      ConditionExpression:
+        "attribute_exists(dynamoKey) AND #status = :completed AND " +
+        "attribute_not_exists(#verdict)",
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: {
+        ":verdict": report.triage_verdict_json,
+        ":completed": "completed",
+      },
+    });
+    return "attached";
+  } catch (err: unknown) {
+    if (!(err instanceof ConditionalCheckFailedException)) throw err;
+    // Tell which condition failed.
+    const existing = (
+      await client.get({
+        TableName: CRCR_TABLE,
+        Key: key,
+        ProjectionExpression: "#status, #verdict",
+        ExpressionAttributeNames: names,
+      })
+    ).Item;
+    if (!existing) return "no_such_row";
+    if (existing.status !== "completed") return "not_finalized";
+    return "already_has_verdict";
+  }
+}
+
+// Reports written at once.
+const LATE_REPORT_CONCURRENCY = 10;
+
+async function writeLateReportSafely(
+  report: LateReport
+): Promise<Record<string, string>> {
+  let result: LateReportOutcome;
+  try {
+    result = await writeLateReport(report);
+  } catch (err) {
+    console.error(`CRCR late report failed (key=${report.dynamoKey}):`, err);
+    result = "error";
+  }
+  return {
+    delivery_id: report.delivery_id,
+    job_name: report.job_name,
+    ...(report.check_run_id ? { check_run_id: report.check_run_id } : {}),
+    result,
+  };
+}
+
+// Results are in request order. One report failing does not stop the rest: it is
+// "error", and sending the request again is safe.
+export async function writeLateReports(
+  reports: LateReport[]
+): Promise<Array<Record<string, string>>> {
+  const results: Array<Record<string, string>> = [];
+  for (let i = 0; i < reports.length; i += LATE_REPORT_CONCURRENCY) {
+    const batch = reports.slice(i, i + LATE_REPORT_CONCURRENCY);
+    results.push(...(await Promise.all(batch.map(writeLateReportSafely))));
+  }
+  return results;
+}
+
 // ---- UI Helpers ----
 
 export type ChipColor = "success" | "error" | "warning" | "info" | "default";
@@ -349,6 +589,28 @@ export function conclusionColor(status: string, conclusion: string): ChipColor {
 export function conclusionLabel(status: string, conclusion: string): string {
   if (status === "in_progress") return "running";
   return conclusion || status;
+}
+
+// ---- Check run names ----
+
+/**
+ * Parse the downstream ``owner/repo`` out of a CRCR check run name.
+ *
+ * Check runs are named ``crcr/<owner>/<repo>/<workflow_name>/<job_name>``
+ * (see the Python gh_helper.check_run_name), so the downstream repo is the
+ * first two path segments after the ``crcr/`` prefix. Returns null for any
+ * name that is not a CRCR check run.
+ */
+export function downstreamRepoFromCheckRunName(name: string): string | null {
+  const prefix = "crcr/";
+  if (!name.startsWith(prefix)) {
+    return null;
+  }
+  const parts = name.slice(prefix.length).split("/");
+  if (parts.length < 4 || !parts[0] || !parts[1]) {
+    return null;
+  }
+  return `${parts[0]}/${parts[1]}`;
 }
 
 // ---- Error Helper ----

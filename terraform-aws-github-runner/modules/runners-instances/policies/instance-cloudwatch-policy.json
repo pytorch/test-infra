@@ -19,7 +19,7 @@
             "Action": [
                 "ssm:GetParameter"
             ],
-            "Resource": "${ssm_parameter_arn}/*"
+            "Resource": "${ssm_parameter_arn}"
         }
     ]
 }

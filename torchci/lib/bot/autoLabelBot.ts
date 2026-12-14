@@ -7,16 +7,20 @@ import {
 import {
   BOT_MANAGED_PR_LABEL_EXEMPT_TEAM,
   BOT_MANAGED_PR_LABELS,
+  PYTORCH_BOT_USER_ID,
 } from "./Constants";
 import {
   getDraftGatedLabelsToRemove,
   getLabelsFromLabelerConfig,
+  getLabelsNeededByFiles,
 } from "./labelerConfigUtils";
+import { CIFLOW_LABELS_KEPT_PER_PR } from "./mergeCiflowLabels";
 import {
   addLabels,
   CachedIssueTracker,
   CachedLabelerConfigTracker,
   getFilesChangedByPrCached,
+  getOpenStackPrs,
   hasApprovedPullRuns,
   hasVerifiedHumanWritePermissions,
   hasWritePermissions,
@@ -24,11 +28,11 @@ import {
   isPyTorchbotSupportedOrg,
   isPyTorchPyTorch,
   LabelToLabelConfigTracker,
+  NativeStackField,
 } from "./utils";
 
 export { getLabelsFromLabelerConfig };
 
-const PYTORCH_BOT_USER_ID = 54816060;
 const PYTORCH_BOT_LOGINS = new Set(["pytorch-bot", "pytorch-bot[bot]"]);
 
 type LabelActor = { id?: number; login?: string } | null | undefined;
@@ -501,6 +505,60 @@ export async function wasLabelRecentlyRemoved(
   );
 }
 
+// ghstack fills a new PR's listing in seconds after opening it; on events
+// other than a push, a listing still pending after this long is treated as no
+// stack.
+const PENDING_GHSTACK_LISTING_WINDOW_MS = 10 * 60 * 1000;
+
+// A ciflow label's run on a PR tests every PR below it in its stack, so a PR
+// is covered for a label when an open PR above it in its stack (see
+// getOpenStackPrs) needs that label too.
+async function getCoveredCiflowLabels(
+  octokit: Context["octokit"],
+  owner: string,
+  repo: string,
+  pr: {
+    number: number;
+    body: string | null;
+    head: { ref: string; repo: { full_name: string } | null };
+    base: { repo: { full_name: string } };
+    stack?: NativeStackField | null;
+  },
+  labelerConfig: Record<string, unknown>,
+  ciflowLabels: string[]
+): Promise<{ pending: boolean; covered: string[] }> {
+  // Only pytorch/pytorch's merge command labels the stack again at merge
+  // (mergeCiflowLabels.ts); elsewhere every PR keeps its ciflow labels.
+  if (!isPyTorchPyTorch(owner, repo)) {
+    return { pending: false, covered: [] };
+  }
+  const above = await getOpenStackPrs(
+    octokit,
+    owner,
+    repo,
+    {
+      number: pr.number,
+      body: pr.body,
+      headRef: pr.head.ref,
+      isCrossRepository: pr.head.repo?.full_name !== pr.base.repo.full_name,
+      stack: pr.stack,
+    },
+    "above"
+  );
+  if (above.kind !== "stack") {
+    return { pending: above.kind === "pending", covered: [] };
+  }
+  const neededAbove = new Set(
+    above.prs.flatMap((p) =>
+      getLabelsNeededByFiles(labelerConfig, p.files, p.isDraft)
+    )
+  );
+  return {
+    pending: false,
+    covered: ciflowLabels.filter((label) => neededAbove.has(label)),
+  };
+}
+
 export async function addNewLabels(
   existingLabels: string[],
   labelsToAdd: string[],
@@ -685,6 +743,59 @@ function myBot(app: Probot): void {
         filesChanged,
         isDraft
       );
+      const labelerConfig = (await labelerConfigTracker.loadLabelsConfig(
+        context
+      )) as Record<string, unknown>;
+      const stackManagedCiflowLabels = labelsFromLabelerConfig.filter(
+        (label) =>
+          label.startsWith("ciflow/") &&
+          !CIFLOW_LABELS_KEPT_PER_PR.includes(label) &&
+          !labelsToAdd.includes(label)
+      );
+      if (stackManagedCiflowLabels.length > 0) {
+        let heldBack: string[] = [];
+        try {
+          const { pending, covered } = await getCoveredCiflowLabels(
+            context.octokit,
+            owner,
+            repo,
+            context.payload.pull_request,
+            labelerConfig,
+            stackManagedCiflowLabels
+          );
+          const createdAt = Date.parse(context.payload.pull_request.created_at);
+          if (!pending) {
+            heldBack = covered;
+          } else if (
+            // ghstack pushes first and fills in the stack list a few seconds
+            // later. So on a push, wait for the list however old the PR is,
+            // e.g. when the author reruns ghstack after a crash.
+            context.payload.action === "synchronize" ||
+            Date.now() - createdAt <= PENDING_GHSTACK_LISTING_WINDOW_MS
+          ) {
+            heldBack = stackManagedCiflowLabels;
+          } else {
+            context.log(
+              { pr: context.payload.pull_request.number },
+              "ghstack listing is still pending long after the PR opened, applying ciflow labels as usual"
+            );
+          }
+        } catch (error) {
+          context.log.error(
+            { err: error, pr: context.payload.pull_request.number },
+            "could not read the PRs above in the stack, applying ciflow labels as usual"
+          );
+        }
+        if (heldBack.length > 0) {
+          context.log(
+            { heldBack },
+            "holding back ciflow labels a PR above in the stack runs"
+          );
+          labelsFromLabelerConfig = labelsFromLabelerConfig.filter(
+            (label) => !heldBack.includes(label)
+          );
+        }
+      }
       labelsToAdd.push(...labelsFromLabelerConfig);
 
       if (
@@ -712,11 +823,8 @@ function myBot(app: Probot): void {
 
       await addNewLabels(labels, labelsToAdd, context);
 
-      const labelerConfig = await labelerConfigTracker.loadLabelsConfig(
-        context
-      );
       const draftGatedToRemove = getDraftGatedLabelsToRemove(
-        labelerConfig as Record<string, unknown>,
+        labelerConfig,
         filesChanged,
         isDraft
       ).filter((label) => labels.includes(label));

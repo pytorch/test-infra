@@ -2,20 +2,12 @@ import {
   buildPrNotificationsManifest,
   getManifestKey,
 } from "lib/prNotifications";
+import * as prStatus from "lib/prStatus";
 import nock from "nock";
 import { handleScope } from "./common";
 import * as utils from "./utils";
 
 nock.disableNetConnect();
-
-// Turn on pre-review as if it has been rolled out
-jest.mock("lib/prStatus", () => {
-  const actual = jest.requireActual("lib/prStatus");
-  return {
-    ...actual,
-    PRE_REVIEW_START_DATE: "2026-01-01",
-  };
-});
 
 const AUTHOR = "author";
 const NOW = new Date("2026-10-05T12:00:00Z");
@@ -54,6 +46,7 @@ function mockLabeled(prNumber: number, label: string, createdAt: string) {
 
 afterEach(() => {
   nock.cleanAll();
+  jest.restoreAllMocks();
 });
 
 describe("getManifestKey", () => {
@@ -67,37 +60,50 @@ describe("getManifestKey", () => {
 describe("buildPrNotificationsManifest", () => {
   const octokit = utils.testOctokit();
 
-  test("lists pending reviewers per stage and expands teams", async () => {
-    const pull = {
-      user: { login: AUTHOR },
-      requested_reviewers: [{ login: "alice" }, { login: "Bob" }],
-      requested_teams: [{ slug: "infra" }],
-    };
+  test.each([true, false])(
+    "queued triaged PRs (merge approved=%s) do not ask maintainers for acceptance",
+    async (isMergeApproved) => {
+      // A search snapshot can lag removal of ready for review. Live stage wins.
+      jest.spyOn(prStatus, "fetchPrStatusState").mockResolvedValue({
+        labels: ["triaged"],
+        isApproved: true,
+        isMergeApproved,
+        requestedReviewers: ["bob"],
+      });
+      const scope = mockSearch('label:"ready for review"', [
+        searchItem(1, ["ready for review"]),
+      ]);
+      const manifest = await buildPrNotificationsManifest(
+        octokit,
+        "pytorch",
+        "pytorch",
+        NOW
+      );
+      handleScope(scope);
+      expect(manifest.prs).toEqual({});
+      expect(manifest.reviewers).toEqual({});
+      expect(manifest.failed_prs).toEqual([]);
+    }
+  );
+
+  test("lists requested reviewers of PRs in final review and expands teams", async () => {
     const scope = [
+      // PR 6 is skipped without any lookups.
       mockSearch('label:"ready for review"', [
+        searchItem(1, ["ready for review", "open source"]),
         searchItem(2, ["ready for review"]),
         searchItem(3, ["ready for review"]),
-      ]),
-      // PR 6 is skipped without any lookups
-      mockSearch('label:"triaged"', [
-        searchItem(1, ["triaged", "open source"]),
-        searchItem(6, ["triaged", "missing actionable issue"]),
+        searchItem(6, ["ready for review", "missing actionable issue"]),
       ]),
 
-      // PR 1 is in pre-review, and alice already agreed with a thumbs-up
+      // PR 1 is an OSS PR asked of Bob
       mockReviews(1, []),
-      utils.mockGetPR("pytorch/pytorch", 1, pull),
-      nock("https://api.github.com")
-        .get("/repos/pytorch/pytorch/issues/1/timeline?per_page=100")
-        .reply(200, [])
-        .get(
-          "/repos/pytorch/pytorch/issues/1/reactions?content=%2B1&per_page=100"
-        )
-        .reply(200, [{ content: "+1", user: { login: "alice" } }]),
-      mockLabeled(1, "triaged", "2026-10-01T00:00:00Z"),
+      utils.mockGetPR("pytorch/pytorch", 1, {
+        requested_reviewers: [{ login: "Bob" }],
+      }),
+      mockLabeled(1, "ready for review", "2026-10-03T00:00:00Z"),
 
-      // PR 2 is a maintainer PR in final review, asked of dave directly and
-      // the infra team
+      // PR 2 is a maintainer PR, asked of dave directly and the infra team
       mockReviews(2, []),
       utils.mockGetPR("pytorch/pytorch", 2, {
         requested_reviewers: [{ login: "dave" }],
@@ -106,6 +112,7 @@ describe("buildPrNotificationsManifest", () => {
       mockLabeled(2, "ready for review", "2026-10-04T00:00:00Z"),
 
       // PR 3 is approved, so it isn't waiting on anyone
+      utils.mockGetPR("pytorch/pytorch", 3, { draft: false }),
       mockReviews(3, [
         {
           user: { login: "dave" },
@@ -115,11 +122,9 @@ describe("buildPrNotificationsManifest", () => {
         },
       ]),
 
-      // Once by the pre-review check, then once for the manifest, which
-      // shares it between both PRs. The author is left out.
+      // The author is left out of the team
       nock("https://api.github.com")
         .get("/orgs/pytorch/teams/infra/members?per_page=100")
-        .times(2)
         .reply(200, [{ login: "carol" }, { login: "dave" }, { login: AUTHOR }]),
     ];
 
@@ -139,8 +144,8 @@ describe("buildPrNotificationsManifest", () => {
           url: "https://github.com/pytorch/pytorch/pull/1",
           author: AUTHOR,
           open_source: true,
-          stage: "pre_review",
-          stage_since: "2026-10-01T00:00:00Z",
+          stage: "final_review",
+          stage_since: "2026-10-03T00:00:00Z",
         },
         2: {
           title: "PR 2",
@@ -153,19 +158,38 @@ describe("buildPrNotificationsManifest", () => {
       },
       reviewers: {
         // Lowercase, whatever GitHub returned
-        bob: { pre_review: [{ pr: 1 }], final_review: [] },
+        bob: { final_review: [{ pr: 1 }] },
         carol: {
-          pre_review: [{ pr: 1, via: "pytorch/infra" }],
           final_review: [{ pr: 2, via: "pytorch/infra" }],
         },
-        // Asked directly on PR 2, so the team doesn't show
-        dave: {
-          pre_review: [{ pr: 1, via: "pytorch/infra" }],
-          final_review: [{ pr: 2 }],
-        },
+        // Asked directly, so the team doesn't show
+        dave: { final_review: [{ pr: 2 }] },
       },
       failed_prs: [],
     });
+  });
+
+  test("keeps final-review reminders when merge verification is unavailable", async () => {
+    jest.spyOn(prStatus, "fetchPrStatusState").mockResolvedValue({
+      labels: ["ready for review"],
+      isApproved: true,
+      mergeApprovalLookupFailed: true,
+      requestedReviewers: ["bob"],
+    });
+    const scopes = [
+      mockSearch('label:"ready for review"', [
+        searchItem(1, ["ready for review"]),
+      ]),
+      mockLabeled(1, "ready for review", "2026-10-01T00:00:00Z"),
+    ];
+    const manifest = await buildPrNotificationsManifest(
+      octokit,
+      "pytorch",
+      "pytorch",
+      NOW
+    );
+    handleScope(scopes);
+    expect(manifest.reviewers.bob.final_review).toEqual([{ pr: 1 }]);
   });
 
   test("records PRs that could not be checked", async () => {
@@ -173,15 +197,10 @@ describe("buildPrNotificationsManifest", () => {
       mockSearch('label:"ready for review"', [
         searchItem(4, ["ready for review"]),
       ]),
-      // A pre-review PR whose reviewers can't be looked up isn't dropped
-      mockSearch('label:"triaged"', [searchItem(5, ["triaged"])]),
       nock("https://api.github.com")
         .get("/repos/pytorch/pytorch/pulls/4/reviews?per_page=100")
         .reply(500),
-      mockReviews(5, []),
-      nock("https://api.github.com")
-        .get("/repos/pytorch/pytorch/pulls/5")
-        .reply(500),
+      utils.mockGetPR("pytorch/pytorch", 4, { draft: false }),
     ];
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     const error = jest.spyOn(console, "error").mockImplementation(() => {});
@@ -193,7 +212,7 @@ describe("buildPrNotificationsManifest", () => {
       NOW
     );
     handleScope(scope);
-    expect(manifest.failed_prs).toEqual([4, 5]);
+    expect(manifest.failed_prs).toEqual([4]);
     expect(manifest.reviewers).toEqual({});
     expect(error).toHaveBeenCalled();
     warn.mockRestore();

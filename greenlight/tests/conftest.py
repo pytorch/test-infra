@@ -4,8 +4,9 @@ import os
 
 import pytest
 
-from greenlight import guards, verdict
+from greenlight import guards, repo_config, verdict
 from greenlight.config import Config
+from greenlight.constants import DRCI_STATUS_COMMENT_REPOS, normalize_repo
 
 
 @pytest.fixture(autouse=True)
@@ -16,7 +17,7 @@ def _no_real_watchdog_exit(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_real_merge_rule_lookup(monkeypatch):
-    """Refuse ``verdict.has_covering_rule``, which reads the merge rules from live GitHub.
+    """Refuse ``verdict.has_eligible_author``, which reads the eligibility source from live GitHub.
 
     ``_run_full`` looks the function up on the module at call time, which is the attribute patched
     here; ``set_eligible`` swaps a fake in. A test module that imports the function itself binds the
@@ -26,34 +27,90 @@ def _no_real_merge_rule_lookup(monkeypatch):
     def unreachable(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("a test reached the live merge-rule lookup")
 
-    monkeypatch.setattr(verdict, "has_covering_rule", unreachable)
+    monkeypatch.setattr(verdict, "has_eligible_author", unreachable)
 
 
 class _FakeEligibility:
-    """Stand-in for ``verdict.has_covering_rule`` that records each call and answers from a fixed set."""
+    """Stand-in for ``verdict.has_eligible_author`` that records each call and answers from a fixed set."""
 
     def __init__(self, authors: frozenset[str]) -> None:
         self.authors = authors
         self.calls: list[tuple[str, str, int, str, str | None]] = []
+        self.eligibilities: list[str] = []
+        self.minimum_roles: list[str] = []
+        self.author_types: list[str | None] = []
 
-    def __call__(self, token: str, repo: str, pr_number: int, head_sha: str, author: str | None) -> bool:
+    def __call__(
+        self,
+        token: str,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        author: str | None,
+        *,
+        eligibility: str,
+        minimum_role: str,
+        author_type: str | None,
+    ) -> bool:
         self.calls.append((token, repo, pr_number, head_sha, author))
+        self.eligibilities.append(eligibility)
+        self.minimum_roles.append(minimum_role)
+        self.author_types.append(author_type)
         return author in self.authors
 
 
 @pytest.fixture
 def set_eligible(monkeypatch):
-    """Replace ``verdict.has_covering_rule`` with a fake under which exactly the given authors are eligible.
+    """Replace ``verdict.has_eligible_author`` with a fake under which exactly the given authors are eligible.
 
     ``set_eligible("alice")`` returns the installed fake; its ``calls`` record every lookup.
     """
 
     def _install(*authors: str) -> _FakeEligibility:
         fake = _FakeEligibility(frozenset(authors))
-        monkeypatch.setattr(verdict, "has_covering_rule", fake)
+        monkeypatch.setattr(verdict, "has_eligible_author", fake)
         return fake
 
     return _install
+
+
+def _served_active_entry(repo: str) -> repo_config.RepoEntry:
+    drci = normalize_repo(repo) in DRCI_STATUS_COMMENT_REPOS
+    return repo_config.RepoEntry(
+        repo,
+        status_comment="drci" if drci else "greenlight",
+        safety="pytorchbot" if drci else "gate",
+        eligibility="merge_rules",
+        mode="active",
+    )
+
+
+@pytest.fixture(autouse=True)
+def set_repo_settings(monkeypatch):
+    """Answer ``repo_config.fetch_settings``, verdict's read of a repo's config file, without GitHub.
+
+    By default every repo's file is valid, served and active, its status comment Dr. CI's exactly for
+    the repos the HUD renders. ``set_repo_settings(repo, outcome)`` overrides one repo with the
+    ``Settings`` to return or the exception to raise. ``calls`` on the returned function records every
+    ``(token, repo)`` read.
+    """
+    overrides: dict[str, repo_config.Settings | BaseException] = {}
+    calls: list[tuple[str, str]] = []
+
+    def fetch(token: str, repo: str) -> repo_config.Settings:
+        calls.append((token, repo))
+        outcome = overrides.get(repo)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome or repo_config.Settings(repo, "valid", _served_active_entry(repo), served=True)
+
+    monkeypatch.setattr(repo_config, "fetch_settings", fetch)
+
+    def _set(repo: str, outcome: repo_config.Settings | BaseException) -> None:
+        overrides[repo] = outcome
+
+    _set.calls = calls  # type: ignore[attr-defined]
+    return _set
 
 
 @pytest.fixture(autouse=True)

@@ -11,10 +11,13 @@ const SCRIPTS = [
   "validateTestsApiQueries",
   "validateRunAttemptsQueries",
   "validateRunWorkflowQuery",
+  "validateRunGridQuery",
   "validateLastAttemptOutcomeQueries",
-  "validateCommitStatsQueries",
   "validateCommitSharedStartsQueries",
+  "validateCommitSummaryQueries",
   "validateBidirectionalPaginationQueries",
+  "validateListPageFirstQueries",
+  "validateSummaryQueries",
 ];
 
 describe("offline SQL replays", () => {

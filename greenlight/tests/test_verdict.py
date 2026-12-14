@@ -3,21 +3,25 @@ from __future__ import annotations
 import gzip
 import json
 import logging
-import textwrap
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NoReturn
 
 import pytest
-from github import GithubException, UnknownObjectException
+from github import GithubException, RateLimitExceededException
 
-from greenlight import comment_format, constants, github_client, verdict, verdict_input
+from greenlight import comment_format, constants, github_client, repo_config, verdict, verdict_input
 
-# has_covering_rule is imported rather than read off the module: conftest swaps the module attribute
-# for a refusing guard in every test, while this name keeps the real function for the fake clients.
-from greenlight.verdict import VerdictRequest, has_covering_rule
+# has_eligible_author is imported rather than read off verdict: conftest swaps verdict's attribute for
+# a refusing guard in every test, while this name keeps the real function for the fake clients.
+from greenlight.author_eligibility import has_eligible_author
+from greenlight.verdict import VerdictRequest
+from tests.eligibility_fakes import REVIEWED, FakeRulesClient
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
+
+    from greenlight.config import Config
 
 _FIXED = datetime(2026, 7, 30, 12, 0, tzinfo=UTC)
 _HASH = "a" * 64
@@ -55,8 +59,9 @@ class _FakeEmit:
 
 
 class _FakeUser:
-    def __init__(self, login: str | None) -> None:
+    def __init__(self, login: str | None, type: str = "User") -> None:
         self.login = login
+        self.type = type
 
 
 class _FakeReview:
@@ -95,8 +100,9 @@ class _FakeComment:
 
 
 class _FakeFile:
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, previous_filename: str | None = None) -> None:
         self.filename = filename
+        self.previous_filename = previous_filename
 
 
 class _FakeLabel:
@@ -112,11 +118,13 @@ class _FakePR:
         reviews: list[_FakeReview] | None = None,
         issue_comments: list[_FakeComment] | None = None,
         author: str | None = _TRUSTED_AUTHOR,
+        author_type: str = "User",
     ) -> None:
         self.head = _FakeHead(head_sha)
         self.base = _FakeRef(constants.TARGET_BRANCH)
         self.raw_data: dict[str, object] = {}
-        self.user = _FakeUser(author) if author is not None else None
+        self.changed_files = 0
+        self.user = _FakeUser(author, author_type) if author is not None else None
         self.labels: list[_FakeLabel] = []
         self.state = "open"
         self._rec = rec
@@ -159,10 +167,24 @@ class _FakeRepo:
         return self._pr
 
 
+class _FakeRequester:
+    def __init__(self, identity: dict[str, object] | None = None) -> None:
+        self._identity = identity
+        self.calls: list[tuple[str, str]] = []
+
+    def requestJsonAndCheck(self, verb: str, url: str) -> tuple[dict[str, object], dict[str, object]]:
+        self.calls.append((verb, url))
+        if self._identity is not None:
+            return {}, self._identity
+        repo = url.removeprefix("/repos/")
+        return {}, {"full_name": repo, "private": False, "default_branch": constants.TARGET_BRANCH}
+
+
 class _FakeGithub:
-    def __init__(self, repo: _FakeRepo) -> None:
+    def __init__(self, repo: _FakeRepo, *, identity: dict[str, object] | None = None) -> None:
         self._repo = repo
         self.get_repo_names: list[str] = []
+        self.requester = _FakeRequester(identity)
 
     def get_repo(self, full_name_or_id: str) -> _FakeRepo:
         self.get_repo_names.append(full_name_or_id)
@@ -316,7 +338,7 @@ def test_full_land_scrubs_secret_in_both_row_and_comment(make_config, tmp_path):
     gh = _FakeGithub(_FakeRepo(pr))
     secret = "ghp_0123456789abcdefghijABCDEFGHIJ0123456789"
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message=f"LGTM token {secret}")
-    req = VerdictRequest(repo="r", pr_number=30, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=30, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -447,7 +469,7 @@ def test_emit_payload_stores_run_id_coercing_none_to_zero(make_config, run_id, e
     # A JSON null into the Int64 run_id column would fail the replicator, so None becomes 0.
     rec = _Recorder()
     emit = _FakeEmit(rec)
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", status="CANCELLED", run_id=run_id)
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", status="CANCELLED", run_id=run_id)
 
     verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
 
@@ -460,7 +482,7 @@ def test_two_emits_get_distinct_emit_ids(make_config):
     def collect(row_gzip: bytes, key: str) -> None:
         rows.append(_decode(row_gzip))
 
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", status="CANCELLED", run_id=5)
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", status="CANCELLED", run_id=5)
     for _ in range(2):
         verdict.run(
             req,
@@ -478,7 +500,7 @@ def test_two_emits_get_distinct_emit_ids(make_config):
 def test_verdict_run_rejects_scan_only_dispatched_status(make_config):
     # AI_REVIEW_DISPATCHED is scan-only (written via state_emit's S3 path). The verdict CLI must
     # reject it outright -- emitting neither a row nor the misleading "did not complete" comment.
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", status="AI_REVIEW_DISPATCHED")
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", status="AI_REVIEW_DISPATCHED")
     with pytest.raises(ValueError, match="unknown verdict status 'AI_REVIEW_DISPATCHED'"):
         verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=_boom_emit)
     assert "AI_REVIEW_DISPATCHED" not in verdict.VERDICT_STATUSES
@@ -545,7 +567,7 @@ def test_full_no_land_without_prior_approval_still_comments(make_config, tmp_pat
     pr = _FakePR("h", rec, reviews=[_FakeReview(1, "alice", "APPROVED", rec)])
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="unclear_intent", message="needs work")
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
         verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -564,7 +586,7 @@ def test_full_land_upserts_existing_marked_comment(make_config, tmp_path):
     pr = _FakePR("h", rec, issue_comments=[existing])
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -585,7 +607,7 @@ def test_full_no_land_upserts_existing_marked_comment(make_config, tmp_path):
     pr = _FakePR("h", rec, reviews=reviews, issue_comments=[existing])
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="unclear_intent", message="needs work")
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -603,7 +625,7 @@ def test_mismatched_head_land_still_records_and_approves(make_config, tmp_path):
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
     req = VerdictRequest(
-        repo="r", pr_number=1, head_sha="expected-sha", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
+        repo="o/r", pr_number=1, head_sha="expected-sha", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
     )
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -625,14 +647,21 @@ def test_land_whose_lookup_refuses_the_moved_head_is_shadow_and_approves_nothing
         repo="pytorch/pytorch", pr_number=62, head_sha="reviewed", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
     )
 
-    # Stands in for a path-scoped author's lookup, which answers only while the live head is the one
-    # it was handed.
+    # Stands in for the lookup, which answers only while the live head is the one it was handed.
     def eligible_on_the_live_head_only(
-        token: str, repo: str, pr_number: int, head_sha: str, author: str | None
+        token: str,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        author: str | None,
+        *,
+        eligibility: str,
+        minimum_role: str,
+        author_type: str | None,
     ) -> bool:
         return head_sha == pr.head.sha
 
-    monkeypatch.setattr(verdict, "has_covering_rule", eligible_on_the_live_head_only)
+    monkeypatch.setattr(verdict, "has_eligible_author", eligible_on_the_live_head_only)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -649,7 +678,7 @@ def test_mismatched_head_no_land_still_records_and_comments(make_config, tmp_pat
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="scope_too_large", message="split")
     req = VerdictRequest(
-        repo="r", pr_number=1, head_sha="expected-sha", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
+        repo="o/r", pr_number=1, head_sha="expected-sha", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
     )
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -694,7 +723,7 @@ def test_marker_cancelled_emits_payload_only(make_config):
 def test_marker_failed_stores_eval_hash_verbatim_without_validation(make_config):
     rec = _Recorder()
     emit = _FakeEmit(rec)
-    req = VerdictRequest(repo="r", pr_number=2, head_sha="h", status="FAILED", eval_hash="not-a-valid-hash")
+    req = VerdictRequest(repo="o/r", pr_number=2, head_sha="h", status="FAILED", eval_hash="not-a-valid-hash")
 
     verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
 
@@ -778,7 +807,7 @@ def test_marker_ai_review_started_prefers_agent_job_url(make_config):
     pr = _FakePR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     req = VerdictRequest(
-        repo="r",
+        repo="o/r",
         pr_number=12,
         head_sha="h",
         status="AI_REVIEW_STARTED",
@@ -796,7 +825,7 @@ def test_marker_ai_review_started_prefers_agent_job_url(make_config):
 def test_marker_with_bot_login_but_no_token_is_row_only(make_config):
     rec = _Recorder()
     emit = _FakeEmit(rec)
-    req = VerdictRequest(repo="r", pr_number=16, head_sha="h", status="AI_REVIEW_STARTED", bot_login=_BOT, run_id=1)
+    req = VerdictRequest(repo="o/r", pr_number=16, head_sha="h", status="AI_REVIEW_STARTED", bot_login=_BOT, run_id=1)
 
     verdict.run(req, make_config(github_token=None), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
 
@@ -807,7 +836,7 @@ def test_marker_with_bot_login_but_no_token_is_row_only(make_config):
 def test_marker_ai_review_started_comment_failure_is_best_effort(make_config, caplog):
     rec = _Recorder()
     emit = _FakeEmit(rec)
-    req = VerdictRequest(repo="r", pr_number=13, head_sha="h", status="AI_REVIEW_STARTED", bot_login=_BOT, run_id=1)
+    req = VerdictRequest(repo="o/r", pr_number=13, head_sha="h", status="AI_REVIEW_STARTED", bot_login=_BOT, run_id=1)
 
     def boom_build(token):
         raise RuntimeError("gh exploded")
@@ -826,7 +855,7 @@ def test_marker_cancelled_with_bot_login_upserts_did_not_complete_comment(make_c
     pr = _FakePR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     req = VerdictRequest(
-        repo="r",
+        repo="o/r",
         pr_number=14,
         head_sha="h",
         status="CANCELLED",
@@ -851,7 +880,7 @@ def test_marker_failed_with_bot_login_upserts_did_not_complete_comment(make_conf
     pr = _FakePR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     req = VerdictRequest(
-        repo="r", pr_number=15, head_sha="h", status="FAILED", bot_login=_BOT, eval_job_url="https://run", run_id=8
+        repo="o/r", pr_number=15, head_sha="h", status="FAILED", bot_login=_BOT, eval_job_url="https://run", run_id=8
     )
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -869,7 +898,7 @@ def test_full_land_comment_includes_run_stamp(make_config, tmp_path):
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
     req = VerdictRequest(
-        repo="r", pr_number=17, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT, run_id=99
+        repo="o/r", pr_number=17, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT, run_id=99
     )
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -883,7 +912,7 @@ def test_full_land_approves_with_empty_body(make_config, tmp_path):
     pr = _FakePR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=18, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=18, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -897,7 +926,7 @@ def test_full_land_skips_reapproval_when_already_approved(make_config, tmp_path,
     pr = _FakePR("h", rec, reviews=reviews)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=40, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=40, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
         verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -919,7 +948,7 @@ def test_full_land_reapproves_when_prior_bot_approval_dismissed(make_config, tmp
     pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "DISMISSED", rec)])
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=41, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=41, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -934,7 +963,7 @@ def test_full_land_approves_when_only_other_author_approved(make_config, tmp_pat
     pr = _FakePR("h", rec, reviews=[_FakeReview(1, "alice", "APPROVED", rec)])
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=42, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=42, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -949,7 +978,7 @@ def test_full_land_approves_when_only_bot_commented_review(make_config, tmp_path
     pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "COMMENTED", rec)])
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=43, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=43, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -978,7 +1007,7 @@ def test_full_land_comment_failure_is_best_effort(make_config, tmp_path, caplog)
     pr = _CommentBoomPR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=20, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=20, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with caplog.at_level(logging.ERROR, logger="greenlight"):
         verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -996,7 +1025,7 @@ def test_full_land_post_review_failure_is_fatal(make_config, tmp_path):
     pr = _ReviewBoomPR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
-    req = VerdictRequest(repo="r", pr_number=21, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=21, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with pytest.raises(RuntimeError, match="review 5xx"):
         verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -1182,11 +1211,21 @@ def test_no_land_dismisses_before_a_failing_eligibility_lookup_and_records_nothi
         repo="pytorch/vision", pr_number=59, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
     )
 
-    def failing_lookup(token: str, repo: str, pr_number: int, head_sha: str, author: str | None) -> NoReturn:
+    def failing_lookup(
+        token: str,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        author: str | None,
+        *,
+        eligibility: str,
+        minimum_role: str,
+        author_type: str | None,
+    ) -> NoReturn:
         rec.events.append("lookup")
         raise RuntimeError("merge rules unreadable")
 
-    monkeypatch.setattr(verdict, "has_covering_rule", failing_lookup)
+    monkeypatch.setattr(verdict, "has_eligible_author", failing_lookup)
 
     with pytest.raises(RuntimeError, match="merge rules unreadable"):
         verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -1217,8 +1256,8 @@ def test_marker_ignores_pr_author_and_honours_requested_shadow(make_config, requ
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
     # The comment path fetched the PR, so an untrusted author was right there to be read -- and the
-    # stamped value still follows the request rather than the author.
-    assert rec.events == ["emit", "comment"]
+    # stamped value still follows the request rather than the author. A shadow marker posts no comment.
+    assert rec.events == (["emit"] if requested_shadow else ["emit", "comment"])
     assert _decode(emit.row_gzip)["shadow"] is requested_shadow
 
 
@@ -1245,7 +1284,7 @@ def test_full_no_land_comment_failure_is_best_effort_and_still_dismisses(make_co
     pr = _CommentBoomPR("h", rec, reviews=reviews)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="unclear_intent", message="needs work")
-    req = VerdictRequest(repo="r", pr_number=22, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=22, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with caplog.at_level(logging.ERROR, logger="greenlight"):
         verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
@@ -1284,7 +1323,7 @@ def test_dry_run_full_is_offline(make_config, tmp_path, caplog):
 
 
 def test_dry_run_marker_makes_no_calls_with_default_seams(make_config, caplog):
-    req = VerdictRequest(repo="r", pr_number=4, head_sha="h", status="CANCELLED", dry_run=True)
+    req = VerdictRequest(repo="o/r", pr_number=4, head_sha="h", status="CANCELLED", dry_run=True)
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
         verdict.run(req, make_config(github_token="tok"))
@@ -1294,7 +1333,7 @@ def test_dry_run_marker_makes_no_calls_with_default_seams(make_config, caplog):
 
 def test_full_rejects_reason_not_in_allowlist(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="LAND", reason="looks_good", message="m")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
 
     with pytest.raises(ValueError, match="not an allowed verdict reason"):
         verdict.run(
@@ -1307,7 +1346,7 @@ def test_full_rejects_a_land_carrying_another_reason(make_config, tmp_path):
     # the untrusted review job, and the row this raise prevents is what the merge gate reads. The
     # request is otherwise complete, so the reason pairing is the only thing refusing it.
     vf = _write_verdict(tmp_path, status="LAND", reason="not_trivial", message="m")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with pytest.raises(ValueError, match="must carry reason"):
         verdict.run(
@@ -1317,7 +1356,7 @@ def test_full_rejects_a_land_carrying_another_reason(make_config, tmp_path):
 
 def test_full_rejects_empty_message(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="   ")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
 
     with pytest.raises(ValueError, match="non-empty message"):
         verdict.run(
@@ -1327,7 +1366,7 @@ def test_full_rejects_empty_message(make_config, tmp_path):
 
 def test_full_rejects_missing_message_key(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="LAND", reason="clean")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
 
     with pytest.raises(ValueError, match="non-empty message"):
         verdict.run(
@@ -1337,7 +1376,7 @@ def test_full_rejects_missing_message_key(make_config, tmp_path):
 
 def test_no_land_without_bot_login_raises(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="scope_too_large", message="m")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
 
     with pytest.raises(ValueError, match="LAND/NO_LAND requires --bot-login"):
         verdict.run(
@@ -1347,7 +1386,7 @@ def test_no_land_without_bot_login_raises(make_config, tmp_path):
 
 def test_land_without_bot_login_raises(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="m")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf)
 
     with pytest.raises(ValueError, match="LAND/NO_LAND requires --bot-login"):
         verdict.run(
@@ -1362,7 +1401,7 @@ def test_terminal_accepts_app_shaped_bot_login(make_config, tmp_path, good):
     pr = _FakePR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="unclear_intent", message="needs work")
-    req = VerdictRequest(repo="r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=good)
+    req = VerdictRequest(repo="o/r", pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=good)
 
     verdict.run(req, make_config(github_token="tok"), build_github=lambda t: gh, emit=emit, now=lambda: _FIXED)
 
@@ -1372,7 +1411,7 @@ def test_terminal_accepts_app_shaped_bot_login(make_config, tmp_path, good):
 @pytest.mark.parametrize("bad", ["[bot]", "greenlight", "greenlight-app"])
 def test_terminal_rejects_malformed_bot_login_shape(make_config, tmp_path, bad):
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="scope_too_large", message="m")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=bad)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=bad)
 
     with pytest.raises(ValueError, match="must be a GitHub App login"):
         verdict.run(
@@ -1384,7 +1423,7 @@ def test_bot_login_empty_and_malformed_raise_distinct_messages(make_config, tmp_
     vf = _write_verdict(tmp_path, status="NO_LAND", reason="unclear_intent", message="m")
 
     def run_with(login: str) -> None:
-        req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=login)
+        req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=login)
         verdict.run(
             req, make_config(github_token="tok"), build_github=_boom_build_github, emit=_boom_emit, now=lambda: _FIXED
         )
@@ -1401,7 +1440,7 @@ def test_bot_login_empty_and_malformed_raise_distinct_messages(make_config, tmp_
 def test_marker_status_ignores_bot_login_shape(make_config, bot_login):
     rec = _Recorder()
     emit = _FakeEmit(rec)
-    req = VerdictRequest(repo="r", pr_number=9, head_sha="h", status="CANCELLED", bot_login=bot_login)
+    req = VerdictRequest(repo="o/r", pr_number=9, head_sha="h", status="CANCELLED", bot_login=bot_login)
 
     verdict.run(req, make_config(github_token=None), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
 
@@ -1410,7 +1449,7 @@ def test_marker_status_ignores_bot_login_shape(make_config, bot_login):
 
 def test_full_invalid_eval_hash_rejected_before_github(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="m")
-    req = VerdictRequest(repo="r", pr_number=5, head_sha="h", eval_hash="short", verdict_file=vf)
+    req = VerdictRequest(repo="o/r", pr_number=5, head_sha="h", eval_hash="short", verdict_file=vf)
 
     with pytest.raises(ValueError, match="eval_hash"):
         verdict.run(
@@ -1420,7 +1459,7 @@ def test_full_invalid_eval_hash_rejected_before_github(make_config, tmp_path):
 
 def test_full_missing_github_token_raises(make_config, tmp_path):
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="m")
-    req = VerdictRequest(repo="r", pr_number=6, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=6, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     with pytest.raises(ValueError, match="PYTORCH_GREENLIGHT_GITHUB_TOKEN"):
         verdict.run(
@@ -1433,7 +1472,7 @@ def test_emit_errors_are_not_swallowed(make_config, tmp_path):
     pr = _FakePR("h", rec)
     gh = _FakeGithub(_FakeRepo(pr))
     vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="m")
-    req = VerdictRequest(repo="r", pr_number=7, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+    req = VerdictRequest(repo="o/r", pr_number=7, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
 
     def raising_emit(row_gzip: bytes, key: str) -> NoReturn:
         raise RuntimeError("emit boom")
@@ -1954,196 +1993,534 @@ def test_a_marker_leaves_the_labels_alone(make_config, status):
     assert pr.label_names() == ["GL/approved"]
 
 
-_REVIEWED = "b" * 40
-_MERGE_RULES = textwrap.dedent(
-    """
-    - name: Superusers
-      patterns: ["*"]
-      approved_by: [CatchAll]
-    - name: Docs Maintainers
-      patterns: ["docs/**"]
-      approved_by: [Scoped, pytorch/doc-writers]
-    """
-)
-_UNEXPECTED_PR_READ = AssertionError("the PR was read")
-
-
-class _FakeContent:
-    def __init__(self, text: str) -> None:
-        self.decoded_content = text.encode("utf-8")
-
-
-class _FakeMember:
-    def __init__(self, login: str) -> None:
-        self.login = login
-
-
-class _FakeTeam:
-    def get_members(self) -> list[_FakeMember]:
-        return [_FakeMember("TeamMember"), _FakeMember("Concealed")]
-
-
-class _FakeOrg:
-    def get_team_by_slug(self, slug: str) -> _FakeTeam:
-        return _FakeTeam()
-
-
-class _FakeFilesPR:
-    def __init__(self, client: _FakeRulesClient, files: list[str]) -> None:
-        self._files = files
-        self.head = _FakeHead(client.live_heads.pop(0), client.head_ref)
-        self.base = _FakeRef(client.live_bases.pop(0))
-        trunk = client.live_trunks.pop(0)
-        self.raw_data: dict[str, object] = {} if trunk is None else {"stack": {"base": {"ref": trunk}}}
-
-    def get_files(self) -> list[_FakeFile]:
-        return [_FakeFile(name) for name in self._files]
-
-
-class _FakeRulesClient:
-    """Serves merge_rules.yaml, one team and PR #7, whose head, base and stack trunk at each read are ``live_*``.
-
-    A ``None`` trunk is a PR in no native stack.
-    """
-
-    def __init__(
-        self,
-        *,
-        merge_rules: str | Exception = _MERGE_RULES,
-        files: list[str] | Exception = _UNEXPECTED_PR_READ,
-        live_heads: tuple[str, ...] = (_REVIEWED, _REVIEWED),
-        live_bases: tuple[str, ...] = (constants.TARGET_BRANCH, constants.TARGET_BRANCH),
-        live_trunks: tuple[str | None, ...] = (None, None),
-        head_ref: str = "feature",
-    ) -> None:
-        self.merge_rules = merge_rules
-        self.files = files
-        self.live_heads = list(live_heads)
-        self.live_bases = list(live_bases)
-        self.live_trunks = list(live_trunks)
-        self.head_ref = head_ref
-
-    def get_repo(self, full_name_or_id: str) -> _FakeRulesClient:
-        return self
-
-    def get_contents(self, path: str) -> _FakeContent:
-        if isinstance(self.merge_rules, Exception):
-            raise self.merge_rules
-        return _FakeContent(self.merge_rules)
-
-    def get_pull(self, number: int) -> _FakeFilesPR:
-        if isinstance(self.files, Exception):
-            raise self.files
-        return _FakeFilesPR(self, self.files)
-
-    def get_organization(self, login: str) -> _FakeOrg:
-        return _FakeOrg()
-
-
-@pytest.fixture
-def covers(monkeypatch):
-    def check(client: _FakeRulesClient, author: str | None) -> bool:
-        monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
-        return has_covering_rule("tok", constants.TARGET_REPO, 7, _REVIEWED, author)
-
-    return check
-
-
-def test_has_covering_rule_passes_a_catch_all_author_without_reading_the_pr(covers):
-    assert covers(_FakeRulesClient(), "CatchAll") is True
-
-
-@pytest.mark.parametrize("author", ["Scoped", "TeamMember"])
-def test_has_covering_rule_passes_a_path_scoped_author_whose_rule_covers_every_file(covers, author):
-    assert covers(_FakeRulesClient(files=["docs/index.md"]), author) is True
-
-
-def test_has_covering_rule_refuses_a_path_scoped_author_whose_rule_misses_a_file(covers):
-    assert covers(_FakeRulesClient(files=["docs/index.md", "setup.py"]), "Scoped") is False
-
-
-def test_has_covering_rule_refuses_a_path_scoped_author_over_the_file_cap_though_its_rule_covers_every_file(covers):
-    files = [f"docs/page{index}.md" for index in range(constants.MAX_DIFF_FILES + 1)]
-
-    assert covers(_FakeRulesClient(files=files), "Scoped") is False
-
-
-def test_has_covering_rule_passes_a_path_scoped_author_of_a_ghstack_pr_on_its_own_base(covers):
-    base = "gh/scoped/1/base"
-    client = _FakeRulesClient(files=["docs/index.md"], head_ref="gh/scoped/1/head", live_bases=(base, base))
-
-    assert covers(client, "Scoped") is True
-
-
-def test_has_covering_rule_passes_a_path_scoped_author_of_a_native_stack_pr_on_its_own_base(covers):
-    base, trunk = "scoped/part-1", constants.TARGET_BRANCH
-    client = _FakeRulesClient(files=["docs/index.md"], live_bases=(base, base), live_trunks=(trunk, trunk))
-
-    assert covers(client, "Scoped") is True
+def _record_land(
+    make_config: Callable[..., Config],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: FakeRulesClient,
+    rec: _Recorder,
+    emit: _FakeEmit,
+) -> _FakePR:
+    monkeypatch.setattr(verdict, "has_eligible_author", has_eligible_author)
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
+    pr = _FakePR(REVIEWED, rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)], author="CatchAll")
+    vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
+    req = VerdictRequest(
+        repo=constants.TARGET_REPO, pr_number=7, head_sha=REVIEWED, eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
+    )
+    verdict.run(
+        req,
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+    return pr
 
 
 @pytest.mark.parametrize(
-    "pr",
+    "live",
     [
-        pytest.param({"live_bases": ("release/2.9",)}, id="release-base"),
-        pytest.param({"live_bases": ("scoped/part-1",), "live_trunks": ("release/2.9",)}, id="stack-on-another-trunk"),
-        pytest.param({"live_heads": ("c" * 40,)}, id="head-moved"),
-        pytest.param({"live_heads": (_REVIEWED, "c" * 40)}, id="head-moved-during-the-listing"),
-        pytest.param({"live_bases": (constants.TARGET_BRANCH, "release/2.9")}, id="base-moved-during-the-listing"),
+        pytest.param({"live_head": "c" * 40}, id="head-moved"),
+        pytest.param({"base_ref": "release/2.9"}, id="refused-base"),
     ],
 )
-def test_has_covering_rule_refuses_a_path_scoped_author_on_a_refused_base_or_a_moved_head_or_base(covers, pr):
-    assert covers(_FakeRulesClient(files=["docs/index.md"], **pr), "Scoped") is False
-
-
-@pytest.mark.parametrize(
-    "live_trunks",
-    [
-        pytest.param((constants.TARGET_BRANCH, None), id="unstacked"),
-        pytest.param((constants.TARGET_BRANCH, "release/2.9"), id="trunk-changed"),
-    ],
-)
-def test_has_covering_rule_refuses_a_native_stack_pr_whose_stack_left_main_during_the_listing(
-    covers, caplog, live_trunks
+def test_a_catch_all_authors_land_off_the_reviewed_head_or_on_a_refused_base_is_shadow(
+    make_config, tmp_path, monkeypatch, live
 ):
-    base = "scoped/part-1"
-    client = _FakeRulesClient(files=["docs/index.md"], live_bases=(base, base), live_trunks=live_trunks)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
 
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert covers(client, "Scoped") is False
+    pr = _record_land(make_config, tmp_path, monkeypatch, FakeRulesClient(**live), rec, emit)
 
-    assert "author 'Scoped' is not eligible: head or base moved" in caplog.text
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert pr.created_reviews == []
+    assert "dismiss:1" in rec.events
+
+
+def test_a_record_time_pr_read_failure_fails_the_verdict_and_writes_no_row(make_config, tmp_path, monkeypatch):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient(pull_error=GithubException(502))
+
+    with pytest.raises(GithubException):
+        _record_land(make_config, tmp_path, monkeypatch, client, rec, emit)
+
+    assert client.pull_reads == 1
+    assert emit.row_gzip is None
+    assert rec.events == []
+
+
+def _vision_entry(**fields: str) -> repo_config.RepoEntry:
+    base = {"status_comment": "greenlight", "safety": "gate", "eligibility": "merge_rules", "mode": "active"}
+    return repo_config.RepoEntry("pytorch/vision", **{**base, **fields})  # type: ignore[arg-type]
+
+
+def _land(
+    tmp_path: Path, *, repo: str = "pytorch/vision", status: str = "LAND", reason: str = "clean"
+) -> VerdictRequest:
+    vf = _write_verdict(tmp_path, status=status, reason=reason, message="LGTM")
+    return VerdictRequest(repo=repo, pr_number=70, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT)
+
+
+def _valid(entry: repo_config.RepoEntry, *, served: bool = True) -> repo_config.Settings:
+    return repo_config.Settings(entry.repo, "valid", entry, served=served)
+
+
+_NO_FILE = repo_config.Settings("pytorch/vision", "absent", None, served=False)
+_REFUSED = repo_config.Settings("pytorch/vision", "invalid", None, served=False, problem="invalid config, refused: x")
+_UNREADABLE = repo_config.Settings("pytorch/vision", "unreadable", None, served=False, problem="unreadable: 502")
+_PRIMARY_UNREADABLE = repo_config.Settings(
+    constants.TARGET_REPO, "unreadable", repo_config.BUILTIN_PYTORCH, served=False, problem="unreadable: 502"
+)
+_PRIMARY_INVALID = repo_config.Settings(
+    constants.TARGET_REPO, "invalid", repo_config.BUILTIN_PYTORCH, served=False, problem="invalid: x"
+)
 
 
 @pytest.mark.parametrize(
-    ("head_ref", "base", "live_trunks"),
+    ("entry", "served"),
     [
-        pytest.param("feature", constants.TARGET_BRANCH, (None, constants.TARGET_BRANCH), id="main-based-stacked"),
-        pytest.param("feature", constants.TARGET_BRANCH, (constants.TARGET_BRANCH, None), id="main-based-unstacked"),
-        pytest.param("gh/scoped/1/head", "gh/scoped/1/base", (None, constants.TARGET_BRANCH), id="ghstack-stacked"),
-        pytest.param("gh/scoped/1/head", "gh/scoped/1/base", ("release/2.9", None), id="ghstack-unstacked"),
+        pytest.param(_vision_entry(mode="shadow"), True, id="shadow-mode"),
+        pytest.param(_vision_entry(mode="off"), True, id="off-mode"),
+        pytest.param(_vision_entry(), False, id="safety-only"),
     ],
 )
-def test_has_covering_rule_ignores_a_stack_trunk_change_on_a_main_based_or_ghstack_pr(
-    covers, head_ref, base, live_trunks
+def test_land_on_a_repo_not_served_and_active_is_shadow_with_no_lookup_and_no_comment(
+    make_config, tmp_path, set_repo_settings, eligibility, entry, served
 ):
-    client = _FakeRulesClient(
-        files=["docs/index.md"], head_ref=head_ref, live_bases=(base, base), live_trunks=live_trunks
+    set_repo_settings("pytorch/vision", _valid(entry, served=served))
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
     )
 
-    assert covers(client, "Scoped") is True
+    assert pr.created_reviews == []
+    assert rec.events == ["emit"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert eligibility.calls == []
 
 
-def test_has_covering_rule_raises_a_read_failure(covers):
-    with pytest.raises(UnknownObjectException):
-        covers(_FakeRulesClient(merge_rules=UnknownObjectException(404)), "Scoped")
+def test_land_on_an_active_repo_resolves_its_configured_eligibility(
+    make_config, tmp_path, eligibility, set_repo_settings
+):
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert eligibility.calls == [("tok", "pytorch/vision", 70, "h", _TRUSTED_AUTHOR)]
+    assert eligibility.eligibilities == ["merge_rules"]
+    assert eligibility.minimum_roles == ["write"]
+    assert rec.events == ["emit", "review:APPROVE", "comment"]
+    assert set_repo_settings.calls == [("tok", "pytorch/vision")]
 
 
-def test_has_covering_rule_logs_its_decision_without_naming_a_rule_or_a_team_member(covers, caplog):
-    with caplog.at_level(logging.DEBUG, logger="greenlight"):
-        assert covers(_FakeRulesClient(files=["docs/index.md"]), "TeamMember") is True
+@pytest.mark.parametrize(
+    ("author", "author_type", "expected_type"),
+    [
+        pytest.param(_TRUSTED_AUTHOR, "User", "User", id="user"),
+        pytest.param(_TRUSTED_AUTHOR, "Bot", "Bot", id="bot"),
+        pytest.param(None, "User", None, id="no-author"),
+    ],
+)
+def test_land_on_a_write_permission_repo_hands_the_lookup_the_authors_account_type(
+    make_config, tmp_path, set_repo_settings, eligibility, author, author_type, expected_type
+):
+    set_repo_settings("pytorch/vision", _valid(_vision_entry(eligibility="write_permission")))
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=author, author_type=author_type)
 
-    # The record job's log is public: a rule name can imply a team membership, and Concealed reaches
-    # greenlight through the team alone.
-    assert "merge-rule eligibility" in caplog.text
-    assert not [word for word in ("Superusers", "Docs Maintainers", "Concealed") if word in caplog.text]
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert eligibility.eligibilities == ["write_permission"]
+    assert eligibility.author_types == [expected_type]
+
+
+def test_land_on_a_maintain_role_repo_hands_the_lookup_its_minimum_role(
+    make_config, tmp_path, set_repo_settings, eligibility
+):
+    set_repo_settings("pytorch/vision", _valid(_vision_entry(eligibility="write_permission", minimum_role="maintain")))
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert eligibility.eligibilities == ["write_permission"]
+    assert eligibility.minimum_roles == ["maintain"]
+
+
+def _record_writer_land(
+    make_config: Callable[..., Config],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    set_repo_settings: Callable[..., None],
+    client: FakeRulesClient,
+    pr: _FakePR,
+    emit: _FakeEmit,
+    minimum_role: str = "write",
+) -> None:
+    entry = _vision_entry(eligibility="write_permission", minimum_role=minimum_role)
+    set_repo_settings("pytorch/vision", _valid(entry))
+    monkeypatch.setattr(verdict, "has_eligible_author", has_eligible_author)
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
+    verdict.run(
+        VerdictRequest(
+            repo="pytorch/vision",
+            pr_number=7,
+            head_sha=REVIEWED,
+            eval_hash=_HASH,
+            verdict_file=_write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM"),
+            bot_login=_BOT,
+        ),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+
+
+def test_a_writers_land_is_approved_through_the_live_permission_check(
+    make_config, tmp_path, monkeypatch, set_repo_settings
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient()
+    pr = _FakePR(REVIEWED, rec, author="Writer")
+
+    _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit)
+
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
+    assert client.pull_reads == 1
+    assert client.files_reads == 0
+    assert client.contents_reads == 0
+    assert _decode(emit.row_gzip)["shadow"] is False
+    assert pr.created_reviews == [("APPROVE", "")]
+
+
+@pytest.mark.parametrize(
+    ("author_type", "permission", "urls"),
+    [
+        pytest.param("Bot", "write", [], id="bot-typed-author"),
+        pytest.param("User", "read", ["/repos/pytorch/vision/collaborators/Writer/permission"], id="read-only-author"),
+    ],
+)
+def test_a_land_by_a_bot_or_a_reader_on_a_write_permission_repo_is_shadow(
+    make_config, tmp_path, monkeypatch, set_repo_settings, author_type, permission, urls
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient(permission=permission)
+    pr = _FakePR(REVIEWED, rec, author="Writer", author_type=author_type)
+
+    _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit)
+
+    assert client.requester.urls == urls
+    assert client.pull_reads == 0
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert pr.created_reviews == []
+
+
+@pytest.mark.parametrize(("maintain", "shadow"), [(True, False), (False, True)])
+def test_a_land_on_a_maintain_role_repo_carries_authority_only_for_a_maintainer(
+    make_config, tmp_path, monkeypatch, set_repo_settings, maintain, shadow
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    client = FakeRulesClient(permission="write", maintain=maintain)
+    pr = _FakePR(REVIEWED, rec, author="Writer")
+
+    _record_writer_land(make_config, tmp_path, monkeypatch, set_repo_settings, client, pr, emit, "maintain")
+
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Writer/permission"]
+    assert _decode(emit.row_gzip)["shadow"] is shadow
+    assert pr.created_reviews == ([] if shadow else [("APPROVE", "")])
+
+
+def test_land_on_the_primary_with_an_invalid_file_is_shadow(make_config, tmp_path, set_repo_settings, eligibility):
+    set_repo_settings(constants.TARGET_REPO, _PRIMARY_INVALID)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+
+    verdict.run(
+        _land(tmp_path, repo=constants.TARGET_REPO),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+
+    assert pr.created_reviews == []
+    assert rec.events == ["emit", "dismiss:1"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert eligibility.calls == []
+
+
+@pytest.mark.parametrize(
+    ("repo", "settings", "match"),
+    [
+        pytest.param("pytorch/vision", _NO_FILE, "no .github/greenlight/config.yml", id="absent"),
+        pytest.param("pytorch/vision", _REFUSED, "invalid config, refused", id="invalid"),
+        pytest.param("pytorch/vision", _UNREADABLE, "unreadable: 502", id="unreadable"),
+        pytest.param(constants.TARGET_REPO, _PRIMARY_UNREADABLE, "unreadable: 502", id="primary-unreadable"),
+        pytest.param(constants.TARGET_REPO, RateLimitExceededException(403), None, id="rate-limit"),
+    ],
+)
+def test_land_with_no_usable_settings_fails_with_no_row_and_no_approval(
+    make_config, tmp_path, set_repo_settings, eligibility, repo, settings, match
+):
+    set_repo_settings(repo, settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec)
+
+    with pytest.raises((ValueError, RateLimitExceededException), match=match):
+        verdict.run(
+            _land(tmp_path, repo=repo),
+            make_config(github_token="tok"),
+            build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert emit.row_gzip is None
+    assert rec.events == []
+    assert eligibility.calls == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(_NO_FILE, id="absent"),
+        pytest.param(_REFUSED, id="invalid"),
+        pytest.param(_UNREADABLE, id="unreadable"),
+        pytest.param(GithubException(502), id="read-raises"),
+    ],
+)
+def test_no_land_with_no_usable_settings_dismisses_first_then_fails(make_config, tmp_path, set_repo_settings, settings):
+    set_repo_settings("pytorch/vision", settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+
+    with pytest.raises((ValueError, GithubException)):
+        verdict.run(
+            _land(tmp_path, status="NO_LAND", reason="unclear_intent"),
+            make_config(github_token="tok"),
+            build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert rec.events == ["dismiss:1"]
+    assert emit.row_gzip is None
+
+
+def test_no_land_reads_the_settings_only_after_dismissing(make_config, tmp_path, set_repo_settings):
+    rec = _Recorder()
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+
+    def build_github(_token: str) -> _FakeGithub:
+        assert set_repo_settings.calls == []
+        return _FakeGithub(_FakeRepo(pr))
+
+    verdict.run(
+        _land(tmp_path, status="NO_LAND", reason="unclear_intent"),
+        make_config(github_token="tok"),
+        build_github=build_github,
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert set_repo_settings.calls == [("tok", "pytorch/vision")]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(_NO_FILE, id="absent"),
+        pytest.param(_REFUSED, id="invalid"),
+        pytest.param(_UNREADABLE, id="unreadable"),
+        pytest.param(RateLimitExceededException(403), id="rate-limit"),
+        pytest.param(GithubException(403, {"message": "forbidden"}), id="forbidden"),
+    ],
+)
+def test_a_marker_never_fails_on_the_settings_read_and_is_shadow_off_the_primary(
+    make_config, set_repo_settings, settings
+):
+    set_repo_settings("pytorch/vision", settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    req = VerdictRequest(repo="pytorch/vision", pr_number=71, head_sha="h", status="CANCELLED", bot_login=_BOT)
+
+    verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert rec.events == ["emit"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+
+
+@pytest.mark.parametrize(
+    ("settings", "token"),
+    [
+        pytest.param(_PRIMARY_UNREADABLE, "tok", id="unreadable"),
+        pytest.param(RateLimitExceededException(403), "tok", id="rate-limit"),
+        pytest.param(_PRIMARY_UNREADABLE, None, id="no-token"),
+    ],
+)
+def test_a_marker_on_the_primary_falls_back_to_the_builtin_served(make_config, set_repo_settings, settings, token):
+    set_repo_settings(constants.TARGET_REPO, settings)
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    req = VerdictRequest(repo=constants.TARGET_REPO, pr_number=71, head_sha="h", status="AI_REVIEW_STARTED")
+
+    verdict.run(req, make_config(github_token=token), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert _decode(emit.row_gzip)["shadow"] is False
+
+
+def test_a_marker_with_no_token_is_shadow_off_the_primary_and_reads_nothing(make_config, set_repo_settings):
+    emit = _FakeEmit(_Recorder())
+    req = VerdictRequest(repo="pytorch/vision", pr_number=71, head_sha="h", status="AI_REVIEW_STARTED")
+
+    verdict.run(req, make_config(), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert _decode(emit.row_gzip)["shadow"] is True
+    assert set_repo_settings.calls == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "served"),
+    [
+        pytest.param(_vision_entry(mode="shadow"), True, id="shadow-mode"),
+        pytest.param(_vision_entry(), False, id="safety-only"),
+    ],
+)
+def test_marker_on_a_repo_not_served_and_active_is_shadow_and_posts_no_comment(
+    make_config, set_repo_settings, entry, served
+):
+    set_repo_settings("pytorch/vision", _valid(entry, served=served))
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    req = VerdictRequest(repo="pytorch/vision", pr_number=72, head_sha="h", status="AI_REVIEW_STARTED", bot_login=_BOT)
+
+    verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=emit, now=lambda: _FIXED)
+
+    assert rec.events == ["emit"]
+    assert _decode(emit.row_gzip)["shadow"] is True
+
+
+def test_a_drci_entry_never_gets_greenlights_own_comment(make_config, tmp_path, set_repo_settings):
+    set_repo_settings("pytorch/vision", _valid(_vision_entry(status_comment="drci")))
+    rec = _Recorder()
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+
+    verdict.run(
+        _land(tmp_path),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=_FakeEmit(rec),
+        now=lambda: _FIXED,
+    )
+
+    assert rec.events == ["emit", "review:APPROVE"]
+
+
+@pytest.mark.parametrize(
+    ("identity", "match"),
+    [
+        pytest.param(
+            {"full_name": "pytorch/vision", "private": True, "default_branch": "main"},
+            "it is private",
+            id="private",
+        ),
+        pytest.param(
+            {"full_name": "pytorch/Vision", "private": False, "default_branch": "main"},
+            "GitHub names it 'pytorch/Vision'",
+            id="renamed-or-case-mismatch",
+        ),
+        pytest.param(
+            {"full_name": "pytorch/vision", "private": False, "default_branch": "master"},
+            "its default branch is 'master'",
+            id="non-main-default-branch",
+        ),
+    ],
+)
+def test_land_fails_without_row_or_approval_when_repo_identity_fails(
+    make_config, tmp_path, eligibility, identity, match
+):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, author=_TRUSTED_AUTHOR)
+    gh = _FakeGithub(_FakeRepo(pr), identity=identity)
+
+    with pytest.raises(ValueError, match=match):
+        verdict.run(
+            _land(tmp_path),
+            make_config(github_token="tok"),
+            build_github=lambda t: gh,
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert emit.row_gzip is None
+    assert rec.events == []
+    assert eligibility.calls == []
+    assert gh.requester.calls == [("GET", "/repos/pytorch/vision")]
+
+
+def test_no_land_dismisses_prior_approvals_before_failing_repo_identity_check(make_config, tmp_path):
+    rec = _Recorder()
+    emit = _FakeEmit(rec)
+    pr = _FakePR("h", rec, reviews=[_FakeReview(1, _BOT, "APPROVED", rec)])
+    gh = _FakeGithub(_FakeRepo(pr), identity={"full_name": "pytorch/vision", "private": True, "default_branch": "main"})
+
+    with pytest.raises(ValueError, match="it is private; no row is recorded"):
+        verdict.run(
+            _land(tmp_path, status="NO_LAND", reason="unclear_intent"),
+            make_config(github_token="tok"),
+            build_github=lambda t: gh,
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert rec.events == ["dismiss:1"]
+    assert emit.row_gzip is None
+
+
+@pytest.mark.parametrize("bad_repo", ["../escape", "pytorch/..", "pytorch/a/b", "pytorch/a?x=1", "single"])
+def test_verdict_run_rejects_invalid_repo_slug_on_full_and_marker_paths(make_config, tmp_path, bad_repo):
+    vf = _write_verdict(tmp_path, status="LAND", reason="clean", message="LGTM")
+    full_req = VerdictRequest(
+        repo=bad_repo, pr_number=1, head_sha="h", eval_hash=_HASH, verdict_file=vf, bot_login=_BOT
+    )
+    marker_req = VerdictRequest(repo=bad_repo, pr_number=1, head_sha="h", status="CANCELLED")
+
+    for req in (full_req, marker_req):
+        with pytest.raises(ValueError, match="invalid repository"):
+            verdict.run(req, make_config(github_token="tok"), build_github=_boom_build_github, emit=_boom_emit)

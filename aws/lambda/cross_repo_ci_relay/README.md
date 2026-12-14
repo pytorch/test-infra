@@ -151,6 +151,54 @@ Trust boundaries inside `untrusted.callback_payload`:
   either sees a normalized verdict or none at all.  It is advisory — it never gates a merge, never
   changes a conclusion, and never adjusts the raw pass rate.
 
+### Late reports: adding triage verdicts afterwards
+
+A row is written by the callback that finalizes it (`completed`) and is then write-once, so a verdict that only exists later cannot ride on that callback. An agent summary that runs hours after the build is the typical case. When the verdict does exist at report time, send it in the callback (`workflow.triage_verdict`) and skip this.
+
+A **late report** is a callback with `event_type: "late-report"`, sent to the same endpoint as any other, with the same OIDC authentication, allowlist (L2+) and rate limit. One request carries the verdicts of **several jobs**, since one triage usually explains many failures. HUD fills in a verdict **only** on a row that already exists, is finished, and has none: it never creates a row and never changes the reported result. It works for PR rows and nightly/periodic rows alike. For a PR row the verdict reaches the HUD only: the upstream check run and comment were written when the job completed and are not redone.
+
+In the action the reports go in the `triage-verdict-list` input: a JSON array with one element per job, or `@path` to a file holding one (an environment value is capped at about 128 KB). For example, `verdicts.json`:
+
+```json
+[
+  {
+    "delivery_id": "buildkite-91827-0194a4f1-aaaa",
+    "workflow_name": "ci",
+    "job_name": "Kernels",
+    "triage_verdict": { "schema_version": 1, "category": "upstream", "confidence": "high", "summary": "..." }
+  },
+  {
+    "delivery_id": "d-1",
+    "workflow_name": "ci",
+    "job_name": "build",
+    "check_run_id": "9001",
+    "triage_verdict": { "schema_version": 1, "category": "infra", "confidence": "medium", "summary": "..." }
+  }
+]
+```
+
+```yaml
+- uses: pytorch/test-infra/.github/actions/cross-repo-ci-relay-callback@main
+  with:
+    event-type: late-report
+    triage-verdict-list: "@verdicts.json"
+```
+
+Each report names its row by the values that keyed the original callback: `delivery_id`, `workflow_name`, `job_name` and, for a GitHub row, its job's `check_run_id`, which is part of its key (a Buildkite nightly row has none). Every row belongs to the OIDC-verified repo (or, for a configured delegate, the repo it reports for; see below), so a repo can only add verdicts to its own rows. Only these fields are forwarded to HUD. Each verdict is validated and normalized as in any callback. A verdict is advisory, so a report that is invalid (a missing field or a bad verdict) does not fail the request: it gets `"result": "invalid"` with a `detail` in `results`, and the other reports are applied. Only a request that is not a non-empty list of at most 100 reports is rejected, with a `400`.
+
+**Sending from another repo (delegates).** The triage of a repo's failures may run outside that repo, for example vLLM's runs in pytorch/test-infra. The relay only lets a repo touch its own rows, so such a workflow is listed in `config/ci_providers.yml` under `providers.github.late_report_delegates`:
+
+```yaml
+providers:
+  github:
+    late_report_delegates:
+      - repository: pytorch/test-infra
+        job_workflow_ref: pytorch/test-infra/.github/workflows/vllm-torch-nightly-triage.yml@refs/heads/main
+        on_behalf_of: vllm-project/vllm
+```
+
+A **late report** whose OIDC token has this `repository` and this exact `job_workflow_ref` (the workflow file at a ref, so only reviewed code on that branch matches; GitHub sets this claim for a plain workflow as well as for a called reusable one) is handled as if `on_behalf_of` had sent it: the allowlist level and rate limit are that repo's, and its rows are the ones that get verdicts. The repo comes from the verified token and this file, never from the request body. A delegate can send late reports and nothing else; its other events count as its own repo's. An entry that lacks a field or a ref is skipped with a warning. The file is read at runtime (see `CI_PROVIDERS_URL`), so adding an entry needs no deploy; the Lambda code that reads it does.
+
 ### Error propagation back to the downstream workflow
 
 | HUD response | Relay behaviour | Effect on downstream CI step |
@@ -208,6 +256,92 @@ jobs:
           status: completed
           conclusion: ${{ job.status }}
 ```
+
+### Running a release candidate
+
+A downstream repo can run its CI against the newest PyTorch **release candidate** (RC) and report the result, so it shows on the release views of HUD (`/release/<version>/crcr`). The upstream asks for the run; the downstream reports it like a nightly, in one `completed` callback.
+
+1. **Opt in.** The repo is listed at L2 or higher and lists `release` in its `events` in the allowlist (`.github/allowlist.yml` in pytorch/pytorch). `release` is not in the default events, so a repo that does not list it is sent no run, and its release callbacks are ignored.
+   ```yaml
+   L2:
+     - org/repo:
+         events: [pull_request, nightly, release]
+   ```
+2. **The upstream asks for a run.** The [`crcr-release-dispatch`](../../../.github/workflows/crcr-release-dispatch.yml) workflow of this repo takes the newest `vX.Y.Z-rcN` tag of the release in flight, waits until its binary builds have all succeeded (a failed build sends nothing, since the test index may still hold the previous candidate), and sends the tag to the relay. The relay checks the tag on the upstream repo and sends each repo from step 1 a `repository_dispatch` of type `release`. Nothing is stored: no dispatch record, no state machine. A candidate is sent again each day until the next one is tagged, because the test index is updated hourly and may not hold it yet (step 3 checks the installed wheel).
+3. **The downstream runs and reports.** It installs the candidate from the index in the dispatch, runs its CI and reports with `event-type: release`, naming both the build and its tag:
+   - `delivery-id`: the full SHA of the PyTorch commit that was tested, **read from the build itself** (`torch.version.git_version` for an installed wheel, `git rev-parse HEAD` for a build from source).
+   - `release-tag`: the `vX.Y.Z-rcN` tag of that commit (or the release's own tag `vX.Y.Z`), which the dispatch carries.
+   ```yaml
+   on:
+     repository_dispatch:
+       types: [release]
+
+   jobs:
+     release-ci:
+       runs-on: ubuntu-latest
+       permissions:
+         id-token: write
+         contents: read
+       steps:
+         - name: Install the release candidate
+           id: torch
+           env:
+             TAG: ${{ github.event.client_payload.release_tag }}
+             EXPECTED: ${{ github.event.client_payload.delivery_id }}
+             INDEX: ${{ github.event.client_payload.index_base_url }}
+             VERSION: ${{ github.event.client_payload.release }}
+           run: |
+             pip install "torch==${VERSION}" --index-url "${INDEX}/cpu"
+             sha=$(python -c 'import torch; print(torch.version.git_version)')
+             # The index may still hold an earlier candidate: do not run, or report, on it
+             [ "$sha" = "$EXPECTED" ] || { echo "::error::installed torch is $sha, not $EXPECTED ($TAG)"; exit 1; }
+             echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+         # ... run your CI against the installed torch ...
+
+         - name: Report the result to relay
+           if: always() && steps.torch.outputs.sha != ''
+           uses: pytorch/test-infra/.github/actions/cross-repo-ci-relay-callback@main
+           with:
+             event-type: release
+             delivery-id: ${{ steps.torch.outputs.sha }}
+             release-tag: ${{ github.event.client_payload.release_tag }}
+             status: completed
+             conclusion: ${{ job.status }}
+   ```
+   Pass `delivery-id` and `release-tag` yourself, as above: the dispatch payload names the commit the upstream asked for, not the one that ran, and a release callback only takes `completed`.
+
+The dispatch carries, in its `client_payload`:
+
+| Field | Example | |
+|---|---|---|
+| `release_tag` | `v2.16.0-rc9` | the tag to test |
+| `delivery_id` | the tag's commit | the full SHA the tag points at |
+| `release` | `2.16.0` | the version to install |
+| `index_base_url` | `https://download.pytorch.org/whl/test` | the index of the candidate's wheels (`https://download.pytorch.org/whl` for a release tag); add the accelerator, e.g. `/cpu` |
+
+#### The dispatch endpoint
+
+`POST /github/release-dispatch` on the callback Lambda, with the body `{"tag": "v2.16.0-rc9"}` and a GitHub OIDC token (audience `pytorch-cross-repo-ci-relay`) as for a callback. Only the workflows listed under `release_dispatchers` in `config/ci_providers.yml` may call it: the repository and the exact `job_workflow_ref` (the workflow file on `main`) must both match.
+
+| Case | Response |
+|---|---|
+| Not a listed workflow | `403` |
+| Not a release tag (`vX.Y.Z-rcN`, `vX.Y.Z`), or the upstream repo has no such tag | `400`, nothing sent |
+| GitHub cannot be asked for the tag | `503` with `Retry-After`, nothing sent |
+| Sent | `200` with `dispatched` and `failed`: the repos it reached and the repos it did not |
+| No repo could be reached | `502` |
+| No repo opted in | `200`, nothing sent |
+
+What the relay does with the report:
+
+- It takes the nightly path: no dispatch record, no state machine, no upstream check run, only `completed` is accepted.
+- It looks `release-tag` up on the upstream repo and requires it to point at `delivery-id`. It then forwards the `release` (for example `2.16.0`) and the `rc` (for example `rc9`, empty for the release's own tag), read from the tag name, to HUD as **trusted** fields. HUD stores them in the `release` and `rc` columns of `default.crcr_workflow_job` for rows with `event_type = 'release'`, and reads them from nowhere else.
+- A name that is not a release tag, a tag that does not exist, or a `delivery-id` that is not the full SHA of the tag's commit is rejected with a `400` and nothing is stored, so the step fails and the workflow author sees it. If GitHub cannot be asked for the tag, the answer is a `503` with `Retry-After`: nothing is stored, so re-running the job is safe (the action does not retry it on its own).
+- Why both: a wheel's version does not name the candidate. PyTorch's test-channel wheels carry no `rc` suffix and each candidate replaces the last, so the wheel the index serves may not be the one the dispatch named. Reading the commit from the build keeps a run on `rc9` from being filed under `rc10`.
+- A released wheel may be the build of the last candidate rather than of the `vX.Y.Z` tag's commit (it was for 2.14.0 and 2.15.0), so a run on it is reported with that candidate's tag.
+
+A repo can also run on its own schedule and report a candidate it found itself, with the same `delivery-id` and `release-tag`: the relay checks them the same way.
 
 ### Inputs
 

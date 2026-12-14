@@ -40,6 +40,7 @@ describe('Config', () => {
     process.env.SCALE_CONFIG_REPO = 'SCALE_CONFIG_REPO';
     process.env.SCALE_CONFIG_REPO_PATH = '.gh/the.yaml';
     process.env.SECRETSMANAGER_SECRETS_ID = 'SECRETSMANAGER_SECRETS_ID';
+    process.env.REDIS_SECRET_ID = 'REDIS_SECRET_ID';
     process.env.VPC_ID_TO_SECURITY_GROUP_IDS =
       'VPC_1|SG_1,VPC_1|SG_2,VPC_2|SG_3,VPC_2|SG_4,VPC_3|SG_5,VPC_4|SG_6,VPC_5|SG_7';
     process.env.VPC_ID_TO_SUBNET_IDS = 'VPC_1|SN_1,VPC_1|SN_2,VPC_2|SN_3,VPC_2|SN_4,VPC_3|SN_5,VPC_4|SN_6,VPC_5|SN_7';
@@ -78,6 +79,7 @@ describe('Config', () => {
     expect(Config.Instance.scaleConfigRepo).toEqual('SCALE_CONFIG_REPO');
     expect(Config.Instance.scaleConfigRepoPath).toEqual('.gh/the.yaml');
     expect(Config.Instance.secretsManagerSecretsId).toBe('SECRETSMANAGER_SECRETS_ID');
+    expect(Config.Instance.redisSecretId).toBe('REDIS_SECRET_ID');
     expect(Config.Instance.vpcIdToSecurityGroupIds).toEqual(
       new Map([
         ['VPC_1', ['SG_1', 'SG_2']],
@@ -167,6 +169,7 @@ describe('Config', () => {
     delete process.env.SCALE_CONFIG_REPO;
     delete process.env.SCALE_CONFIG_REPO_PATH;
     delete process.env.SECRETSMANAGER_SECRETS_ID;
+    delete process.env.REDIS_SECRET_ID;
     delete process.env.VPC_ID_TO_SECURITY_GROUP_IDS;
     delete process.env.ENABLE_ORGANIZATION_RUNNERS;
 
@@ -196,6 +199,7 @@ describe('Config', () => {
     expect(Config.Instance.scaleConfigRepo).toEqual('');
     expect(Config.Instance.scaleConfigRepoPath).toEqual('.github/scale-config.yml');
     expect(Config.Instance.secretsManagerSecretsId).toBeUndefined();
+    expect(Config.Instance.redisSecretId).toBe('');
     expect(Config.Instance.shuffledAwsRegionInstances).toEqual([]);
     expect(Config.Instance.enableOrganizationRunners).toBeFalsy();
   });

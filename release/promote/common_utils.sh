@@ -59,6 +59,89 @@ exclude_targets() {
     done
 }
 
+# PROMOTE_MANIFEST: a file of S3 keys, relative to the source channel (whl/test/),
+# one per line, written by release/preview_promotion.py --manifest from the list the
+# reviewer approved. When set, every object matching the package and version must
+# be one of those keys or the .metadata file next to one; otherwise the run fails
+# before copying anything, so nothing unseen is promoted and nothing is silently
+# left behind. Unset (local runs, libtorch): everything that matches.
+# Prints the allowed keys; exits on an entry that is not a plain key, so it can
+# never widen into a glob.
+manifest_keys() {
+    local manifest="${PROMOTE_MANIFEST:-}"
+    [[ -z "${manifest}" ]] && return 0
+    if [[ ! -f "${manifest}" ]]; then
+        >&2 echo "- ERROR: PROMOTE_MANIFEST=${manifest} does not exist"
+        exit 1
+    fi
+    local key
+    while IFS= read -r key || [[ -n "${key}" ]]; do
+        [[ -z "${key}" ]] && continue
+        if [[ ! "${key}" =~ ^[A-Za-z0-9._+%-]+(/[A-Za-z0-9._+%-]+)*$ || "/${key}/" == */../* ]]; then
+            >&2 echo "- ERROR: invalid PROMOTE_MANIFEST entry '${key}'"
+            exit 1
+        fi
+        echo "${key}"
+    done < "${manifest}"
+}
+
+# The manifest keys plus the optional .metadata file next to each.
+approved_keys() {
+    local key
+    while IFS= read -r key; do
+        echo "${key}"
+        echo "${key}.metadata"
+    done < <(manifest_keys)
+}
+
+# Keeps the input lines whose last field is "<prefix>/<approved key>". Passes every
+# line through when no manifest is set. Call manifest_keys once outside a pipeline
+# first: its exit on a bad entry only leaves the subshell here.
+filter_approved() {
+    local prefix="$1"
+    if [[ -z "${PROMOTE_MANIFEST:-}" ]]; then
+        cat
+        return 0
+    fi
+    # The allowed keys are read in BEGIN rather than with the NR == FNR idiom, which
+    # treats the input as the key list when the manifest is empty.
+    awk -v prefix="${prefix%/}/" -v keys=<(approved_keys) '
+        BEGIN { while ((getline key < keys) > 0) ok[key] = 1 }
+        index($NF, prefix) == 1 && (substr($NF, length(prefix) + 1) in ok)
+    '
+}
+
+# Fails unless the lines in $2 (last field: an object under the prefix $1) are
+# exactly the approved set: every one of them approved, and every manifest key
+# among them (the .metadata files next to them are optional). Passes when no
+# manifest is set.
+check_all_approved() {
+    [[ -z "${PROMOTE_MANIFEST:-}" ]] && return 0
+    local prefix="${1%/}/" lines="$2"
+    local approved unapproved present missing failed=0
+    approved=$(filter_approved "${prefix}" <<<"${lines}")
+    unapproved=$(grep -vxF -f <(printf '%s\n' "${approved}") <<<"${lines}" | grep . || true)
+    present=$(awk -v prefix="${prefix}" 'index($NF, prefix) == 1 { print substr($NF, length(prefix) + 1) }' <<<"${lines}")
+    missing=$(grep -vxF -f <(printf '%s\n' "${present}") <(manifest_keys) | grep . || true)
+    echo "+ Manifest ${PROMOTE_MANIFEST}: $(grep -c . <<<"${approved}" || true) of $(grep -c . <<<"${lines}" || true) matching objects are in the approved preview"
+    if [[ -n "${unapproved}" ]]; then
+        echo "- ERROR: these objects match but were not in the approved preview:"
+        sed 's/^/-   /' <<<"${unapproved}"
+        failed=1
+    fi
+    if [[ -n "${missing}" ]]; then
+        echo "- ERROR: these approved files are no longer in ${prefix}:"
+        sed 's/^/-   /' <<<"${missing}"
+        failed=1
+    fi
+    if [[ ${failed} -ne 0 ]]; then
+        echo "- ERROR: refusing to promote a partial or unreviewed set; nothing was copied."
+        echo "-        Start a new run once the whl/test index matches the bucket (the"
+        echo "-        preview reads it), or fix the bucket."
+        return 1
+    fi
+}
+
 aws_promote() {
     package_name=$1
     pytorch_version=$(get_pytorch_version)
@@ -93,6 +176,37 @@ aws_promote() {
         "${PYTORCH_S3_FROM/\/$//}"
         "${PYTORCH_S3_TO/\/$//}"
     )
+
+    # With a manifest, every object the pattern matches must have been approved, or
+    # nothing is copied. The matches are then passed as exact --include keys, so an
+    # object uploaded after this listing is not copied either.
+    if [[ -n "${PROMOTE_MANIFEST:-}" ]]; then
+        manifest_keys >/dev/null
+        local from="${PYTORCH_S3_FROM%/}"
+        local matched
+        matched=$(${AWS} s3 cp --dryrun "${cp_args[@]}" \
+            | sed -nE 's/^\(dryrun\) copy: (s3:\/\/[^ ]+) to .*$/\1/p')
+        check_all_approved "${from}" "${matched}" || exit 1
+        if [[ -z "${matched}" ]]; then
+            echo "- WARNING: no binaries match ${package_name}-${pytorch_version}; nothing will be promoted"
+            return 0
+        fi
+        local include_args=()
+        local src
+        while IFS= read -r src; do
+            include_args+=(--include "${src#"${from}"/}")
+        done <<<"${matched}"
+        cp_args=(
+            --acl public-read
+            --recursive
+            --metadata-directive COPY
+            --exclude '*'
+            "${include_args[@]}"
+            ${exclude_args[@]+"${exclude_args[@]}"}
+            "${PYTORCH_S3_FROM/\/$//}"
+            "${PYTORCH_S3_TO/\/$//}"
+        )
+    fi
 
     # A real run lists every binary first. The dry run below already is that list,
     # so only a real run needs the extra pass. The lines are reworded so the job
@@ -222,13 +336,20 @@ r2_promote() {
         echo "+ R2: excluding targets: $(exclude_targets | paste -sd, -)"
     fi
 
+    # List matching files from S3 once (using current OIDC credentials). With a
+    # manifest, every one of them must have been approved, or nothing is copied.
+    manifest_keys >/dev/null
+    local listing
+    listing=$(${AWS} s3 ls "${s3_from_path}/" --recursive \
+        | grep -E "${match_pattern}" \
+        | grep -Ev "${sub_channel_exclude}" \
+        | "${target_filter[@]}" || true)
+    check_all_approved "${s3_from_prefix}" "${listing}" || exit 1
+
     if [[ $DRY_RUN = "enabled" ]]; then
         echo "+ DRY RUN: Would copy matching files from ${PYTORCH_S3_FROM} to R2 ${r2_dest}"
         # List what would be copied
-        ${AWS} s3 ls "${s3_from_path}/" --recursive \
-            | grep -E "${match_pattern}" \
-            | grep -Ev "${sub_channel_exclude}" \
-            | "${target_filter[@]}" || true
+        [[ -n "${listing}" ]] && echo "${listing}"
         return 0
     fi
 
@@ -254,20 +375,15 @@ s3 =
     multipart_chunksize = ${R2_MULTIPART_CHUNKSIZE:-64MB}
 CFG
 
-    # List matching files from S3 first (using current OIDC credentials)
-    echo "+ Listing matching files from S3..."
     local file_list="${tmp_dir}/file_list.txt"
     # Largest first. The biggest artifacts (rocm wheels, multi-GB) are the ones
     # that exhaust disk or trip R2's per-object throttle, so promoting them up
     # front surfaces those failures in the first few files instead of after 240.
     # It also front-loads peak disk, so a temp volume that is too small fails
     # immediately rather than most of the way through.
-    ${AWS} s3 ls "${s3_from_path}/" --recursive \
-        | grep -E "${match_pattern}" \
-        | grep -Ev "${sub_channel_exclude}" \
-        | "${target_filter[@]}" \
+    { grep . <<<"${listing}" || true; } \
         | sort -k3 -nr \
-        | awk '{print $NF}' > "${file_list}" || true
+        | awk '{print $NF}' > "${file_list}"
 
     local total_files
     total_files=$(wc -l < "${file_list}")

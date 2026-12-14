@@ -10,7 +10,6 @@
 //
 // Rendering stays pure and testable; GitHub reads are isolated for fetching.
 
-import { PullRequestReview } from "@octokit/webhooks-types";
 import { getFilesChangedByPr, isPyTorchPyTorch } from "lib/bot/utils";
 import {
   fetchMergeRules,
@@ -19,6 +18,7 @@ import {
 import {
   getApprovalStatusFromReviews,
   getApprovingReviewers,
+  getOutstandingChangesReviewers,
   PR_APPROVED,
   PR_CHANGES_REQUESTED,
 } from "lib/reviewApproval";
@@ -38,17 +38,46 @@ export const PR_STATUS_LABEL_REVIEW_OPT_OUT = "no automated review";
 // actionable issue nor a supporting maintainer.
 export const PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE =
   "missing actionable issue";
+// Auto PR Triage runs on every PR when it is opened, reopened, or marked ready;
+// adding this label starts another run.
+export const AUTO_PR_TRIAGE_RETRIGGER_LABEL = "bot-retriage";
+export const BOT_TRIAGED_LABEL = "bot-triaged";
+export const BOT_TRIAGE_ERROR_LABEL = "bot-triage-error";
+// Auto PR Triage leaves a PR with this label as is.
+export const AUTO_PR_TRIAGE_OPT_OUT_LABEL = "no automated triage";
+// Outcome labels of Auto PR Triage. While any is present a run is a no-op, so
+// clearing them lets the next ready_for_review triage the PR again.
+export const AUTO_PR_TRIAGE_OUTCOME_LABELS = [
+  PR_STATUS_LABEL_TRIAGED,
+  BOT_TRIAGED_LABEL,
+  PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE,
+  BOT_TRIAGE_ERROR_LABEL,
+];
 
 export const PR_STATUS_LABELS = [
-  // Uncomment the following line post-rollout + change ln 166 to true in test
-  // PR_STATUS_LABEL_TRIAGED,
+  PR_STATUS_LABEL_TRIAGED,
   PR_STATUS_LABEL_IN_PROGRESS,
   PR_STATUS_LABEL_READY_FOR_REVIEW,
   PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE,
 ];
 
 // Set to the rollout date
-export const PRE_REVIEW_START_DATE: string | null = "2026-09-01";
+export const PR_STATUS_START_DATE: string | null = "2026-09-01";
+
+/** Open, non-draft PRs created on or after the workflow rollout. */
+export function isPrStatusEligible(pr: {
+  state?: string;
+  draft?: boolean;
+  created_at?: string;
+}): boolean {
+  return (
+    PR_STATUS_START_DATE !== null &&
+    pr.state === "open" &&
+    !pr.draft &&
+    pr.created_at !== undefined &&
+    Date.parse(pr.created_at) >= Date.parse(PR_STATUS_START_DATE)
+  );
+}
 
 // Delimiters around the rendered section. The full-sweep render in drci.ts
 // rebuilds the whole comment and does not need them, but the label-event path
@@ -61,58 +90,83 @@ export const PR_STATUS_END = "<!-- pr-status-end -->";
 
 // GitHub logins and team slugs are alphanumeric plus hyphen (teams also allow
 // underscores), so anything else in a reviewer name did not come from GitHub.
-// Dropping those rather than escaping them keeps the @-mention list from being
+// Dropping those rather than escaping them keeps the reviewer list from being
 // a way to inject markdown, HTML, or a sweep predicate into the comment body.
 const SAFE_REVIEWER_RE = /^[A-Za-z0-9-]+(\/[A-Za-z0-9_-]+)?$/;
 
 export type PrStatusStage =
+  | "draft"
   | "approved"
   | "needsAdditionalApproval"
   | "readyForReview"
   | "inProgress"
   | "missingActionableIssue"
-  | "preReview"
+  | "triaged"
   | "none";
 
 export interface PrStatusState {
+  authorLogin?: string;
+  pullRequest?: {
+    state?: string;
+    draft?: boolean;
+    created_at?: string;
+    headRef?: string;
+  };
+  // Outstanding requests from the same live PR read, for final-review reminders.
+  requestedReviewers?: string[];
+  // Outstanding changes reviewers who have actually been asked to review again.
+  reReviewers?: string[];
   // The PR's current labels, as fetched for the Dr.CI comment.
   labels: string[];
   // Whether the PR currently carries a live approving review.
   isApproved: boolean;
   // Whether an approving reviewer satisfies .github/merge_rules.yaml for the
-  // changed files. Undefined when unknown, which reports a plain approval.
+  // changed files. Undefined if verification failed or this repository does
+  // not use PyTorch's merge rules; the failure flag distinguishes the two.
   isMergeApproved?: boolean;
+  mergeApprovalLookupFailed?: boolean;
   // Whether an authorized reviewer has an outstanding request for changes.
   hasChangesRequested?: boolean;
-  // The reviewers assigned to the PR, without the leading "@". Teams are
-  // "org/team". Only read in the preReview stage, where it may legitimately be
-  // empty -- a triaged PR with no reviewer assigned yet renders the message
-  // with an empty list rather than hiding the stage the PR is actually in.
-  //
-  // Deliberately NOT filtered down to reviewers who have yet to react: GitHub
-  // emits no webhook for reactions, so a list defined that way could stay wrong
-  // indefinitely. See the note above fetchPrStatusState.
-  assignedReviewers: string[];
-  // True when the PR lookup failed, so assignedReviewers only has people who
-  // already reviewed.
+  // True when current PR metadata and requested reviewers could not be read.
   reviewerLookupFailed?: boolean;
 }
 
-// Approval outranks every label: it is a statement about the PR made by a
-// reviewer, whereas the labels are bot-maintained and can lag a review by a
-// sweep. An approval that no merge rule accepts still needs a maintainer, so
-// it does not hide a missing actionable issue. Below it the labels are checked
+// A verified merge approval outranks later workflow labels, but a triaged PR
+// still waits for automated review. Drafts take precedence. Labels are checked
 // most-advanced first so a PR that briefly carries two of them (a bot
 // mid-transition) reports the later stage.
 // During a move back to in progress, this temporarily reports ready for review
 // until the bot removes that label; the next live read reports in progress.
 export function getPrStatusStage(state: PrStatusState): PrStatusStage {
+  // PRs predating the workflow are excluded from every phase, including drafts
+  // and approvals whose labels would otherwise imply a stage.
+  if (
+    PR_STATUS_START_DATE === null ||
+    (state.pullRequest?.created_at !== undefined &&
+      Date.parse(state.pullRequest.created_at) <
+        Date.parse(PR_STATUS_START_DATE))
+  ) {
+    return "none";
+  }
   const labels = new Set(state.labels);
-  if (state.isApproved && state.isMergeApproved !== false) {
+  if (state.pullRequest?.draft) {
+    return "draft";
+  }
+  // A triaged PR still needs automated review, even with merge approval. The
+  // The triaged webhook adds in progress without waiting for maintainer input.
+  if (isAwaitingInProgress(state.labels)) {
+    return "triaged";
+  }
+  if (
+    state.isApproved &&
+    state.isMergeApproved !== false &&
+    !state.mergeApprovalLookupFailed
+  ) {
     return "approved";
   }
   if (
     state.isApproved &&
+    !state.mergeApprovalLookupFailed &&
     !labels.has(PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE)
   ) {
     return "needsAdditionalApproval";
@@ -127,10 +181,16 @@ export function getPrStatusStage(state: PrStatusState): PrStatusStage {
   if (labels.has(PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE)) {
     return "missingActionableIssue";
   }
-  if (labels.has(PR_STATUS_LABEL_TRIAGED)) {
-    return "preReview";
-  }
   return "none";
+}
+
+export function isAwaitingInProgress(labels: string[]): boolean {
+  return (
+    labels.includes(PR_STATUS_LABEL_TRIAGED) &&
+    !labels.includes(PR_STATUS_LABEL_IN_PROGRESS) &&
+    !labels.includes(PR_STATUS_LABEL_READY_FOR_REVIEW) &&
+    !labels.includes(PR_STATUS_LABEL_MISSING_ACTIONABLE_ISSUE)
+  );
 }
 
 // A PR participates only if it has one of the workflow labels. Callers check
@@ -140,18 +200,38 @@ export function hasPrStatusLabel(labels: string[]): boolean {
   return PR_STATUS_LABELS.some((label) => labels.includes(label));
 }
 
-function formatReviewers(assignedReviewers: string[]): string {
-  return assignedReviewers
+function formatReviewers(reviewers: string[]): string {
+  return reviewers
     .filter((reviewer) => SAFE_REVIEWER_RE.test(reviewer))
-    .map((reviewer) => `@${reviewer}`)
+    .map((reviewer) => `\`${reviewer}\``)
     .join(", ");
 }
 
-// The message bodies below are quoted verbatim from the contributor-workflow
-// spec and are contributor-facing policy, not implementation detail. Change
-// them only alongside the matching section of CONTRIBUTING.md.
+// Contributor-facing explanations of the workflow.
 export function getPrStatusMessage(state: PrStatusState): string {
+  const message = getPrStatusStageMessage(state);
+  if (
+    !message ||
+    !state.mergeApprovalLookupFailed ||
+    state.pullRequest?.draft
+  ) {
+    return message;
+  }
+  return (
+    message +
+    "\n\nAn approval was received, but merge eligibility could not be verified. " +
+    "The bot will retry; this approval does not yet mark the PR ready to merge."
+  );
+}
+
+function getPrStatusStageMessage(state: PrStatusState): string {
+  const reReviewers = formatReviewers(state.reReviewers ?? []);
   switch (getPrStatusStage(state)) {
+    case "draft":
+      return (
+        "## PR Status: draft\n\n" +
+        "This PR is waiting for its author to mark it ready for review."
+      );
     case "approved":
       return (
         "## PR Status: Approved 🚀\n\n" +
@@ -167,29 +247,31 @@ export function getPrStatusMessage(state: PrStatusState): string {
     case "readyForReview":
       return (
         "## PR Status: ready for maintainer review\n\n" +
-        "Please address comments " +
-        "left by our maintainers until the PR is accepted."
+        (reReviewers
+          ? `**Waiting for re-review:** ${reReviewers}.\n\n` +
+            "These reviewers have been asked to review the latest updates."
+          : state.hasChangesRequested
+          ? "A maintainer requested changes. Please address their feedback " +
+            "and ask for another review."
+          : "Waiting for a maintainer with merge rights for the changed paths " +
+            "to review this PR. Please address any feedback they leave.")
       );
     case "inProgress":
       return (
         "## PR Status: in progress\n\n" +
-        (state.hasChangesRequested
-          ? "A maintainer requested changes. Please address their feedback " +
-            "before the PR returns to maintainer review.\n\n"
-          : "The overall direction of the change is good.\n\n") +
-        "To become ready for review, the change must pass automated review " +
-        "and every maintainer comment must be addressed, either with a code " +
-        "change or a reply explaining why no change is needed. A fresh " +
-        "automated review checks that the feedback has been addressed. All " +
-        "CI must finish and Dr. CI must classify every failure as unrelated " +
-        "to your PR. Fix the failures it attributes to your PR (see status " +
-        "below in this comment). Workflows waiting for a maintainer to " +
-        "approve their run do not block this.\n\n" +
-        "To minimize iteration time, feel free to run the pr-review " +
-        "skill from the repo locally. If you address comments without " +
-        "pushing, comment `@pytorchbot review` to re-run the automated " +
-        "review. To bypass automated review, please add the “no automated " +
-        "review” label."
+        "Please address review feedback on your PR either with a " +
+        "code/PR description change. If a review " +
+        "comment is irrelevant, react with 👎 on that specific comment to " +
+        "reject it, and leave a short reply explaining why. The change " +
+        "must pass any running CI and existing failures must be classified " +
+        "as unrelated (see status below in this comment).\n\n" +
+        "Passing automated review does not guarantee that this PR will be " +
+        "merged. It still requires maintainer review and may be closed if " +
+        "its design or direction does not align with the project.\n\n" +
+        "To minimize iteration time, feel free to run the pr-review skill " +
+        "from the repo locally. To trigger a fresh automated review, make " +
+        "a new push or comment @pytorchbot review. To bypass automated " +
+        'review, please add the "no automated review" label.'
       );
     case "missingActionableIssue":
       return (
@@ -207,18 +289,25 @@ export function getPrStatusMessage(state: PrStatusState): string {
         "If one of these applies, add the matching line to the PR " +
         "description. If there is no `actionable` issue for this change " +
         "yet, you can open one (or comment on an existing one) and wait for " +
-        "a maintainer to label it `actionable`. Then ask a maintainer to " +
-        "triage the PR again: they remove the `triaged`, `bot-triaged`, and " +
-        "`missing actionable issue` labels, then remove and re-add " +
-        "`open source`."
+        "a maintainer to label it `actionable`. Adding `actionable` to an " +
+        "already-linked issue automatically requests re-triage of open, " +
+        "non-draft PRs with `missing actionable issue`, unless automated " +
+        "triage is disabled. " +
+        "Adding a valid actionable-issue link or `Supported by` line to " +
+        "the description also requests re-triage automatically. Marking " +
+        "the PR ready, reopening it, or re-enabling automated triage " +
+        "rechecks existing links and support. If re-triage is still needed, " +
+        "comment `@pytorchbot triage` to run Auto PR Triage again."
       );
-    case "preReview":
+    case "triaged":
       return (
-        `## PR Status: in pre-review\n\n` +
-        `All assigned reviewers ` +
-        `(${formatReviewers(state.assignedReviewers)}) must agree by ` +
-        `reacting to the PR description that this change is worth pursuing ` +
-        `before the PR will be marked "in progress".`
+        "## PR Status: triaged\n\n" +
+        (state.labels.includes(PR_STATUS_LABEL_REVIEW_OPT_OUT)
+          ? "This PR is queued for maintainer review without automated review. " +
+            'The bot will automatically advance it to "ready for review".'
+          : "This PR is queued for automated review. The bot should add " +
+            '"in progress" shortly. If it does not, a maintainer can remove and ' +
+            're-add "triaged" to retry.')
       );
     case "none":
       return "";
@@ -294,37 +383,20 @@ export function splicePrStatusSection(
 // ClickHouse mirror or a later CI sweep. Callers limit these requests to PRs
 // carrying workflow labels.
 
-/**
- * Combines current reviewer requests with people who already responded, because
- * GitHub removes a user from `requested_reviewers` after any review. Teams
- * cannot be recovered after GitHub removes their request.
- */
-export function buildAssignedReviewers(
+/** Current outstanding users and teams, without inferring requests from reviews. */
+export function buildRequestedReviewers(
   owner: string,
   requestedReviewers: { login?: string }[],
-  requestedTeams: { slug?: string }[],
-  reviews: PullRequestReview[],
-  authorLogin: string
+  requestedTeams: { slug?: string }[]
 ): string[] {
-  // CONTRIBUTOR is excluded because a past contribution does not prove review
-  // access.
-  const ASSIGNABLE_REVIEWER_ASSOCIATIONS = ["COLLABORATOR", "MEMBER", "OWNER"];
   const users = requestedReviewers
     .map((user) => user?.login)
     .filter((login): login is string => Boolean(login));
-  const reviewers = reviews
-    .filter((review) =>
-      ASSIGNABLE_REVIEWER_ASSOCIATIONS.includes(review.author_association)
-    )
-    .map((review) => review.user?.login)
-    .filter(
-      (login): login is string => Boolean(login) && login !== authorLogin
-    );
   const teams = requestedTeams
     .map((team) => team?.slug)
     .filter((slug): slug is string => Boolean(slug))
     .map((slug) => `${owner}/${slug}`);
-  return Array.from(new Set([...users, ...reviewers, ...teams]));
+  return Array.from(new Set([...users, ...teams]));
 }
 
 /** Fetches current labels, including every page, rather than webhook snapshots. */
@@ -382,9 +454,10 @@ async function hasMergeRuleApproval(
 }
 
 /**
- * Fetches approval for every stage and reviewer assignments for triaged PRs.
- * Returns null when reviews are unavailable so callers preserve current status.
- * A failed PR lookup still returns approval but may omit assigned reviewers.
+ * Fetches approval, current PR metadata, and outstanding reviewer requests.
+ * Draft status cannot be inferred from labels. Returns null when reviews are
+ * unavailable so callers preserve current status; failed PR metadata leaves
+ * current reviewer requests unknown.
  */
 export async function fetchPrStatusState(
   octokit: Octokit,
@@ -392,11 +465,9 @@ export async function fetchPrStatusState(
   repo: string,
   prNumber: number,
   labels: string[],
-  // Used to exclude the author from recovered reviewers if the PR lookup fails.
+  // Excludes the author from outstanding change requests if PR metadata fails.
   authorLogin?: string
 ): Promise<PrStatusState | null> {
-  const needsReviewers = labels.includes(PR_STATUS_LABEL_TRIAGED);
-
   const [reviewsResult, pullResult] = await Promise.allSettled([
     octokit.paginate(octokit.rest.pulls.listReviews, {
       owner,
@@ -404,7 +475,7 @@ export async function fetchPrStatusState(
       pull_number: prNumber,
       per_page: 100,
     }),
-    needsReviewers
+    hasPrStatusLabel(labels)
       ? octokit.rest.pulls.get({ owner, repo, pull_number: prNumber })
       : Promise.resolve(undefined),
   ]);
@@ -426,6 +497,7 @@ export async function fetchPrStatusState(
 
   const reviews = reviewsResult.value;
   const pull = pullResult.status === "fulfilled" ? pullResult.value : undefined;
+  const liveLabels = pull?.data.labels?.map((label) => label.name) ?? labels;
 
   const approvalStatus = getApprovalStatusFromReviews(
     reviews as any,
@@ -434,6 +506,7 @@ export async function fetchPrStatusState(
 
   // The merge rules are pytorch/pytorch's, so only its approvals are checked.
   let isMergeApproved: boolean | undefined;
+  let mergeApprovalLookupFailed = false;
   if (approvalStatus === PR_APPROVED && isPyTorchPyTorch(owner, repo)) {
     try {
       isMergeApproved = await hasMergeRuleApproval(
@@ -444,6 +517,7 @@ export async function fetchPrStatusState(
         getApprovingReviewers(reviews as any, true)
       );
     } catch (e) {
+      mergeApprovalLookupFailed = true;
       console.warn(
         `fetchPrStatusState: merge rule lookup failed for ${owner}/${repo}#${prNumber}`,
         e
@@ -451,27 +525,41 @@ export async function fetchPrStatusState(
     }
   }
 
-  // Without a known author, omit recovered reviewers rather than risk listing
-  // the author as responsible for reviewing their own PR.
+  // Keep a supplied author for filtering outstanding change requests.
   const author = authorLogin ?? pull?.data.user?.login;
 
-  const assignedReviewers =
-    needsReviewers && author
-      ? buildAssignedReviewers(
-          owner,
-          pull?.data.requested_reviewers ?? [],
-          pull?.data.requested_teams ?? [],
-          reviews as any,
-          author
-        )
-      : [];
+  const requestedReviewers = pull
+    ? buildRequestedReviewers(
+        owner,
+        pull.data.requested_reviewers ?? [],
+        pull.data.requested_teams ?? []
+      )
+    : undefined;
+  const outstandingChanges = new Set(
+    getOutstandingChangesReviewers(reviews, author ?? "").map((login) =>
+      login.toLowerCase()
+    )
+  );
 
   return {
-    labels,
+    labels: liveLabels,
+    authorLogin: author,
+    requestedReviewers,
+    reReviewers: requestedReviewers?.filter((login) =>
+      outstandingChanges.has(login.toLowerCase())
+    ),
+    pullRequest: pull
+      ? {
+          state: pull.data.state,
+          draft: pull.data.draft,
+          created_at: pull.data.created_at,
+          headRef: pull.data.head?.ref,
+        }
+      : undefined,
     isApproved: approvalStatus === PR_APPROVED,
     isMergeApproved,
+    mergeApprovalLookupFailed,
     hasChangesRequested: approvalStatus === PR_CHANGES_REQUESTED,
-    assignedReviewers,
     reviewerLookupFailed: pullResult.status === "rejected",
   };
 }

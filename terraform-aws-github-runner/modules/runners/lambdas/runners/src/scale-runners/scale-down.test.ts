@@ -1574,16 +1574,41 @@ describe('scale-down', () => {
         ghRunnerId: 'ghRunnerId-01',
       };
       const theGhRunner = { name: 'instance-id-03', busy: false } as GhRunner;
+      const spyFoundNonBusy = jest.spyOn(metrics, 'runnerGhFoundNonBusyRepo');
 
       mockedListGithubRunnersRepo.mockResolvedValueOnce(ghRunners);
       mockedGetRunnerRepo.mockResolvedValueOnce(theGhRunner);
 
       expect(await getGHRunnerRepo(ec2runner, metrics)).toEqual(theGhRunner);
+      expect(spyFoundNonBusy).toBeCalledWith(repo, ec2runner);
 
       expect(mockedListGithubRunnersRepo).toBeCalledTimes(1);
       expect(mockedListGithubRunnersRepo).toBeCalledWith(repo, metrics);
       expect(mockedGetRunnerRepo).toBeCalledTimes(1);
       expect(mockedGetRunnerRepo).toBeCalledWith(repo, ec2runner.ghRunnerId, metrics);
+    });
+
+    it('dont finds on listGithubRunnersRepo, getRunnerRepo returns a runner with another name', async () => {
+      const mockedListGithubRunnersRepo = mocked(listGithubRunnersRepo);
+      const mockedGetRunnerRepo = mocked(getRunnerRepo);
+      const spyNotFound = jest.spyOn(metrics, 'runnerGhNotFoundRepo');
+      const spyFoundNonBusy = jest.spyOn(metrics, 'runnerGhFoundNonBusyRepo');
+      const ec2runner: RunnerInfo = {
+        awsRegion: baseConfig.awsRegion,
+        repo: repoKey,
+        instanceId: 'instance-id-03',
+        runnerType: 'runnerType-01',
+        ghRunnerId: 'ghRunnerId-01',
+      };
+
+      mockedListGithubRunnersRepo.mockResolvedValueOnce(ghRunners);
+      mockedGetRunnerRepo.mockResolvedValueOnce({ name: 'instance-id-04', busy: false } as GhRunner);
+
+      expect(await getGHRunnerRepo(ec2runner, metrics)).toBeUndefined();
+
+      expect(mockedGetRunnerRepo).toBeCalledWith(repo, ec2runner.ghRunnerId, metrics);
+      expect(spyNotFound).toBeCalledWith(repo, ec2runner);
+      expect(spyFoundNonBusy).not.toBeCalled();
     });
 
     it('listGithubRunnersRep and getRunnerRepo throws exception', async () => {
@@ -1645,16 +1670,41 @@ describe('scale-down', () => {
         ghRunnerId: 'ghRunnerId-01',
       };
       const theGhRunner = { name: 'instance-id-03', busy: false } as GhRunner;
+      const spyFoundNonBusy = jest.spyOn(metrics, 'runnerGhFoundNonBusyOrg');
 
       mockedListGithubRunnersOrg.mockResolvedValueOnce(ghRunners);
       mockedGetRunnerOrg.mockResolvedValueOnce(theGhRunner);
 
       expect(await getGHRunnerOrg(ec2runner, metrics)).toEqual(theGhRunner);
+      expect(spyFoundNonBusy).toBeCalledWith(org, ec2runner);
 
       expect(mockedListGithubRunnersOrg).toBeCalledTimes(1);
       expect(mockedListGithubRunnersOrg).toBeCalledWith(org, metrics);
       expect(mockedGetRunnerOrg).toBeCalledTimes(1);
       expect(mockedGetRunnerOrg).toBeCalledWith(org, ec2runner.ghRunnerId, metrics);
+    });
+
+    it('dont finds on listGithubRunnersOrg, getRunnerOrg returns a runner with another name', async () => {
+      const mockedListGithubRunnersOrg = mocked(listGithubRunnersOrg);
+      const mockedGetRunnerOrg = mocked(getRunnerOrg);
+      const spyNotFound = jest.spyOn(metrics, 'runnerGhNotFoundOrg');
+      const spyFoundNonBusy = jest.spyOn(metrics, 'runnerGhFoundNonBusyOrg');
+      const ec2runner: RunnerInfo = {
+        awsRegion: baseConfig.awsRegion,
+        org: org,
+        instanceId: 'instance-id-03',
+        runnerType: 'runnerType-01',
+        ghRunnerId: 'ghRunnerId-01',
+      };
+
+      mockedListGithubRunnersOrg.mockResolvedValueOnce(ghRunners);
+      mockedGetRunnerOrg.mockResolvedValueOnce({ name: 'instance-id-04', busy: false } as GhRunner);
+
+      expect(await getGHRunnerOrg(ec2runner, metrics)).toBeUndefined();
+
+      expect(mockedGetRunnerOrg).toBeCalledWith(org, ec2runner.ghRunnerId, metrics);
+      expect(spyNotFound).toBeCalledWith(org, ec2runner);
+      expect(spyFoundNonBusy).not.toBeCalled();
     });
 
     it('listGithubRunnersRep and getRunnerRepo throws exception', async () => {

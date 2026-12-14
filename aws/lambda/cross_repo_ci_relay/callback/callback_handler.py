@@ -5,8 +5,8 @@ import time
 
 import utils.redis_helper as redis_helper
 from redis.exceptions import RedisError
-from utils import demotion, gh_helper
-from utils.allowlist import AllowlistLevel, AllowlistMap, load_allowlist
+from utils import demotion, gh_helper, release_tag
+from utils.allowlist import AllowlistLevel, AllowlistMap, CrcrEvent, load_allowlist
 from utils.config import RelayConfig
 from utils.hud import forward_to_hud
 from utils.misc import (
@@ -25,6 +25,9 @@ from utils.triage_verdict import validate_triage_verdict
 logger = logging.getLogger(__name__)
 
 _NIGHTLY_EVENT_TYPES = frozenset({"nightly", "periodic"})
+_RELEASE_EVENT_TYPE = "release"
+_LATE_REPORT_EVENT_TYPE = "late-report"
+MAX_LATE_REPORTS = 100
 
 
 def _sanitize_triage_verdict(body: dict, verified_repo: str) -> None:
@@ -328,6 +331,7 @@ def _handle_nightly_callback(
     body: dict,
     verified_repo: str,
     repo_level: AllowlistLevel,
+    release: dict[str, str] | None = None,
 ) -> dict:
     """Handle a nightly/periodic self-report callback.
 
@@ -336,6 +340,10 @@ def _handle_nightly_callback(
     against a pytorch/pytorch SHA (from the nightly branch or main), and
     reports the final result in a single callback.
 
+    A release self-report takes the same path (see ``_handle_release_callback``);
+    ``release`` holds the ``release`` and ``rc`` the relay verified, and is
+    forwarded to HUD as trusted.
+
     No Redis writes, no zombie tracking, no upstream check runs.
     """
     delivery_id, status, *_ = _parse_callback_body(body)
@@ -343,12 +351,14 @@ def _handle_nightly_callback(
     if status != "completed":
         raise HTTPException(
             400,
-            f"nightly/periodic callbacks must have status 'completed', got {status!r}",
+            f"nightly/periodic/release callbacks must have status 'completed', got {status!r}",
         )
 
     _sanitize_triage_verdict(body, verified_repo)
 
     trusted = _build_trusted(verified_repo, repo_level)
+    if release is not None:
+        trusted.update(release)
     untrusted = {"callback_payload": body}
 
     try:
@@ -372,6 +382,182 @@ def _handle_nightly_callback(
     return {"ok": True, "status": status}
 
 
+def _verify_release_tag(config: RelayConfig, tag: object, sha: str) -> dict[str, str]:
+    """The ``release`` and ``rc`` of a release report, once GitHub confirms its tag.
+
+    ``tag`` is what the downstream says it tested and ``sha`` the commit it says it
+    built or installed. The tag must exist on the upstream repo and point at that
+    commit, so a run on an older build is not filed under a newer candidate. ``rc`` is
+    "" for the release's own tag.
+
+    A report that does not check out is rejected (400), so the downstream sees the
+    failure. When GitHub cannot be asked the answer is a retryable 503: nothing was
+    written.
+    """
+    release = release_tag.parse(tag)
+    if release is None:
+        raise HTTPException(
+            400,
+            "release callback rejected: release_tag must be vX.Y.Z-rcN or vX.Y.Z, "
+            f"got {tag!r}",
+        )
+    commit = release_tag.commit_of(config, tag)
+    if commit is None:
+        raise HTTPException(
+            400,
+            f"release callback rejected: {config.upstream_repo} has no tag {tag}",
+        )
+    if commit != sha:
+        raise HTTPException(
+            400,
+            f"release callback rejected: tag {tag} is commit {commit}, "
+            f"not delivery_id {sha}",
+        )
+    return release
+
+
+def _handle_release_callback(
+    config: RelayConfig,
+    body: dict,
+    verified_repo: str,
+    repo_level: AllowlistLevel,
+) -> dict:
+    """Handle a self-report of a run against a release candidate (or the release).
+
+    Same path as a nightly: one ``completed`` callback, no dispatch record, no state
+    machine, no check run. The ``delivery_id`` is the commit that was tested and
+    ``release_tag`` the tag it belongs to; once the two agree, the release and the
+    candidate are forwarded as trusted.
+    """
+    delivery_id, status, *_ = _parse_callback_body(body)
+    # Before the lookup: a callback that is wrong anyway costs no GitHub call.
+    if status != "completed":
+        raise HTTPException(
+            400,
+            f"release callbacks must have status 'completed', got {status!r}",
+        )
+    release = _verify_release_tag(config, body.get("release_tag"), delivery_id)
+    logger.info(
+        "release callback repo=%s delivery_id=%s tag=%s",
+        verified_repo,
+        delivery_id,
+        body["release_tag"],
+    )
+    return _handle_nightly_callback(
+        config, body, verified_repo, repo_level, release=release
+    )
+
+
+def _required_str(obj: dict, field: str) -> str:
+    value = obj.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"missing {field!r}")
+    return value
+
+
+def _late_report_entry(entry: object) -> dict:
+    """Validate one report of a late-report callback, or raise a ValueError."""
+    if not isinstance(entry, dict):
+        raise ValueError("report must be an object")
+
+    report = {
+        "delivery_id": _required_str(entry, "delivery_id"),
+        "workflow_name": _required_str(entry, "workflow_name"),
+        "job_name": _required_str(entry, "job_name"),
+    }
+    check_run_id = entry.get("check_run_id")
+    if check_run_id is not None:
+        if isinstance(check_run_id, bool) or not isinstance(check_run_id, (str, int)):
+            raise ValueError("check_run_id must be a string or a number")
+        report["check_run_id"] = str(check_run_id)
+
+    verdict = validate_triage_verdict(entry.get("triage_verdict"))
+    if verdict is None:
+        raise ValueError("triage_verdict is missing or invalid")
+    report["triage_verdict"] = verdict
+    return report
+
+
+def _invalid_report(entry: object, detail: str) -> dict:
+    named = entry if isinstance(entry, dict) else {}
+    result = {
+        k: named[k]
+        for k in ("delivery_id", "job_name")
+        if isinstance(named.get(k), str)
+    }
+    return {**result, "result": "invalid", "detail": detail}
+
+
+def _handle_late_report(
+    config: RelayConfig,
+    body: dict,
+    verified_repo: str,
+    repo_level: AllowlistLevel,
+) -> dict:
+    """Add triage verdicts to rows that were reported earlier (a late report).
+
+    A row is write-once, so a verdict that only exists later (an agent summary
+    hours after the build) cannot ride on its callback. Each of ``reports`` names a
+    row by the values that keyed its original callback (``delivery_id``,
+    ``workflow_name``, ``job_name`` and, for a GitHub row, ``check_run_id``) and
+    carries that job's ``triage_verdict``. Every row belongs to ``verified_repo``:
+    the OIDC-verified repo, or the repo a configured delegate reports for.
+
+    A verdict is advisory, so one bad report does not fail the others: it gets an
+    ``invalid`` result and the rest are forwarded. HUD answers for those, and
+    ``results`` has one entry per report, in request order.
+    """
+    entries = body.get("reports")
+    if not isinstance(entries, list) or not entries:
+        raise HTTPException(
+            400, "late-report callback needs a non-empty 'reports' list"
+        )
+    if len(entries) > MAX_LATE_REPORTS:
+        raise HTTPException(
+            400,
+            f"late-report callback has {len(entries)} reports; "
+            f"the limit is {MAX_LATE_REPORTS} per request",
+        )
+
+    reports: list[dict] = []
+    invalid: list[dict | None] = []  # per entry: its invalid result, or None
+    for entry in entries:
+        try:
+            reports.append(_late_report_entry(entry))
+            invalid.append(None)
+        except ValueError as exc:
+            invalid.append(_invalid_report(entry, str(exc)))
+
+    hud_results: list = []
+    if reports:
+        hud_response = forward_to_hud(
+            config,
+            _build_trusted(verified_repo, repo_level),
+            {
+                "callback_payload": {
+                    "event_type": _LATE_REPORT_EVENT_TYPE,
+                    "reports": reports,
+                }
+            },
+        )
+        answer = (hud_response or {}).get("results")
+        hud_results = answer if isinstance(answer, list) else []
+    logger.info(
+        "late report repo=%s reports=%d invalid=%d",
+        verified_repo,
+        len(entries),
+        len(entries) - len(reports),
+    )
+
+    answered = iter(hud_results)
+    results = []
+    for rejected in invalid:
+        result = rejected if rejected is not None else next(answered, None)
+        if result is not None:
+            results.append(result)
+    return {"ok": True, "status": _LATE_REPORT_EVENT_TYPE, "results": results}
+
+
 def handle(config: RelayConfig, body: dict, verified_repo: str) -> dict:
     """Forward a downstream callback to HUD.
 
@@ -385,7 +571,9 @@ def handle(config: RelayConfig, body: dict, verified_repo: str) -> dict:
 
     For nightly/periodic event types, the state machine is bypassed entirely
     and the result is forwarded to HUD in a single callback (no Redis, no
-    in_progress step, no zombie tracking).
+    in_progress step, no zombie tracking). A ``release`` event (a run against a
+    release candidate) does the same, for a repo that opted in to it, and only when
+    its tag points at the commit it reports.
 
     For PR/push events, the state machine ensures:
     - Callbacks without prior dispatch are rejected
@@ -404,6 +592,18 @@ def handle(config: RelayConfig, body: dict, verified_repo: str) -> dict:
     # state machine bypass for PR events).  HUD treats nightly rows as
     # informational, attributed to the OIDC-verified repo.
     event_type = body.get("event_type", "")
+    if event_type == _LATE_REPORT_EVENT_TYPE:
+        return _handle_late_report(config, body, verified_repo, repo_level)
+    if event_type == _RELEASE_EVENT_TYPE:
+        # Opt-in: release runs show on the release views of the repos that asked for
+        # them (``events: [release]`` in the allowlist), so no other repo adds rows.
+        if CrcrEvent.RELEASE not in allowlist.get_repo_events(verified_repo):
+            logger.info(
+                "verified_repo %s has not opted in to release runs, ignoring result",
+                verified_repo,
+            )
+            return {"ok": True, "status": "ignored"}
+        return _handle_release_callback(config, body, verified_repo, repo_level)
     if event_type in _NIGHTLY_EVENT_TYPES:
         return _handle_nightly_callback(config, body, verified_repo, repo_level)
 

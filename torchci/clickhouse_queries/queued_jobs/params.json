@@ -1,4 +1,14 @@
 {
-  "params": {},
-  "tests": []
+  "params": {
+    "orgs": "Array(String)",
+    "repo": "String"
+  },
+  "defaults": {
+    "orgs": ["pytorch"],
+    "repo": "pytorch"
+  },
+  "tests": [
+    { "orgs": ["pytorch"], "repo": "pytorch" },
+    { "orgs": ["pytorch", "meta-pytorch"], "repo": "" }
+  ]
 }

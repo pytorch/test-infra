@@ -161,21 +161,16 @@ review.add_argument("-h", "--help", {
   help: SUPPRESS,
 });
 
-// Pre-review
-const preReview = commands.add_parser("pre-review", {
-  help: "Accept a PR in pre-review",
+// Auto PR Triage
+const triage = commands.add_parser("triage", {
+  help: "Re-run Auto PR Triage",
   description:
-    "Agree, as an assigned reviewer, that this PR is worth pursuing. This counts the\n" +
-    "same as reacting with a thumbs-up to the PR description. Once every assigned\n" +
-    "reviewer agrees, the PR is marked 'in progress'.",
+    "Re-run Auto PR Triage, e.g. after linking an actionable issue in the PR\n" +
+    "description. Only for pytorch/pytorch.",
   formatter_class: RawTextHelpFormatter,
   add_help: false,
 });
-preReview.add_argument("action", {
-  choices: ["accept"],
-  help: "Only 'accept' is supported",
-});
-preReview.add_argument("-h", "--help", {
+triage.add_argument("-h", "--help", {
   action: "store_true",
   help: SUPPRESS,
 });
@@ -273,9 +268,9 @@ ${drCi.format_help()}\`\`\`
 ## Review
 \`\`\`
 ${review.format_help()}\`\`\`
-## Pre-review
+## Triage
 \`\`\`
-${preReview.format_help()}\`\`\`
+${triage.format_help()}\`\`\`
 ## Lint
 \`\`\`
 ${lint.format_help()}\`\`\`

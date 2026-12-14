@@ -156,7 +156,8 @@ runs:
               export CONDA_EXTRA_PARAM=" python-freethreading -c conda-forge"
               export OPENSSL_PIN=""
               ;;
-            3.15)
+            3.15|3.15.*)
+              # macOS pins a point version, e.g. 3.15.2 (MACOS_PYTHON_POINT_VERSIONS)
               export CONDA_EXTRA_PARAM=" -c conda-forge"
               export OPENSSL_PIN=""
               ;;

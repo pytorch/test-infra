@@ -31,11 +31,6 @@ PYTHON_ARCHES_DICT = {
     "release": ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"],
 }
 
-# Python versions for which only torch is validated (no torchvision). torchvision
-# wheels are not published for these versions yet, so the install command must
-# request torch alone.
-TORCH_ONLY_PYTHON_ARCHES = ["3.15", "3.15t"]
-
 # Python versions with no torch wheels on PyPI. The release channel normally
 # validates via a bare `pip3 install torch`, which resolves against PyPI; for
 # these it must use --index-url download.pytorch.org instead. Empty while every
@@ -48,21 +43,29 @@ MACOS_PYTHON_POINT_VERSIONS = {
     "3.12": "3.12.12",
     "3.13": "3.13",
     "3.14": "3.14.3",
+    "3.15": "3.15.2",
 }
 CUDA_ARCHES_DICT = {
-    # 13.0 is kept on nightly for vLLM's torch-nightly lane, which pins the
-    # cu130 index. release/2.15 was cut with it, so the 2.15 candidates on the
-    # test channel build it too.
-    "nightly": ["13.0", "13.2", "13.4"],
-    "test": ["13.0", "13.2", "13.4"],
+    # 13.0 is gone: CUDA 13.2.2 fixes a compiler bug present since 12.8 that can
+    # silently miscompile kernels with nested thread divergence
+    # (pytorch/pytorch#190385), and 13.2 covers the same GPU architectures.
+    "nightly": ["13.2", "13.4", "13.5"],
+    "test": ["13.2", "13.4", "13.5"],
     "release": ["13.2", "13.4"],
 }
 
 ROCM_ARCHES_DICT = {
-    "nightly": ["10.0", "10.1"],
-    "test": ["7.14", "10.0"],
+    "nightly": ["10.1", "10.2"],
+    "test": ["10.1", "10.2"],
     "release": ["7.14", "10.0"],
 }
+
+# ROCm preview publishes torch-only nightly wheels to
+# whl/nightly/rocm-preview. Only the getting-started page lists it; keep the
+# version in sync with pytorch/pytorch .ci/docker/ci_commit_pins/rocm-preview.txt.
+ROCM_PREVIEW_VERSION = "10.3"
+ROCM_PREVIEW_DESIRED_CUDA = "rocm-preview"
+ROCM_PREVIEW_PYTHON_ARCHES = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
 
 # CUDA versions that can only produce the runtime docker image. The devel image
 # apt-installs cuda-toolkit-<major>-<minor> from NVIDIA's repo.
@@ -78,6 +81,7 @@ CUDA_CUDNN_VERSIONS = {
     "13.0": {"cuda": "13.0.0", "cudnn": "9"},
     "13.2": {"cuda": "13.2.0", "cudnn": "9"},
     "13.4": {"cuda": "13.4.0", "cudnn": "9"},
+    "13.5": {"cuda": "13.5.0", "cudnn": "9"},
 }
 
 STABLE_CUDA_VERSIONS = {
@@ -86,29 +90,9 @@ STABLE_CUDA_VERSIONS = {
     "release": "13.2",
 }
 
-# CUDA versions with no Windows torch build to depend on; see
-# CUDA_ARCHES_NO_WINDOWS in pytorch/pytorch. Per channel, because 13.0 is held
-# on nightly for vLLM's cu130 lane and that hold is Linux-only, while 13.0 on
-# the release channel does have Windows wheels and must keep being validated.
-CUDA_ARCHES_NO_WINDOWS_DICT = {
-    # 13.0 is the vLLM hold and is Linux-only. 13.4 has Windows wheels on
-    # nightly and in the 2.15 candidates; 2.14 releases have none.
-    "nightly": ["13.0"],
-    "test": ["13.0"],
-    "release": ["13.0"],
-}
-
-# CUDA versions that are built and validated, but must not be advertised on the
-# pytorch.org getting-started page yet. Without this, update-quick-start-module
-# in pytorch/pytorch.github.io publishes an install selector for a CUDA version
-# users cannot rely on. Only affects the getting-started matrix; nightly, test
-# and release builds and their validation are unchanged.
-# 13.0 is held on nightly for vLLM's cu130 lane only; it must not reappear in
-# the pytorch.org install selector.
-CUDA_ARCHES_NO_GETTING_STARTED: List[str] = ["13.0"]
-
-# Same idea for Python: 2.14 ships 3.15 / 3.15t wheels, but CPython 3.15 is still
-# a pre-release, so it must not be offered on the getting-started page yet.
+# Python versions that are built and validated, but must not be advertised on
+# the pytorch.org getting-started page yet. Only affects the getting-started
+# matrix; nightly, test and release builds and their validation are unchanged.
 PYTHON_ARCHES_NO_GETTING_STARTED = []
 
 PACKAGE_TYPES = ["wheel", "libtorch"]
@@ -134,8 +118,8 @@ ROCM = "rocm"
 XPU = "xpu"
 
 
-CURRENT_NIGHTLY_VERSION = "2.16.0"
-CURRENT_CANDIDATE_VERSION = "2.15.0"
+CURRENT_NIGHTLY_VERSION = "2.17.0"
+CURRENT_CANDIDATE_VERSION = "2.16.0"
 CURRENT_STABLE_VERSION = "2.15.0"
 CURRENT_VERSION = CURRENT_STABLE_VERSION
 
@@ -162,8 +146,9 @@ WIN_ARM64_RUNNER = "windows-11-arm64-preview"
 MACOS_M1_RUNNER = "macos-m1-stable"
 
 # OSDC (ARC) equivalents, selected by the runner-fleet input. Release-isolated
-# rel- runners on the refs a wheel is published from, regular ones otherwise, so
-# a pull request build does not sit in the release fleet. Only Linux has OSDC
+# rel- runners on the refs a wheel is published from (pytorch org only, see
+# RELEASE_RUNNER_ORGS), regular ones otherwise, so a pull request build does not
+# sit in the release fleet. Only Linux has OSDC
 # runners; Windows and macOS keep the labels above either way.
 EC2 = "ec2"
 OSDC = "osdc"
@@ -189,6 +174,12 @@ OSDC_RUNNERS = {
     (LINUX_AARCH64, CPU): (OSDC_LINUX_AARCH64_RUNNER, OSDC_REL_LINUX_AARCH64_RUNNER),
 }
 
+# Orgs whose release-ref builds use the release runners. Those runners only take
+# workflows on their group's allow-list, which must name pytorch/test-infra's
+# reusables; another org (meta-pytorch) can only allow-list them with a personal
+# access token, so its builds stay on the regular runners on every ref.
+RELEASE_RUNNER_ORGS = ("pytorch",)
+
 # The refs a wheel is published from, matching pytorch/pytorch's
 # _select-release-runner.yml.
 RELEASE_REF_PREFIXES = (
@@ -200,6 +191,8 @@ RELEASE_REF_PREFIXES = (
 
 PACKAGES_TO_INSTALL_WHL = "torch torchvision"
 PACKAGES_TO_INSTALL_GETTING_STARTED_WHL = "torch torchvision"
+# The nightly instructions on the Get Started page install torch only.
+PACKAGES_TO_INSTALL_GETTING_STARTED_NIGHTLY_WHL = "torch"
 PACKAGES_TO_INSTALL_WHL_WIN_ARM64 = "torch"
 WHL_INSTALL_BASE = "pip3 install"
 DOWNLOAD_URL_BASE = "https://download.pytorch.org"
@@ -237,22 +230,33 @@ def github_ref() -> str:
     return os.getenv("GITHUB_REF", "")
 
 
+def github_repository_owner() -> str:
+    """The calling repository's org; a reusable workflow sees its caller's.
+    Unset outside Actions, where pytorch keeps today's behaviour."""
+    return os.getenv("GITHUB_REPOSITORY_OWNER") or "pytorch"
+
+
 def is_release_ref(ref: str) -> bool:
     return any(ref.startswith(prefix) for prefix in RELEASE_REF_PREFIXES)
 
 
-def osdc_validation_runner(arch_type: str, os: str, ref: str) -> Optional[str]:
+def osdc_validation_runner(
+    arch_type: str, os: str, ref: str, owner: str
+) -> Optional[str]:
     """The OSDC label for a row, or None where OSDC has no equivalent."""
     key = (os, arch_type if arch_type in (CUDA, CUDA_AARCH64) else CPU)
     labels = OSDC_RUNNERS.get(key)
     if labels is None:
         return None
-    return labels[1] if is_release_ref(ref) else labels[0]
+    release = owner in RELEASE_RUNNER_ORGS and is_release_ref(ref)
+    return labels[1] if release else labels[0]
 
 
 def validation_runner(arch_type: str, os: str) -> str:
     if runner_fleet() == OSDC:
-        osdc = osdc_validation_runner(arch_type, os, github_ref())
+        osdc = osdc_validation_runner(
+            arch_type, os, github_ref(), github_repository_owner()
+        )
         if osdc is not None:
             return osdc
     if os == LINUX:
@@ -289,10 +293,6 @@ def initialize_globals(
         CURRENT_VERSION = CURRENT_STABLE_VERSION
 
     CUDA_ARCHES = CUDA_ARCHES_DICT[channel]
-    if getting_started:
-        CUDA_ARCHES = [
-            arch for arch in CUDA_ARCHES if arch not in CUDA_ARCHES_NO_GETTING_STARTED
-        ]
     CUDA_AARCH64_ARCHES = [f"{arch}-aarch64" for arch in CUDA_ARCHES]
     ROCM_ARCHES = ROCM_ARCHES_DICT[channel]
     if getting_started:
@@ -422,16 +422,12 @@ def get_wheel_install_command(
     use_only_dl_pytorch_org: bool,
     getting_started: bool = False,
 ) -> str:
-    PACKAGES_TO_INSTALL = (
-        PACKAGES_TO_INSTALL_GETTING_STARTED_WHL
-        if getting_started
-        else PACKAGES_TO_INSTALL_WHL
-    )
-
-    # Validate torch only (no torchvision) for versions without published
-    # torchvision wheels, e.g. 3.15 / 3.15t.
-    if python_version in TORCH_ONLY_PYTHON_ARCHES:
-        PACKAGES_TO_INSTALL = "torch"
+    if getting_started and channel == NIGHTLY:
+        PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_NIGHTLY_WHL
+    elif getting_started:
+        PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_WHL
+    else:
+        PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_WHL
 
     if (
         channel == RELEASE
@@ -482,11 +478,7 @@ def generate_libtorch_matrix(
             arches += [CPU]
 
         if with_cuda == ENABLE and os in (LINUX, WINDOWS):
-            arches += [
-                c
-                for c in CUDA_ARCHES
-                if os != WINDOWS or c not in CUDA_ARCHES_NO_WINDOWS_DICT[channel]
-            ]
+            arches += CUDA_ARCHES
 
         if with_rocm == ENABLE and os == LINUX:
             arches += ROCM_ARCHES
@@ -595,13 +587,7 @@ def generate_wheels_matrix(
 
         if with_cuda == ENABLE:
             upload_to_base_bucket = "no"
-            if os == WINDOWS:
-                arches += [
-                    c
-                    for c in CUDA_ARCHES
-                    if c not in CUDA_ARCHES_NO_WINDOWS_DICT[channel]
-                ]
-            elif os == LINUX:
+            if os in (LINUX, WINDOWS):
                 arches += CUDA_ARCHES
             elif os == LINUX_AARCH64:
                 arches += CUDA_AARCH64_ARCHES
@@ -670,7 +656,47 @@ def generate_wheels_matrix(
             }
             ret.append(entry)
 
+    if getting_started and channel == NIGHTLY and os == LINUX and with_rocm == ENABLE:
+        ret += rocm_preview_getting_started_entries(
+            python_versions, use_only_dl_pytorch_org
+        )
+
     return ret
+
+
+def rocm_preview_getting_started_entries(
+    python_versions: List[str], use_only_dl_pytorch_org: bool
+) -> List[Dict[str, Any]]:
+    # No builder image: these rows only feed the getting-started page.
+    return [
+        {
+            "python_version": python_version,
+            "gpu_arch_type": ROCM,
+            "gpu_arch_version": ROCM_PREVIEW_VERSION,
+            "desired_cuda": ROCM_PREVIEW_DESIRED_CUDA,
+            "container_image": "",
+            "package_type": "manywheel",
+            "build_name": f"manywheel-py{python_version}-{ROCM_PREVIEW_DESIRED_CUDA}".replace(
+                ".", "_"
+            ),
+            "validation_runner": validation_runner(ROCM, LINUX),
+            "installation": get_wheel_install_command(
+                LINUX,
+                NIGHTLY,
+                ROCM,
+                ROCM_PREVIEW_VERSION,
+                ROCM_PREVIEW_DESIRED_CUDA,
+                python_version,
+                use_only_dl_pytorch_org,
+                getting_started=True,
+            ),
+            "channel": NIGHTLY,
+            "upload_to_base_bucket": "no",
+            "stable_version": CURRENT_VERSION,
+        }
+        for python_version in python_versions
+        if python_version in ROCM_PREVIEW_PYTHON_ARCHES
+    ]
 
 
 GENERATING_FUNCTIONS_BY_PACKAGE_TYPE: Dict[str, Callable[..., List[Dict[str, str]]]] = {

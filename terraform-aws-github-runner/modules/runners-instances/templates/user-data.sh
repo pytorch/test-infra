@@ -112,6 +112,8 @@ echo "Fetching Wiz secrets from AWS Secrets Manager"
     # Allow the script to continue even if the function fails, so that we gracefully handle
     # wiz installation failures
     set +e
+    # The Wiz secret holds sensor and proxy credentials: keep them out of the xtrace output in the boot logs.
+    set +x
 
     # Function to get region from ARN
     get_region_from_arn() {
