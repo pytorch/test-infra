@@ -626,10 +626,11 @@ def test_under_strict_base_only_a_pr_listed_on_main_keeps_its_author(caplog):
     with caplog.at_level(logging.INFO, logger="greenlight"):
         (numbers, _updated, _labels, authors, _heads), _calls = _candidates(full=listed, strict_base=True)
 
-    # A gate repo has no trymerge to land a stack, and an issues-endpoint PR's base is unknown.
+    # A gate repo has no trymerge to land a stack; an issues-endpoint PR's base is judged on a live read.
     assert numbers == [1, 2, 3, 4]
-    assert authors == {1: "alice"}
-    assert all(f"PR #{n} by alice: base not accepted" in caplog.text for n in (2, 3, 4))
+    assert authors == {1: "alice", 4: "alice"}
+    assert all(f"PR #{n} by alice: base not accepted" in caplog.text for n in (2, 3))
+    assert "PR #4 by alice: base not accepted" not in caplog.text
 
 
 def test_under_strict_base_a_change_feed_listing_keeps_only_a_pr_on_main(caplog):
@@ -855,6 +856,17 @@ def test_an_accepted_base_is_kept_and_reused_without_a_read():
     assert failed == []
     assert [pr.base_accepted for pr in first] == [True]
     assert second == first
+
+
+def test_a_resolved_pr_carries_its_live_base_for_the_strict_rule():
+    lagging = _stacked(1, base_ref="alice/part-1")
+
+    resolved, reads, failed = _resolve(ScanMemory(), [lagging], live={1: _LivePR("main", None)})
+    (_numbers, _updated, _labels, authors, _heads), _calls = _candidates(listed=resolved, strict_base=True)
+
+    assert (reads, failed) == ([1], [])
+    assert [(pr.base_ref, pr.base_accepted) for pr in resolved] == [("main", True)]
+    assert authors == {1: "alice"}
 
 
 def test_a_refused_base_is_never_kept_so_a_trunk_moved_onto_main_is_seen_on_the_next_tick():

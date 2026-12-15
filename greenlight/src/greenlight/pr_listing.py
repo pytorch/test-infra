@@ -64,8 +64,8 @@ class OpenPR:
     """One listed PR; ``head_sha``, ``base_accepted`` and ``base_ref`` are None from the issues endpoint.
 
     That endpoint carries no head and no base; the scan's files read checks the base of such a PR
-    whose author no catch-all rule names, and a catch-all author's is judged by the author alone. On a
-    ``gate`` repo such a PR gets no author at all (``candidate_numbers``). ``head_ref`` is set only by the
+    whose author no catch-all rule names, and a catch-all author's is judged by the author alone.
+    ``head_ref`` is set only by the
     change feed, which keys its resolved bases on ``head_sha``, ``base_ref`` and ``head_ref``.
     """
 
@@ -254,7 +254,8 @@ def resolve_unknown_bases(
     failed: list[int],
     cancel_event: threading.Event,
 ) -> list[OpenPR]:
-    """``prs`` with each unknown ``base_accepted`` judged on the live PR by ``merge_authz.accepts_base``.
+    """``prs`` with each unknown ``base_accepted`` judged on the live PR by ``merge_authz.accepts_base``, and its
+    ``base_ref`` then the live one, which a ``gate`` repo's strict rule reads.
 
     A PR whose read fails, or is skipped once a rate limit tripped ``cancel_event``, is dropped from the
     listing and recorded in ``failed``: kept with its author and an unknown base, a catch-all author
@@ -298,7 +299,7 @@ def resolve_unknown_bases(
             continue
         if accepted and key is not None and key == (live.head.sha, live.base.ref, live.head.ref):
             memory.remember_base(open_pr.number, key)
-        resolved.append(dataclasses.replace(open_pr, base_accepted=accepted))
+        resolved.append(dataclasses.replace(open_pr, base_accepted=accepted, base_ref=live.base.ref))
     memory.keep_bases({open_pr.number for open_pr in prs if open_pr.base_accepted is None})
     return resolved
 
@@ -311,7 +312,7 @@ def _base_key(open_pr: OpenPR) -> tuple[str, str, str] | None:
 
 def _base_refused(open_pr: OpenPR, *, strict_base: bool) -> bool:
     if strict_base:
-        return not is_target_branch(open_pr.base_ref)
+        return open_pr.base_ref is not None and not is_target_branch(open_pr.base_ref)
     return open_pr.base_accepted is False
 
 
@@ -335,8 +336,9 @@ def candidate_numbers(
     (``revert_guard``) fetches that single PR's, and the PR's author and authority come from its gate. A
     PR listed on a base the repo's rule refuses is still a candidate but gets no author, so the scan
     treats it as shadow. The rule is ``merge_authz.accepts_base``, or under ``strict_base`` (a ``gate``
-    repo) ``merge_authz.is_target_branch`` on the listed ``base_ref``, which also refuses a PR listed with
-    no base.
+    repo) ``merge_authz.is_target_branch`` on the listed ``base_ref``. A PR listed with no base (the
+    issues endpoint) keeps its author under either rule, as its base is judged on a live read: the scan's
+    files read, and the verdict's eligibility check before any approval.
     """
     if pr is not None:
         logger.info("targeting single PR #%d in %s", pr, repo)

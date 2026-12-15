@@ -3969,8 +3969,10 @@ def test_a_gate_repos_listing_gives_no_author_to_a_pr_listed_off_main(make_confi
         fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
     )
 
-    assert scan.fingerprinted == [1]
-    assert scan.dispatch_shadow == [(1, False)]
+    # A PR listed with no base (the issues endpoint) keeps its catch-all author: the verdict's eligibility
+    # check reads its base live before any approval.
+    assert scan.fingerprinted == [1, 3]
+    assert sorted(scan.dispatch_shadow) == [(1, False), (3, False)]
 
 
 def test_a_gate_repos_files_read_refuses_a_pr_retargeted_off_main_after_the_listing(make_config):

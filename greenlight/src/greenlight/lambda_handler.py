@@ -66,7 +66,7 @@ _DISPATCH_REF = "main"
 
 # Longer than the 300s function timeout, so a lease outlives the worker holding it.
 _LEASE_SECONDS = 330.0
-# A DynamoDB item holds at most 400 KB; a memory encoding above this is saved without its fingerprints.
+# A DynamoDB item holds at most 400 KB; a memory encoding above this drops its caches (ScanMemory.bounded_bytes).
 _MAX_MEMORY_BYTES = 350_000
 
 _BOT_LOGINS: dict[str, str] = {}
@@ -277,12 +277,7 @@ def _run_planner(env: _Env) -> dict[str, object]:
 
 
 def _save_memory(store: ScanStore, repo: str, memory: ScanMemory) -> None:
-    data = memory.to_bytes()
-    if len(data) > _MAX_MEMORY_BYTES:
-        logger.warning("Scan memory of %s is %d bytes; saving it without its kept fingerprints", repo, len(data))
-        memory.clear_fingerprints()
-        data = memory.to_bytes()
-    store.save_memory(repo, data, now=time.time())
+    store.save_memory(repo, memory.bounded_bytes(_MAX_MEMORY_BYTES, name=repo), now=time.time())
 
 
 def _seed_eligibility(

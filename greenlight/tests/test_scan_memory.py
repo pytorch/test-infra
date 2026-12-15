@@ -848,3 +848,39 @@ def test_an_iteration_timeout_while_reading_the_backing_memory_propagates(monkey
 
     with pytest.raises(IterationTimeout):
         ScanMemory.from_bytes(_backed().to_bytes())
+
+
+def test_bounded_bytes_drops_the_fingerprints_then_the_accepted_bases_and_keeps_the_backing(caplog):
+    memory = _backed()
+    for number in range(2000):
+        memory.remember_base(number, (f"{number:040x}", "main", f"head-{number}"))
+    whole = memory.to_bytes()
+    without_fingerprints = len(_round_trip_bytes(memory, drop_fingerprints=True))
+
+    with caplog.at_level("WARNING", logger="greenlight"):
+        data = memory.bounded_bytes(without_fingerprints - 1, name="o/r")
+
+    restored = ScanMemory.from_bytes(data)
+    assert len(data) < len(whole)
+    assert restored.fingerprints() == {}
+    assert not restored.base_accepted(1, (f"{1:040x}", "main", "head-1"))
+    assert restored.backing == memory.backing
+    assert "Scan memory of o/r" in caplog.text
+    assert "without its accepted bases" in caplog.text
+
+
+def test_bounded_bytes_under_the_limit_drops_nothing(caplog):
+    memory = _backed()
+
+    with caplog.at_level("WARNING", logger="greenlight"):
+        data = memory.bounded_bytes(10**9, name="o/r")
+
+    assert data == memory.to_bytes()
+    assert caplog.text == ""
+
+
+def _round_trip_bytes(memory: ScanMemory, *, drop_fingerprints: bool) -> bytes:
+    copy = ScanMemory.from_bytes(memory.to_bytes())
+    if drop_fingerprints:
+        copy.clear_fingerprints()
+    return copy.to_bytes()

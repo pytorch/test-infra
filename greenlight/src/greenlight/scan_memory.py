@@ -188,6 +188,21 @@ class ScanMemory:
             form["backing"] = backing_form(self.backing)
         return gzip.compress(json.dumps(form, separators=(",", ":")).encode(), mtime=0)
 
+    def bounded_bytes(self, limit: int, *, name: str) -> bytes:
+        """``to_bytes`` within ``limit`` bytes where the caches allow: past it the kept fingerprint results go, then
+        the accepted bases, each logged against ``name``; what is left is returned whatever its size."""
+        data = self.to_bytes()
+        for what, drop in (
+            ("its kept fingerprints", self.clear_fingerprints),
+            ("its accepted bases", self.clear_bases),
+        ):
+            if len(data) <= limit:
+                break
+            logger.warning("Scan memory of %s is %d bytes; saving it without %s", name, len(data), what)
+            drop()
+            data = self.to_bytes()
+        return data
+
     @classmethod
     def from_bytes(cls, data: bytes) -> Self:
         """The memory ``to_bytes`` encoded; a cold memory, with a warning, for any blob it cannot read.
