@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import gzip
-import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -18,30 +17,14 @@ from typing import TYPE_CHECKING, Any, Self, cast, get_args
 
 from greenlight import repo_config
 from greenlight.constants import FINGERPRINT_QUIET, FULL_TICK_INTERVAL, FULL_TICK_TOLERANCE
+from greenlight.fingerprint_cache import FingerprintEntry, FingerprintKey
 from greenlight.guards import IterationTimeout
 from greenlight.review_gate import ReviewSkip
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from greenlight.scan_runner import FingerprintResult
-
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class _Key:
-    """What a fingerprint result was computed under: the PR as listed before its fetch, and the approvers."""
-
-    updated_at: datetime
-    head_sha: str
-    approvers_digest: str
-
-
-@dataclass(frozen=True, slots=True)
-class _Entry:
-    key: _Key
-    result: FingerprintResult
 
 
 @dataclass(slots=True)
@@ -88,7 +71,7 @@ class ScanMemory:
 
     def __init__(self) -> None:
         self._last_full_tick_started: datetime | None = None
-        self._fingerprints: dict[int, _Entry] = {}
+        self._fingerprints: dict[int, FingerprintEntry] = {}
         self._off_since: datetime | None = None
         self._drain_passes = 0
         self._drain_pass: DrainPass | None = None
@@ -109,6 +92,13 @@ class ScanMemory:
     def clear_fingerprints(self) -> None:
         """Drop every kept fingerprint result: a safety-only full tick does not refresh them."""
         self._fingerprints.clear()
+
+    def fingerprints(self) -> Mapping[int, FingerprintEntry]:
+        """The kept fingerprint results, by PR number (``fingerprint_cache.FingerprintCache`` reads them)."""
+        return self._fingerprints
+
+    def replace_fingerprints(self, kept: dict[int, FingerprintEntry]) -> None:
+        self._fingerprints = kept
 
     def off_since(self, now: datetime) -> datetime:
         """When this process first saw the repo off, recording ``now`` the first time."""
@@ -209,7 +199,7 @@ def _us(value: datetime) -> int:
     return (value - _EPOCH) // _MICROSECOND
 
 
-def _row(number: int, entry: _Entry, digests: dict[str, int]) -> list[object]:
+def _row(number: int, entry: FingerprintEntry, digests: dict[str, int]) -> list[object]:
     """The key, then a skip as ``s, reason, detail`` or a hash as ``h, head, eval_hash`` (head null when the key's)."""
     key, result = entry.key, entry.result
     digest = digests.setdefault(key.approvers_digest, len(digests))
@@ -275,13 +265,13 @@ def _raw(value: object) -> bytes:
     return base64.b64decode(_str(value), validate=True)
 
 
-def _fingerprint(row: object, digests: list[str]) -> tuple[int, _Entry]:
+def _fingerprint(row: object, digests: list[str]) -> tuple[int, FingerprintEntry]:
     number, updated_at, head_sha, digest, kind, first, second = _of(row, list)
-    key = _Key(_time(updated_at), _str(head_sha), digests[_int(digest)])
+    key = FingerprintKey(_time(updated_at), _str(head_sha), digests[_int(digest)])
     if kind == "h":
-        return _int(number), _Entry(key, (key.head_sha if first is None else _str(first), _str(second)))
+        return _int(number), FingerprintEntry(key, (key.head_sha if first is None else _str(first), _str(second)))
     if kind == "s":
-        return _int(number), _Entry(key, ReviewSkip(_str(first), _str(second)))
+        return _int(number), FingerprintEntry(key, ReviewSkip(_str(first), _str(second)))
     raise ValueError(f"unknown fingerprint result kind {kind!r}")
 
 
@@ -319,71 +309,3 @@ def _settings(value: object) -> repo_config.Settings:
         _of(form["served"], bool),
         _opt(form["problem"], _str),
     )
-
-
-class FingerprintCache:
-    """One listing tick's view of the fingerprint results its ``ScanMemory`` keeps.
-
-    A full tick passes ``reuse=False`` and reads no kept result. ``authorized_logins`` is the set the
-    tick's fingerprints filter comments by; ``updated_at`` and ``head_sha`` are the listing's, and
-    ``now`` is the clock read after the listing. A result is reused only while the PR's listed
-    ``updated_at`` and head and the approver set are those it was stored under. ``commit`` leaves the
-    memory holding only the results this tick reused or ``store`` kept.
-    """
-
-    def __init__(
-        self,
-        memory: ScanMemory,
-        *,
-        reuse: bool,
-        authorized_logins: frozenset[str],
-        updated_at: Mapping[int, datetime | None],
-        head_sha: Mapping[int, str | None],
-        now: datetime,
-    ) -> None:
-        self._memory = memory
-        self._previous = memory._fingerprints if reuse else {}
-        self._digest = hashlib.sha256("\n".join(sorted(authorized_logins)).encode()).hexdigest()
-        self._updated_at = updated_at
-        self._head_sha = head_sha
-        self._now = now
-        self._kept: dict[int, _Entry] = {}
-        self._reused = 0
-        self._fetched = 0
-
-    def lookup(self, number: int) -> FingerprintResult | None:
-        entry = self._previous.get(number)
-        if entry is None or entry.key != self._key(number):
-            return None
-        return entry.result
-
-    def keep(self, number: int) -> None:
-        """Carry a looked-up result into this tick: it settled its PR without a fingerprint."""
-        self._kept[number] = self._previous[number]
-        self._reused += 1
-
-    def store(self, number: int, result: FingerprintResult) -> None:
-        """Count a fresh result, and keep it once the PR's listed ``updated_at`` is ``FINGERPRINT_QUIET`` old.
-
-        A fingerprint read at a head other than the listed one is never kept: after a push the next
-        listing misses it anyway, and after a read that lagged the listing it would settle the listed
-        head on an older head's hash.
-        """
-        self._fetched += 1
-        key = self._key(number)
-        if key is None or self._now - key.updated_at < FINGERPRINT_QUIET:
-            return
-        if isinstance(result, tuple) and result[0] != key.head_sha:
-            return
-        self._kept[number] = _Entry(key, result)
-
-    def commit(self) -> None:
-        self._memory._fingerprints = self._kept
-        logger.info("fingerprints: %d reused from the cache, %d fetched fresh", self._reused, self._fetched)
-
-    def _key(self, number: int) -> _Key | None:
-        updated_at = self._updated_at.get(number)
-        head_sha = self._head_sha.get(number)
-        if updated_at is None or head_sha is None:
-            return None
-        return _Key(updated_at, head_sha, self._digest)
