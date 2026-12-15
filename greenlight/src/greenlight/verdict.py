@@ -51,6 +51,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from greenlight import (
+    approvals,
     comment_format,
     constants,
     github_client,
@@ -225,7 +226,7 @@ def _run_marker(
 
 
 def _dismiss_prior_approvals(request: VerdictRequest, pr: VerdictPR) -> None:
-    dismissed = github_client.dismiss_prior_greenlight_approvals(
+    dismissed = approvals.dismiss_prior_greenlight_approvals(
         pr, bot_login=request.bot_login, message=_SUPERSEDED_MESSAGE
     )
     if dismissed:

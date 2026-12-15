@@ -1,7 +1,7 @@
 """GitHub pull-request access for the greenlight service.
 
 Builds the GitHub clients, reads the PR-fingerprint inputs, and performs the verdict write
-actions: post an approving review, comment, and dismiss greenlight's own prior approvals.
+actions: post a review and comment. Dismissing greenlight's own approvals lives in ``approvals``.
 """
 
 from __future__ import annotations
@@ -362,13 +362,3 @@ def has_live_greenlight_approval(pr: VerdictPR, *, bot_login: str) -> bool:
     """
     states = [r.state for r in _iter_greenlight_reviews(pr, bot_login) if r.state != _REVIEW_STATE_COMMENTED]
     return bool(states) and states[-1] == _REVIEW_STATE_APPROVED
-
-
-def dismiss_prior_greenlight_approvals(pr: VerdictPR, *, bot_login: str, message: str) -> list[int]:
-    """Dismiss every prior APPROVED review authored by ``bot_login`` (see ``_iter_greenlight_reviews``)."""
-    dismissed: list[int] = []
-    for review in _iter_greenlight_reviews(pr, bot_login):
-        if review.state == _REVIEW_STATE_APPROVED:
-            review.dismiss(message)
-            dismissed.append(review.id)
-    return dismissed

@@ -4,7 +4,7 @@ import gzip
 import json
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
 from github import GithubException, RateLimitExceededException
@@ -20,6 +20,8 @@ from tests.eligibility_fakes import REVIEWED, FakeRulesClient
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+    from github.Commit import Commit
 
     from greenlight.config import Config
 
@@ -69,6 +71,7 @@ class _FakeReview:
         self.id = id
         self.user = _FakeUser(login) if login is not None else None
         self.state = state
+        self.commit_id: str | None = None
         self._rec = rec
         self.dismissed_with: str | None = None
 
@@ -83,9 +86,14 @@ class _FakeHead:
         self.ref = ref
 
 
+class _FakeBaseRepo:
+    default_branch = constants.TARGET_BRANCH
+
+
 class _FakeRef:
     def __init__(self, ref: str) -> None:
         self.ref = ref
+        self.repo = _FakeBaseRepo()
 
 
 class _FakeComment:
@@ -165,6 +173,9 @@ class _FakeRepo:
     def get_pull(self, number: int) -> _FakePR:
         self.get_pull_numbers.append(number)
         return self._pr
+
+    def get_commit(self, sha: str) -> Commit:
+        return cast("Commit", sha)
 
 
 class _FakeRequester:

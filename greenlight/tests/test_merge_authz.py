@@ -1,6 +1,7 @@
 import logging
 import textwrap
 from collections.abc import Iterable
+from typing import Any
 
 import pytest
 
@@ -279,10 +280,16 @@ class _FakePRFile:
         self.previous_filename = previous_filename
 
 
+class _FakeBaseRepo:
+    def __init__(self, default_branch: str | None) -> None:
+        self.default_branch: Any = default_branch
+
+
 class _FakePRPart:
-    def __init__(self, ref: str, sha: str = "0" * 40) -> None:
+    def __init__(self, ref: str, sha: str = "0" * 40, default_branch: str | None = "main") -> None:
         self.ref = ref
         self.sha = sha
+        self.repo = _FakeBaseRepo(default_branch)
 
 
 class _FakeFilesPR:
@@ -293,9 +300,10 @@ class _FakeFilesPR:
         head_ref: str = "feature",
         base_ref: str = "main",
         changed_files: int | None = None,
+        default_branch: str | None = "main",
     ) -> None:
         self.head = _FakePRPart(head_ref)
-        self.base = _FakePRPart(base_ref)
+        self.base = _FakePRPart(base_ref, default_branch=default_branch)
         self.raw_data: dict[str, object] = {}
         if changed_files is None:
             files = list(files)
@@ -309,8 +317,12 @@ class _FakeFilesPR:
         return self._files
 
 
-def _files_pr(*filenames: str, head_ref: str = "feature", base_ref: str = "main") -> _FakeFilesPR:
-    return _FakeFilesPR([_FakePRFile(name) for name in filenames], head_ref=head_ref, base_ref=base_ref)
+def _files_pr(
+    *filenames: str, head_ref: str = "feature", base_ref: str = "main", default_branch: str | None = "main"
+) -> _FakeFilesPR:
+    return _FakeFilesPR(
+        [_FakePRFile(name) for name in filenames], head_ref=head_ref, base_ref=base_ref, default_branch=default_branch
+    )
 
 
 def _stack(trunk: object) -> dict[str, object]:
@@ -365,6 +377,38 @@ def test_native_stack_trunk_of_a_stack_of_any_other_shape_is_none(stack: object)
 )
 def test_accepts_base_is_main_a_ghstack_pr_or_a_native_stack_on_main(pr: _FakeFilesPR, accepted: bool) -> None:
     assert merge_authz.accepts_base(pr) is accepted
+
+
+@pytest.mark.parametrize(
+    ("ref", "default"),
+    [("main", True), ("Main", False), ("main ", False), ("trunk", False), ("", False), (None, False)],
+)
+def test_is_target_branch_is_exactly_main(ref: str | None, default: bool) -> None:
+    assert merge_authz.is_target_branch(ref) is default
+
+
+@pytest.mark.parametrize(
+    ("pr", "lenient", "strict"),
+    [
+        pytest.param(_files_pr(), True, True, id="based-on-main"),
+        pytest.param(
+            _files_pr(head_ref="gh/jeanschmidt/12/head", base_ref="gh/jeanschmidt/12/base"),
+            True,
+            False,
+            id="ghstack",
+        ),
+        pytest.param(_stacked_pr(_stack(constants.TARGET_BRANCH)), True, False, id="native-stack-on-main"),
+        pytest.param(_stacked_pr(_stack(constants.TARGET_BRANCH), base_ref="main"), True, True, id="stack-bottom"),
+        pytest.param(_files_pr(base_ref="release/2.9"), False, False, id="in-no-stack-on-another-base"),
+        pytest.param(_files_pr(default_branch="trunk"), True, False, id="main-is-not-the-default-branch"),
+        pytest.param(_files_pr(default_branch=None), True, False, id="no-default-branch"),
+    ],
+)
+def test_accepts_base_for_a_gate_repo_takes_only_main_as_the_default_branch(
+    pr: _FakeFilesPR, lenient: bool, strict: bool
+) -> None:
+    assert merge_authz.accepts_base_for(pr, strict=False) is lenient
+    assert merge_authz.accepts_base_for(pr, strict=True) is strict
 
 
 @pytest.mark.parametrize("base_ref", ["gh/jeanschmidt/12/base", constants.TARGET_BRANCH])

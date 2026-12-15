@@ -11,7 +11,12 @@ import pytest
 
 from greenlight import cli, drci_poke, github_client, repo_config, repo_scan, verdict
 from greenlight.config import Config
-from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, TARGET_REPO
+from greenlight.constants import (
+    DEFAULT_DISPATCH_REF,
+    DEFAULT_TIMEOUT_MINUTES,
+    GATE_TIMEOUT_MINUTES_DEFAULT,
+    TARGET_REPO,
+)
 from greenlight.exit_codes import EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK
 from greenlight.guards import SingleInstanceError
 
@@ -547,6 +552,30 @@ def test_drci_poke_parser_requires_pr():
     parser = cli.build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["drci-poke"])
+
+
+def test_gate_check_parser_parses_its_args_and_defaults_the_timeout():
+    head = "a" * 40
+    args = cli.build_parser().parse_args(["gate-check", "--repo", "pytorch/vision", "--pr", "7", "--head-sha", head])
+
+    assert (args.command, args.repo, args.pr, args.head_sha) == ("gate-check", "pytorch/vision", "7", head)
+    assert args.timeout_minutes == str(GATE_TIMEOUT_MINUTES_DEFAULT)
+
+
+@pytest.mark.parametrize("missing", ["--repo", "--pr", "--head-sha"])
+def test_gate_check_parser_requires_repo_pr_and_head(missing: str) -> None:
+    values = {"--repo": "pytorch/vision", "--pr": "7", "--head-sha": "a" * 40}
+    argv = [part for flag, value in values.items() if flag != missing for part in (flag, value)]
+
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["gate-check", *argv])
+
+
+def test_review_help_names_the_gate_repo_base_rule(capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["review", "--help"])
+
+    assert "on a safety: gate repo, main alone" in " ".join(capsys.readouterr().out.split())
 
 
 def test_main_drci_poke_dispatches_with_repo_and_pr(monkeypatch):

@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import logging
 from dataclasses import replace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from github import Github, GithubException, RateLimitExceededException
@@ -11,6 +14,9 @@ from greenlight.constants import EVAL_HASH_RE
 from greenlight.pr_hash import HumanEvent, PRFingerprint, compute_pr_hash, normalize_pr_body
 from greenlight.quota import RateLimitActiveError
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
+
+if TYPE_CHECKING:
+    from github.Commit import Commit
 
 
 class _FakeActor:
@@ -836,10 +842,11 @@ def test_fingerprint_pr_golden_hash_scheme_v7():
 
 
 class _FakeVerdictReview:
-    def __init__(self, id: int, user: _FakeActor | None, state: str) -> None:
+    def __init__(self, id: int, user: _FakeActor | None, state: str, commit_id: str | None = None) -> None:
         self.id = id
         self.user = user
         self.state = state
+        self.commit_id = commit_id
         self.dismissed_with: str | None = None
 
     def dismiss(self, message: str) -> None:
@@ -863,10 +870,20 @@ class _FakeVerdictFile:
         self.previous_filename: str | None = None
 
 
+class _FakeCommit:
+    def __init__(self, sha: str) -> None:
+        self.sha = sha
+
+
+class _FakeBaseRepo:
+    default_branch = "main"
+
+
 class _FakePRPart:
     def __init__(self, ref: str, sha: str) -> None:
         self.ref = ref
         self.sha = sha
+        self.repo = _FakeBaseRepo()
 
 
 class _FakeVerdictLabel:
@@ -924,6 +941,9 @@ class _FakeVerdictRepo:
     def get_pull(self, number: int) -> _FakeVerdictPR:
         self.get_pull_numbers.append(number)
         return self._pr
+
+    def get_commit(self, sha: str) -> Commit:
+        return cast("Commit", _FakeCommit(sha))
 
 
 class _FakeVerdictClient:
@@ -1156,37 +1176,6 @@ def test_upsert_issue_comment_creates_when_none_matched_even_with_run_id():
     github_client.upsert_issue_comment(pr, marker=_MARKER, body="fresh", author_login=_BOT_LOGIN, run_id=10)
 
     assert pr.issue_comments == ["fresh"]
-
-
-def test_dismiss_prior_greenlight_approvals_only_dismisses_own_approved():
-    reviews = [
-        _FakeVerdictReview(1, _FakeActor("greenlight-app[bot]"), "APPROVED"),
-        _FakeVerdictReview(2, _FakeActor("alice"), "APPROVED"),
-        _FakeVerdictReview(3, _FakeActor("greenlight-app[bot]"), "COMMENTED"),
-        _FakeVerdictReview(4, None, "APPROVED"),
-        _FakeVerdictReview(5, _FakeActor(""), "APPROVED"),
-        _FakeVerdictReview(6, _FakeActor("GreenLight-App[Bot]"), "APPROVED"),
-    ]
-    pr = _FakeVerdictPR(reviews=reviews)
-
-    dismissed = github_client.dismiss_prior_greenlight_approvals(
-        pr, bot_login="greenlight-app[bot]", message="superseded"
-    )
-
-    assert dismissed == [1, 6]
-    assert reviews[0].dismissed_with == "superseded"
-    assert reviews[5].dismissed_with == "superseded"
-    assert [r.dismissed_with for r in reviews[1:5]] == [None, None, None, None]
-
-
-def test_dismiss_prior_greenlight_approvals_when_none_match():
-    reviews = [_FakeVerdictReview(1, _FakeActor("alice"), "APPROVED")]
-    pr = _FakeVerdictPR(reviews=reviews)
-
-    dismissed = github_client.dismiss_prior_greenlight_approvals(pr, bot_login="greenlight-app[bot]", message="x")
-
-    assert dismissed == []
-    assert reviews[0].dismissed_with is None
 
 
 def test_has_live_greenlight_approval_true_for_own_approved():
