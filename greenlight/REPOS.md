@@ -224,8 +224,10 @@ valid approval). A read that fails drops the PR from that tick and fails the sca
 webhook tables is stale (no row for 10 minutes for PRs, 15 for conversation comments, 60 for reviews
 and inline comments), a query fails or times out, or the repo has no webhook rows at all, the tick
 lists from GitHub as a `github` repo would, in full when 15 minutes have passed since the last full
-tick. A `Reverted` label read from the feed is confirmed on the live PR before the revert guard acts
-on it. The feed misses what its tables never hold: a deleted conversation comment whose webhook
+tick. Each feed tick also lists GitHub's open `Reverted` PRs, as a GitHub fast tick does, and takes
+their labels, so a label whose webhook never reached the feed still reaches the revert guard on that
+tick. A `Reverted` label from the feed is confirmed on the live PR before the revert guard acts on it.
+The feed misses what its tables never hold: a deleted conversation comment whose webhook
 keeps its old `updated_at`, a PR whose close never reached them (it keeps reading as open), and a PR
 with no `pull_request` webhook row; the next full tick finds them.
 
