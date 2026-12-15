@@ -262,7 +262,8 @@ def scan_repo(
     when given, builds every eligibility refresh's client from the token, the primary's included; without it
     ``eligibility_client`` picks. ``on_memory_checkpoint`` gets the memory once a drain it held is cleared,
     and after an approval-backing check, before any review: what it raises stops the scan. ``deadline`` is the
-    worker's, on ``monotonic``, or None; when given it bounds the backing check and goes to ``review.run``.
+    worker's, on ``monotonic``, or None; when given it bounds the backing check and, after one ran, goes to
+    ``review.run``: a scan with no backing check keeps its review unbounded.
     """
     validate_repo(repo)
     token = config.github_token
@@ -318,6 +319,8 @@ def scan_repo(
             logger.error("%s: %s", repo, refusal)
             errors.append(refusal)
             optional = False
+        if deadline is not None:
+            review_kwargs["deadline"] = deadline
     elif memory is not None:
         memory.clear_backing()
     cache = eligibility_cache(eligibility_caches, entry, config.merge_rules_ttl_seconds)
@@ -325,8 +328,6 @@ def scan_repo(
         build_eligibility_client = eligibility_client(entry, token)
     else:
         build_eligibility_client = functools.partial(build_eligibility_github, token)
-    if deadline is not None:
-        review_kwargs["deadline"] = deadline
     run_review(
         config,
         entry=entry,

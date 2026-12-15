@@ -3,10 +3,11 @@
 ``TickReads`` reads each PR's GreenLight reviews at most once a run, judges every live approval with
 ``backing_judge.judge`` on the run's ledger, rules and clock, and dismisses the unbacked ones after judging them
 again on a fresh read of the PR. Every read records its attempt in the memory (``BackingMemory.attempts``). A read
-whose judgement settles (backed, held, nothing live, or its dismissals done) stores the PR's key in the memory's;
-a PR judged waiting or unknown joins ``waiting``. While the rules answer is unknown no read settles: a PR left with
-a live GreenLight approval joins ``waiting``, so it is judged again once the rules can be read, and one without
-keeps its earlier key, or none.
+whose judgement settles (backed, nothing live, or its dismissals done) stores the PR's key in the memory's; a PR
+judged held, waiting or unknown joins ``waiting`` and keeps its earlier key, or none, so it is read again next run:
+a held approval's key does not change when the head's gate check completes. While the rules answer is unknown no
+read settles: a PR left with a live GreenLight approval joins ``waiting``, so it is judged again once the rules can
+be read, and one without keeps its earlier key, or none.
 
 An approval given on a commit other than the PR's head needs the head's ``GATE_CHECK_NAME`` check runs
 (``gate_check_passed``), read at most once per head a run and only for such an approval. A rate limit on any read
@@ -45,7 +46,7 @@ CHECK_RUNS_PER_PAGE = 100
 _CHECK_COMPLETED = "completed"
 _CHECK_SUCCESS = "success"
 _DISMISS_MESSAGE = "GreenLight's approval no longer applies"
-_UNSETTLED = frozenset({"waiting", "unknown"})
+_UNSETTLED = frozenset({"held", "waiting", "unknown"})
 
 
 def gate_check_passed(client: Github, repo: str, sha: str) -> bool:

@@ -97,8 +97,8 @@ class _Client:
 
 def _approve(
     client: _Client, pr: _PR, *, strict_base: bool = True, keep_standing: bool | None = None, bot_login: str = _BOT
-) -> None:
-    land_approval.approve(
+) -> bool:
+    return land_approval.approve(
         cast("VerdictClient", client),
         cast("VerdictPR", cast("Any", pr)),
         repo=_REPO,
@@ -116,7 +116,7 @@ def test_the_approval_is_pinned_to_the_reviewed_head_and_confirmed_by_a_fresh_re
     client = _Client(events, fresh=_PR(events, reviews=pr.reviews))
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        _approve(client, pr)
+        assert _approve(client, pr) is True
 
     assert pr.pinned == [_HEAD]
     assert events == [f"approve:{_HEAD}", "reread:7"]
@@ -134,7 +134,7 @@ def test_live_approvals_all_on_the_reviewed_head_are_left_as_they_are_on_a_pytor
     pr = _PR(events, reviews=standing)
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        _approve(_Client(events), pr, strict_base=False)
+        assert _approve(_Client(events), pr, strict_base=False) is True
 
     # Nothing to re-read either: no approval was posted.
     assert events == []
@@ -197,28 +197,30 @@ def test_a_gate_repo_never_keeps_an_approval_even_one_standing_on_the_reviewed_h
     standing = _Review(1, _BOT, "APPROVED", _HEAD, events)
     pr = _PR(events, reviews=[standing])
 
-    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr)
+    assert _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr) is True
 
     # The new approval postdates any re-review's in-flight ledger rows, so the backing check waits for its LAND.
-    assert events == ["dismiss:1", f"approve:{_HEAD}", "reread:7"]
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:1"]
     assert standing.dismissed_with == land_approval.SUPERSEDED_MESSAGE
     assert pr.pinned == [_HEAD]
 
 
-def test_a_live_approval_on_another_commit_dismisses_them_all_and_approves_again_pinned(caplog):
+def test_a_gate_repo_posts_first_then_dismisses_every_other_approval_once_confirmed(caplog):
     events: list[str] = []
     standing = [_Review(1, _BOT, "APPROVED", _HEAD, events), _Review(2, _BOT, "APPROVED", _OLD, events)]
     others = [_Review(3, "alice", "APPROVED", _OLD, events), _Review(4, _BOT, "COMMENTED", _OLD, events)]
     pr = _PR(events, reviews=[*standing, *others])
+    fresh = _PR(events, reviews=pr.reviews)
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr)
+        assert _approve(_Client(events, fresh=fresh), pr) is True
 
-    assert events == ["dismiss:1", "dismiss:2", f"approve:{_HEAD}", "reread:7"]
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:1", "dismiss:2"]
     assert [review.dismissed_with for review in standing] == [land_approval.SUPERSEDED_MESSAGE] * 2
     assert [review.dismissed_with for review in others] == [None, None]
-    assert pr.review_reads == 1
-    assert f"dismissed 2 prior greenlight approval(s) on {_REPO}#7" in caplog.text
+    assert (pr.reviews[-1].id, pr.reviews[-1].state) == (101, "APPROVED")
+    assert (pr.review_reads, fresh.review_reads) == (0, 1)
+    assert f"dismissed 2 other greenlight approval(s) on {_REPO}#7" in caplog.text
 
 
 def test_an_approval_on_the_head_behind_a_newer_dismissed_review_is_given_again():
@@ -247,13 +249,20 @@ def test_no_review_of_greenlights_yet_approves_without_dismissing():
     assert events == [f"approve:{_HEAD}", "reread:7"]
 
 
-def test_a_live_approval_on_an_unknown_commit_is_dismissed_and_replaced():
+@pytest.mark.parametrize(
+    ("strict_base", "expected"),
+    [
+        pytest.param(False, ["dismiss:1", f"approve:{_HEAD}", "reread:7"], id="pytorchbot"),
+        pytest.param(True, [f"approve:{_HEAD}", "reread:7", "dismiss:1"], id="gate"),
+    ],
+)
+def test_a_live_approval_on_an_unknown_commit_is_dismissed_and_replaced(strict_base, expected):
     events: list[str] = []
     pr = _PR(events, reviews=[_Review(1, _BOT, "APPROVED", None, events)])
 
-    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr)
+    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, strict_base=strict_base)
 
-    assert events == ["dismiss:1", f"approve:{_HEAD}", "reread:7"]
+    assert events == expected
 
 
 def test_a_head_that_moved_by_the_re_read_dismisses_greenlights_approvals(caplog):
@@ -262,7 +271,7 @@ def test_a_head_that_moved_by_the_re_read_dismisses_greenlights_approvals(caplog
     fresh = _PR(events, head=_NEW, reviews=pr.reviews)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
-        _approve(_Client(events, fresh=fresh), pr)
+        assert _approve(_Client(events, fresh=fresh), pr) is False
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
     assert pr.reviews[0].dismissed_with == land_approval.MOVED_MESSAGE
@@ -285,7 +294,7 @@ def test_a_concurrent_record_jobs_approval_on_the_new_head_stands_while_the_one_
     pr.create_review = post_then_race  # type: ignore[method-assign]
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        _approve(_Client(events, fresh=fresh), pr)
+        assert _approve(_Client(events, fresh=fresh), pr, strict_base=False) is False
 
     # Job A posted on the head it reviewed; job B, which reviewed the newer head, approved it meanwhile.
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101", "dismiss:3"]
@@ -298,13 +307,34 @@ def test_a_concurrent_record_jobs_approval_on_the_new_head_stands_while_the_one_
     )
 
 
+def test_a_gate_repo_whose_head_moved_by_the_re_read_dismisses_only_the_approval_just_posted(caplog):
+    events: list[str] = []
+    older = _Review(2, _BOT, "APPROVED", _OLD, events)
+    on_reviewed = _Review(3, _BOT, "APPROVED", _HEAD, events)
+    newer = _Review(4, _BOT, "APPROVED", _NEW, events)
+    pr = _PR(events, reviews=[older, on_reviewed, newer])
+    fresh = _PR(events, head=_NEW, reviews=pr.reviews)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert _approve(_Client(events, fresh=fresh), pr) is False
+
+    # The new head's gate check may have seen the older approvals already: they stay, so it holds on them.
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
+    assert pr.reviews[-1].dismissed_with == land_approval.MOVED_MESSAGE
+    assert [review.state for review in (older, on_reviewed, newer)] == ["APPROVED"] * 3
+    assert fresh.review_reads == 0
+    assert f"dismissed the approval just posted on {_REPO}#7; greenlight's approvals on other commits stand" in (
+        caplog.text
+    )
+
+
 def test_a_listing_that_omits_the_approval_just_posted_still_sees_it_dismissed():
     events: list[str] = []
     pr = _PR(events)
     stale = _Review(3, _BOT, "APPROVED", _OLD, events)
     fresh = _PR(events, head=_NEW, reviews=[stale])
 
-    _approve(_Client(events, fresh=fresh), pr)
+    _approve(_Client(events, fresh=fresh), pr, strict_base=False)
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101", "dismiss:3"]
     assert pr.reviews[0].dismissed_with == land_approval.MOVED_MESSAGE
@@ -316,7 +346,7 @@ def test_a_lagging_listing_that_still_shows_the_approval_just_posted_does_not_di
     lagging_copy = _Review(101, _BOT, "APPROVED", _HEAD, events)
     fresh = _PR(events, head=_NEW, reviews=[lagging_copy])
 
-    _approve(_Client(events, fresh=fresh), pr)
+    _approve(_Client(events, fresh=fresh), pr, strict_base=False)
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
     assert lagging_copy.dismissed_with is None
@@ -336,7 +366,7 @@ def test_a_head_that_moved_onto_a_refused_base_dismisses_every_live_approval(str
 
     pr.create_review = post_then_race  # type: ignore[method-assign]
 
-    _approve(_Client(events, fresh=fresh), pr, strict_base=strict_base)
+    assert _approve(_Client(events, fresh=fresh), pr, strict_base=strict_base) is False
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101", "dismiss:2"]
     assert newer.dismissed_with == land_approval.MOVED_MESSAGE
@@ -347,13 +377,17 @@ class _Unlistable(_PR):
         raise RuntimeError("reviews 502")
 
 
-@pytest.mark.parametrize("fresh", [{"head": _NEW}, {"base": "release/2.9"}], ids=["head-moved", "base-refused"])
-def test_a_failed_listing_after_the_re_read_withdraws_the_approval_just_posted_then_raises(caplog, fresh):
+@pytest.mark.parametrize(
+    ("fresh", "strict_base"),
+    [({"head": _NEW}, False), ({"base": "release/2.9"}, True)],
+    ids=["pytorchbot-head-moved", "base-refused"],
+)
+def test_a_failed_listing_after_the_re_read_withdraws_the_approval_just_posted_then_raises(caplog, fresh, strict_base):
     events: list[str] = []
     pr = _PR(events)
 
     with caplog.at_level(logging.ERROR, logger="greenlight"), pytest.raises(RuntimeError, match="reviews 502"):
-        _approve(_Client(events, fresh=_Unlistable(events, **fresh)), pr)
+        _approve(_Client(events, fresh=_Unlistable(events, **fresh)), pr, strict_base=strict_base)
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
     assert pr.reviews[0].dismissed_with == land_approval.MOVED_MESSAGE
@@ -378,7 +412,7 @@ def test_a_base_the_repos_rule_refuses_by_the_re_read_dismisses_greenlights_appr
     pr = _PR(events, base="alice/part-1", trunk="main") if not strict_base else _PR(events)
     re_read = _PR(events, reviews=pr.reviews, **fresh)
 
-    _approve(_Client(events, fresh=re_read), pr, strict_base=strict_base)
+    assert _approve(_Client(events, fresh=re_read), pr, strict_base=strict_base) is not dismissed
 
     # A gate repo accepts only main; on pytorch a native stack retargeted to main keeps its approval.
     assert events == [f"approve:{_HEAD}", "reread:7", *(["dismiss:101"] if dismissed else [])]
@@ -424,6 +458,7 @@ def test_a_failed_dismissal_after_a_failed_re_read_is_logged_and_the_read_error_
 @pytest.mark.parametrize("stage", ["supersede", "moved"])
 def test_a_failed_dismissal_raises(stage):
     events: list[str] = []
+    strict_base = stage != "supersede"
     if stage == "supersede":
         stale = _Review(1, _BOT, "APPROVED", _OLD, events)
         pr = _PR(events, reviews=[stale])
@@ -442,9 +477,42 @@ def test_a_failed_dismissal_raises(stage):
         pr.create_review = create_unremovable  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="dismiss 403"):
-        _approve(client, pr)
+        _approve(client, pr, strict_base=strict_base)
 
     assert events[-1].startswith("dismiss:")
+
+
+def test_a_gate_repos_failed_dismissal_of_the_others_after_confirming_is_logged_and_raised(caplog):
+    events: list[str] = []
+    stale = _Review(1, _BOT, "APPROVED", _OLD, events)
+    stale.dismiss_error = RuntimeError("dismiss 403")
+    pr = _PR(events, reviews=[stale])
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"), pytest.raises(RuntimeError, match="dismiss 403"):
+        _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr)
+
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:1"]
+    assert pr.reviews[-1].state == "APPROVED"
+    [record] = [r for r in caplog.records if "could not dismiss every other greenlight approval" in r.getMessage()]
+    assert record.exc_info is not None
+
+
+class _NoCommit(_Client):
+    def get_commit(self, sha: str) -> Commit:
+        self._events.append(f"commit:{sha}")
+        raise RuntimeError("commit 502")
+
+
+def test_a_gate_repos_failed_commit_lookup_dismisses_nothing_and_raises():
+    events: list[str] = []
+    stale = _Review(1, _BOT, "APPROVED", _OLD, events)
+    pr = _PR(events, reviews=[stale])
+
+    with pytest.raises(RuntimeError, match="commit 502"):
+        _approve(_NoCommit(events), pr)
+
+    assert events == [f"commit:{_HEAD}"]
+    assert (stale.state, pr.review_reads) == ("APPROVED", 0)
 
 
 class _Refusing(_PR):
@@ -464,25 +532,61 @@ def test_a_failed_approval_on_an_unmoved_pr_re_reads_keeps_what_stands_on_its_he
 
 
 @pytest.mark.parametrize(
-    ("fresh", "dismissed"),
+    ("fresh", "strict_base", "dismissed"),
     [
-        pytest.param({"head": _NEW}, ["dismiss:3"], id="head-moved"),
-        pytest.param({"head": _NEW, "base": "release/2.9"}, ["dismiss:2", "dismiss:3"], id="base-refused"),
+        pytest.param({"head": _NEW}, False, ["dismiss:3"], id="pytorchbot-head-moved"),
+        pytest.param({"head": _NEW, "base": "release/2.9"}, False, ["dismiss:2", "dismiss:3"], id="pytorchbot-refused"),
+        pytest.param({"head": _NEW, "base": "release/2.9"}, True, ["dismiss:2", "dismiss:3"], id="gate-refused"),
     ],
 )
 def test_a_failed_approval_after_the_pr_moved_dismisses_the_approvals_off_its_head_then_raises(
-    caplog, fresh, dismissed
+    caplog, fresh, strict_base, dismissed
 ):
     events: list[str] = []
     newer = _Review(2, _BOT, "APPROVED", _NEW, events)
     stale = _Review(3, _BOT, "APPROVED", _OLD, events)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"), pytest.raises(RuntimeError, match="approve 422"):
-        _approve(_Client(events, fresh=_PR(events, reviews=[newer, stale], **fresh)), _Refusing(events))
+        _approve(
+            _Client(events, fresh=_PR(events, reviews=[newer, stale], **fresh)),
+            _Refusing(events),
+            strict_base=strict_base,
+        )
 
     assert events == ["reread:7", *dismissed]
     assert stale.dismissed_with == land_approval.UNPOSTED_MESSAGE
     assert f"greenlight's approval of {_REPO}#7 failed; dismissed {len(dismissed)} approval(s)" in caplog.text
+
+
+def test_a_gate_repos_failed_approval_on_an_unmoved_pr_dismisses_nothing_and_raises(caplog):
+    events: list[str] = []
+    older = _Review(2, _BOT, "APPROVED", _OLD, events)
+    fresh = _PR(events, reviews=[older])
+
+    pr = _Refusing(events, reviews=[older])
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"), pytest.raises(RuntimeError, match="approve 422"):
+        _approve(_Client(events, fresh=fresh), pr)
+
+    # The approval on the older commit holds the gate until a verdict completes for the head.
+    assert events == ["reread:7"]
+    assert (older.state, pr.review_reads, fresh.review_reads) == ("APPROVED", 0, 0)
+    assert f"greenlight's approval of {_REPO}#7 failed; dismissed 0 approval(s)" in caplog.text
+
+
+def test_a_gate_repos_failed_approval_after_the_head_moved_dismisses_only_those_on_the_reviewed_head():
+    events: list[str] = []
+    older = _Review(2, _BOT, "APPROVED", _OLD, events)
+    applied = _Review(3, _BOT, "APPROVED", _HEAD, events)
+    newer = _Review(4, _BOT, "APPROVED", _NEW, events)
+    fresh = _PR(events, head=_NEW, reviews=[older, applied, newer])
+
+    with pytest.raises(RuntimeError, match="approve 422"):
+        _approve(_Client(events, fresh=fresh), _Refusing(events))
+
+    assert events == ["reread:7", "dismiss:3"]
+    assert applied.dismissed_with == land_approval.UNPOSTED_MESSAGE
+    assert (older.state, newer.state) == ("APPROVED", "APPROVED")
 
 
 def test_a_failed_cleanup_after_a_failed_approval_is_logged_and_the_approval_error_raised(caplog):

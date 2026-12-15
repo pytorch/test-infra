@@ -1219,26 +1219,57 @@ def test_an_approval_on_an_older_commit_is_held_while_the_gate_has_not_passed_on
 
     report = run.tick(make_config)
 
-    assert (_dismissed(run), report.dismissed, report.waiting, report.errors) == ([], 0, 0, ())
+    assert (_dismissed(run), report.dismissed, report.waiting, report.errors) == ([], 0, 1, ())
     assert run.github.check_reads == [_HEAD]
-    assert 7 in run.memory.backing.keys
+    assert (run.memory.backing.waiting, run.memory.backing.keys) == (frozenset({7}), {})
 
 
-def test_a_held_approval_is_read_again_once_its_key_changes_and_dismissed_once_the_gate_passed(make_config):
+def test_a_held_approval_on_a_shadow_repo_is_read_again_each_run_and_dismissed_once_the_gate_passed(make_config):
     run = _Run([_pull(7)], reviews={7: [_review(1, commit=_OLD)]}, rows={7: _row(7, STATUS_LAND)}, entry=_SHADOW)
     run.tick(make_config)
     run.clock += TICK_INTERVAL
-    unchanged = run.tick(make_config)
-    assert (unchanged.changed_reads, run.github.check_reads, _dismissed(run)) == (0, [_HEAD], [])
+    again = run.tick(make_config)
+    assert (run.github.read_numbers(), run.github.check_reads, _dismissed(run)) == ([7, 7], [_HEAD, _HEAD], [])
+    assert (again.waiting, run.memory.backing.waiting, run.memory.backing.keys) == (1, frozenset({7}), {})
     run.github.checks[_HEAD] = _PASSED
-    run.pulls[0].updated_at = _NOW
     run.clock += TICK_INTERVAL
 
     report = run.tick(make_config)
 
-    assert report.changed_reads == 1
-    assert run.github.check_reads == [_HEAD, _HEAD]
+    assert run.github.read_numbers() == [7, 7, 7]
     assert _dismissed(run) == [(7, 1, f"{_PREFIX}it was given on {_OLD}, not on the head {_HEAD}{_LATE}.")]
+    assert (report.waiting, run.memory.backing.waiting, list(run.memory.backing.keys)) == (0, frozenset(), [7])
+
+
+def test_a_held_pr_keeps_its_earlier_key_and_stays_waiting_until_the_run_that_sees_the_gate_passed(make_config):
+    run = _Run([_pull(7)], rows={})
+    _sweep_checked(run)
+    run.tick(make_config)
+    earlier = run.memory.backing.keys[7]
+    run.github.reviews[7] = [_review(1, commit=_OLD)]
+    run.pulls[0].updated_at = _NOW
+    for _ in range(2):
+        run.clock += TICK_INTERVAL
+        held = run.tick(make_config)
+        assert (held.waiting, run.memory.backing.waiting, run.memory.backing.keys) == (1, frozenset({7}), {7: earlier})
+    assert (run.github.read_numbers(), run.github.check_reads, _dismissed(run)) == ([7, 7, 7], [_HEAD, _HEAD], [])
+    run.github.checks[_HEAD] = _PASSED
+    run.clock += TICK_INTERVAL
+
+    report = run.tick(make_config)
+
+    assert [(number, review) for number, review, _message in _dismissed(run)] == [(7, 1)]
+    assert (report.waiting, run.memory.backing.waiting) == (0, frozenset())
+    assert run.memory.backing.keys[7].updated_at == _NOW
+
+
+def test_a_held_approval_beside_a_dismissed_one_keeps_its_pr_waiting(make_config):
+    run = _Run([_pull(7)], reviews={7: [_review(1, commit=_OLD), _review(2)]}, ledger=_GIVEN + LEDGER_MARGIN)
+
+    report = run.tick(make_config)
+
+    assert _dismissed(run) == [(7, 2, f"{_PREFIX}no LAND row backs it on the head.")]
+    assert (report.waiting, run.memory.backing.waiting, run.memory.backing.keys) == (1, frozenset({7}), {})
 
 
 def test_an_approval_on_the_head_never_reads_the_gates_check_runs(make_config):

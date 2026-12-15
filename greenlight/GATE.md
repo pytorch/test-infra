@@ -86,17 +86,22 @@ How a ruleset workflow behaves (GitHub docs):
 On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verdict`):
 
 1. The approval is pinned to the reviewed commit (`commit_id`).
-2. Right after approving, the record job reads the PR again. When its head moved, it dismisses the
-   review it just created, then every live GreenLight approval not on the new head; when its base is no
-   longer accepted, every live GreenLight approval. When that read fails, it dismisses the review it just
-   created and fails. When posting the approval fails, it reads the PR and dismisses what the new head or
-   base invalidates, then fails.
+2. Right after approving, the record job reads the PR again. When its base is no longer accepted, it
+   dismisses the review it just created and every other live GreenLight approval. When its head moved,
+   it dismisses the review it just created, then, on a `pytorchbot` repo, every live GreenLight approval
+   not on the new head; on a gate repo the older approvals stay, for the new head's gate to hold on and
+   its own review to resolve. When that read fails, it dismisses the review it just created and fails.
+   When posting the approval fails, it reads the PR and dismisses what the new head or base invalidates
+   (on a gate repo, only approvals on the reviewed head once the head moved, or all of them on a refused
+   base), then fails, so a failed record job leaves an older approval standing and the gate holding.
 3. On a `pytorchbot` repo it keeps an existing approval only when GreenLight's latest review (the one
    pytorchbot's trymerge reads) is an approval on the reviewed head and every live GreenLight approval is
    on that head; otherwise it dismisses them and approves again, pinned, so a `LAND` after a push
-   dismisses the old approval and posts a new one. On a gate repo it always dismisses and approves again:
-   the new approval is newer than a re-review's in-flight ledger rows, so the backing check waits for its
-   `LAND` instead of withdrawing an older approval.
+   dismisses the old approval and posts a new one. On a gate repo it always approves again, first, and
+   dismisses every other live GreenLight approval only once the re-read confirms the new one stands on the
+   head: the new approval is newer than a re-review's in-flight ledger rows, so the backing check waits
+   for its `LAND` instead of withdrawing an older approval. A `LAND` whose approval the re-read withdrew
+   sets no `GL/*` label.
 4. A `NO_LAND`, or a `LAND` passed `--shadow`, dismisses every live GreenLight approval, those on older
    commits included.
 
@@ -133,7 +138,8 @@ approval, in order:
 3. It is on a commit other than the head: it is **held**, left standing for the gate to hold on, until
    the head's own review approves again or withdraws it. It is dismissed only when a `greenlight-gate`
    check run on the PR's current head has completed with success: that run passed without seeing it,
-   so it was posted after the gate's check (the push race below). The scan reads
+   so it was posted after the gate's check (the push race below). A PR with a held approval is read
+   again on every scan, so the scan sees the gate's run complete. The scan reads
    `GET /repos/{repo}/commits/{head}/check-runs` for that name, every run of it, at most once per head
    per scan; a gate repo is public, so its installation token needs no `checks` permission. A forged
    passing check run of that name only makes the scan dismiss, never keep. A failed read, or rules it
@@ -167,8 +173,9 @@ A listing scan from the CLI runs the check too, so it needs `BOT_LOGIN=pytorchgr
 gate repo: with another login the check fails the scan (after the review ran). `--pr` runs no check.
 
 **The scan's time budget**: a Lambda worker counts `WORKER_DEADLINE_SECONDS` (240 s) from its start,
-inside the 300 s function timeout. The backing check, the fingerprint fan-out, each dispatch and each
-`GL/*` label start nothing past it; what is left is deferred to the next scan, not an error.
+inside the 300 s function timeout. On a scan that ran the backing check, the check, the fingerprint
+fan-out, each dispatch and each `GL/*` label start nothing past it; what is left is deferred to the next
+scan, not an error. A scan with no backing check (every `pytorchbot` repo) keeps its review as it was.
 
 **Base rule**: in a gate repo the base must be `main` and the repo's default branch must be `main`,
 in the listing, the `--pr` gate, the record job and its re-read (`merge_authz.accepts_base_for`);
@@ -185,9 +192,9 @@ approval under the repo's own rules.
 next scan:
 
 - an approval posted just after the gate passed on a newer commit (the push race: GitHub's read of the
-  PR lagged the push, so the record job's re-read still saw the old head); the check dismisses it once
-  it sees the gate's passed run on the head, about a scan (2 minutes) later, and the gate does not run
-  again for a review;
+  PR lagged the push, or the approval was posted between the push and the record job's re-read); the
+  check dismisses it once it sees the gate's passed run on the head, about a scan (2 minutes) later, and
+  the gate does not run again for a review;
 - a PR retargeted from `main` to a branch whose own rules accept one approval but do not require the
   gate (GitHub keeps approvals on a retarget unless the branch dismisses stale ones);
 - an approval an old record job posts when re-run by hand after a newer `NO_LAND`, which waits on the

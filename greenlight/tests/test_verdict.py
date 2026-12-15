@@ -5,7 +5,7 @@ import gzip
 import json
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import pytest
 from github import GithubException, RateLimitExceededException
@@ -1908,14 +1908,26 @@ def test_a_dry_run_verdict_writes_no_label(make_config, tmp_path, status, reason
 
 
 @pytest.mark.parametrize(
-    ("status", "reason", "expected"),
+    ("status", "reason", "expected", "logged"),
     [
-        pytest.param("LAND", "clean", ["emit", "review:APPROVE", "dismiss:1001"], id="land"),
-        pytest.param("NO_LAND", "unclear_intent", ["emit"], id="no-land"),
+        pytest.param(
+            "LAND",
+            "clean",
+            ["emit", "review:APPROVE", "dismiss:1001"],
+            "greenlight withdrew its approval of pytorch/pytorch#77; not labelling it",
+            id="land",
+        ),
+        pytest.param(
+            "NO_LAND",
+            "unclear_intent",
+            ["emit"],
+            "PR #77 moved off the reviewed head reviewed; the scan labels it",
+            id="no-land",
+        ),
     ],
 )
 def test_a_verdict_on_a_pr_that_moved_off_the_reviewed_head_leaves_its_labels_to_the_scan(
-    make_config, tmp_path, caplog, status, reason, expected
+    make_config, tmp_path, caplog, status, reason, expected, logged
 ):
     rec = _Recorder()
     emit = _FakeEmit(rec)
@@ -1931,7 +1943,7 @@ def test_a_verdict_on_a_pr_that_moved_off_the_reviewed_head_leaves_its_labels_to
 
     assert rec.events == expected
     assert pr.label_names() == ["GL/superseded"]
-    assert "PR #77 moved off the reviewed head reviewed; the scan labels it" in caplog.text
+    assert logged in caplog.text
 
 
 @pytest.mark.parametrize("reverted", ["Reverted", "reverted"])
@@ -1984,7 +1996,7 @@ def test_a_verdict_on_a_closed_pr_records_and_leaves_its_labels_alone(make_confi
             "LAND",
             "clean",
             (),
-            ["emit", "dismiss:1", "review:APPROVE", "label+:GL/approved", "comment"],
+            ["emit", "review:APPROVE", "dismiss:1", "label+:GL/approved", "comment"],
             id="add-fails",
         ),
         pytest.param(
@@ -2780,4 +2792,32 @@ def test_a_gate_repo_land_replaces_an_approval_already_standing_on_the_reviewed_
     # The new approval postdates the review it records, so the backing check waits for its LAND row.
     assert standing.dismissed_with == land_approval.SUPERSEDED_MESSAGE
     assert pr.review_commits == ["h"]
-    assert rec.events == ["emit", "dismiss:1", "review:APPROVE", "comment"]
+    assert rec.events == ["emit", "review:APPROVE", "dismiss:1", "comment"]
+
+
+def test_a_land_whose_approval_was_withdrawn_records_and_comments_but_leaves_its_labels(
+    make_config, tmp_path, caplog, monkeypatch
+):
+    rec = _Recorder()
+    pr = _RecordingLabelPR("h", rec, ("GL/superseded",))
+    approved: list[str] = []
+
+    def withdrawn(*args: Any, **kwargs: Any) -> bool:
+        approved.append(kwargs["head_sha"])
+        return False
+
+    monkeypatch.setattr(land_approval, "approve", withdrawn)
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        verdict.run(
+            _land(tmp_path),
+            make_config(github_token="tok"),
+            build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+            emit=_FakeEmit(rec),
+            now=lambda: _FIXED,
+        )
+
+    assert approved == ["h"]
+    assert rec.events == ["emit", "comment"]
+    assert pr.label_names() == ["GL/superseded"]
+    assert "greenlight withdrew its approval of pytorch/vision#70; not labelling it" in caplog.text

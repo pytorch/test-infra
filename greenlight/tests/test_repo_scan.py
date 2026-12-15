@@ -846,6 +846,15 @@ def test_the_backing_check_stops_at_its_own_deadline_or_the_workers_whichever_is
         assert scan.review.call_args.kwargs["deadline"] == worker_deadline
 
 
+def test_a_repo_without_a_backing_check_keeps_its_review_unbounded_by_the_worker_deadline(make_config):
+    scan = _Scan(_MISSING)
+
+    scan.run(make_config, TARGET_REPO, deadline=1060.0, monotonic=lambda: 1000.0)
+
+    scan.backing.assert_not_called()
+    assert "deadline" not in scan.review.call_args.kwargs
+
+
 def test_the_backing_reports_errors_fail_the_scan_after_the_review(make_config):
     scan = _Scan(_file())
     scan.backing.return_value = _backing_report(errors=("the approval-backing check failed on 1 PR(s): [4]",))

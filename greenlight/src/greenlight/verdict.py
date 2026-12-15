@@ -32,10 +32,10 @@ best-effort on every path (a failed write is logged and swallowed); the LAND app
 the NO_LAND dismissal are the merge gate and stay load-bearing -- they raise on failure. An
 authoritative LAND or NO_LAND also makes that verdict's ``GL/*`` label the PR's only one
 (``verdict_labels``), best-effort too, unless the PR is closed, has moved off the reviewed head or
-carries ``Reverted``. MARKER statuses (CANCELLED / FAILED / AI_REVIEW_STARTED) always emit the row
-and, when a ``bot_login`` and token are both present, best-effort upsert that same canonical comment
-to show the run as in-progress (AI_REVIEW_STARTED) or not-completed (CANCELLED / FAILED). The
-command never writes to ClickHouse directly.
+carries ``Reverted``, or ``land_approval`` withdrew the LAND's approval. MARKER statuses (CANCELLED /
+FAILED / AI_REVIEW_STARTED) always emit the row and, when a ``bot_login`` and token are both present,
+best-effort upsert that same canonical comment to show the run as in-progress (AI_REVIEW_STARTED) or
+not-completed (CANCELLED / FAILED). The command never writes to ClickHouse directly.
 
 A LAND or NO_LAND on a repo with no valid settings, or whose file cannot be read, fails the command
 with no row (a NO_LAND still dismisses first); a marker never fails on that read (``repo_config.marker_entry``).
@@ -301,6 +301,7 @@ def _run_full(
         request.run_id,
         comment_format.report_url(request.repo, request.pr_number, request.head_sha),
     )
+    labelled = not shadow
     if status == STATUS_LAND:
         if shadow:
             logger.info(
@@ -315,18 +316,21 @@ def _run_full(
             # the repo, so an approval collected while the PR was eligible is still authority --
             # withholding a new one does not take the old one back.
             _dismiss_prior_approvals(request, pr)
-        else:
-            land_approval.approve(
-                client,
-                pr,
-                repo=request.repo,
-                number=request.pr_number,
-                head_sha=request.head_sha,
-                bot_login=request.bot_login,
-                strict_base=entry.strict_base,
-                keep_standing=entry.safety != "gate",
+        elif not land_approval.approve(
+            client,
+            pr,
+            repo=request.repo,
+            number=request.pr_number,
+            head_sha=request.head_sha,
+            bot_login=request.bot_login,
+            strict_base=entry.strict_base,
+            keep_standing=entry.safety != "gate",
+        ):
+            labelled = False
+            logger.warning(
+                "greenlight withdrew its approval of %s#%d; not labelling it", request.repo, request.pr_number
             )
-    if not shadow:
+    if labelled:
         verdict_labels.label_verdict(pr, status, reviewed_head=request.head_sha, number=request.pr_number)
     _best_effort_upsert(request, config, body, entry=entry, shadow=shadow, build_github=build_github, pr=pr)
 

@@ -41,8 +41,8 @@ them.
 ``backing_reads.TickReads`` reads them and ``backing_judge.judge`` decides each live approval. Before dismissing, the PR
 is read fresh and every live approval is judged again on its fresh head and base; those still unbacked are dismissed by
 id, through ``ineligible_approvals.dismiss_each``'s guard and failure accounting. A read whose judgement settles
-(backed, held, nothing live, or its dismissals done) keeps the PR's key; a PR judged waiting or unknown is read again
-next run.
+(backed, nothing live, or its dismissals done) keeps the PR's key; a PR judged held, waiting or unknown is read again
+next run, since a held approval's key does not change when the head's gate check completes.
 
 Listing failures raise. A ClickHouse failure is the repo's error and the check goes on without the ledger: the PRs whose
 kept key holds a row stand for the ledger PRs, so a ``shadow`` repo still reads an approval left from an active period
@@ -288,7 +288,8 @@ def check(
         driven, rest = _changed(keys, kept, ledger, others=window is not None)
         waiting = sorted(number for number in backing.waiting if number in pulls)
         priority = backing.reading_order(dict.fromkeys([*driven, *waiting]))
-        first = [*priority, *backing.reading_order(number for number in rest if number not in set(priority))]
+        prioritized = set(priority)
+        first = [*priority, *backing.reading_order(number for number in rest if number not in prioritized)]
         first_reads = run.read_all(first, until=_halfway(deadline, monotonic))
         sweep_reads: list[int] = []
         if window is not None:
