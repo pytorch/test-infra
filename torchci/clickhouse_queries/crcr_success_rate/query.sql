@@ -35,7 +35,8 @@ latest_jobs AS (
         run_id,
         job_name,
         conclusion,
-        started_at
+        started_at,
+        completed_at
     FROM default.crcr_workflow_job FINAL
     WHERE
         event_type = {event_type: String}
@@ -54,9 +55,15 @@ run_dates AS (
     SELECT
         downstream_repo,
         run_id,
-        toDate(max(started_at)) AS run_day
+        -- Keep terminal jobs in the run's denominator when they never started.
+        toDate(
+            if(
+                maxIf(started_at, started_at > 0) > 0,
+                maxIf(started_at, started_at > 0),
+                max(completed_at)
+            )
+        ) AS run_day
     FROM latest_jobs
-    WHERE started_at >= toDateTime64('2000-01-01 00:00:00', 9)
     GROUP BY downstream_repo, run_id
 )
 
