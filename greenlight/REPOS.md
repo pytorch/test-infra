@@ -107,6 +107,28 @@ dispatched, and the scan fails every tick until the file is fixed. A broken atte
 turn it off therefore stops its dispatches rather than keeping them going. With no file at all it
 is served under the built-in entry.
 
+## Dr. CI as the status surface (`status_comment: drci`)
+
+Dr. CI renders a repo's GreenLight section only when the repo is in torchci's `GREENLIGHT_REPOS`
+(`torchci/lib/greenlight/greenlightConfig.ts`), which must equal
+`constants.DRCI_STATUS_COMMENT_REPOS`. It reads the section from the ledger in one ClickHouse
+query per sweep.
+
+- `pytorch/pytorch` (`GREENLIGHT_PRIMARY_REPO`, equal to `constants.TARGET_REPO`) also gets the
+  eligibility lines ("waiting", too big, `merge_rules.yaml`), which Dr. CI checks over the GitHub
+  API against `pytorch/pytorch`'s merge rules.
+- Every other `drci` repo gets only its recorded non-shadow rows: an outdated verdict stays marked
+  outdated, and a PR with no row or only shadow rows gets no section. Dr. CI sends no GitHub request
+  for GreenLight on these repos.
+
+To make a repo `drci`, in this order:
+
+1. A test-infra PR adds it to `constants.DRCI_STATUS_COMMENT_REPOS` and `GREENLIGHT_REPOS` (and to
+   Dr. CI's own repo list and sweep, `isDrCIEnabled` and `update-drci-comments.yml`, if missing).
+2. A pinned `greenlight-scan` release includes that PR.
+3. The repo's `.github/greenlight/config.yml` sets `status_comment: drci`, while it is still in
+   shadow.
+
 ## Live checks
 
 Before any work on the scan, and before recording a `LAND` or `NO_LAND` in `verdict` (after a
