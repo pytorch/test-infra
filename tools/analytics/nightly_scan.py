@@ -62,6 +62,10 @@ CHECK_TYPE = "nightly_binaries"
 VIABLE_STRICT_CHECK_TYPE = "viable_strict_lag"
 RC_CHECK_TYPE = "rc_binaries"
 WORKFLOW_RUN_CHECK_TYPE = "github_workflow_run"
+RELEASE_VALIDATION_TITLE = (
+    "Validate binaries (channel=release, os=all, version=default, "
+    "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false)"
+)
 DOCS_CHECK_TYPE = "docs_build"
 DOCKER_WORKFLOW = ".github/workflows/docker-release.yml"
 # The workflows that build the binaries, on the nightly branch and on a release candidate tag
@@ -490,26 +494,27 @@ def workflow_run_result(
     )
     for run in runs:
         title = run.get("display_title") or ""
-        if channel:
-            match = re.search(r"\bchannel=([\w-]+)", title)
-            if (match[1] if match else "test") != channel:
-                continue
         if channel == "release":
             sha = run.get("head_sha")
             if (
-                not title.endswith(", version=default)")
+                title != RELEASE_VALIDATION_TITLE
                 or not sha
                 or workflow_stable_version(check["repo"], sha) != release
             ):
                 continue
             details["version"] = release
+        elif channel:
+            match = re.search(r"\bchannel=([\w-]+)", title)
+            if (match[1] if match else "test") != channel:
+                continue
         break
     else:
         if channel == "release":
             return (
                 "todo",
                 f"No release-channel {check['workflow']} run for {release} on {check['ref']}. "
-                "Dispatch Validate binaries on that branch with channel=release and the default version.",
+                "Dispatch Validate binaries on that branch with channel=release and os=all. "
+                "Leave version, torchonly, include-torchaudio, and use-only-dl-pytorch-org at their defaults.",
                 f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}",
                 details,
             )
@@ -780,6 +785,15 @@ def scan_release(
         )
         return False
     config = load_resolved(release)
+    release_workflow_steps = [
+        step
+        for step in config["steps"]
+        if step["check"]["type"] == WORKFLOW_RUN_CHECK_TYPE
+        and step["check"].get("channel") == "release"
+    ]
+    if tagged_only and not release_workflow_steps:
+        return True
+
     tagged = (
         github_get(f"repos/pytorch/pytorch/git/ref/tags/v{release}", allow_404=True)
         is not None
@@ -789,6 +803,8 @@ def scan_release(
 
     replace_legacy_results = set()
     if tagged:
+        if not release_workflow_steps:
+            return True
         events = (
             release_step_events(release)
             if os.environ.get("CLICKHOUSE_ENDPOINT")
@@ -798,13 +814,7 @@ def scan_release(
         if release_outcome(config, states) == "Cancelled":
             return True
         steps = []
-        for step in config["steps"]:
-            check = step["check"]
-            if (
-                check["type"] != WORKFLOW_RUN_CHECK_TYPE
-                or check.get("channel") != "release"
-            ):
-                continue
+        for step in release_workflow_steps:
             saved = events.get((step["id"], ""), {})
             if saved.get("status") == "done":
                 if saved.get("check_type") == WORKFLOW_RUN_CHECK_TYPE:

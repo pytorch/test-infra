@@ -303,10 +303,11 @@ green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`sit
 `docs_repo` (`pytorch/docs`), and done when both hold.
 
 After the release-day stable version update, dispatch Validate binaries on the test-infra
-release branch with `channel=release`, `os=all`, and the default empty `version` for step 4.1.
-The release matrix checks out the dispatch commit on every attempt. The collector reads
-`CURRENT_STABLE_VERSION` at that same commit and uses the newest completed release-channel
-run for that version whose title records `version=default`. The shipped 2.15.0 and 2.15.1
+release branch with `channel=release` and `os=all` for step 4.1. Leave `version` empty and
+`torchonly`, `include-torchaudio`, and `use-only-dl-pytorch-org` set to `false`.
+The run title records these inputs, and the matrix checks out the dispatch commit on every
+attempt. The collector uses the newest completed run with those inputs and a matching
+`CURRENT_STABLE_VERSION` at the dispatch commit. The shipped 2.15.0 and 2.15.1
 releases keep their original listing results. Steps 2.5 and 3.4 use `channel=test`,
 which includes older Validate binaries runs whose titles have no channel.
 [Validate binaries workflow](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml)

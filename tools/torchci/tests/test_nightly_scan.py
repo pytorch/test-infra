@@ -791,9 +791,14 @@ class TestWorkflowStepRows(TestCase):
 
 
 class TestReleaseChannelValidation(TestCase):
+    title = (
+        "Validate binaries (channel=release, os=all, version=default, "
+        "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false)"
+    )
+
     def test_title_filter_keeps_legacy_rc_runs_and_checks_release_version_at_sha(self):
         check = TestWorkflowStepRows.config["steps"][0]["check"]
-        title = "Validate binaries (channel=release, os=all, version=default)"
+        title = self.title
         sha = "a" * 40
         old_sha = "b" * 40
         runs = [
@@ -815,6 +820,13 @@ class TestReleaseChannelValidation(TestCase):
                 "failure",
                 head_sha=sha,
                 display_title=title.replace("version=default", "version=explicit"),
+            ),
+            workflow_run(
+                6,
+                "2026-11-17T12:00:00Z",
+                "failure",
+                head_sha=sha,
+                display_title=title.replace("os=all", "os=linux"),
             ),
         ]
 
@@ -853,16 +865,60 @@ class TestReleaseChannelValidation(TestCase):
             self.assertEqual(status, "todo")
             self.assertIn("Dispatch Validate binaries", evidence)
 
-    def test_tagged_release_scans_only_pending_validation_and_keeps_completed_history(
-        self,
-    ):
+    def test_step_4_1_requires_all_os_groups_and_default_coverage_options(self):
+        check = {
+            **TestWorkflowStepRows.config["steps"][0]["check"],
+            "channel": "release",
+        }
+        invalid_titles = [
+            self.title.replace("os=all", f"os={os_name}")
+            for os_name in ("linux", "linux-aarch64", "macos", "windows")
+        ] + [
+            self.title.replace(f"{option}=false", f"{option}=true")
+            for option in ("torchonly", "include-torchaudio", "use-only-dl-pytorch-org")
+        ]
+        invalid_titles.append(
+            "Validate binaries (channel=release, os=all, version=default)"
+        )
+        with mock.patch("analytics.nightly_scan.workflow_stable_version") as version:
+            for title in invalid_titles:
+                with self.subTest(title=title):
+                    run = workflow_run(
+                        1,
+                        "2026-11-17T07:00:00Z",
+                        "success",
+                        head_sha="a" * 40,
+                        display_title=title,
+                    )
+                    status, evidence, _, _ = workflow_run_result(check, [run], "2.16.0")
+                    self.assertEqual(status, "todo")
+                    self.assertIn("os=all", evidence)
+            version.assert_not_called()
+
+    def test_tagged_only_scan_skips_archived_releases_before_network_requests(self):
+        tags = mock.Mock(side_effect=OSError("GitHub unavailable"))
+        events = mock.Mock(side_effect=OSError("ClickHouse unavailable"))
+        with mock.patch.dict(
+            "os.environ", {"CLICKHOUSE_ENDPOINT": "https://unused"}
+        ), mock.patch.multiple(
+            "analytics.nightly_scan", github_get=tags, release_step_events=events
+        ):
+            for release in ("2.15.0", "2.15.1"):
+                with self.subTest(release=release):
+                    self.assertTrue(
+                        scan_release(release, False, {}, {}, [], tagged_only=True)
+                    )
+        tags.assert_not_called()
+        events.assert_not_called()
+
+    def test_tagged_release_scans_only_pending_validation(self):
         rows = []
         run = workflow_run(
             1,
             "2026-11-17T07:00:00Z",
             "success",
             head_sha="a" * 40,
-            display_title="Validate binaries (channel=release, os=all, version=default)",
+            display_title=self.title,
         )
         runs = mock.Mock(side_effect=[[], [run]])
         with mock.patch.dict(
@@ -871,7 +927,6 @@ class TestReleaseChannelValidation(TestCase):
             "analytics.nightly_scan",
             release_step_events=mock.Mock(
                 side_effect=[
-                    {("4.1", ""): {"status": "done", "check_type": "index_listing"}},
                     {},
                     {},
                     {
@@ -887,10 +942,6 @@ class TestReleaseChannelValidation(TestCase):
             workflow_stable_version=mock.Mock(return_value="2.16.0"),
             latest_rc=mock.Mock(side_effect=AssertionError("an RC is not needed")),
         ):
-            self.assertTrue(
-                scan_release("2.15.0", False, {}, {}, rows, tagged_only=True)
-            )
-            runs.assert_not_called()
             self.assertTrue(
                 scan_release("2.16.0", False, {}, {}, rows, tagged_only=True)
             )
@@ -918,15 +969,16 @@ class TestReleaseChannelValidation(TestCase):
     def test_explicit_ga_scan_preserves_2_15_and_replaces_legacy_green_for_2_16(self):
         writer = mock.Mock()
         runs = mock.Mock(return_value=[])
+        events = mock.Mock(
+            return_value={
+                ("4.1", ""): {"status": "done", "check_type": "index_listing"}
+            }
+        )
         with mock.patch.dict(
             "os.environ", {"CLICKHOUSE_ENDPOINT": "https://unused"}
         ), mock.patch.multiple(
             "analytics.nightly_scan",
-            release_step_events=mock.Mock(
-                return_value={
-                    ("4.1", ""): {"status": "done", "check_type": "index_listing"}
-                }
-            ),
+            release_step_events=events,
             github_get=mock.Mock(return_value={"object": {"sha": "a" * 40}}),
             workflow_runs=runs,
             insert_clickhouse_rows=writer,
@@ -939,6 +991,7 @@ class TestReleaseChannelValidation(TestCase):
                 )
             writer.assert_not_called()
             runs.assert_not_called()
+            events.assert_not_called()
             self.assertEqual(
                 scan_main(["--release", "2.16.0", "--write-to-clickhouse"]), 0
             )
