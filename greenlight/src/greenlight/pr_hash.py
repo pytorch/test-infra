@@ -90,6 +90,11 @@ _TOOL_TRAILER_PREFIXES: tuple[str, ...] = ("ghstack-source-id:", "Differential R
 # ``\n\ncc @a @b`` on its own line, then rewrites that match in place whenever a subscribed label is
 # added. Anchoring leaves an inline ``cc @x`` in author prose or code in the fingerprint.
 _AUTO_CC_LINE_RE = re.compile(r"^[ \t]*cc( +@[a-zA-Z0-9/-]+)+[ \t]*$", re.MULTILINE)
+# Release oncall adds this line to tell ShipIt to skip a co-dev PR; ShipIt matches the ``@`` and ``#``
+# forms, and the bare form is a common slip of the same intent.
+_SKIP_MERGE_MARKER_LINES: frozenset[str] = frozenset(
+    {"@diff-train-skip-merge", "#diff-train-skip-merge", "diff-train-skip-merge"}
+)
 
 
 def normalize_pr_body(body: str | None) -> str:
@@ -97,8 +102,8 @@ def normalize_pr_body(body: str | None) -> str:
 
     Drops every line that is only a cc list (pytorchbot's auto-cc footer), the ghstack stack
     block when it opens the body (the ``Stack from [ghstack](`` line and the ``*`` bullets right
-    after it), and every ``ghstack-source-id:`` and ``Differential Revision:`` line, so only an
-    author's edit changes the result.
+    after it), every ``ghstack-source-id:`` and ``Differential Revision:`` line, and every line that
+    is only the ``diff-train-skip-merge`` marker, so only an author's edit changes the result.
     """
     if body is None:
         return ""
@@ -110,7 +115,11 @@ def normalize_pr_body(body: str | None) -> str:
         while end < len(lines) and lines[end].startswith(_GHSTACK_STACK_BULLET):
             end += 1
         lines = lines[end:]
-    kept = [line for line in lines if not line.startswith(_TOOL_TRAILER_PREFIXES)]
+    kept = [
+        line
+        for line in lines
+        if not line.startswith(_TOOL_TRAILER_PREFIXES) and line.strip() not in _SKIP_MERGE_MARKER_LINES
+    ]
     return "\n".join(kept).strip()
 
 

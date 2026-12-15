@@ -18,7 +18,7 @@ from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.scan_memory import ScanMemory
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from github import Github
 
@@ -661,13 +661,23 @@ def test_candidate_numbers_for_a_single_pr_ignores_a_change_feed_listing():
 
 
 def _select(
-    entry: RepoEntry, memory: ScanMemory | None, feed: ChangeFeed | None, *, pr: int | None = None
+    entry: RepoEntry,
+    memory: ScanMemory | None,
+    feed: ChangeFeed | None,
+    *,
+    pr: int | None = None,
+    reverted: Sequence[OpenPR] = (),
 ) -> tuple[pr_listing.TickListing, list[tuple[str, frozenset[str], datetime]]]:
     feed_calls: list[tuple[str, frozenset[str], datetime]] = []
 
     def read_feed(repo: str, authors: frozenset[str], cutoff: datetime) -> ChangeFeed | None:
         feed_calls.append((repo, authors, cutoff))
         return feed
+
+    def fetch_reverted() -> list[OpenPR]:
+        if feed is None:
+            raise AssertionError("the Reverted listing joins only a change feed listing")
+        return list(reverted)
 
     def unreachable(_number: int) -> NoReturn:
         raise AssertionError("no base read expected")
@@ -680,6 +690,7 @@ def _select(
         listed_at=_NOW,
         window=timedelta(hours=24),
         read_feed=read_feed,
+        fetch_reverted=fetch_reverted,
         fetch_pr=unreachable,
         failed=[],
         cancel_event=threading.Event(),
@@ -719,6 +730,56 @@ def test_select_listing_hands_over_the_change_feeds_prs_and_event_counts():
 
     assert listing == pr_listing.TickListing(full_tick=False, feed=_FEED.prs, event_counts={1: 6})
     assert feed_calls == [(TARGET_REPO, frozenset({"alice"}), _NOW - timedelta(hours=24))]
+
+
+def test_select_listing_takes_the_reverted_listings_labels_for_a_pr_the_feed_lists_unlabelled():
+    reverted = replace(_open_pr(1), labels=("Reverted",), base_accepted=None)
+
+    listing, _ = _select(_FEED_REPO, _memory_marked(timedelta(minutes=20)), _FEED, reverted=[reverted])
+
+    assert listing.feed == [replace(_FEED.prs[0], labels=("Reverted",))]
+
+
+def test_select_listing_reads_the_reverted_listing_before_a_base_read_can_trip_a_rate_limit():
+    calls: list[str] = []
+    cancel = threading.Event()
+    missed = replace(_open_pr(9), labels=("Reverted",), base_accepted=None)
+
+    def fetch_reverted() -> list[OpenPR]:
+        calls.append("reverted")
+        return [missed]
+
+    def fetch_pr(number: int) -> _LivePR:
+        calls.append(f"base:{number}")
+        cancel.set()
+        raise RuntimeError("rate limited")
+
+    listing = pr_listing.select_listing(
+        _FEED_REPO,
+        memory=_memory_marked(timedelta(minutes=20)),
+        pr=None,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=lambda _repo, _authors, _cutoff: _STACK_FEED,
+        fetch_reverted=fetch_reverted,
+        fetch_pr=fetch_pr,
+        failed=[],
+        cancel_event=cancel,
+    )
+
+    assert calls == ["reverted", "base:1"]
+    assert listing.feed == [missed]
+
+
+def test_select_listing_adds_a_reverted_pr_missing_from_the_feed_without_reading_its_base(caplog):
+    missed = replace(_open_pr(9), labels=("Reverted",), base_accepted=None)
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        listing, _ = _select(_FEED_REPO, _memory_marked(timedelta(minutes=20)), _FEED, reverted=[missed])
+
+    assert listing.feed == [_FEED.prs[0], missed]
+    assert "1 open Reverted PR(s) missing from the change feed: [9]" in caplog.text
 
 
 @pytest.mark.parametrize(
