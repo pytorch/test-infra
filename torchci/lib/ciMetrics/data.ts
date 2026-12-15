@@ -1,6 +1,7 @@
 // Shapes /metrics query rows into bucketed series and range figures.
 // Queries bucket by the hour (UTC day past a month) or return events.
 
+import { QUEUE_MIN_SECONDS, QUEUE_WARN_SECONDS } from "lib/ciMetrics/metrics";
 import {
   bucketIndex,
   bucketSpan,
@@ -600,82 +601,103 @@ export function workflowLoad(
 
 /* ── Queue times historical: a row a machine type ── */
 
-export interface QueueTimeRow {
-  granularity_bucket: string;
-  // Mean across snapshots of each snapshot's longest queue.
-  avg_queue_s: number;
-  // Longest queue in the bucket; absent on older deploys (falls back to mean).
-  max_queue_s?: number;
+// Row of queue_waits_historical: what the jobs waiting for a machine type did
+// in a bucket, from job records. Each group comes with its number of jobs,
+// the longest any of them had waited (seconds), and that job's repository.
+export interface QueueWaitRow {
+  bucket: string;
   machine_type: string;
+  // Jobs a runner took in the bucket.
+  started: number;
+  started_s: number;
+  started_repo: string;
+  // Jobs that ended in the bucket and that no runner had taken.
+  never_started: number;
+  never_started_s: number;
+  never_started_repo: string;
+  // Jobs still waiting when the bucket ended.
+  queued: number;
+  queued_s: number;
+  queued_repo: string;
 }
 
 export interface QueueGridRow {
   name: string;
-  // The longest queue of each bucket, in hours; 0 where nothing queued. The
-  // bucket in progress also holds the queue as the live table reads it now.
+  // The longest wait of each bucket, in hours; 0 where no job waited.
   hours: number[];
+  // What is behind it: the bucket's row, null where the type had no job.
+  cells: (QueueWaitRow | null)[];
 }
 
 interface QueueGrid {
-  // Machine types queueing >= 1h in the range, plus count of those under 1h.
+  // Machine types where a job waited an hour or more in the range, plus the
+  // count of those that queued but never for an hour.
   rows: QueueGridRow[];
   calm: number;
 }
 
-// Orders rows with types queueing >= 1h now first (longest first, matching
-// the live table), then by most recent >= 1h bucket and its queue length.
+const QUEUED_HOURS = QUEUE_MIN_SECONDS / 3600;
+const LONG_HOURS = QUEUE_WARN_SECONDS / 3600;
+
+// A bucket's wait is the longest of its three groups: a job counts whether a
+// runner took it or not, and the cell's readout tables the three.
+//
+// Rows whose jobs have been queued an hour or more now lead, the longest
+// first (as the live table orders them); then by the latest bucket that held
+// an hour's wait, and by that wait.
 export function queueGrid(
-  rows: QueueTimeRow[],
-  range: MetricsRange,
-  nowSeconds: Map<string, number>
+  rows: QueueWaitRow[],
+  range: MetricsRange
 ): QueueGrid {
-  const byName = new Map<string, number[]>();
-  const hoursOf = (name: string) => {
-    if (!byName.has(name)) byName.set(name, zeros(range.n));
-    return byName.get(name)!;
-  };
+  const byName = new Map<string, QueueGridRow>();
   for (const row of rows) {
-    const i = indexOf(range, row.granularity_bucket);
+    const i = bucketStarting(range, parseQueryTime(row.bucket));
     if (i < 0) continue;
-    const hours = hoursOf(row.machine_type);
-    hours[i] = Math.max(
-      hours[i],
-      Number(row.max_queue_s ?? row.avg_queue_s) / 3600
-    );
-  }
-  // Snapshots come every quarter of an hour: the bucket in progress takes
-  // the live reading too, so that it never trails the table beside it.
-  if (range.open > 0) {
-    for (const [name, seconds] of nowSeconds) {
-      if (!(seconds > 0)) continue;
-      const hours = hoursOf(name);
-      hours[range.n - 1] = Math.max(hours[range.n - 1], seconds / 3600);
+    let held = byName.get(row.machine_type);
+    if (!held) {
+      held = {
+        name: row.machine_type,
+        hours: zeros(range.n),
+        cells: Array.from({ length: range.n }, () => null),
+      };
+      byName.set(row.machine_type, held);
     }
+    held.hours[i] =
+      Math.max(
+        Number(row.started_s),
+        Number(row.never_started_s),
+        Number(row.queued_s)
+      ) / 3600;
+    held.cells[i] = row;
   }
-  const all = Array.from(byName, ([name, hours]) => ({ name, hours })).filter(
-    (row) => row.hours.some((value) => value > 0)
+  const long = (row: QueueGridRow) =>
+    row.hours.some((value) => value >= LONG_HOURS);
+  const queued = Array.from(byName.values()).filter((row) =>
+    row.hours.some((value) => value >= QUEUED_HOURS)
   );
-  const lastHour = (row: QueueGridRow) => {
-    for (let i = range.n - 1; i >= 0; i--) if (row.hours[i] >= 1) return i;
+  const lastLong = (row: QueueGridRow) => {
+    for (let i = range.n - 1; i >= 0; i--) {
+      if (row.hours[i] >= LONG_HOURS) return i;
+    }
     return -1;
   };
-  const now = (row: QueueGridRow) => {
-    const seconds = nowSeconds.get(row.name) ?? 0;
-    return seconds >= 3600 ? seconds : 0;
+  // Seconds its jobs have queued so far, where that is an hour or more: those
+  // still waiting in the bucket in progress.
+  const longNow = (row: QueueGridRow) => {
+    const queued =
+      range.open > 0 ? Number(row.cells[range.n - 1]?.queued_s ?? 0) : 0;
+    return queued >= QUEUE_WARN_SECONDS ? queued : 0;
   };
-  const shown = all
-    .filter((row) => row.hours.some((value) => value >= 1))
-    .sort((a, b) => {
-      const byNow = now(b) - now(a);
-      if (byNow) return byNow;
-      const byLast = lastHour(b) - lastHour(a);
-      if (byLast) return byLast;
-      for (let i = range.n - 1; i >= 0; i--) {
-        if (a.hours[i] !== b.hours[i]) return b.hours[i] - a.hours[i];
-      }
-      return a.name < b.name ? -1 : 1;
-    });
-  return { rows: shown, calm: all.length - shown.length };
+  const shown = queued.filter(long).sort((a, b) => {
+    const last = lastLong(a);
+    return (
+      longNow(b) - longNow(a) ||
+      lastLong(b) - last ||
+      b.hours[last] - a.hours[last] ||
+      (a.name < b.name ? -1 : 1)
+    );
+  });
+  return { rows: shown, calm: queued.length - shown.length };
 }
 
 /* ── Job time-to-signal and Job duration ── */

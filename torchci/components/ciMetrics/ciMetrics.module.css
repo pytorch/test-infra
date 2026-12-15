@@ -1782,6 +1782,56 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
+/* A readout's table: names set left, figures set right and read down. The
+   card widens to hold its columns, never past the page: a long name gives
+   way first. */
+.tipWide {
+  max-width: min(440px, calc(100cqw - 16px));
+}
+.hud .tipTable {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  background: none;
+  color: inherit;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.hud .tipTable th,
+.hud .tipTable td {
+  padding: 0 0 0 16px;
+  font-weight: 600;
+  text-align: right;
+}
+.hud .tipTable thead th {
+  padding-bottom: 2px;
+  color: var(--ink3);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.hud .tipTable tbody th {
+  color: var(--ink2);
+  font-weight: 400;
+}
+.hud .tipTable .tipText {
+  text-align: left;
+}
+.hud .tipTable td.tipText {
+  max-width: min(176px, calc(100cqw - 270px));
+  overflow: hidden;
+  color: var(--ink2);
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+.hud .tipTable th:first-child {
+  padding-left: 0;
+}
+.hud .tipTable .tipFaint th,
+.hud .tipTable .tipFaint td {
+  color: var(--ink3);
+  font-weight: 400;
+}
 .tipNote {
   margin-top: 8px;
   padding-top: 8px;

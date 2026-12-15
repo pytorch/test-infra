@@ -1,17 +1,13 @@
-// What both queue tables cover: every repository of the listed orgs
-// (repo = "" means all of them), so the summary and the job list it drills
-// into always cover the same repos. Keep in sync with
-// scripts/updateQueueTimes.mjs, which snapshots the same scope into the
-// queue times history.
+import { QueueWaitRow } from "lib/ciMetrics/data";
+import { durationText, int } from "lib/ciMetrics/format";
+
+// What the queue tables and the queue history cover: every repository of the
+// listed orgs (repo = "" means all of them), so the summary, the job list it
+// drills into and the history always cover the same repos. Keep in sync with
+// scripts/updateQueueTimes.mjs, which snapshots the same scope.
 export const QUEUED_JOBS_SCOPE = {
   orgs: ["pytorch", "meta-pytorch"],
   repo: "",
-};
-
-// Override queue_times_historical's default filter (5 avg queued jobs or
-// fewer) so machine types listed in the live queue table appear here too.
-export const QUEUE_HISTORY_SCOPE = {
-  minQueuedJobs: 0,
 };
 
 /* ── Queued Jobs by Machine Type ── */
@@ -134,6 +130,52 @@ export function hiddenTypesText(types: string[]): string {
 
 export const STUCK_TIP =
   "A queued job is called stuck when its workflow run is over 6h old and has never been updated, the job itself never reached a runner, and some other job asking for exactly the same labels did reach one in the last hour. Labels are not the whole of what a job is scheduled against, so this can be wrong in either direction.";
+
+/* ── Queue times historical ── */
+
+// What a cell of the grid tables under its machine type's longest wait: the
+// bucket's jobs in three groups, by where each stood when the bucket ended.
+// Every cell has the same rows and columns, zeros included. Count and Queue
+// time are the live table's: a group's jobs and the longest any of them had
+// waited; Repo is that job's repository.
+export const QUEUE_CELL_HEAD = [
+  { label: "" },
+  { label: "Count" },
+  { label: "Queue time" },
+  { label: "Repo", text: true },
+];
+
+export function queueCellTable(
+  cell: QueueWaitRow | null
+): { cells: string[]; faint: boolean }[] {
+  const group = (
+    name: string,
+    jobs: number | undefined,
+    seconds: number | undefined,
+    repo: string | undefined
+  ) => {
+    const count = Number(jobs ?? 0);
+    return {
+      cells: [
+        name,
+        int(count),
+        count > 0 ? durationText(Number(seconds)) : "—",
+        (count > 0 && repoText(repo)) || "—",
+      ],
+      faint: count === 0,
+    };
+  };
+  return [
+    group("Started", cell?.started, cell?.started_s, cell?.started_repo),
+    group(
+      "Never started",
+      cell?.never_started,
+      cell?.never_started_s,
+      cell?.never_started_repo
+    ),
+    group("Queued", cell?.queued, cell?.queued_s, cell?.queued_repo),
+  ];
+}
 
 /* ── Jobs in Queue ── */
 

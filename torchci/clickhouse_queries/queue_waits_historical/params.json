@@ -1,0 +1,44 @@
+{
+  "params": {
+    "bucketSeconds": "UInt32",
+    "orgs": "Array(String)",
+    "repo": "String",
+    "startTime": "DateTime64(3)",
+    "stopTime": "DateTime64(3)"
+  },
+  "tests": [
+    {
+      "startTime": {
+        "from_now": -7
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 21600,
+      "orgs": ["pytorch", "meta-pytorch"],
+      "repo": ""
+    },
+    {
+      "startTime": {
+        "from_now": -30
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 43200,
+      "orgs": ["pytorch", "meta-pytorch"],
+      "repo": ""
+    },
+    {
+      "startTime": {
+        "from_now": -7
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 21600,
+      "orgs": ["pytorch"],
+      "repo": "pytorch"
+    }
+  ]
+}
