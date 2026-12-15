@@ -617,7 +617,7 @@ class TestRcEvidence(TestCase):
 
 @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
 class TestCollectionLifetime(TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.target = {**TARGET, "ref": "v2.16.0", "rc": ""}
         self.final = [
             {
