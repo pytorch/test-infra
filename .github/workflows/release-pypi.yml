@@ -16,6 +16,7 @@ on:
         type: choice
         default: torchao
         options:
+          - torch
           - torchao
           - torchtune
           - executorch
@@ -57,8 +58,12 @@ jobs:
 
             # Init release versions variables
             source ./release/release_versions.sh
-            # shellcheck disable=SC2086
-            version="${PACKAGE^^}_VERSION"
+            # torch's version variable is PYTORCH_VERSION, not TORCH_VERSION
+            if [[ ${PACKAGE} == 'torch' ]]; then
+              version="PYTORCH_VERSION"
+            else
+              version="${PACKAGE^^}_VERSION"
+            fi
             mkdir dist/
             # Only stdout is teed; --debug goes to stderr and stays in the job log.
             # shellcheck disable=SC2086
@@ -78,7 +83,12 @@ jobs:
         run: |
             set -euo pipefail
             source ./release/release_versions.sh
-            version="${PACKAGE^^}_VERSION"
+            # torch's version variable is PYTORCH_VERSION, not TORCH_VERSION
+            if [[ ${PACKAGE} == 'torch' ]]; then
+              version="PYTORCH_VERSION"
+            else
+              version="${PACKAGE^^}_VERSION"
+            fi
             ./release/summarize_promoted_files.sh \
               "${RUNNER_TEMP}/download.log" \
               "${PACKAGE} ${!version} - files to publish to PyPI" \
@@ -89,3 +99,5 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           verbose: true
+          # A rerun after a partial upload publishes only the files still missing
+          skip-existing: true
