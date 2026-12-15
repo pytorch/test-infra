@@ -11,6 +11,11 @@ a PR only when its author is in the evaluation cohort and it is not a draft, and
 back de-duplicated and sorted by number. A PR from the pulls endpoint also carries whether
 ``merge_authz.accepts_base``, trymerge's base rule matched by branch names, accepts it, judged from
 the listing's own payload.
+
+``select_listing`` picks each tick's source: a full GitHub listing, the GitHub fast listing, or, for
+``change_source: clickhouse``, the change feed (``change_feed.read_changes``), whose PRs on a base it
+cannot judge are judged on the live PR before the scan sees them; only an accepted base is kept for the
+next feed tick, and a refused one is read live again on each.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, NamedTuple
 
 from greenlight.constants import REVERTED_LABELS
@@ -33,6 +39,7 @@ if TYPE_CHECKING:
 
     from github import Github
 
+    from greenlight.change_feed import ChangeFeed
     from greenlight.github_types import (
         _BasedPR,
         _IssueClient,
@@ -42,10 +49,12 @@ if TYPE_CHECKING:
         _PullRequest,
         _RepoClient,
     )
+    from greenlight.repo_config import RepoEntry
     from greenlight.scan_memory import ScanMemory
 
     FetchFn = Callable[[Github, str, frozenset[str]], list["OpenPR"]]
     FetchUpdatedFn = Callable[[Github, str, frozenset[str], datetime], list["OpenPR"]]
+    ReadFeedFn = Callable[[str, frozenset[str], datetime], ChangeFeed | None]
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +184,66 @@ def default_fetch_updated(client: Github, repo: str, authors: frozenset[str], cu
     return _by_number([*walked, *reverted])
 
 
+@dataclass(frozen=True, slots=True)
+class TickListing:
+    """How one tick lists: ``full_tick`` for a full GitHub listing, else ``feed`` (the change feed's PRs) or None.
+
+    ``event_counts`` holds the change feed's per-PR event counts, empty for a GitHub listing.
+    """
+
+    full_tick: bool
+    feed: list[OpenPR] | None = None
+    event_counts: Mapping[int, int] = dataclasses.field(default_factory=dict)
+
+
+def select_listing(
+    entry: RepoEntry,
+    *,
+    memory: ScanMemory | None,
+    pr: int | None,
+    authors: frozenset[str],
+    listed_at: datetime,
+    window: timedelta,
+    read_feed: ReadFeedFn,
+    fetch_pr: Callable[[int], _BasedPR],
+    failed: list[int],
+    cancel_event: threading.Event,
+) -> TickListing:
+    """Pick the tick's listing: a full GitHub listing, the GitHub fast listing, or the change feed.
+
+    Without ``memory`` every tick is full. ``change_source: github`` and the ``--pr`` path list in full
+    once ``ScanMemory.full_tick_due``, else fast. ``change_source: clickhouse`` lists in full once its
+    ``full_tick_minutes`` are due, else reads the change feed since the review window's cutoff; when the
+    feed is unavailable it lists from GitHub, in full when the default full tick is due. A feed listing's
+    unknown bases are resolved first (``resolve_unknown_bases``); a full listing forgets every accepted
+    base kept, so each is read live again at least once per full tick.
+    """
+    if memory is None:
+        return TickListing(full_tick=True)
+    if pr is not None:
+        return TickListing(full_tick=memory.full_tick_due(listed_at))
+    if entry.change_source == "github":
+        full_tick = memory.full_tick_due(listed_at)
+    elif memory.full_tick_due(listed_at, interval=timedelta(minutes=entry.full_tick_minutes)):
+        full_tick = True
+    else:
+        feed = read_feed(entry.repo, authors, listed_at - window)
+        if feed is not None:
+            prs = resolve_unknown_bases(
+                feed.prs, memory=memory, fetch_pr=fetch_pr, failed=failed, cancel_event=cancel_event
+            )
+            return TickListing(full_tick=False, feed=prs, event_counts=feed.event_counts)
+        full_tick = memory.full_tick_due(listed_at)
+        logger.warning("change feed unavailable for %s; listing from GitHub (%s)", entry.repo, _kind(full_tick))
+    if full_tick:
+        memory.clear_bases()
+    return TickListing(full_tick=full_tick)
+
+
+def _kind(full_tick: bool) -> str:
+    return "full tick" if full_tick else "fast tick"
+
+
 def resolve_unknown_bases(
     prs: list[OpenPR],
     *,
@@ -247,19 +316,24 @@ def candidate_numbers(
     fetch: FetchFn,
     cutoff: datetime | None,
     fetch_updated: FetchUpdatedFn,
+    listed: list[OpenPR] | None = None,
 ) -> tuple[list[int], dict[int, datetime | None], dict[int, tuple[str, ...]], dict[int, str], dict[int, str | None]]:
     """Return the candidate PR numbers with their ``updated_at``, labels, author, and head.
 
-    With no ``cutoff`` the listing is full (``fetch``); with one it is fast (``fetch_updated``). The
-    ``--pr`` path has no listing to read labels, an author or a head from, so it returns none: the one
-    caller that needs labels (``revert_guard``) fetches that single PR's, and the PR's author and
-    authority come from its gate. A PR listed on a base ``merge_authz.accepts_base`` refuses is still a
-    candidate but gets no author, so the scan treats it as shadow.
+    ``listed``, the change feed's PRs, is used as it is; otherwise with no ``cutoff`` the listing is full
+    (``fetch``) and with one it is fast (``fetch_updated``). The ``--pr`` path has no listing to read
+    labels, an author or a head from, so it returns none: the one caller that needs labels
+    (``revert_guard``) fetches that single PR's, and the PR's author and authority come from its gate. A
+    PR listed on a base ``merge_authz.accepts_base`` refuses is still a candidate but gets no author, so
+    the scan treats it as shadow.
     """
     if pr is not None:
         logger.info("targeting single PR #%d in %s", pr, repo)
         return [pr], {}, {}, {}, {}
-    if cutoff is None:
+    if listed is not None:
+        open_prs = listed
+        tick = "ClickHouse fast tick"
+    elif cutoff is None:
         open_prs = fetch(client, repo, authors)
         tick = "full tick"
     else:

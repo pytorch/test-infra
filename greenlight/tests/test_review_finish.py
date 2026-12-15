@@ -89,6 +89,7 @@ def _prepared(**overrides: Any) -> PreparedScan:
         "labels_by_number": {1: ()},
         "head_sha_by_number": {1: "h" * 40},
         "updated_at_by_number": {1: _NOW},
+        "event_counts": {},
         "cancel_event": cancel_event,
         "poke": _unreachable,
         "fingerprint": _unreachable,
@@ -358,3 +359,22 @@ def test_authority_abandoned_prs_are_reported_and_deduplicated_against_failed(op
         review_finish.finish(prepared, optional=optional)
 
     assert str(excinfo.value) == "2 PR(s) failed during scan: [1, 2]; 1 PR(s) abandoned due to rate limit: [3]"
+
+
+def test_the_prepared_event_counts_reach_the_fingerprint_cache(monkeypatch):
+    seen: dict[str, Any] = {}
+
+    class _Stop(Exception):
+        pass
+
+    def spy(memory: ScanMemory, **kwargs: Any) -> NoReturn:
+        seen.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(review_finish, "FingerprintCache", spy)
+
+    with pytest.raises(_Stop):
+        review_finish.finish(_prepared(memory=ScanMemory(), full_tick=False, event_counts={1: 4}))
+
+    assert seen["event_counts"] == {1: 4}
+    assert seen["reuse"] is True
