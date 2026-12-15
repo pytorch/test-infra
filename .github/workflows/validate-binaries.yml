@@ -1,4 +1,5 @@
 name: Validate binaries
+run-name: Validate binaries (channel=${{ inputs.channel }}, os=${{ inputs.os }}, version=${{ inputs.version == '' && 'default' || 'explicit' }})
 
 # A reusable workflow that triggers a set of jobs that perform a smoke test / validation of pytorch binaries.
 # Optionally restricts validation to the specified OS and channel.
