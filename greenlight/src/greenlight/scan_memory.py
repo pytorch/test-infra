@@ -6,7 +6,10 @@ it between processes (``ScanMemory.to_bytes`` / ``ScanMemory.from_bytes``, forma
 blob it cannot read, any other version's included, starts cold. The stored form keeps each
 fingerprint result's full key (``fingerprint_cache.FingerprintKey``), the change feed's accepted
 bases, and the last readable config's whole entry, ``change_source`` and ``full_tick_minutes``
-included. It is read and written from the main thread only.
+included. It is read and written from the main thread only. A ``gate`` repo's approval-backing memory
+(``backing_memory``) is an optional ``backing`` part of the stored form, left out while it is cold, with its
+own version: missing or of another version it starts cold alone, and one that does not decode starts cold
+alone too, logged and noted for the next backing report.
 """
 
 from __future__ import annotations
@@ -16,24 +19,34 @@ import functools
 import gzip
 import json
 import logging
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self, cast, get_args
 
 from greenlight import repo_config
+from greenlight.backing_memory import BackingMemory, BackingVersionError, backing_form, backing_from_form
 from greenlight.constants import (
-    FINGERPRINT_QUIET,
     FULL_TICK_INTERVAL,
     FULL_TICK_TOLERANCE,
     MAX_FULL_TICK_MINUTES,
     MIN_FULL_TICK_MINUTES,
+)
+from greenlight.drain_pass import (
+    DrainPass,
+    as_int,
+    as_str,
+    drain_pass_form,
+    drain_pass_from_form,
+    from_us,
+    of_type,
+    or_none,
+    to_us,
 )
 from greenlight.fingerprint_cache import FingerprintEntry, FingerprintKey
 from greenlight.guards import IterationTimeout
 from greenlight.review_gate import ReviewSkip
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Collection, Mapping
 
     # A PR's head SHA, base ref and head ref as the change feed listed it.
     type BaseKey = tuple[str, str, str]
@@ -41,37 +54,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-@dataclass(slots=True)
-class DrainPass:
-    """One pass of the ``off`` drain over a repo's open PRs (``drain``).
-
-    ``recorded`` holds the PRs that had a ledger row when the pass started (the queue's first part);
-    ``visited`` holds every queue key the pass has already checked or skipped as clean; ``clean`` maps
-    each PR found with no live approval to the listed ``updated_at`` it was found at, kept only once
-    that ``updated_at`` was ``FINGERPRINT_QUIET`` old. ``blocker`` says why the pass cannot complete
-    the drain even if it finds nothing (review runs older than the off switch were unfinished when it
-    started), or is None.
-    """
-
-    number: int
-    blocker: str | None
-    recorded: frozenset[int] = frozenset()
-    visited: set[tuple[int, int]] = field(default_factory=set)
-    clean: dict[int, datetime] = field(default_factory=dict)
-    checked: int = 0
-    dismissed: int = 0
-    failures: int = 0
-
-    def is_clean(self, number: int, updated_at: datetime | None) -> bool:
-        return updated_at is not None and self.clean.get(number) == updated_at
-
-    def remember_clean(self, number: int, updated_at: datetime | None, now: datetime) -> None:
-        if updated_at is not None and now - updated_at >= FINGERPRINT_QUIET:
-            self.clean[number] = updated_at
-
-
 class ScanMemory:
-    """When the last full listing tick that completed started, the results to reuse, and the drain.
+    """When the last full listing tick that completed started, the results to reuse, the drain, and a ``gate``
+    repo's approval-backing check (``backing``), which ``clear_drain`` never touches.
 
     The results are the fingerprint results (``fingerprint_cache``) and the change feed's accepted bases
     (``pr_listing.resolve_unknown_bases``), each kept under the PR as it was listed; a refused base is
@@ -99,6 +84,7 @@ class ScanMemory:
         self.last_settings: repo_config.Settings | None = None
         self.last_settings_etag: str | None = None
         self.last_settings_raw: bytes | None = None
+        self.backing = BackingMemory()
 
     def full_tick_due(self, now: datetime, *, interval: timedelta = FULL_TICK_INTERVAL) -> bool:
         if self._last_full_tick_started is None:
@@ -151,6 +137,10 @@ class ScanMemory:
         self._drain_pass = None
         self._drain_completed_by = None
 
+    def clear_backing(self) -> None:
+        """Forget the approval-backing check: the repo does not back approvals, so a later switch on starts cold."""
+        self.backing = BackingMemory()
+
     def drain_pass(self) -> DrainPass | None:
         return self._drain_pass
 
@@ -174,18 +164,19 @@ class ScanMemory:
         return self._off_since is not None or self._drain_pass is not None or self._drain_completed_by is not None
 
     def to_bytes(self) -> bytes:
-        """Every field, as versioned gzip-compressed JSON; each distinct approvers digest is stored once."""
+        """Every field, as versioned gzip-compressed JSON; each distinct approvers digest is stored once, and a
+        cold approval-backing memory is left out."""
         digests: dict[str, int] = {}
         rows = [_row(number, entry, digests) for number, entry in self._fingerprints.items()]
-        form = {
+        form: dict[str, Any] = {
             "version": MEMORY_FORMAT_VERSION,
-            "last_full_tick_started": _opt(self._last_full_tick_started, _us),
+            "last_full_tick_started": or_none(self._last_full_tick_started, to_us),
             "digests": list(digests),
             "fingerprints": rows,
             "bases": [[number, *key] for number, key in self._bases.items()],
-            "off_since": _opt(self._off_since, _us),
+            "off_since": or_none(self._off_since, to_us),
             "drain_passes": self._drain_passes,
-            "drain_pass": None if self._drain_pass is None else _pass_form(self._drain_pass),
+            "drain_pass": None if self._drain_pass is None else drain_pass_form(self._drain_pass),
             "drain_completed_by": self._drain_completed_by,
             "last_settings": None if self.last_settings is None else _settings_form(self.last_settings),
             "last_settings_etag": self.last_settings_etag,
@@ -193,6 +184,8 @@ class ScanMemory:
                 None if self.last_settings_raw is None else base64.b64encode(self.last_settings_raw).decode("ascii")
             ),
         }
+        if self.backing != BackingMemory():
+            form["backing"] = backing_form(self.backing)
         return gzip.compress(json.dumps(form, separators=(",", ":")).encode(), mtime=0)
 
     @classmethod
@@ -203,22 +196,23 @@ class ScanMemory:
         fingerprint rows carry no event count, so they are dropped, and it held no bases.
         """
         try:
-            form = _of(json.loads(gzip.decompress(data)), dict)
+            form = of_type(json.loads(gzip.decompress(data)), dict)
             if type(version := form.get("version")) is not int or version not in _READABLE_VERSIONS:
                 raise ValueError(f"unknown scan memory version {version!r}")
             memory = cls()
-            memory._last_full_tick_started = _opt(form["last_full_tick_started"], _time)
+            memory._last_full_tick_started = or_none(form["last_full_tick_started"], from_us)
             if version == MEMORY_FORMAT_VERSION:
-                digests = [_str(d) for d in _of(form["digests"], list)]
-                memory._fingerprints = dict(_fingerprint(row, digests) for row in _of(form["fingerprints"], list))
-                memory._bases = dict(_base(row) for row in _of(form["bases"], list))
-            memory._off_since = _opt(form["off_since"], _time)
-            memory._drain_passes = _int(form["drain_passes"])
-            memory._drain_pass = _opt(form["drain_pass"], _drain_pass)
-            memory._drain_completed_by = _opt(form["drain_completed_by"], _int)
-            memory.last_settings = _opt(form["last_settings"], functools.partial(_settings, version=version))
-            memory.last_settings_etag = _opt(form["last_settings_etag"], _str)
-            memory.last_settings_raw = _opt(form["last_settings_raw"], _raw)
+                digests = [as_str(d) for d in of_type(form["digests"], list)]
+                memory._fingerprints = dict(_fingerprint(row, digests) for row in of_type(form["fingerprints"], list))
+                memory._bases = dict(_base(row) for row in of_type(form["bases"], list))
+            memory._off_since = or_none(form["off_since"], from_us)
+            memory._drain_passes = as_int(form["drain_passes"])
+            memory._drain_pass = or_none(form["drain_pass"], drain_pass_from_form)
+            memory._drain_completed_by = or_none(form["drain_completed_by"], as_int)
+            memory.last_settings = or_none(form["last_settings"], functools.partial(_settings, version=version))
+            memory.last_settings_etag = or_none(form["last_settings_etag"], as_str)
+            memory.last_settings_raw = or_none(form["last_settings_raw"], _raw)
+            memory.backing = _backing(form.get("backing"))
         except IterationTimeout:
             raise
         except Exception:
@@ -230,8 +224,6 @@ class ScanMemory:
 MEMORY_FORMAT_VERSION = 2
 _V1 = 1
 _READABLE_VERSIONS = (_V1, MEMORY_FORMAT_VERSION)
-_EPOCH = datetime(1970, 1, 1)
-_MICROSECOND = timedelta(microseconds=1)
 _SETTINGS_KINDS: tuple[str, ...] = get_args(repo_config.SettingsKind)
 _ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
     "status_comment": repo_config.STATUS_COMMENTS,
@@ -245,9 +237,23 @@ _FULL_TICK = "full_tick_minutes"
 _V1_ENTRY_FIELDS = tuple(name for name in _ENTRY_FIELDS if name != "change_source")
 
 
-def _us(value: datetime) -> int:
-    """A naive datetime as whole microseconds since the epoch: exact, and refuses an aware one."""
-    return (value - _EPOCH) // _MICROSECOND
+def _backing(form: object) -> BackingMemory:
+    """The stored approval-backing memory; a cold one for none or another version, or, noted in it, for a form
+    that does not decode."""
+    if form is None:
+        return BackingMemory()
+    try:
+        return backing_from_form(form)
+    except IterationTimeout:
+        raise
+    except BackingVersionError as exc:
+        logger.warning("%s; starting it cold", exc)
+        return BackingMemory()
+    except Exception as exc:
+        logger.error("cannot decode the stored approval-backing memory; starting it cold", exc_info=True)
+        return BackingMemory(
+            decode_error=f"its stored approval-backing memory did not decode ({exc!r}); it started cold"
+        )
 
 
 def _row(number: int, entry: FingerprintEntry, digests: dict[str, int]) -> list[object]:
@@ -257,23 +263,10 @@ def _row(number: int, entry: FingerprintEntry, digests: dict[str, int]) -> list[
     """
     key, result = entry.key, entry.result
     digest = digests.setdefault(key.approvers_digest, len(digests))
-    row: list[object] = [number, _us(key.updated_at), key.head_sha, digest, key.event_count]
+    row: list[object] = [number, to_us(key.updated_at), key.head_sha, digest, key.event_count]
     if isinstance(result, ReviewSkip):
         return [*row, "s", result.reason, result.detail]
     return [*row, "h", None if result[0] == key.head_sha else result[0], result[1]]
-
-
-def _pass_form(drain: DrainPass) -> dict[str, Any]:
-    return {
-        "number": drain.number,
-        "blocker": drain.blocker,
-        "recorded": sorted(drain.recorded),
-        "visited": sorted(drain.visited),
-        "clean": [[number, _us(at)] for number, at in drain.clean.items()],
-        "checked": drain.checked,
-        "dismissed": drain.dismissed,
-        "failures": drain.failures,
-    }
 
 
 def _settings_form(settings: repo_config.Settings) -> dict[str, Any]:
@@ -287,90 +280,49 @@ def _settings_form(settings: repo_config.Settings) -> dict[str, Any]:
     }
 
 
-def _of[T](value: object, kind: type[T]) -> T:
-    if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
-        raise TypeError(f"expected {kind.__name__}, got {type(value).__name__}")
-    return value
-
-
-def _int(value: object) -> int:
-    return _of(value, int)
-
-
-def _str(value: object) -> str:
-    return _of(value, str)
-
-
-def _opt[V, T](value: V | None, parse: Callable[[V], T]) -> T | None:
-    return None if value is None else parse(value)
-
-
-def _time(value: object) -> datetime:
-    return _EPOCH + _int(value) * _MICROSECOND
-
-
 def _choice(value: object, allowed: tuple[str, ...]) -> str:
-    if (text := _str(value)) not in allowed:
+    if (text := as_str(value)) not in allowed:
         raise ValueError(f"{text!r} is not one of {list(allowed)}")
     return text
 
 
 def _raw(value: object) -> bytes:
-    return base64.b64decode(_str(value), validate=True)
+    return base64.b64decode(as_str(value), validate=True)
 
 
 def _fingerprint(row: object, digests: list[str]) -> tuple[int, FingerprintEntry]:
-    number, updated_at, head_sha, digest, event_count, kind, first, second = _of(row, list)
-    key = FingerprintKey(_time(updated_at), _str(head_sha), digests[_int(digest)], _int(event_count))
+    number, updated_at, head_sha, digest, event_count, kind, first, second = of_type(row, list)
+    key = FingerprintKey(from_us(updated_at), as_str(head_sha), digests[as_int(digest)], as_int(event_count))
     if kind == "h":
-        return _int(number), FingerprintEntry(key, (key.head_sha if first is None else _str(first), _str(second)))
+        return as_int(number), FingerprintEntry(key, (key.head_sha if first is None else as_str(first), as_str(second)))
     if kind == "s":
-        return _int(number), FingerprintEntry(key, ReviewSkip(_str(first), _str(second)))
+        return as_int(number), FingerprintEntry(key, ReviewSkip(as_str(first), as_str(second)))
     raise ValueError(f"unknown fingerprint result kind {kind!r}")
 
 
 def _base(row: object) -> tuple[int, BaseKey]:
-    number, head_sha, base_ref, head_ref = _of(row, list)
-    return _int(number), (_str(head_sha), _str(base_ref), _str(head_ref))
-
-
-def _pair(value: object) -> tuple[int, int]:
-    first, second = _of(value, list)
-    return _int(first), _int(second)
-
-
-def _drain_pass(value: object) -> DrainPass:
-    form = _of(value, dict)
-    return DrainPass(
-        _int(form["number"]),
-        _opt(form["blocker"], _str),
-        frozenset(_int(n) for n in _of(form["recorded"], list)),
-        {_pair(key) for key in _of(form["visited"], list)},
-        {number: _time(at) for number, at in map(_pair, _of(form["clean"], list))},
-        _int(form["checked"]),
-        _int(form["dismissed"]),
-        _int(form["failures"]),
-    )
+    number, head_sha, base_ref, head_ref = of_type(row, list)
+    return as_int(number), (as_str(head_sha), as_str(base_ref), as_str(head_ref))
 
 
 def _entry(value: object, version: int) -> repo_config.RepoEntry:
     """An entry; a version-1 one has no ``change_source`` or ``full_tick_minutes`` and takes their defaults."""
-    form = _of(value, dict)
+    form = of_type(value, dict)
     names = _V1_ENTRY_FIELDS if version == _V1 else tuple(_ENTRY_FIELDS)
     fields: dict[str, Any] = {name: _choice(form[name], _ENTRY_FIELDS[name]) for name in names}
     if version != _V1:
-        if not MIN_FULL_TICK_MINUTES <= (minutes := _int(form[_FULL_TICK])) <= MAX_FULL_TICK_MINUTES:
+        if not MIN_FULL_TICK_MINUTES <= (minutes := as_int(form[_FULL_TICK])) <= MAX_FULL_TICK_MINUTES:
             raise ValueError(f"{_FULL_TICK} {minutes} is outside {MIN_FULL_TICK_MINUTES}..{MAX_FULL_TICK_MINUTES}")
         fields[_FULL_TICK] = minutes
-    return repo_config.RepoEntry(_str(form["repo"]), **fields)
+    return repo_config.RepoEntry(as_str(form["repo"]), **fields)
 
 
 def _settings(value: object, *, version: int) -> repo_config.Settings:
-    form = _of(value, dict)
+    form = of_type(value, dict)
     return repo_config.Settings(
-        _str(form["repo"]),
+        as_str(form["repo"]),
         cast("repo_config.SettingsKind", _choice(form["kind"], _SETTINGS_KINDS)),
-        _opt(form["entry"], functools.partial(_entry, version=version)),
-        _of(form["served"], bool),
-        _opt(form["problem"], _str),
+        or_none(form["entry"], functools.partial(_entry, version=version)),
+        of_type(form["served"], bool),
+        or_none(form["problem"], as_str),
     )

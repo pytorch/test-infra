@@ -1,6 +1,7 @@
 """Dispatch the review scan's candidates and record each dispatch.
 
-The ``--max`` cap goes to the stalest candidates first. A dispatched PR gets an
+The ``--max`` cap goes to the stalest candidates first, and no dispatch starts once the worker's deadline
+has passed; the rest are deferred to the next scan. A dispatched PR gets an
 ``AI_REVIEW_DISPATCHED`` marker row and, once that row is written and unless the PR is shadow, a
 Dr. CI poke.
 """
@@ -8,6 +9,7 @@ Dr. CI poke.
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Protocol
 
 from greenlight.guards import IterationTimeout
@@ -84,11 +86,17 @@ def _dispatch_pending(
     emit_dispatched: Callable[..., None],
     poke: Callable[[int], None],
     shadow_for_pr: Callable[[int], bool],
+    deadline: float | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> list[int]:
     ordered = sorted(pending, key=_staleness_key)
     limit = len(ordered) if max_dispatches is None else max(0, max_dispatches)
     dispatch_failed: list[int] = []
-    for candidate in ordered[:limit]:
+    for index, candidate in enumerate(ordered[:limit]):
+        if deadline is not None and monotonic() >= deadline:
+            for late in ordered[index:limit]:
+                logger.info("deferred PR #%d dispatch: the worker deadline has passed", late.pr_number)
+            break
         # Resolved once per candidate so the workflow input, the marker row, and the poke decision
         # can never disagree about which cohort this PR is in.
         shadow = shadow_for_pr(candidate.pr_number)

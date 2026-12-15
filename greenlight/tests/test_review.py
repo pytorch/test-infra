@@ -307,6 +307,7 @@ def _run_scan(
     feed: ChangeFeed | None = None,
     get_pr_errors: dict[int, Exception] | None = None,
     live_labels: dict[int, tuple[str, ...]] | None = None,
+    deadline: float | None = None,
 ) -> _Scan:
     states = states or {}
     repos_seen: set[str] = set()
@@ -483,6 +484,7 @@ def _run_scan(
             resolve_merge_rules=fake_resolve_merge_rules,
             now=clock or (lambda: now),
             memory=memory,
+            deadline=deadline,
         )
 
     # A pass that must fail is still observed: every fake has recorded into the lists by the time
@@ -529,6 +531,20 @@ def test_never_reviewed_dispatches(make_config):
     assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
     assert scan.fingerprinted == [1]
     assert scan.read_calls == [(TARGET_REPO, [1])]
+
+
+def test_a_passed_worker_deadline_defers_the_optional_work(make_config):
+    scan = _run_scan(make_config, listed=[_open_pr(1)], fingerprints={1: ("headsha1", _HASH_A)}, deadline=0.0)
+
+    assert scan.dispatched == []
+    assert scan.fingerprinted == []
+    assert scan.read_calls == [(TARGET_REPO, [1])]
+
+
+def test_a_worker_deadline_still_ahead_dispatches(make_config):
+    scan = _run_scan(make_config, listed=[_open_pr(1)], fingerprints={1: ("headsha1", _HASH_A)}, deadline=float("inf"))
+
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
 def test_dispatch_emits_dispatched_marker_never_reviewed(make_config):

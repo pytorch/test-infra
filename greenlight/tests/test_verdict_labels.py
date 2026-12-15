@@ -165,8 +165,9 @@ class _Scan:
 
     ``rows`` maps a PR to the gate row and verdict the reader returns for it, ``fresh`` the labels a
     fetched PR carries (its listed ones by default), ``closed`` the PRs a fetch finds closed,
-    ``elapsed`` the successive clock reads after ``_LISTED_AT`` (the last one repeats), and ``fail`` a
-    PR's failing step: ``fetch``, ``state``, ``labels``, ``remove`` or ``add``.
+    ``elapsed`` the successive clock reads after ``_LISTED_AT`` (the last one repeats), ``fail`` a
+    PR's failing step: ``fetch``, ``state``, ``labels``, ``remove`` or ``add``, and ``worker`` the
+    successive reads of the worker's monotonic clock (the last one repeats) against ``deadline``.
     """
 
     labels: Mapping[int, Sequence[str]]
@@ -188,6 +189,9 @@ class _Scan:
     prs: dict[int, _FakePR] = field(default_factory=dict)
     clock_reads: int = 0
     repo: str = TARGET_REPO
+    deadline: float | None = None
+    worker: Sequence[float] = (0.0,)
+    worker_reads: int = 0
 
     def run(self) -> None:
         verdict_labels.label_listed_prs(
@@ -204,6 +208,8 @@ class _Scan:
                 listed_at=_LISTED_AT,
                 clock=self._clock,
                 timeout=self.timeout,
+                deadline=self.deadline,
+                monotonic=self._monotonic,
             ),
             read_gate_rows=self._read,
         )
@@ -226,6 +232,11 @@ class _Scan:
         state = "closed" if number in self.closed else "open"
         pr = self.prs[number] = _FakePR(fresh.get(number, ()), state=state, fail=fail)
         return pr
+
+    def _monotonic(self) -> float:
+        reading = self.worker[min(self.worker_reads, len(self.worker) - 1)]
+        self.worker_reads += 1
+        return reading
 
     def _clock(self) -> datetime:
         offset = self.elapsed[min(self.clock_reads, len(self.elapsed) - 1)]
@@ -889,6 +900,39 @@ def test_the_pass_ends_at_the_first_pr_it_reaches_past_the_deadline_even_if_the_
     scan.run()
 
     assert scan.fetched == []
+
+
+def test_a_tick_past_the_worker_deadline_skips_the_pass_without_reading_clickhouse():
+    scan = _Scan(labels={5: []}, rows={5: (_LAND, _LAND)}, recent=[5], eligible=[5], deadline=10.0, worker=[10.0])
+
+    scan.run()
+
+    assert (scan.reads, scan.fetched) == ([], [])
+
+
+def test_the_pass_starts_no_pr_once_the_worker_deadline_is_reached_inside_the_label_deadline(caplog):
+    scan = _Scan(
+        labels={3: [], 5: [], 7: []},
+        rows={3: (_LAND, _LAND), 5: (_LAND, _LAND), 7: (_LAND, _LAND)},
+        recent=[3, 5, 7],
+        eligible=[3, 5, 7],
+        deadline=10.0,
+        worker=[0.0, 9.0, 10.0],
+    )
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan.run()
+
+    assert scan.fetched == [3]
+    assert "label pass deadline reached at PR #5; the rest wait for the next scan" in caplog.text
+
+
+def test_a_pass_without_a_worker_deadline_never_reads_the_worker_clock():
+    scan = _Scan(labels={5: []}, rows={5: (_LAND, _LAND)}, recent=[5], eligible=[5])
+
+    scan.run()
+
+    assert (scan.fetched, scan.worker_reads) == ([5], 0)
 
 
 def _failing_scan(step: str, error: Exception) -> _Scan:

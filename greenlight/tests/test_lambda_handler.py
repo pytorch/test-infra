@@ -16,7 +16,7 @@ import pytest
 
 from greenlight import cli, discovery, lambda_handler, repo_scan
 from greenlight.config import Config
-from greenlight.constants import FINGERPRINT_QUIET
+from greenlight.constants import FINGERPRINT_QUIET, WORKER_DEADLINE_SECONDS
 from greenlight.exit_codes import EXIT_OK
 from greenlight.fingerprint_cache import FingerprintCache
 from greenlight.merge_authz import MergeRulesSnapshot, compile_rule
@@ -407,11 +407,26 @@ def test_worker_scan_arguments_match_the_cli_review_path(fakes, monkeypatch):
 
     lambda_handler.handler(_worker(), object())
 
-    worker_only = {"eligibility_caches", "memories", "build_github", "build_eligibility_github", "on_memory_checkpoint"}
+    worker_only = {
+        "eligibility_caches",
+        "memories",
+        "build_github",
+        "build_eligibility_github",
+        "on_memory_checkpoint",
+        "deadline",
+    }
     cli_kwargs = {k: v for k, v in captured[0].keywords.items() if k not in worker_only}
     worker_kwargs = {k: v for k, v in fakes.scan.kwargs.items() if k not in worker_only}
     assert captured[0].func is repo_scan.scan_repo
     assert worker_kwargs == cli_kwargs
+
+
+def test_worker_scan_deadline_is_the_worker_budget_from_the_start_of_the_invocation(fakes, monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
+
+    lambda_handler.handler(_worker(), object())
+
+    assert fakes.scan.kwargs["deadline"] == 1000.0 + WORKER_DEADLINE_SECONDS
 
 
 @pytest.mark.parametrize(

@@ -131,6 +131,8 @@ BACKING_DEADLINE = timedelta(seconds=120)
 WORKER_DEADLINE_SECONDS = 240.0
 DRAIN_PRS_PER_TICK = 100
 
+# The scan Lambda's EventBridge schedule, rate(2 minutes): how often a repo's check runs, at most.
+TICK_INTERVAL = timedelta(minutes=2)
 FULL_TICK_INTERVAL = timedelta(minutes=15)
 # A tick scheduled one interval after a full tick can start slightly early; the tolerance keeps it a
 # full tick instead of pushing the full listing back a whole schedule period.

@@ -378,3 +378,67 @@ def test_the_prepared_event_counts_reach_the_fingerprint_cache(monkeypatch):
 
     assert seen["event_counts"] == {1: 4}
     assert seen["reuse"] is True
+
+
+def test_a_scan_past_the_worker_deadline_defers_all_its_optional_work_and_is_no_full_tick(caplog):
+    memory = ScanMemory()
+    prepared = _prepared(memory=memory, full_tick=True, deadline=100.0, monotonic=lambda: 100.0, failed=[])
+
+    with caplog.at_level("WARNING", logger="greenlight"):
+        review_finish.finish(prepared)
+
+    assert memory.full_tick_due(_NOW + timedelta(minutes=1))
+    assert "the worker deadline has passed; the fan-out, dispatch and labels of 1 PR(s) wait" in caplog.text
+
+
+def test_a_past_deadline_still_raises_the_safety_works_failures():
+    prepared = _prepared(deadline=100.0, monotonic=lambda: 101.0, failed=[4])
+
+    with pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[4\]"):
+        review_finish.finish(prepared)
+
+
+def test_a_scan_before_its_deadline_hands_the_deadline_to_the_dispatches_and_the_label_pass():
+    seen: dict[str, object] = {}
+    clock = lambda: 50.0  # noqa: E731
+
+    def dispatch(_client, number, _head, _hash, _ref, *, shadow, repo):
+        seen["dispatch"] = number
+
+    def label_prs(label_pass):
+        seen["labels"] = (label_pass.deadline, label_pass.monotonic)
+
+    memory = ScanMemory()
+    prepared = _prepared(
+        memory=memory,
+        build_github=lambda _token, **_kwargs: object(),
+        fingerprint=lambda *_args: ("h" * 40, _HASH),
+        dispatch=dispatch,
+        emit_dispatched=lambda **_kwargs: None,
+        poke=lambda _number: None,
+        label_prs=label_prs,
+        deadline=100.0,
+        monotonic=clock,
+    )
+
+    review_finish.finish(prepared)
+
+    assert seen == {"dispatch": 1, "labels": (100.0, clock)}
+    assert not memory.full_tick_due(_NOW + timedelta(minutes=1))
+
+
+def test_the_dispatch_phase_reached_past_the_deadline_dispatches_nothing():
+    times = iter([50.0, 150.0])
+    seen: dict[str, object] = {}
+    prepared = _prepared(
+        build_github=lambda _token, **_kwargs: object(),
+        fingerprint=lambda *_args: ("h" * 40, _HASH),
+        dispatch=_unreachable,
+        label_prs=lambda label_pass: seen.setdefault("labels", label_pass.deadline),
+        deadline=100.0,
+        monotonic=lambda: next(times),
+    )
+
+    review_finish.finish(prepared)
+
+    assert seen == {"labels": 100.0}

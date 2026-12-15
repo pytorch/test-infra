@@ -12,6 +12,9 @@ reverted, kept by the recency filter or Stale-skipped. ``optional=False`` (a saf
 all of the optional work and only raises the safety work's errors; a full tick whose safety work met
 no rate limit clears any kept fingerprints and still counts as the last full tick, so a safety-only
 repo is not listed in full on every tick and never reuses pre-outage fingerprints when served again.
+A scan whose worker ``deadline`` has passed before its optional work starts defers all of it to the next
+tick, logged and not an error, and does not count as a full tick; one that reaches the dispatch phase
+hands the deadline to the dispatches and the label pass, which start nothing past it.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import queue
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -59,7 +63,10 @@ _FINGERPRINT_SECONDS_BETWEEN_REQUESTS = 0.5
 
 @dataclass(slots=True)
 class PreparedScan:
-    """One repo's scan after its safety work: what ``finish`` needs, and the failures so far."""
+    """One repo's scan after its safety work: what ``finish`` needs, and the failures so far.
+
+    ``deadline`` is the worker's, on ``monotonic``, or None for none.
+    """
 
     entry: RepoEntry
     client: Github
@@ -97,6 +104,8 @@ class PreparedScan:
     upsert_comment: Callable[..., None]
     now: Callable[[], datetime]
     failed: list[int] = field(default_factory=list)
+    deadline: float | None = None
+    monotonic: Callable[[], float] = time.monotonic
 
 
 def finish(prepared: PreparedScan, *, optional: bool = True) -> None:
@@ -130,6 +139,13 @@ def _mark_full_tick(scan: PreparedScan) -> None:
 def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
     """Fan out, dispatch, label and post refusals; return the PRs whose dispatch failed."""
     repo = scan.entry.repo
+    if scan.deadline is not None and scan.monotonic() >= scan.deadline:
+        logger.warning(
+            "%s: the worker deadline has passed; the fan-out, dispatch and labels of %d PR(s) wait for the next tick",
+            repo,
+            len(scan.fingerprint_numbers),
+        )
+        return []
     skips: list[tuple[int, ReviewSkip]] = []
     worker_count = min(_FINGERPRINT_WORKERS, len(scan.fingerprint_numbers))
     # PyGithub is not thread-safe, so each concurrent task borrows a client for its
@@ -225,6 +241,8 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
             emit_dispatched=scan.emit_dispatched,
             poke=scan.poke,
             shadow_for_pr=scan.authority.shadow,
+            deadline=scan.deadline,
+            monotonic=scan.monotonic,
         )
         if scan.pr is None:
             scan.label_prs(
@@ -241,6 +259,8 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
                     listed_at=scan.listed_at,
                     clock=scan.now,
                     timeout=scan.timeout,
+                    deadline=scan.deadline,
+                    monotonic=scan.monotonic,
                 )
             )
     # Only the --pr recheck path on non-shadow repos posts refusals; a listing-scan skip gets no

@@ -23,7 +23,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, NamedTuple
 
-from greenlight import discovery, github_client, repo_scan, runner
+from greenlight import constants, discovery, github_client, repo_scan, runner
 from greenlight.config import Config
 from greenlight.constants import BOT_LOGIN_SUFFIX, DEFAULT_TIMEOUT_MINUTES, DISPATCH_REPO, is_app_login, validate_repo
 from greenlight.log import configure_logging
@@ -328,7 +328,7 @@ def _save_eligibility(store: ScanStore, repo: str, caches: repo_scan.Eligibility
         store.save_eligibility(repo, newest)
 
 
-def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: float) -> None:
+def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: float, deadline: float) -> None:
     source = f"secret {env.secret_store_name!r}"
     secret = _load_secret(env.secret_store_name)
     os.environ["CLICKHOUSE_PASSWORD"] = _require_key(secret, "CLICKHOUSE_PASSWORD", source)
@@ -361,6 +361,7 @@ def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: 
         build_github=guard.build_client,
         build_eligibility_github=guard.build_client,
         on_memory_checkpoint=functools.partial(_save_memory, store, repo),
+        deadline=deadline,
     )
 
     def save_state() -> None:
@@ -373,6 +374,7 @@ def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: 
 def _run_worker(env: _Env, repo: object) -> dict[str, object]:
     if not isinstance(repo, str):
         raise ValueError(f"a worker event needs a string repo, got {repo!r}")
+    deadline = time.monotonic() + constants.WORKER_DEADLINE_SECONDS
     repositories = token_repositories(repo)
     store = DynamoScanStore(env.state_table)
     now = time.time()
@@ -383,7 +385,7 @@ def _run_worker(env: _Env, repo: object) -> dict[str, object]:
         logger.info("%s is leased by another worker; skipping", repo)
         return {"status": "leased", "repo": repo}
     _run_with_cleanup(
-        lambda: _scan(env, store, repo, repositories, now),
+        lambda: _scan(env, store, repo, repositories, now, deadline),
         lambda: store.release_lease(repo, owner),
         f"release the lease on {repo}",
     )

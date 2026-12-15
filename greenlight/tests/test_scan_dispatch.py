@@ -353,3 +353,63 @@ def test_dispatch_pending_dispatches_and_records_on_the_scanned_repo():
     )
 
     assert dispatched == emitted == ["pytorch/vision"]
+
+
+@pytest.mark.parametrize(
+    ("deadline", "dispatched_prs"),
+    [
+        pytest.param(None, [1, 2, 3], id="no-deadline"),
+        pytest.param(2.0, [1, 2], id="reached-after-two"),
+        pytest.param(0.0, [], id="already-past"),
+    ],
+)
+def test_dispatch_pending_starts_no_dispatch_once_the_worker_deadline_is_reached(caplog, deadline, dispatched_prs):
+    dispatched: list[int] = []
+    emitted: list[int] = []
+
+    def dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
+        dispatched.append(number)
+
+    pending = [_candidate(1, run_id=None), _candidate(2, run_id=None), _candidate(3, run_id=None)]
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        failed = scan_dispatch._dispatch_pending(
+            _CLIENT,
+            pending,
+            repo=TARGET_REPO,
+            ref="main",
+            max_dispatches=None,
+            dispatch=dispatch,
+            emit_dispatched=lambda **kwargs: emitted.append(kwargs["pr_number"]),
+            poke=_noop_poke,
+            shadow_for_pr=_never_shadow,
+            deadline=deadline,
+            monotonic=lambda: float(len(dispatched)),
+        )
+
+    assert (failed, dispatched, emitted) == ([], dispatched_prs, dispatched_prs)
+    deferred = [number for number in (1, 2, 3) if number not in dispatched_prs]
+    for number in deferred:
+        assert f"deferred PR #{number} dispatch: the worker deadline has passed" in caplog.text
+    assert "--max cap reached" not in caplog.text
+
+
+def test_dispatch_pending_defers_past_the_cap_and_the_deadline_each_with_its_own_reason(caplog):
+    pending = [_candidate(number, run_id=None) for number in (1, 2, 3)]
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan_dispatch._dispatch_pending(
+            _CLIENT,
+            pending,
+            repo=TARGET_REPO,
+            ref="main",
+            max_dispatches=2,
+            dispatch=lambda *_args, **_kwargs: None,
+            emit_dispatched=lambda **_kwargs: None,
+            poke=_noop_poke,
+            shadow_for_pr=_never_shadow,
+            deadline=0.0,
+            monotonic=lambda: 0.0,
+        )
+
+    assert "deferred PR #1 dispatch: the worker deadline has passed" in caplog.text
+    assert "deferred PR #2 dispatch: the worker deadline has passed" in caplog.text
+    assert "deferred PR #3 dispatch: --max cap reached" in caplog.text

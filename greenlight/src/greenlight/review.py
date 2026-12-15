@@ -151,8 +151,12 @@ def run(
     resolve_merge_rules: Callable[[], MergeRulesSnapshot],
     now: Callable[[], datetime] = _utcnow,
     memory: ScanMemory | None = None,
+    deadline: float | None = None,
 ) -> None:
-    """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure."""
+    """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure.
+
+    ``deadline`` (``time.monotonic``, None: none) is the worker's: the optional work starts nothing past it.
+    """
     repo = entry.repo
     if entry.mode == "off":
         raise ValueError(f"{repo} is off: the review scan does not run for it")
@@ -326,6 +330,7 @@ def run(
             upsert_comment=upsert_comment,
             now=now,
             failed=failed,
+            deadline=deadline,
         )
         review_finish.finish(prepared, optional=optional)
 
