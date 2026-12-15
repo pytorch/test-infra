@@ -22,18 +22,19 @@ describe("crcr_release_summary query", () => {
     expect(query).not.toContain("now()");
   });
 
-  it("uses each downstream repository's newest completed run", () => {
+  it("uses each downstream repository's newest completed run per release candidate", () => {
     expect(query).toContain("WITH completed_runs AS");
     expect(query).toContain("latest_runs AS");
     expect(query).toContain("argMax(run_id, tuple(last_started_at, run_id))");
-    expect(query).toContain("GROUP BY downstream_repo, rc");
+    expect(query).toContain("GROUP BY downstream_repo, release, rc");
+    expect(query).toContain("(downstream_repo, release, rc, run_id) IN");
   });
 
   it("retains only the final attempt for each job in that run", () => {
     expect(query).toContain("latest_attempts AS");
     expect(query).toContain("max(run_attempt) AS max_attempt");
     expect(query).toContain(
-      "(downstream_repo, rc, run_id, job_name, run_attempt) IN"
+      "(downstream_repo, release, rc, run_id, job_name, run_attempt) IN"
     );
   });
 });

@@ -19,6 +19,7 @@ WITH recent_releases AS (
 completed_runs AS (
     SELECT
         downstream_repo,
+        release,
         rc,
         run_id,
         max(started_at) AS last_started_at
@@ -28,21 +29,23 @@ completed_runs AS (
         AND release IN (SELECT release FROM recent_releases)
         AND rc != ''
         AND status = 'completed'
-    GROUP BY downstream_repo, rc, run_id
+    GROUP BY downstream_repo, release, rc, run_id
 ),
 
 latest_runs AS (
     SELECT
         downstream_repo,
+        release,
         rc,
         argMax(run_id, tuple(last_started_at, run_id)) AS run_id
     FROM completed_runs
-    GROUP BY downstream_repo, rc
+    GROUP BY downstream_repo, release, rc
 ),
 
 latest_attempts AS (
     SELECT
         downstream_repo,
+        release,
         rc,
         run_id,
         job_name,
@@ -52,11 +55,11 @@ latest_attempts AS (
         event_type = 'release'
         AND release IN (SELECT release FROM recent_releases)
         AND status = 'completed'
-        AND (downstream_repo, rc, run_id) IN (
-            SELECT downstream_repo, rc, run_id
+        AND (downstream_repo, release, rc, run_id) IN (
+            SELECT downstream_repo, release, rc, run_id
             FROM latest_runs
         )
-    GROUP BY downstream_repo, rc, run_id, job_name
+    GROUP BY downstream_repo, release, rc, run_id, job_name
 )
 
 SELECT
@@ -75,8 +78,8 @@ WHERE
     event_type = 'release'
     AND release IN (SELECT release FROM recent_releases)
     AND status = 'completed'
-    AND (downstream_repo, rc, run_id, job_name, run_attempt) IN (
-        SELECT downstream_repo, rc, run_id, job_name, max_attempt
+    AND (downstream_repo, release, rc, run_id, job_name, run_attempt) IN (
+        SELECT downstream_repo, release, rc, run_id, job_name, max_attempt
         FROM latest_attempts
     )
 GROUP BY release, rc
