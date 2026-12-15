@@ -26,6 +26,7 @@ from greenlight.exit_codes import EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK
 from greenlight.guards import LockError, SingleInstanceError, single_instance_lock
 from greenlight.log import configure_logging
 from greenlight.runner import execute_once, run_forever
+from greenlight.stack_lookup import NativeStackResolver
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 # for merge_rules_ttl_seconds (repo_scan.eligibility_cache).
 _SCAN_MEMORY: dict[str, ScanMemory] = {}
 _ELIGIBILITY_CACHES: repo_scan.EligibilityCaches = {}
+_STACK_RESOLVER = NativeStackResolver()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -327,5 +329,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         requester=args.requester,
         allow_untrusted_author=args.allow_untrusted_author,
         bot_login=bot_login,
+        stack_resolver=_STACK_RESOLVER,
     )
     return _dispatch(config, run, loop=args.loop, lock_path=lock_path)

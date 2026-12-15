@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import textwrap
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 
 from greenlight import constants
@@ -43,11 +43,19 @@ def permission_data(*, permission: str = "write", maintain: bool = False) -> dic
 
 class FakeRequester:
     """Answers GET /repos/{repo}/collaborators/{user}/permission with ``data`` (raised when an exception),
-    recording each URL."""
+    recording each URL, and the native-stack GraphQL query with ``stack_trunk()``, counting each."""
 
-    def __init__(self, data: object) -> None:
+    def __init__(self, data: object, stack_trunk: Callable[[], str | None] = lambda: None) -> None:
         self.data = data
         self.urls: list[str] = []
+        self.stack_trunk = stack_trunk
+        self.graphql_queries = 0
+
+    def graphql_query(self, query: str, variables: dict[str, object]) -> tuple[dict[str, str], dict[str, object]]:
+        self.graphql_queries += 1
+        trunk = self.stack_trunk()
+        stack = None if trunk is None else {"baseRefName": trunk}
+        return {}, {"data": {"repository": {"pullRequest": {"stack": stack}}}}
 
     def requestJsonAndCheck(self, verb: str, url: str) -> tuple[dict[str, str], object]:
         assert verb == "GET"
@@ -92,13 +100,16 @@ class _FakeLivePR:
         head_ref: str,
         base_ref: str,
         trunk: str | None,
+        rest_stack: bool = True,
     ) -> None:
         self._client = client
         listed = client.files if isinstance(client.files, Sequence) else ()
         self.changed_files = len(listed) if client.changed_files is None else client.changed_files
         self.head = SimpleNamespace(sha=live_head, ref=head_ref)
         self.base = SimpleNamespace(ref=base_ref)
-        self.raw_data: dict[str, object] = {} if trunk is None else {"stack": {"base": {"ref": trunk}}}
+        self.raw_data: dict[str, object] = {"head": {"label": f"pytorch:{head_ref}", "ref": head_ref}}
+        if trunk is not None and rest_stack:
+            self.raw_data["stack"] = {"base": {"ref": trunk}}
 
     def get_files(self) -> list[_FakeFile]:
         files = self._client.files
@@ -117,7 +128,8 @@ class FakeRulesClient:
     first, and ``reread_error`` fails them; ``pull_error`` fails every PR read. ``files`` is what a file
     listing returns or raises, a ``(path, previous path)`` pair being a rename; ``None`` makes any
     listing fail the test. ``changed_files`` overrides the PR's reported count, which defaults to the
-    listing's length.
+    listing's length. ``rest_stack=False`` drops ``stack`` from every PR payload, as GitHub's single-PR
+    endpoint does for some callers, while the GraphQL query still answers the trunk.
     """
 
     def __init__(
@@ -135,8 +147,10 @@ class FakeRulesClient:
         then: dict[str, str | None] | None = None,
         permission: str | Exception = "write",
         maintain: bool = False,
+        rest_stack: bool = True,
     ) -> None:
         self.merge_rules = merge_rules
+        self.rest_stack = rest_stack
         self.pull_error = pull_error
         self.reread_error = reread_error
         self.files = files
@@ -153,7 +167,8 @@ class FakeRulesClient:
             if isinstance(permission, Exception)
             else permission_data(permission=permission, maintain=maintain)
         )
-        self.requester = FakeRequester(data)
+        self.last: dict[str, str | None] = self.first
+        self.requester = FakeRequester(data, lambda: self.last["trunk"])
         self.repos_read: list[str] = []
         self.pull_reads = 0
         self.files_reads = 0
@@ -179,12 +194,14 @@ class FakeRulesClient:
             raise self.reread_error
         else:
             state = {**self.first, **self.then}
+        self.last = state
         return _FakeLivePR(
             self,
             live_head=str(state["live_head"]),
             head_ref=str(state["head_ref"]),
             base_ref=str(state["base_ref"]),
             trunk=state["trunk"],
+            rest_stack=self.rest_stack,
         )
 
     def get_organization(self, login: str) -> _FakeOrg:

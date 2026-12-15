@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -86,6 +87,7 @@ if TYPE_CHECKING:
     from greenlight.scan_dispatch import DispatchFn
     from greenlight.scan_memory import ScanMemory
     from greenlight.scan_runner import FingerprintFn, FingerprintResult
+    from greenlight.stack_lookup import NativeStackResolver, ResolveTrunkForPR
     from greenlight.state import PRState
 
 
@@ -150,8 +152,13 @@ def run(
     resolve_merge_rules: Callable[[], MergeRulesSnapshot],
     now: Callable[[], datetime] = _utcnow,
     memory: ScanMemory | None = None,
+    stack_resolver: NativeStackResolver | None = None,
 ) -> None:
-    """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure."""
+    """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure.
+
+    ``stack_resolver`` finds a native stack's trunk wherever a live PR's payload lacks it; without it
+    only the payload is read.
+    """
     repo = entry.repo
     if entry.mode == "off":
         raise ValueError(f"{repo} is off: the review scan does not run for it")
@@ -170,6 +177,9 @@ def run(
     with contextlib.ExitStack() as stack:
         client = build_github(token)
         stack.callback(github_client.close_client, client)
+        resolve_trunk_for_pr: ResolveTrunkForPR | None = (
+            None if stack_resolver is None else functools.partial(stack_resolver.for_pr, client, repo)
+        )
         target: Target | None = None
         if pr is not None:
             target = admit_target(
@@ -179,6 +189,7 @@ def run(
                 rules=snapshot.rules,
                 get_pr=get_pr,
                 allow_untrusted_author=allow_untrusted_author,
+                resolve_trunk_for_pr=resolve_trunk_for_pr,
             )
             if target is None:
                 return
@@ -202,6 +213,7 @@ def run(
             fetch_pr=lambda number: get_pr(client, repo, number),
             failed=failed,
             cancel_event=cancel_event,
+            resolve_trunk_for_pr=resolve_trunk_for_pr,
         )
         full_tick = listing.full_tick
         pr_numbers, updated_at_by_number, labels_by_number, authors_by_number, head_sha_by_number = candidate_numbers(
@@ -225,6 +237,7 @@ def run(
             recorded=states.keys(),
             target=target,
             forced_shadow=entry.mode == "shadow",
+            resolve_trunk_for_pr=resolve_trunk_for_pr,
         )
         poke = _poke_submitter(entry, config, stack, poke_drci)
         excluded = revert_guard.exclude_reverted(

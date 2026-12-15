@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from greenlight.cohort import CoveringRule, EligibilityRule
     from greenlight.github_types import _FilesPR
+    from greenlight.stack_lookup import ResolveTrunkForPR
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,8 @@ class Authority:
     instead. An empty listing, or one whose count disagrees with the PR's, is ineligible but
     inconclusive. Ineligibility keeps a PR out of fingerprint and dispatch; only ``revocable`` lets
     the caller dismiss its approval, and ``forced_shadow`` never makes an eligible PR revocable.
+    ``resolve_trunk_for_pr`` finds a native stack's trunk the PR's payload lacks; a lookup that
+    raises fails the files read.
     """
 
     def __init__(
@@ -94,8 +97,10 @@ class Authority:
         recorded: Collection[int],
         target: Target | None = None,
         forced_shadow: bool = False,
+        resolve_trunk_for_pr: ResolveTrunkForPR | None = None,
     ) -> None:
         self._rules = rules
+        self._resolve_trunk_for_pr = resolve_trunk_for_pr
         self._forced_shadow = forced_shadow
         self._authors = dict(authors)
         self._fetch_pr = fetch_pr
@@ -177,10 +182,11 @@ class Authority:
                 raise _ReadSkipped
             pr = self._fetch_pr(number)
             self._heads[number] = pr.head.sha
-            changed = changed_files(pr)
+            resolve = None if self._resolve_trunk_for_pr is None else self._resolve_trunk_for_pr(number)
+            changed = changed_files(pr, resolve)
             # Past MAX_DIFF_FILES or on a refused base the PR is firmly ineligible; only an empty
             # listing or one that disagrees with GitHub's own count leaves its files unknown.
-            if changed is None and pr.changed_files <= MAX_DIFF_FILES and accepts_base(pr):
+            if changed is None and pr.changed_files <= MAX_DIFF_FILES and accepts_base(pr, resolve):
                 self._unrevocable.add(number)
             return changed
 

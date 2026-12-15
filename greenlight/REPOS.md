@@ -259,9 +259,11 @@ cohort keeps an approval already given until it is dismissed by hand.
 - `drain.py`: the `off` drain; `scan_memory.py` keeps its progress between ticks.
 - `snapshot_cache.py`: the TTL cache each repo's eligibility source is read through.
 - `lambda_handler.py`: the scheduled planner and the per-repo worker; `discovery.py` finds the
-  configured repos; `scan_store.py` keeps the leases, the rate-limit latch, the discovery answer and
-  each repo's scan memory and eligibility snapshot in DynamoDB; `quota.py` gates every GitHub
-  request on the shared rate-limit latch.
+  configured repos; `scan_store.py` keeps the leases, the rate-limit latch, the native-stack lookup's
+  sticky fallback, the discovery answer and each repo's scan memory and eligibility snapshot in
+  DynamoDB; `quota.py` gates every GitHub request on the shared rate-limit latch.
+- `stack_lookup.py`: a live PR's native-stack trunk when GitHub's single-PR payload lacks `stack`
+  (GraphQL, then the pulls listing by head branch, sticky for 3 hours).
 - `writers.py`: `write_permission` eligibility: the holders of the repo's minimum role as one rule
   for the scan, and one author's role for the verdict.
 - `author_eligibility.py`: the verdict's live eligibility check (`has_eligible_author`), from either

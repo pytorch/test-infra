@@ -2,7 +2,10 @@
 
 Every repo's worker spends the same installation quota, so a rate limit one client sees must stop
 the others until it resets. ``QuotaGuard`` wraps each client's ``Requester.requestJson``: it refuses
-to send while the shared ``RateLimitLatch`` holds and trips the latch on a rate-limited response.
+to send while the shared ``RateLimitLatch`` holds and trips the latch on a rate-limited response. GraphQL
+draws on a primary quota of its own, so its exhaustion (``x-ratelimit-resource: graphql``, no
+``Retry-After``) trips nothing: the REST quota every scan needs is still there, and the GraphQL caller
+(``stack_lookup``) falls back to REST.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _RATELIMIT_RESET_HEADER = "x-ratelimit-reset"
+_RATELIMIT_RESOURCE_HEADER = "x-ratelimit-resource"
+_GRAPHQL_RESOURCE = "graphql"
 _DEFAULT_LATCH_SECONDS: float = 120.0
 _MAX_LATCH_SECONDS: float = 3600.0
 _MIN_LATCH_SECONDS: float = 1.0
@@ -75,6 +80,18 @@ def parse_rate_limit_until(headers: Mapping[str, str] | None, now: float) -> flo
     else:
         until = now + _DEFAULT_LATCH_SECONDS
     return min(max(until, now + _MIN_LATCH_SECONDS), now + _MAX_LATCH_SECONDS)
+
+
+def _graphql_quota_spent(headers: Mapping[str, str] | None) -> bool:
+    """Whether a rate limit is GraphQL's primary quota running out, which leaves the REST quota untouched.
+
+    A secondary limit (``Retry-After``) is not keyed on one quota, so it is never this.
+    """
+    lowered = {key.lower(): value for key, value in (headers or {}).items()}
+    return (
+        lowered.get(_RATELIMIT_RESOURCE_HEADER, "").lower() == _GRAPHQL_RESOURCE
+        and github_client.RETRY_AFTER_HEADER not in lowered
+    )
 
 
 def _is_rate_limited_response(status: int, headers: Mapping[str, str]) -> bool:
@@ -147,6 +164,9 @@ class QuotaGuard:
             raise RateLimitActiveError(remote)
 
     def _trip(self, headers: Mapping[str, str] | None) -> None:
+        if _graphql_quota_spent(headers):
+            logger.warning("GitHub GraphQL rate limit seen; the REST requests every repo shares stay unlatched")
+            return
         until = parse_rate_limit_until(headers, self._clock())
         with self._lock:
             self._until = max(self._until, until)

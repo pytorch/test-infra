@@ -554,3 +554,54 @@ def test_rate_limit_active_error_carries_until() -> None:
 
     assert error.until == NOW + 5
     assert "1000005" in str(error)
+
+
+_GRAPHQL_LIMITED = json.dumps({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]})
+
+
+def test_a_spent_graphql_quota_raises_without_latching_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    latch = _Latch()
+    headers = {"x-ratelimit-remaining": "0", "x-ratelimit-resource": "graphql", "x-ratelimit-reset": str(NOW + 900)}
+    http = _FakeHTTP({"/graphql": (200, headers, _GRAPHQL_LIMITED)})
+    client = _client(QuotaGuard(latch, clock=_Clock()), http, monkeypatch)
+
+    with pytest.raises(GithubException) as raised:
+        client.requester.graphql_query("query { viewer { login } }", {})
+
+    assert not github_client.is_rate_limit_error(raised.value)
+    assert latch.trips == []
+    assert _send(client)[0] == 200
+    assert http.calls == [("POST", "/graphql"), ("GET", "/rate_limit")]
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "trips"),
+    [
+        pytest.param(403, {"x-ratelimit-remaining": "0", "X-RateLimit-Resource": "GraphQL"}, False, id="graphql-403"),
+        pytest.param(429, {"x-ratelimit-resource": "graphql"}, False, id="graphql-429"),
+        pytest.param(429, {"x-ratelimit-resource": "graphql", "retry-after": "30"}, True, id="graphql-secondary"),
+        pytest.param(200, {"x-ratelimit-remaining": "0", "x-ratelimit-resource": "core"}, True, id="core-spent"),
+    ],
+)
+def test_only_a_graphql_primary_limit_spares_the_rest_latch(
+    monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], trips: bool
+) -> None:
+    latch = _Latch()
+    http = _FakeHTTP({"/rate_limit": (status, headers, "{}")})
+    client = _client(QuotaGuard(latch, clock=_Clock()), http, monkeypatch)
+
+    _send(client)
+
+    assert bool(latch.trips) is trips
+
+
+def test_a_graphql_rate_limit_exception_does_not_latch_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    latch = _Latch()
+    http = _FakeHTTP()
+    http.error = GithubException(429, {}, {"x-ratelimit-resource": "graphql"})
+    client = _client(QuotaGuard(latch, clock=_Clock()), http, monkeypatch)
+
+    with pytest.raises(GithubException):
+        _send(client)
+
+    assert latch.trips == []

@@ -63,7 +63,12 @@ A rule with any pattern trymerge rejects — a brace, parenthesis, bracket or ba
 that do not compile as a regex — is logged and qualifies nobody (`merge_authz.MergeRule.valid`).
 The base test matches trymerge's base rule by branch names alone: GitHub's pull request object
 reports a native stack's trunk as `stack.base.ref` and has no `stack` for a PR in no stack, and a
-head branch named like a ghstack head passes whatever repository it comes from.
+head branch named like a ghstack head passes whatever repository it comes from. GitHub's single-PR
+endpoint (`GET /pulls/{n}`) omits `stack` for some callers, the GreenLight App among them, so for a
+live PR on neither `main` nor a ghstack head without one `stack_lookup` asks GraphQL
+(`pullRequest.stack.baseRefName`), then the pulls listing filtered by its head branch. Once a fallback
+finds a trunk, every lookup starts there for 3 hours. A lookup no method answers fails the read: the
+PR is undetermined, never refused.
 
 Where it is checked:
 
