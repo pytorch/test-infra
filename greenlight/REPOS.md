@@ -238,9 +238,10 @@ tables (`change_feed.py`) instead of GitHub: the open PRs updated since the revi
 labelled `Reverted`, those with a review, inline review comment or conversation comment since that
 edge, those whose recorded review is in flight or retry-eligible, and those that ever recorded a
 `REVERTED` row, each taken from its newest webhook row. Such a fast tick also lists the idle
-unfinished and recorded-reverted PRs a GitHub fast tick leaves to the next full tick. A PR whose
-base the feed cannot judge (neither `main` nor a ghstack head, typically a GitHub-native stack) has
-its base read from GitHub; an accepted base is kept until its head, base or head branch changes, or
+unfinished and recorded-reverted PRs a GitHub fast tick leaves to the next full tick. A PR in a
+GitHub-native stack whose row's `stack.base.ref` is `main` is accepted on its base from the feed. A
+PR whose base the feed cannot judge (neither `main`, a ghstack head nor such a stack: a stack on
+another trunk, or a row without `stack`) has its base read from GitHub; an accepted base is kept until its head, base or head branch changes, or
 the next full tick, and a refused one is read again every tick (a stale refusal would dismiss a
 valid approval). A read that fails drops the PR from that tick and fails the scan. When any of the four
 webhook tables is stale (no row for 10 minutes for PRs, 15 for conversation comments, 60 for reviews

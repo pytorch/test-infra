@@ -77,6 +77,7 @@ def _pr(number: int, **overrides: Any) -> dict[str, object]:
         "head_sha": f"sha{number}",
         "head_ref": f"feature-{number}",
         "base_ref": "main",
+        "stack_base_ref": "",
         "updated_at": datetime(2026, 12, 11, 10, 0, 0),
         "label_names": [],
     }
@@ -262,6 +263,7 @@ def test_open_query_takes_each_prs_newest_snapshot_preferring_ready_on_a_timesta
     assert "FINAL" not in sql
     assert "SELECT DISTINCT number FROM default.pull_request WHERE" in sql
     assert sql.count("ORDER BY number, updated_at DESC, draft ASC LIMIT 1 BY number") == 1
+    assert "stack.base.ref AS stack_base_ref" in sql
 
 
 def test_event_counts_dedupe_issue_comments_by_id_and_count_review_rows():
@@ -342,16 +344,21 @@ def test_updated_at_is_the_newer_of_the_pr_row_and_its_secondary_events(pr_ts, s
 
 
 @pytest.mark.parametrize(
-    ("base_ref", "head_ref", "expected"),
+    ("base_ref", "head_ref", "stack_base_ref", "expected"),
     [
-        ("main", "feature", True),
-        ("gh/alice/12/base", "gh/alice/12/head", True),
-        ("release/2.9", "feature", None),
-        ("gh/alice/12/head", "feature", None),
+        ("main", "feature", "", True),
+        ("gh/alice/12/base", "gh/alice/12/head", "", True),
+        ("release/2.9", "feature", "", None),
+        ("gh/alice/12/head", "feature", "", None),
+        ("feature-1", "feature-2", "main", True),
+        ("feature-1", "feature-2", "release/2.11", None),
+        ("feature-1", "feature-2", "", None),
     ],
 )
-def test_base_accepted_is_known_only_for_main_and_ghstack_heads(base_ref, head_ref, expected):
-    client = _client(open=[_pr(7, base_ref=base_ref, head_ref=head_ref)])
+def test_base_accepted_is_known_only_for_main_ghstack_heads_and_native_stacks_on_main(
+    base_ref, head_ref, stack_base_ref, expected
+):
+    client = _client(open=[_pr(7, base_ref=base_ref, head_ref=head_ref, stack_base_ref=stack_base_ref)])
 
     feed = _read(client)
 

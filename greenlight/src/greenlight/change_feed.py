@@ -85,9 +85,11 @@ _SECONDARY_QUERY = (
     ") WHERE number > 0 GROUP BY number"
 )
 _OPEN_QUERY = (
-    "SELECT number, author, title, html_url, head_sha, head_ref, base_ref, updated_at, label_names FROM ("
+    "SELECT number, author, title, html_url, head_sha, head_ref, base_ref, stack_base_ref, updated_at, label_names"
+    " FROM ("
     "SELECT number, user.login AS author, title, html_url, head.sha AS head_sha, head.ref AS head_ref,"
-    " base.ref AS base_ref, state, draft, parseDateTimeBestEffortOrNull(updated_at) AS updated_at,"
+    " base.ref AS base_ref, stack.base.ref AS stack_base_ref, state, draft,"
+    " parseDateTimeBestEffortOrNull(updated_at) AS updated_at,"
     " arrayMap(l -> tupleElement(l, 'name'), labels) AS label_names"
     " FROM default.pull_request WHERE base.repo.full_name = %(repo)s AND number IN ("
     "SELECT DISTINCT number FROM default.pull_request WHERE base.repo.full_name = %(repo)s"
@@ -226,7 +228,9 @@ def _to_open_pr(row: dict[str, Any], repo: str, secondary_ts: datetime | None) -
         url=row["html_url"],
         head_sha=row["head_sha"],
         updated_at=max(state.naive_utc(stamp) for stamp in stamps) if stamps else None,
-        base_accepted=True if row["base_ref"] == TARGET_BRANCH or is_ghstack_head(row["head_ref"]) else None,
+        base_accepted=True
+        if TARGET_BRANCH in (row["base_ref"], row["stack_base_ref"]) or is_ghstack_head(row["head_ref"])
+        else None,
         labels=tuple(row["label_names"]),
         base_ref=row["base_ref"],
         head_ref=row["head_ref"],
