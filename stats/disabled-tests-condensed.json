@@ -816,13 +816,6 @@
       "mac"
     ]
   ],
-  "test_hook_exception_with_reduce_buffers_in_current_stream (__main__.TestFullyShardMemory)": [
-    "209442",
-    "https://github.com/pytorch/pytorch/issues/209442",
-    [
-      "rocm"
-    ]
-  ],
   "test_index_propagation_to_dtype_inf_cpu_halide (__main__.HalideCpuTests)": [
     "191009",
     "https://github.com/pytorch/pytorch/issues/191009",
