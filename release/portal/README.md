@@ -306,10 +306,15 @@ After the release-day stable version update, dispatch Validate binaries on the t
 release branch with `channel=release` and `os=all` for step 4.1. Leave `version` empty and
 `torchonly`, `include-torchaudio`, `use-only-dl-pytorch-org`, `use-wheel-variants`,
 and `use-extra-index-url` set to `false`.
-The run title records these inputs, and the matrix checks out the dispatch commit on every
-attempt. The collector uses the newest completed run with those inputs and a matching
-`CURRENT_STABLE_VERSION` at the dispatch commit. The shipped 2.15.0 and 2.15.1
-releases keep their original listing results. Steps 2.5 and 3.4 use `channel=test`,
+The collector uses the newest completed run whose title records those inputs and whose
+dispatch commit declares the expected `CURRENT_STABLE_VERSION`. On `release/2.16`, the
+matrix generator checks out the release branch when its job runs. A queued run or rerun
+can therefore use version settings changed after dispatch.
+
+PyTorch 2.15.0 keeps its original listing check. The 2.15.1 release was cancelled.
+[Release announcement](https://dev-discuss.pytorch.org/t/no-pytorch-2-15-1-release/3536)
+
+Steps 2.5 and 3.4 use `channel=test`,
 which includes older Validate binaries runs whose titles have no channel.
 [Validate binaries workflow](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml)
 
