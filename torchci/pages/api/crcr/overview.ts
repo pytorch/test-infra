@@ -19,12 +19,12 @@ import type { NextApiRequest, NextApiResponse } from "next";
 const NIGHTLY_HEALTH_REPO = "pytorch/crcr-test";
 const NIGHTLY_HEALTH_LIMIT = 101;
 const VALID_DAYS = new Set(CRCR_TIME_RANGES.map(({ days }) => days));
-const VIEWS = new Set(["summary", "nightly"]);
+const VIEWS = new Set(["summary", "nightly", "release"]);
 const CRCR_QUERY_CACHE_SETTINGS: ClickHouseSettings = {
   query_cache_nondeterministic_function_handling: "save",
 };
 
-type OverviewView = "summary" | "nightly";
+type OverviewView = "summary" | "nightly" | "release";
 
 function getDays(req: NextApiRequest): number | null {
   const rawDays = req.query.days;
@@ -45,6 +45,7 @@ function emptyData(): CrcrOverviewData {
   return {
     prSummary: null,
     nightlySummary: null,
+    releaseSummary: null,
     prHealth: null,
     nightlyHealth: null,
     promotionReadiness: null,
@@ -88,14 +89,14 @@ export default async function handler(
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const days = getDays(req);
-  if (days === null) {
-    return res.status(400).json({ error: "Invalid CRCR time range" });
-  }
-
   const view = getView(req);
   if (view === null) {
     return res.status(400).json({ error: "Invalid CRCR overview view" });
+  }
+
+  const days = view === "release" ? null : getDays(req);
+  if (view !== "release" && days === null) {
+    return res.status(400).json({ error: "Invalid CRCR time range" });
   }
 
   const data = emptyData();
@@ -103,13 +104,17 @@ export default async function handler(
 
   if (view === "nightly") {
     await runSection(data, errors, "nightlySummary", "crcr_nightly_summary", {
-      days,
+      days: days as number,
     });
+  } else if (view === "release") {
+    await runSection(data, errors, "releaseSummary", "crcr_release_summary", {});
   } else {
     // Deliberately serial: one page visit must not reserve six ClickHouse slots
     // at once. Each saved query is grouped across repositories, so this remains
     // bounded as the CRCR allowlist grows.
-    await runSection(data, errors, "prSummary", "crcr_summary", { days });
+    await runSection(data, errors, "prSummary", "crcr_summary", {
+      days: days as number,
+    });
     await runSection(data, errors, "prHealth", "crcr_health_last_prs", {
       window_minutes: CRCR_HEALTH_WINDOW_MINUTES,
       stale_after_minutes: CRCR_HEALTH_STALE_AFTER_MINUTES,

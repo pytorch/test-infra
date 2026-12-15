@@ -93,6 +93,26 @@ describe("/api/crcr/overview", () => {
     expect(res._json.data.prSummary).toBeNull();
   });
 
+  it("loads release candidates without a time range", async () => {
+    mockQuery.mockResolvedValue([{ release: "2.16.0", rc: "rc1" }]);
+
+    const res = await get({ view: "release" });
+
+    expect(res._status).toBe(200);
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    expect(mockQuery).toHaveBeenCalledWith(
+      "crcr_release_summary",
+      {},
+      true,
+      crcrQueryCacheSettings
+    );
+    expect(res._json.data.releaseSummary).toEqual([
+      { release: "2.16.0", rc: "rc1" },
+    ]);
+    expect(res._json.data.nightlySummary).toBeNull();
+    expect(res._json.data.prSummary).toBeNull();
+  });
+
   it("returns partial data when one section is unavailable", async () => {
     mockQuery.mockImplementation(async (queryName: string) => {
       if (queryName === "crcr_nightly_dashboard") {
@@ -136,6 +156,7 @@ describe("/api/crcr/overview", () => {
     const failedData: CrcrOverviewData = {
       prSummary: null,
       nightlySummary: null,
+      releaseSummary: null,
       prHealth: null,
       nightlyHealth: null,
       promotionReadiness: null,
@@ -161,6 +182,7 @@ describe("/api/crcr/overview", () => {
       data: {
         prSummary: [],
         nightlySummary: null,
+        releaseSummary: null,
         prHealth: null,
         nightlyHealth: null,
         promotionReadiness: null,
