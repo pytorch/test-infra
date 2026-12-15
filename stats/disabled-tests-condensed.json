@@ -625,14 +625,6 @@
       "linux"
     ]
   ],
-  "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_False_cuda (__main__.TestStreamsCUDA)": [
-    "204185",
-    "https://github.com/pytorch/pytorch/issues/204185",
-    [
-      "linux",
-      "rocm"
-    ]
-  ],
   "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_True_cuda (__main__.TestStreamsCUDA)": [
     "204333",
     "https://github.com/pytorch/pytorch/issues/204333",
