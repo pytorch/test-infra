@@ -21,6 +21,7 @@ from analytics.github_analyze import (  # noqa: E402
     find_release_test_prs,
     gh_release_candidates,
     gh_release_for,
+    gh_tag_workflow_runs,
     github_step_rows,
     GitRepo,
     issue_checklist_step_rows,
@@ -34,6 +35,8 @@ from analytics.github_analyze import (  # noqa: E402
     releases_in_flight,
     releases_just_shipped,
     revert_step_rows,
+    SHIPPED_GITHUB_STEP_CHECK_TYPES,
+    tag_workflow_step_rows,
     tracker_cherry_pick_requests,
     tracker_cherry_pick_step_rows,
     write_step_summary,
@@ -1737,6 +1740,185 @@ class GithubStepRows(TestCase):
         self.assertEqual(row["status"], "todo")
 
 
+class ReleaseDayTagChecks(TestCase):
+    """Steps 4.13 (create_release.yml on the tag) and 4.14 (sdists on the release)."""
+
+    PT = "pytorch/pytorch"
+    CREATE_RELEASE = _check_step(
+        "4.13",
+        "tag_workflow_run",
+        repo=PT,
+        workflow="create_release.yml",
+        tag="v{version}",
+        events=["push", "release"],
+    )
+    SDISTS = _check_step(
+        "4.14",
+        "github_release_exists",
+        repo=PT,
+        tag="v{version}",
+        assets=["pytorch-v{version}.tar.gz", "torch-{version}.tar.gz"],
+    )
+    RELEASE = {
+        "tag_name": "v2.16.0",
+        "html_url": "https://github.com/pytorch/pytorch/releases/tag/v2.16.0",
+        "tarball_url": "https://api.github.com/repos/pytorch/pytorch/tarball/v2.16.0",
+        "zipball_url": "https://api.github.com/repos/pytorch/pytorch/zipball/v2.16.0",
+        "assets": [
+            {"name": "pytorch-v2.16.0.tar.gz", "state": "uploaded"},
+            {"name": "torch-2.16.0.tar.gz", "state": "uploaded"},
+        ],
+    }
+
+    def sdist_row(self, published):
+        (row,) = github_step_rows(
+            "2.16.0",
+            {"branch": "release/2.16", "steps": [self.SDISTS]},
+            lambda repo, ref, kind: True,
+            lambda repo, tag: published,
+            lambda issue, repo: None,
+            lambda repo, branch, path: None,
+            [],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 16, tzinfo=timezone.utc),
+        )
+        return row
+
+    def wf_run(self, rid, event, conclusion, created="2026-12-16T17:00:00Z", **extra):
+        return {
+            "id": rid,
+            "event": event,
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion,
+            "created_at": created,
+            "html_url": f"https://github.com/pytorch/pytorch/actions/runs/{rid}",
+            **extra,
+        }
+
+    def workflow_row(self, runs):
+        asked = []
+        (row,) = tag_workflow_step_rows(
+            "2.16.0",
+            {"branch": "release/2.16", "steps": [self.CREATE_RELEASE]},
+            lambda repo, workflow, tag: (asked.append((repo, workflow, tag)), runs)[1],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 16, tzinfo=timezone.utc),
+        )
+        self.assertEqual(asked, [(self.PT, "create_release.yml", "v2.16.0")])
+        return row
+
+    def test_a_release_with_both_sdists_marks_4_14_done(self):
+        row = self.sdist_row(self.RELEASE)
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(
+            row["evidence_text"],
+            "release v2.16.0 has pytorch-v2.16.0.tar.gz, torch-2.16.0.tar.gz and the Source code (zip, tar.gz) archives",  # noqa: B950
+        )
+        self.assertEqual(row["evidence_url"], self.RELEASE["html_url"])
+        self.assertEqual(json.loads(row["details"])["missing"], [])
+
+    def test_a_missing_or_unfinished_sdist_leaves_4_14_in_progress(self):
+        partial = dict(
+            self.RELEASE,
+            assets=[
+                {"name": "pytorch-v2.16.0.tar.gz", "state": "uploaded"},
+                {"name": "torch-2.16.0.tar.gz", "state": "starter"},
+            ],
+        )
+        row = self.sdist_row(partial)
+        self.assertEqual(row["status"], "in_progress")
+        self.assertEqual(
+            row["evidence_text"], "release v2.16.0 is missing torch-2.16.0.tar.gz"
+        )
+        self.assertEqual(json.loads(row["details"])["missing"], ["torch-2.16.0.tar.gz"])
+
+    def test_the_source_code_archives_are_required(self):
+        row = self.sdist_row(dict(self.RELEASE, assets=[], zipball_url=None))
+        self.assertEqual(
+            json.loads(row["details"])["missing"],
+            ["pytorch-v2.16.0.tar.gz", "torch-2.16.0.tar.gz", "Source code (zip)"],
+        )
+
+    def test_without_a_published_release_4_14_is_todo(self):
+        row = self.sdist_row(None)
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("has not been published", row["evidence_text"])
+
+    def test_no_run_on_the_tag_is_todo(self):
+        row = self.workflow_row([])
+        self.assertEqual(row["status"], "todo")
+        self.assertEqual(
+            row["evidence_text"],
+            "no create_release.yml run on v2.16.0 yet (push, release)",
+        )
+        self.assertEqual(row["rc"], "")
+        self.assertEqual(row["check_type"], "tag_workflow_run")
+
+    def test_the_tag_push_alone_waits_for_the_release_run(self):
+        row = self.workflow_row([self.wf_run(1, "push", "success")])
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("(release)", row["evidence_text"])
+
+    def test_both_runs_green_marks_4_13_done(self):
+        row = self.workflow_row(
+            [self.wf_run(1, "push", "success"), self.wf_run(2, "release", "success")]
+        )
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(
+            row["evidence_text"],
+            "create_release.yml on v2.16.0: push run 1 success, release run 2 success",
+        )
+        self.assertEqual([r["id"] for r in json.loads(row["details"])["runs"]], [1, 2])
+
+    def test_a_failed_release_run_blocks_4_13(self):
+        # 2.15.0: the release run failed, and the sdists were uploaded by hand
+        row = self.workflow_row(
+            [self.wf_run(1, "push", "success"), self.wf_run(2, "release", "failure")]
+        )
+        self.assertEqual(row["status"], "blocked")
+        self.assertEqual(
+            row["evidence_url"], "https://github.com/pytorch/pytorch/actions/runs/2"
+        )
+
+    def test_a_running_run_is_in_progress(self):
+        row = self.workflow_row(
+            [self.wf_run(1, "push", "success"), self.wf_run(2, "release", None)]
+        )
+        self.assertEqual(row["status"], "in_progress")
+
+    def test_the_newest_run_of_an_event_counts_and_cancelled_runs_do_not(self):
+        runs = [
+            self.wf_run(1, "push", "success"),
+            self.wf_run(2, "release", "failure", created="2026-12-16T17:00:00Z"),
+            self.wf_run(3, "release", "success", created="2026-12-16T18:00:00Z"),
+            self.wf_run(4, "release", "cancelled", created="2026-12-16T19:00:00Z"),
+        ]
+        row = self.workflow_row(runs)
+        self.assertEqual(row["status"], "done")
+        self.assertIn("release run 3 success", row["evidence_text"])
+
+    def test_runs_of_other_refs_are_not_the_tags(self):
+        page = {
+            "workflow_runs": [
+                {"id": 1, "head_branch": "v2.16.0"},
+                {"id": 2, "head_branch": "v2.16.0-rc1"},
+            ]
+        }
+        with patch("analytics.github_analyze.fetch_json", return_value=page) as fetch:
+            runs = gh_tag_workflow_runs(self.PT, "create_release.yml", "v2.16.0")
+        self.assertEqual([run["id"] for run in runs], [1])
+        url, params = fetch.call_args.args
+        self.assertEqual(
+            url,
+            "https://api.github.com/repos/pytorch/pytorch/actions/workflows/create_release.yml/runs",
+        )
+        self.assertEqual(params["branch"], "v2.16.0")
+
+
 class GithubAnalyzeCli(TestCase):
     def args(self, **overrides):
         values = {
@@ -1801,15 +1983,9 @@ class RecentlyShippedGithubSteps(TestCase):
             )
         load.assert_called_once_with("2.15.0")
         record.assert_called_once_with(
-            "2.15.0",
-            config,
-            False,
-            (
-                "github_ref_exists",
-                "github_release_exists",
-                "github_issue_state",
-            ),
+            "2.15.0", config, False, SHIPPED_GITHUB_STEP_CHECK_TYPES
         )
+        self.assertIn("tag_workflow_run", SHIPPED_GITHUB_STEP_CHECK_TYPES)
 
 
 class FinishedReleases(TestCase):

@@ -125,7 +125,8 @@ cannot read the state, scans the release as before.
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
-| `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
+| `github_release_exists` | `repo`, `tag`, `assets` (optional) | a non-draft GitHub Release exists for the exact tag; with `assets`, it lists each named file as an uploaded asset, and the Source code (zip) and (tar.gz) archives |
+| `tag_workflow_run` | `repo`, `workflow`, `tag`, `events` (optional) | the newest run of `workflow` on the tag for each of `events` (default: every event that ran it) succeeded (below) |
 | `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `require_sha256` (below) | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
@@ -142,14 +143,25 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped` and
-`issue_checklist` are collected by `record_github_steps` in
-`tools/analytics/github_analyze.py`, part of the daily in-flight scan. A
+`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped`,
+`issue_checklist` and `tag_workflow_run` are collected by `record_github_steps` in
+`tools/analytics/github_analyze.py`, part of the daily in-flight scan. The tag, release,
+issue and `tag_workflow_run` steps of the latest shipped release of each release line are
+scanned too, since they finish on or after release day. A
 `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
 `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
 `repo`; its evidence links to the issue, which is also where HUD takes the release's
 tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
 so a bare tag does not satisfy the check.
+
+On release day, step 4.13 checks `create_release.yml` on the `v<version>` tag: the run of
+the tag push, which builds the source distributions, and the run that publishing the GitHub
+release starts, which uploads them to it. Each must succeed; a cancelled or skipped run is
+ignored, and a re-run replaces a failed one. Step 4.14 checks the result: the GitHub
+release lists `pytorch-v<version>.tar.gz` and `torch-<version>.tar.gz` as uploaded assets,
+next to the Source code archives GitHub generates for the tag. The two can differ: for
+2.15.0 both `create_release.yml` runs failed and the source distributions were uploaded by
+hand, so 4.14 is done and 4.13 is blocked.
 
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
