@@ -793,7 +793,8 @@ class TestWorkflowStepRows(TestCase):
 class TestReleaseChannelValidation(TestCase):
     title = (
         "Validate binaries (channel=release, os=all, version=default, "
-        "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false)"
+        "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false, "
+        "use-wheel-variants=false, use-extra-index-url=false)"
     )
 
     def test_title_filter_keeps_legacy_rc_runs_and_checks_release_version_at_sha(self):
@@ -875,7 +876,13 @@ class TestReleaseChannelValidation(TestCase):
             for os_name in ("linux", "linux-aarch64", "macos", "windows")
         ] + [
             self.title.replace(f"{option}=false", f"{option}=true")
-            for option in ("torchonly", "include-torchaudio", "use-only-dl-pytorch-org")
+            for option in (
+                "torchonly",
+                "include-torchaudio",
+                "use-only-dl-pytorch-org",
+                "use-wheel-variants",
+                "use-extra-index-url",
+            )
         ]
         invalid_titles.append(
             "Validate binaries (channel=release, os=all, version=default)"

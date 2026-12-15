@@ -3,7 +3,9 @@ run-name: >-
   Validate binaries (channel=${{ inputs.channel }}, os=${{ inputs.os }},
   version=${{ inputs.version == '' && 'default' || 'explicit' }},
   torchonly=${{ inputs.torchonly }}, include-torchaudio=${{ inputs.include-torchaudio }},
-  use-only-dl-pytorch-org=${{ inputs.use-only-dl-pytorch-org }})
+  use-only-dl-pytorch-org=${{ inputs.use-only-dl-pytorch-org }},
+  use-wheel-variants=${{ inputs.use-wheel-variants }},
+  use-extra-index-url=${{ inputs.use-extra-index-url }})
 
 # A reusable workflow that triggers a set of jobs that perform a smoke test / validation of pytorch binaries.
 # Optionally restricts validation to the specified OS and channel.

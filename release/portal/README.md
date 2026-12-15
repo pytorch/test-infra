@@ -304,7 +304,8 @@ green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`sit
 
 After the release-day stable version update, dispatch Validate binaries on the test-infra
 release branch with `channel=release` and `os=all` for step 4.1. Leave `version` empty and
-`torchonly`, `include-torchaudio`, and `use-only-dl-pytorch-org` set to `false`.
+`torchonly`, `include-torchaudio`, `use-only-dl-pytorch-org`, `use-wheel-variants`,
+and `use-extra-index-url` set to `false`.
 The run title records these inputs, and the matrix checks out the dispatch commit on every
 attempt. The collector uses the newest completed run with those inputs and a matching
 `CURRENT_STABLE_VERSION` at the dispatch commit. The shipped 2.15.0 and 2.15.1

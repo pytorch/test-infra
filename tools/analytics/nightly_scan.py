@@ -64,7 +64,8 @@ RC_CHECK_TYPE = "rc_binaries"
 WORKFLOW_RUN_CHECK_TYPE = "github_workflow_run"
 RELEASE_VALIDATION_TITLE = (
     "Validate binaries (channel=release, os=all, version=default, "
-    "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false)"
+    "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false, "
+    "use-wheel-variants=false, use-extra-index-url=false)"
 )
 DOCS_CHECK_TYPE = "docs_build"
 DOCKER_WORKFLOW = ".github/workflows/docker-release.yml"
@@ -514,7 +515,8 @@ def workflow_run_result(
                 "todo",
                 f"No release-channel {check['workflow']} run for {release} on {check['ref']}. "
                 "Dispatch Validate binaries on that branch with channel=release and os=all. "
-                "Leave version, torchonly, include-torchaudio, and use-only-dl-pytorch-org at their defaults.",
+                "Leave version, torchonly, include-torchaudio, use-only-dl-pytorch-org, "
+                "use-wheel-variants, and use-extra-index-url at their defaults.",
                 f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}",
                 details,
             )
