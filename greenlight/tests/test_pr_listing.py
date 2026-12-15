@@ -632,6 +632,17 @@ def test_under_strict_base_only_a_pr_listed_on_main_keeps_its_author(caplog):
     assert all(f"PR #{n} by alice: base not accepted" in caplog.text for n in (2, 3, 4))
 
 
+def test_under_strict_base_a_change_feed_listing_keeps_only_a_pr_on_main(caplog):
+    feed = [
+        dataclasses.replace(_open_pr(1, base_accepted=True), base_ref="main", head_ref="alice/a"),
+        dataclasses.replace(_open_pr(2, base_accepted=True), base_ref="alice/part-1", head_ref="alice/part-2"),
+    ]
+
+    (numbers, _updated, _labels, authors, _heads), calls = _candidates(listed=feed, strict_base=True)
+
+    assert (numbers, authors, calls) == ([1, 2], {1: "alice"}, [])
+
+
 def test_a_listed_pull_carries_its_base_branch_for_the_strict_rule():
     repo = _FakeRepo([[_FakePull(1, "alice"), _FakePull(2, "alice", base_ref="alice/part-1", stack_trunk="main")]])
 
