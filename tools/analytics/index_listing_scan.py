@@ -55,7 +55,7 @@ from dev_discuss_scan import github_get  # noqa: E402
 from github_analyze import (  # noqa: E402
     insert_clickhouse_rows,
     release_outcome,
-    release_step_states,
+    release_step_events,
     workflow_run_info,
     write_step_summary,
 )
@@ -99,6 +99,27 @@ def open_release_milestones() -> Set[str]:
         page += 1
 
 
+def index_steps(config: Dict[str, Any], rc: str) -> List[Dict[str, Any]]:
+    channel = "test" if rc else "release"
+    return [
+        step
+        for step in config["steps"]
+        if not step.get("informational")
+        and step["check"]["type"] == "index_listing"
+        and step["check"]["channel"] == channel
+        and (rc or step.get("window", {}).get("closes") != "ga")
+    ]
+
+
+def listing_is_complete(step: Dict[str, Any], event: Dict[str, Any]) -> bool:
+    if event.get("status") != "done":
+        return False
+    if not step["check"].get("require_sha256"):
+        return True
+    details = json.loads(event.get("details") or "{}")
+    return isinstance(details, dict) and details.get("missing_artifacts") == 0
+
+
 def collection_stop_reason(
     target: Dict[str, str], milestones: Set[str]
 ) -> Optional[str]:
@@ -110,21 +131,19 @@ def collection_stop_reason(
     if not os.environ.get("CLICKHOUSE_ENDPOINT"):
         return None
     config = load_resolved(release)
-    states = release_step_states(release)
+    events = release_step_events(release)
+    states = {key: event["status"] for key, event in events.items()}
     if release_outcome(config, states) == "Cancelled":
         return "release is cancelled"
-    final_steps = [
-        step
-        for step in config["steps"]
-        if not step.get("informational")
-        and step["check"]["type"] == "index_listing"
-        and step["check"]["channel"] == "release"
-    ]
+    final_steps = index_steps(config, "")
     # The portal's Released status alone is insufficient: publication is after GA.
     if (
         not target["rc"]
         and final_steps
-        and all(states.get((step["id"], "")) == "done" for step in final_steps)
+        and all(
+            listing_is_complete(step, events.get((step["id"], ""), {}))
+            for step in final_steps
+        )
     ):
         return "final artifact publication is complete"
     return None
@@ -499,6 +518,12 @@ def checksum_event(
 ) -> Dict[str, Any]:
     """The require_sha256 status: every expected wheel is listed with a SHA256."""
     observed_by_key = {artifact.key: artifact for artifact in observed}
+    missing_artifacts = sum(
+        artifact.key not in observed_by_key for artifact in expected
+    )
+    expected = [
+        artifact for artifact in expected if artifact.key.package_type == "wheel"
+    ]
     unlisted = [
         f"{a.key.accelerator} py{a.key.python} {a.key.os}-{a.key.arch}"
         for a in expected
@@ -522,7 +547,13 @@ def checksum_event(
         "check_type": "index_listing",
         "source": "collector",
         "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
-        "details": json.dumps({"without_sha256": without, "not_listed": unlisted}),
+        "details": json.dumps(
+            {
+                "without_sha256": without,
+                "not_listed": unlisted,
+                "missing_artifacts": missing_artifacts,
+            }
+        ),
     }
 
 
@@ -598,12 +629,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output.write(
                     "\n".join(f"- {problem}" for problem in attribution_problems) + "\n"
                 )
-    for step in config["steps"]:
+    for step in index_steps(config, target["rc"]):
         check = step["check"]
-        if check["type"] != "index_listing" or step.get("informational"):
-            continue
-        if (check["channel"] == "test") != bool(target["rc"]):
-            continue
         if unattributed and needs_rc_evidence(step):
             continue
         try:
@@ -612,15 +639,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             for warning in warnings:
                 print(f"::warning::{warning}")
-            if check.get("require_sha256"):
-                # No artifact rows: the artifact page shows the newest snapshot of a
-                # channel, and this wheel-only one would hide the libtorch rows.
-                event = checksum_event(args.release, step, expected, observed)
-                print(json.dumps({"table": "misc.release_event", "rows": [event]}))
-                if args.write_to_clickhouse:
-                    insert_clickhouse_rows("misc.release_event", [event])
-                events.append(event)
-                continue
             try:
                 sizes = baseline_sizes(previous, step, expected)
             except Exception as error:
@@ -642,6 +660,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(
                     f"::warning::{args.release} step {step['id']}: {event['evidence_text']}"
                 )
+            if check.get("require_sha256"):
+                event = checksum_event(args.release, step, expected, observed)
             print(
                 json.dumps({"table": "misc.release_artifact_observation", "rows": rows})
             )

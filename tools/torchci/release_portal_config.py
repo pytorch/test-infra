@@ -109,7 +109,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "github_workflow_run": {
         "required": {"repo", "workflow", "ref"},
-        "optional": set(),
+        "optional": {"channel"},
     },
     "index_listing": {
         "required": {"index", "channel", "package_types"},
@@ -325,6 +325,8 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check tag_workflow_run `events` must be a list of event names"
             )
+    elif ctype == "github_workflow_run":
+        one_of("channel", CHANNELS)
     elif ctype == "index_listing":
         one_of("index", INDEXES)
         one_of("channel", CHANNELS)
@@ -342,7 +344,9 @@ def _check_errors(where: str, check: Any) -> List[str]:
             check["require_sha256"] is not True
             or check.get("index") != "download.pytorch.org"
             or check.get("channel") != "release"
-            or types != ["wheel"]
+            or not isinstance(types, list)
+            or "wheel" not in types
+            or any(t not in ("wheel", "libtorch") for t in types)
         ):
             errors.append(
                 f"{where}: check index_listing `require_sha256` must be true, on download.pytorch.org release wheels only"
