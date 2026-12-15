@@ -1293,8 +1293,10 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 scans.append(
                     lambda: record_release_only_changes_steps(release, config, write)
                 )
-                # The PR that tests the RC elsewhere (the tutorials PR) is opened at the
-                # cut too, and the step is done once it is merged.
+                # The PRs that test the RC elsewhere (the tutorials PR, opened at the
+                # cut) and that move it to the release (the tutorials stable binaries
+                # PR, after it ships); each step is done once its PR is merged, or with
+                # done_when green, once the PR is ready to land.
                 scans.append(
                     lambda: record_release_test_pr_steps(release, config, write)
                 )
@@ -1847,33 +1849,43 @@ def record_release_only_changes_steps(
 
 # ---------------------------------------------------------------- release test PRs
 # The PR that points another repo's CI at the release candidate, like
-# pytorch/tutorials#4008 ("Enable nightly build to test 2.16"): it carries a label
-# (release-test) and names the release in its title.
+# pytorch/tutorials#4008 ("Enable nightly build to test 2.16"), which carries a label
+# (release-test), or at the released binaries, like pytorch/tutorials#3959 ("Move to
+# stable binaries 2.14"), which has none; both name the release in their title.
 
 
 def find_release_test_prs(
-    repo_name: str, label: str, title_regex: str, release: str
+    repo_name: str, label: Optional[str], title_regex: str, release: str
 ) -> List[Dict[str, Any]]:
     """
-    The pull requests of repo_name labelled `label` whose title matches title_regex, with
-    {version} and {minor} filled in (escaped), oldest first.
+    The pull requests of repo_name whose title matches title_regex, with {version} and
+    {minor} filled in (escaped), oldest first: the ones labelled `label`, or without a
+    label, the ones a title search for the release's minor version finds.
     """
     pattern = re.compile(fill_step_template(title_regex, release, "", escape=True))
-    issues = fetch_multipage_json(
-        f"https://api.github.com/repos/{repo_name}/issues",
-        {
-            "labels": label,
-            "state": "all",
-            "sort": "created",
-            "direction": "asc",
-            "per_page": 100,
-        },
-    )
+    if label:
+        issues = fetch_multipage_json(
+            f"https://api.github.com/repos/{repo_name}/issues",
+            {
+                "labels": label,
+                "state": "all",
+                "sort": "created",
+                "direction": "asc",
+                "per_page": 100,
+            },
+        )
+    else:
+        minor = fill_step_template("{minor}", release, "")
+        query = f"repo:{repo_name} is:pr in:title {minor}"
+        params = {"q": quote(query), "sort": "created", "order": "asc", "per_page": 100}
+        found = fetch_json("https://api.github.com/search/issues", params)
+        issues = cast(Dict[str, Any], found)["items"]
     return [
         {
             "number": issue["number"],
             "title": issue["title"],
             "state": issue["state"],
+            "draft": issue.get("draft", False),
             "merged_at": issue["pull_request"].get("merged_at"),
             "html_url": issue["html_url"],
         }
@@ -1882,47 +1894,125 @@ def find_release_test_prs(
     ]
 
 
-def release_test_pr_step_rows(
+def gh_pr_signal(repo_name: str, number: int) -> Dict[str, Any]:
+    """The CI signal of a pull request's head commit: its latest check runs and statuses."""
+    api = f"https://api.github.com/repos/{repo_name}"
+    pull = cast(Dict[str, Any], fetch_json(f"{api}/pulls/{number}"))
+    sha = pull["head"]["sha"]
+    runs: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        params = {"per_page": 100, "page": page}
+        found = cast(
+            Dict[str, Any], fetch_json(f"{api}/commits/{sha}/check-runs", params)
+        )
+        runs.extend(found["check_runs"])
+        if len(found["check_runs"]) < 100:
+            break
+        page += 1
+    status = cast(Dict[str, Any], fetch_json(f"{api}/commits/{sha}/status"))
+    return {"sha": sha, "check_runs": runs, "statuses": status["statuses"]}
+
+
+def pr_signal_result(signal: Dict[str, Any]) -> Tuple[str, str]:
+    """
+    green when every check run and status of the head commit passed (success, neutral or
+    skipped), failing when one failed, pending while one runs or there are none yet; and a
+    summary of the counts that names the failing or pending checks.
+    """
+    passed = 0
+    pending: List[str] = []
+    failed: List[str] = []
+    for run in signal["check_runs"]:
+        if run.get("status") != "completed":
+            pending.append(run["name"])
+        elif run.get("conclusion") in ("success", "neutral", "skipped"):
+            passed += 1
+        else:
+            failed.append(run["name"])
+    for status in signal["statuses"]:
+        if status["state"] == "success":
+            passed += 1
+        elif status["state"] == "pending":
+            pending.append(status["context"])
+        else:
+            failed.append(status["context"])
+    if failed:
+        return "failing", f"{len(failed)} failing checks: {', '.join(failed[:5])}"
+    if pending:
+        return "pending", f"{len(pending)} checks running: {', '.join(pending[:5])}"
+    if not passed:
+        return "pending", "no checks have run yet"
+    return "green", f"all {passed} checks passed"
+
+
+def release_test_pr_status(
     release: str,
     repo_name: str,
-    label: str,
-    steps: List[Dict[str, Any]],
+    label: Optional[str],
+    done_when: str,
     prs: List[Dict[str, Any]],
-    config_sha: str,
-    run_id: str,
-    run_url: str,
-    observed_at: datetime,
-) -> List[Dict[str, Any]]:
+    signals: Dict[int, Dict[str, Any]],
+) -> Tuple[str, str, Optional[Dict[str, Any]]]:
     """
-    The misc.release_event rows for one scan of the release test PRs of a repo: one per
-    release portal step that checks release_test_pr, done once such a PR is merged (the
-    newest one, if there are several), and in progress until then (its evidence says
-    whether the PR is open, closed unmerged or not there yet).
+    The status, evidence and PR of a release_test_pr step. Done once such a PR is merged
+    (the newest one, if there are several); with done_when green, also once the newest
+    open PR is not a draft and every check of its head commit passed, so it is ready to
+    land (blocked while a check fails). In progress otherwise, with evidence that says
+    whether the PR is open, closed unmerged or not there yet.
     """
+
+    def named(pr: Dict[str, Any]) -> str:
+        return f"{repo_name}#{pr['number']} {pr['title']}"
+
     merged = sorted(
         (pr for pr in prs if pr.get("merged_at")), key=lambda pr: pr["merged_at"]
     )
     open_prs = [pr for pr in prs if pr["state"] == "open"]
     if merged:
         pr = merged[-1]
-        status = "done"
-        evidence = (
-            f"{repo_name}#{pr['number']} {pr['title']} merged on {pr['merged_at'][:10]}"
-        )
-    elif open_prs:
+        return "done", f"{named(pr)} merged on {pr['merged_at'][:10]}", pr
+    if open_prs:
         pr = open_prs[-1]
-        status = "in_progress"
-        evidence = f"{repo_name}#{pr['number']} {pr['title']} is open, not merged yet"
-    elif prs:
+        name = named(pr)
+        if done_when != "green":
+            return "in_progress", f"{name} is open, not merged yet", pr
+        if pr.get("draft"):
+            return "in_progress", f"{name} is a draft", pr
+        if pr["number"] not in signals:
+            return "in_progress", f"{name} is open; its checks were not read", pr
+        signal, summary = pr_signal_result(signals[pr["number"]])
+        if signal == "green":
+            return "done", f"{name} is open and ready to land: {summary}", pr
+        if signal == "failing":
+            return "blocked", f"{name} is open with {summary}", pr
+        return "in_progress", f"{name} is open, {summary}", pr
+    if prs:
         pr = prs[-1]
-        status = "in_progress"
-        evidence = (
-            f"{repo_name}#{pr['number']} {pr['title']} was closed without merging"
-        )
-    else:
-        pr = None
-        status = "in_progress"
-        evidence = f"no {repo_name} PR labelled {label} for {release} yet"
+        return "in_progress", f"{named(pr)} was closed without merging", pr
+    which = f"labelled {label}" if label else "with the release in its title"
+    return "in_progress", f"no {repo_name} PR {which} for {release} yet", None
+
+
+def release_test_pr_step_rows(
+    release: str,
+    repo_name: str,
+    label: Optional[str],
+    steps: List[Dict[str, Any]],
+    prs: List[Dict[str, Any]],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+    signals: Optional[Dict[int, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    The misc.release_event rows for one scan of the release test PRs of a repo: one per
+    release portal step that checks release_test_pr (release_test_pr_status), given the
+    CI signal of the open PRs whose checks were read.
+    """
+    minor = fill_step_template("{minor}", release, "")
+    search = f"label%3A{label}" if label else f"in%3Atitle+{minor}"
     details = json.dumps(
         {
             "repo": repo_name,
@@ -1939,29 +2029,35 @@ def release_test_pr_step_rows(
             ],
         }
     )
-    return [
-        {
-            "release": release,
-            "step_id": step["id"],
-            "rc": "",
-            "status": status,
-            "blocking": 0,
-            "evidence_text": evidence,
-            "evidence_url": (
-                pr["html_url"]
-                if pr
-                else f"https://github.com/{repo_name}/pulls?q=is%3Apr+label%3A{label}"
-            ),
-            "check_type": "release_test_pr",
-            "source": "collector",
-            "run_id": run_id,
-            "run_url": run_url,
-            "config_sha": config_sha,
-            "details": details,
-            "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
-        }
-        for step in steps
-    ]
+    rows = []
+    for step in steps:
+        done_when = step.get("check", {}).get("done_when", "merged")
+        status, evidence, pr = release_test_pr_status(
+            release, repo_name, label, done_when, prs, signals or {}
+        )
+        rows.append(
+            {
+                "release": release,
+                "step_id": step["id"],
+                "rc": "",
+                "status": status,
+                "blocking": 0,
+                "evidence_text": evidence,
+                "evidence_url": (
+                    pr["html_url"]
+                    if pr
+                    else f"https://github.com/{repo_name}/pulls?q=is%3Apr+{search}"
+                ),
+                "check_type": "release_test_pr",
+                "source": "collector",
+                "run_id": run_id,
+                "run_url": run_url,
+                "config_sha": config_sha,
+                "details": details,
+                "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            }
+        )
+    return rows
 
 
 def record_release_test_pr_steps(
@@ -1980,10 +2076,10 @@ def record_release_test_pr_steps(
         return
     run_id, run_url = workflow_run_info()
     # one search per distinct check; the steps that share it share its result
-    by_check: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    by_check: Dict[Tuple[str, Optional[str], str], List[Dict[str, Any]]] = {}
     for step in steps:
         check = step["check"]
-        key = (check["repo"], check["label"], check["title_regex"])
+        key = (check["repo"], check.get("label"), check["title_regex"])
         by_check.setdefault(key, []).append(step)
     rows: List[Dict[str, Any]] = []
     for (repo_name, label, title_regex), check_steps in by_check.items():
@@ -1992,6 +2088,12 @@ def record_release_test_pr_steps(
             print(
                 f"{pr['html_url']} ;{pr['title']};{pr['state']};merged_at={pr.get('merged_at')}"
             )
+        # Only a step done when its PR is green needs the CI of the newest open PR.
+        open_prs = [pr["number"] for pr in prs if pr["state"] == "open"]
+        wants_signal = any(s["check"].get("done_when") == "green" for s in check_steps)
+        signals = {}
+        if wants_signal and open_prs:
+            signals[open_prs[-1]] = gh_pr_signal(repo_name, open_prs[-1])
         rows += release_test_pr_step_rows(
             release,
             repo_name,
@@ -2002,6 +2104,7 @@ def record_release_test_pr_steps(
             run_id,
             run_url,
             datetime.now(timezone.utc),
+            signals,
         )
     for row in rows:
         print(f"step {row['step_id']}: {row['status']}: {row['evidence_text']}")

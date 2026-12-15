@@ -19,6 +19,7 @@ from analytics.github_analyze import (  # noqa: E402
     find_missing_reverts,
     find_release_only_changes_prs,
     find_release_test_prs,
+    gh_pr_signal,
     gh_release_candidates,
     gh_release_for,
     gh_tag_workflow_runs,
@@ -28,7 +29,9 @@ from analytics.github_analyze import (  # noqa: E402
     milestone_issue_statuses,
     milestone_pr_step_rows,
     milestone_step_rows,
+    pr_signal_result,
     recently_shipped_releases,
+    record_release_test_pr_steps,
     release_in_preparation,
     release_only_changes_step_rows,
     release_test_pr_step_rows,
@@ -1474,6 +1477,182 @@ class ReleaseTestPr(TestCase):
         self.assertEqual([pr["number"] for pr in found], [4008])
         # a patch release has no tutorials PR of its own
         self.assertNotIn("2.13", [s["id"] for s in load_resolved("2.15.1")["steps"]])
+
+    def green_rows(self, prs, signal):
+        check = {"done_when": "green"}
+        return release_test_pr_step_rows(
+            "2.16.0",
+            "pytorch/tutorials",
+            "release-test",
+            [{"id": "2.13", "check": check}, {"id": "4.15", "check": {}}],
+            prs,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+            {4008: signal} if signal else {},
+        )
+
+    def test_done_when_green_an_open_pr_whose_checks_all_passed_is_ready_to_land(self):
+        signal = _signal(
+            [
+                _check_run("build"),
+                _check_run("lint", "neutral"),
+                _check_run("docs", "skipped"),
+            ],
+            [{"context": "EasyCLA", "state": "success"}],
+        )
+        green, landed = self.green_rows([_pr(4008, self.TITLE, "open")], signal)
+        self.assertEqual((green["step_id"], green["status"]), ("2.13", "done"))
+        self.assertIn("ready to land: all 4 checks passed", green["evidence_text"])
+        # the step that waits for the merge is still in progress
+        self.assertEqual((landed["step_id"], landed["status"]), ("4.15", "in_progress"))
+        self.assertIn("is open, not merged yet", landed["evidence_text"])
+
+    def test_done_when_green_a_failing_check_blocks_the_step(self):
+        signal = _signal(
+            [_check_run("build"), _check_run("tutorials (3)", "failure")], []
+        )
+        green, _ = self.green_rows([_pr(4008, self.TITLE, "open")], signal)
+        self.assertEqual(green["status"], "blocked")
+        self.assertIn("1 failing checks: tutorials (3)", green["evidence_text"])
+
+    def test_done_when_green_a_running_check_or_no_check_is_in_progress(self):
+        running = _signal([_check_run("build"), _check_run("tutorials (1)", None)], [])
+        green, _ = self.green_rows([_pr(4008, self.TITLE, "open")], running)
+        self.assertEqual(green["status"], "in_progress")
+        self.assertIn("1 checks running: tutorials (1)", green["evidence_text"])
+        green, _ = self.green_rows([_pr(4008, self.TITLE, "open")], _signal([], []))
+        self.assertEqual(green["status"], "in_progress")
+        self.assertIn("no checks have run yet", green["evidence_text"])
+
+    def test_done_when_green_a_draft_is_not_ready_to_land(self):
+        pr = {**_pr(4008, self.TITLE, "open"), "draft": True}
+        green, _ = self.green_rows([pr], _signal([_check_run("build")], []))
+        self.assertEqual(green["status"], "in_progress")
+        self.assertIn("is a draft", green["evidence_text"])
+
+    def test_done_when_green_a_merged_pr_is_done_without_reading_its_checks(self):
+        merged = _pr(4008, self.TITLE, "closed", "2026-12-10T00:00:00Z")
+        green, landed = self.green_rows([merged], None)
+        self.assertEqual((green["status"], landed["status"]), ("done", "done"))
+
+    def test_a_failing_status_counts_like_a_failing_check_run(self):
+        state, summary = pr_signal_result(
+            _signal(
+                [_check_run("build")], [{"context": "ci/circleci", "state": "error"}]
+            )
+        )
+        self.assertEqual((state, summary), ("failing", "1 failing checks: ci/circleci"))
+
+    def test_the_signal_is_read_from_the_head_commit(self):
+        pages = {
+            "https://api.github.com/repos/pytorch/tutorials/pulls/4008": {
+                "head": {"sha": "abc"}
+            },
+            "https://api.github.com/repos/pytorch/tutorials/commits/abc/check-runs": {
+                "check_runs": [_check_run("build")]
+            },
+            "https://api.github.com/repos/pytorch/tutorials/commits/abc/status": {
+                "statuses": [{"context": "EasyCLA", "state": "success"}]
+            },
+        }
+        with patch(
+            "analytics.github_analyze.fetch_json",
+            side_effect=lambda url, params=None: pages[url],
+        ):
+            signal = gh_pr_signal("pytorch/tutorials", 4008)
+        self.assertEqual(signal["sha"], "abc")
+        self.assertEqual(pr_signal_result(signal), ("green", "all 2 checks passed"))
+
+    def test_the_scan_reads_the_checks_of_the_newest_open_pr_only_for_a_green_step(
+        self,
+    ):
+        from torchci.release_portal_config import load_resolved
+
+        config = load_resolved("2.16.0")
+        prs = [_pr(4008, self.TITLE, "open")]
+        with patch(
+            "analytics.github_analyze.find_release_test_prs", return_value=prs
+        ), patch(
+            "analytics.github_analyze.gh_pr_signal",
+            return_value=_signal([_check_run("build")], []),
+        ) as signal:
+            record_release_test_pr_steps("2.16.0", config, False)
+        signal.assert_called_once_with("pytorch/tutorials", 4008)
+
+    def test_the_stable_binaries_pr_is_found_by_a_title_search(self):
+        from torchci.release_portal_config import load_resolved
+
+        (step,) = [s for s in load_resolved("2.16.0")["steps"] if s["id"] == "4.16"]
+        check = step["check"]
+        self.assertEqual(
+            (check["repo"], check.get("label")), ("pytorch/tutorials", None)
+        )
+        items = [
+            _tutorials_issue(4008, self.TITLE, "open"),
+            _tutorials_issue(
+                4020, "Move to stable binaries 2.16", "closed", "2026-12-18T00:00:00Z"
+            ),
+            _tutorials_issue(4021, "Move to stable binaries 2.160"),
+            _tutorials_issue(4022, "Move to Stable Binaries 2.16.0"),
+        ]
+        with patch(
+            "analytics.github_analyze.fetch_json", return_value={"items": items}
+        ) as fetch:
+            found = find_release_test_prs(
+                check["repo"], None, check["title_regex"], "2.16.0"
+            )
+        self.assertEqual([pr["number"] for pr in found], [4020, 4022])
+        url, params = fetch.call_args.args
+        self.assertEqual(url, "https://api.github.com/search/issues")
+        self.assertEqual(
+            params["q"], "repo%3Apytorch/tutorials%20is%3Apr%20in%3Atitle%202.16"
+        )
+        (row,) = release_test_pr_step_rows(
+            "2.16.0",
+            "pytorch/tutorials",
+            None,
+            [step],
+            [],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            row["evidence_text"],
+            "no pytorch/tutorials PR with the release in its title for 2.16.0 yet",
+        )
+        self.assertEqual(
+            row["evidence_url"],
+            "https://github.com/pytorch/tutorials/pulls?q=is%3Apr+in%3Atitle+2.16",
+        )
+
+    def test_phase_4_checks_that_the_tutorials_prs_landed(self):
+        from torchci.release_portal_config import load_resolved
+
+        steps = {s["id"]: s for s in load_resolved("2.16.0")["steps"]}
+        self.assertEqual(steps["2.13"]["check"]["done_when"], "green")
+        self.assertEqual(steps["4.15"]["phase"], 4)
+        self.assertNotIn("done_when", steps["4.15"]["check"])
+        landed = {k: v for k, v in steps["4.15"]["check"].items()}
+        tested = {k: v for k, v in steps["2.13"]["check"].items() if k != "done_when"}
+        # the same PR as 2.13, done once it is merged
+        self.assertEqual(landed, tested)
+        self.assertEqual(steps["4.16"]["phase"], 4)
+        patch_ids = [s["id"] for s in load_resolved("2.15.1")["steps"]]
+        self.assertNotIn("4.15", patch_ids)
+        self.assertNotIn("4.16", patch_ids)
+
+
+def _check_run(name, conclusion="success"):
+    status = "completed" if conclusion else "in_progress"
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def _signal(check_runs, statuses):
+    return {"sha": "abc", "check_runs": check_runs, "statuses": statuses}
 
 
 def _check_step(step_id, check_type, **check):
