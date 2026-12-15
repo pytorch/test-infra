@@ -16,6 +16,19 @@ export interface NightlyMetricsRow extends CiMetricsRow {
   latest_sha: string;
 }
 
+export interface ReleaseMetricsRow {
+  release: string;
+  rc: string;
+  repos: number;
+  successes: number;
+  failures: number;
+  timed_out: number;
+  total: number;
+  pass_rate: number;
+  last_run: string;
+  latest_sha: string;
+}
+
 export interface HealthPrRow {
   pr_number: number;
   last_run: string;
@@ -45,6 +58,7 @@ export interface RepoTenureSummaryRow {
 export type CrcrOverviewSection =
   | "prSummary"
   | "nightlySummary"
+  | "releaseSummary"
   | "prHealth"
   | "nightlyHealth"
   | "promotionReadiness"
@@ -54,6 +68,7 @@ export type CrcrOverviewSection =
 export const CRCR_OVERVIEW_SECTIONS: CrcrOverviewSection[] = [
   "prSummary",
   "nightlySummary",
+  "releaseSummary",
   "prHealth",
   "nightlyHealth",
   "promotionReadiness",
@@ -64,6 +79,7 @@ export const CRCR_OVERVIEW_SECTIONS: CrcrOverviewSection[] = [
 export interface CrcrOverviewData {
   prSummary: CiMetricsRow[] | null;
   nightlySummary: NightlyMetricsRow[] | null;
+  releaseSummary: ReleaseMetricsRow[] | null;
   prHealth: HealthPrRow[] | null;
   nightlyHealth: NightlyHealthJobRow[] | null;
   promotionReadiness: L3SummaryRow[] | null;
