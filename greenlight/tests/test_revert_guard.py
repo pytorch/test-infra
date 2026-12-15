@@ -41,6 +41,19 @@ class _FakePR:
     labels: tuple[_FakeLabel, ...] = ()
 
 
+class _LazyPR:
+    """A lazy PyGithub PR whose deferred GET fails when its labels are first read."""
+
+    def __init__(self, number: int, error: Exception) -> None:
+        self.number = number
+        self.head = _FakeHead(f"headsha{number}")
+        self._error = error
+
+    @property
+    def labels(self) -> tuple[_FakeLabel, ...]:
+        raise self._error
+
+
 def _state(number: int, status: str = STATUS_LAND, run_id: int = 0) -> PRState:
     return PRState(
         pr_number=number, status=status, eval_hash="a" * 64, head_sha=f"rec{number}", version=_VERSION, run_id=run_id
@@ -79,6 +92,7 @@ def _exclude(
     shadow: Mapping[int, bool] | None = None,
     repo: str = TARGET_REPO,
     live_labels: Mapping[int, Sequence[str]] | None = None,
+    label_read_errors: Mapping[int, Exception] | None = None,
 ) -> _Guard:
     known_labels = {} if known_labels is None else known_labels
     fetched_labels = {} if fetched_labels is None else fetched_labels
@@ -106,6 +120,8 @@ def _exclude(
         error = get_pr_errors.get(number)
         if error is not None:
             raise error
+        if (label_error := (label_read_errors or {}).get(number)) is not None:
+            return _LazyPR(number, label_error)
         labels = (live_labels or {}).get(number, known_labels.get(number, fetched_labels.get(number, ())))
         return _FakePR(number, _FakeHead(f"headsha{number}"), tuple(_FakeLabel(name) for name in labels))
 
@@ -550,3 +566,17 @@ def test_a_failed_pr_read_does_not_ask_for_the_shadow():
     assert guard.excluded == frozenset({1})
     assert guard.shadow_asked == []
     assert guard.failed == [1]
+
+
+def test_a_failed_lazy_label_read_keeps_that_pr_excluded_and_the_guard_going():
+    guard = _exclude(
+        [1, 2],
+        known_labels={1: ("Reverted",), 2: ("Reverted",)},
+        label_read_errors={1: RuntimeError("502 on the deferred PR read")},
+    )
+
+    assert guard.excluded == frozenset({1, 2})
+    assert guard.failed == [1]
+    assert guard.shadow_asked == [2]
+    assert [number for number, _bot, _message in guard.dismissals] == [2]
+    assert [number for _repo, number, _head, _run in guard.emitted] == [2]

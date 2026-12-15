@@ -69,7 +69,13 @@ from greenlight.authority import Authority, Target
 from greenlight.authz_gates import admit_target, requester_allowed
 from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, EXCLUDED_LABELS, STATUS_LAND
 from greenlight.ineligible_approvals import revoke_ineligible_approvals
-from greenlight.pr_listing import candidate_numbers, default_fetch, default_fetch_updated, select_listing
+from greenlight.pr_listing import (
+    candidate_numbers,
+    default_fetch,
+    default_fetch_updated,
+    list_reverted_prs,
+    select_listing,
+)
 from greenlight.repo_config import BUILTIN_PYTORCH
 from greenlight.review_finish import PreparedScan
 
@@ -137,6 +143,7 @@ def run(
     fetch: FetchFn = default_fetch,
     fetch_updated: FetchUpdatedFn = default_fetch_updated,
     read_feed: ReadFeedFn = change_feed.read_changes,
+    fetch_reverted: FetchFn = list_reverted_prs,
     fetch_labels: Callable[[Github, str, int], tuple[str, ...]] = revert_guard.fetch_pr_labels,
     fingerprint: FingerprintFn = _default_fingerprint,
     read_state: Callable[[str, Sequence[int]], dict[int, PRState]] = state.read_latest_states,
@@ -210,6 +217,7 @@ def run(
             listed_at=listed_at,
             window=window,
             read_feed=read_feed,
+            fetch_reverted=lambda: fetch_reverted(client, repo, evaluable),
             fetch_pr=lambda number: get_pr(client, repo, number),
             failed=failed,
             cancel_event=cancel_event,

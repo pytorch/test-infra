@@ -1,6 +1,8 @@
 import {
+  GREENLIGHT_PRIMARY_REPO,
   GREENLIGHT_REPOS,
   greenlightRepoKey,
+  isGreenlightPrimaryRepo,
   isGreenlightRepo,
 } from "lib/greenlight/greenlightConfig";
 
@@ -44,5 +46,19 @@ describe("greenlightConfig", () => {
   it("rejects repos that are not greenlight repos", () => {
     expect(isGreenlightRepo("pytorch", "vision")).toBe(false);
     expect(isGreenlightRepo("some", "other")).toBe(false);
+  });
+
+  it("keeps the primary repo folded and among the greenlight repos", () => {
+    expect(GREENLIGHT_PRIMARY_REPO).toBe(
+      GREENLIGHT_PRIMARY_REPO.trim().toLowerCase()
+    );
+    expect(GREENLIGHT_REPOS).toContain(GREENLIGHT_PRIMARY_REPO);
+  });
+
+  it("matches only the primary repo, regardless of case", () => {
+    expect(isGreenlightPrimaryRepo("pytorch", "pytorch")).toBe(true);
+    expect(isGreenlightPrimaryRepo("PyTorch", "PYTORCH")).toBe(true);
+    expect(isGreenlightPrimaryRepo("  pytorch  ", "  pytorch  ")).toBe(false);
+    expect(isGreenlightPrimaryRepo("pytorch", "executorch")).toBe(false);
   });
 });
