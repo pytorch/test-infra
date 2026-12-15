@@ -87,10 +87,21 @@ describe("crcr_nightly_backend_summary", () => {
     expect(successRateQuery).toContain(
       "GROUP BY downstream_repo, run_id, job_name"
     );
-    expect(successRateQuery).toContain("toDate(max(started_at)) AS run_day");
+    expect(successRateQuery).toContain("maxIf(started_at, started_at > 0)");
+    expect(successRateQuery).toContain("max(completed_at)");
+    expect(successRateQuery).not.toContain(
+      "WHERE started_at >= toDateTime64('2000-01-01 00:00:00', 9)"
+    );
     expect(successRateQuery).toContain(
       "INNER JOIN run_dates USING (downstream_repo, run_id)"
     );
+  });
+
+  test("does not emit trend points outside the selected range", () => {
+    expect(successRateQuery).toContain(
+      "run_day >= toDate(now() - INTERVAL {days: UInt64} DAY)"
+    );
+    expect(successRateQuery).toContain("AND run_day <= toDate(now())");
   });
 
   test("shares one set of range options across CRCR views", () => {
