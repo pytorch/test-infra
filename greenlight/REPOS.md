@@ -276,7 +276,7 @@ cohort keeps an approval already given until it is dismissed by hand.
 - The gate ([GATE.md](GATE.md)): `approvals.py`, GreenLight's review logic (live approvals, the
   gate's predicate, the review reader, dismissals); `gate_check.py`, `greenlight gate-check`, the poll
   the gate workflow runs; `gate_rules.py`, whether a gate repo's branch rules enforce the gate;
-  `land_approval.py`, the record job's approval (pinned, re-read, re-given after a push) and its gate
+  `land_approval.py`, the record job's approval (pinned, re-read, and on a gate repo re-given after a push) and its gate
   check; `approval_backing.py`, a gate repo's scan check that dismisses every live approval neither the
   ledger backs nor the gate holds on; `backing_judge.py`, its rules for one approval; `backing_reads.py`,
   its reads in one scan; `backing_memory.py`, what it keeps between scans.

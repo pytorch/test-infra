@@ -123,7 +123,7 @@ def test_on_commit_is_a_known_commit_equal_to_the_sha_in_any_case(commit: str | 
     assert on_commit(_record(1, commit_id=commit), sha) is on
 
 
-def test_counted_review_is_the_latest_review_of_the_login_that_is_not_a_comment_or_pending():
+def test_counted_review_is_the_latest_review_of_the_login_that_is_not_a_comment():
     reviews = [
         _record(1, commit_id=OLD),
         _record(2, state="DISMISSED"),
@@ -135,8 +135,9 @@ def test_counted_review_is_the_latest_review_of_the_login_that_is_not_a_comment_
 
     counted = counted_review(reviews, GREENLIGHT_LOGIN)
 
+    # As pytorchbot's trymerge reads reviews: every state but COMMENTED counts, PENDING included.
     assert counted is not None
-    assert counted.id == 2
+    assert counted.id == 4
 
 
 def test_counted_review_folds_the_logins_case():

@@ -106,6 +106,14 @@ On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verd
 4. A `NO_LAND`, or a `LAND` passed `--shadow`, dismisses every live GreenLight approval, those on older
    commits included.
 
+**Noise on a gate repo.** Every push that gets a new `LAND` costs a new approval and a dismissal of the
+old one, and so does a re-review of an unchanged head: the gate holds on any GreenLight approval on an
+older commit, so the stamp must leave it. A `pytorchbot` repo has neither. A later option to cut this:
+post the new approval without dismissing the older one, with the gate deciding on GreenLight's latest
+review instead of on every live approval (one event a push; it needs a write-access check that GitHub
+stops counting a reviewer's older approval once a newer review exists), possibly with the ruleset's
+`require_last_push_approval`, which also stops human approvals on older commits from counting.
+
 ## Gate repos
 
 **The rules check** (`gate_rules.py`). The gate counts as enforced when the repo's default branch

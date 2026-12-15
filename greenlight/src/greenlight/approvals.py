@@ -25,7 +25,7 @@ GREENLIGHT_LOGIN = f"{GREENLIGHT_APP_SLUG}{constants.BOT_LOGIN_SUFFIX}"
 REVIEWS_PER_PAGE = 100
 REVIEW_STATE_APPROVED = "APPROVED"
 
-_UNCOUNTED_STATES = frozenset({"COMMENTED", "PENDING"})
+_UNCOUNTED_STATE = "COMMENTED"
 _BOT_USER_TYPE = "Bot"
 _PR_STATE_OPEN = "open"
 
@@ -62,7 +62,7 @@ def dismiss_prior_greenlight_approvals(pr: VerdictPR, *, bot_login: str, message
 
 
 def counted_review[R: GateReview](reviews: Iterable[R], login: str) -> R | None:
-    """``login``'s latest review that is not COMMENTED or PENDING (logins compared in any case), or None.
+    """``login``'s latest review that is not COMMENTED (logins compared in any case), or None.
 
     It is the one review of an author pytorchbot's trymerge counts. ``reviews`` are oldest first, as GitHub lists them.
     """
@@ -70,7 +70,7 @@ def counted_review[R: GateReview](reviews: Iterable[R], login: str) -> R | None:
     counted: R | None = None
     for review in reviews:
         user = review.user
-        if user is not None and user.login and user.login.lower() == folded and review.state not in _UNCOUNTED_STATES:
+        if user is not None and user.login and user.login.lower() == folded and review.state != _UNCOUNTED_STATE:
             counted = review
     return counted
 

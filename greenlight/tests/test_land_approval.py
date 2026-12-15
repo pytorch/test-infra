@@ -156,10 +156,11 @@ def test_live_approvals_all_on_the_reviewed_head_are_left_as_they_are_on_a_pytor
         pytest.param([(_BOT, "DISMISSED"), (_BOT, "APPROVED")], True, id="dismissed-then-approved"),
         pytest.param([(_BOT, "APPROVED"), (_BOT, "COMMENTED")], True, id="commented-after-approved"),
         pytest.param([(_BOT, "APPROVED"), (_BOT, "CHANGES_REQUESTED")], False, id="latest-changes-requested"),
+        pytest.param([(_BOT, "APPROVED"), (_BOT, "PENDING")], False, id="latest-pending"),
         pytest.param([("alice", "APPROVED")], False, id="only-another-author-approved"),
     ],
 )
-def test_a_pytorchbot_repo_keeps_greenlights_approval_only_when_its_counted_review_approves_the_head(reviews, kept):
+def test_a_pytorchbot_repo_keeps_greenlights_approval_only_when_its_counted_review_is_an_approval(reviews, kept):
     events: list[str] = []
     standing = [_Review(i, login, state, _HEAD, events) for i, (login, state) in enumerate(reviews, start=1)]
     for review, (login, _state) in zip(standing, reviews, strict=True):

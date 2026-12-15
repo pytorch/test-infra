@@ -811,7 +811,7 @@ src/greenlight/
   approvals.py     # greenlight's own reviews: live approvals, the gate's predicate, the conditional review reader, dismissals
   gate_check.py    # `greenlight gate-check`: the poll the gate workflow runs (GATE.md)
   gate_rules.py    # whether a gate repo's branch rules enforce the gate
-  land_approval.py # the record job's approval: pinned to the reviewed head, re-read, re-given after a push
+  land_approval.py # the record job's approval: pinned to the reviewed head and re-read; on a gate repo re-given after a push (GATE.md)
   approval_backing.py # a gate repo's scan check: dismiss approvals neither the ledger backs nor the gate holds on (backing_judge.py, backing_reads.py, backing_memory.py)
   clickhouse_client.py # ClickHouse connection helper for the service's read (SELECT) queries
   pr_hash.py       # eval_hash land-guard: deterministic PR fingerprint hash
