@@ -1,0 +1,52 @@
+name: "ClickHouse: Migrate"
+
+# Applies clickhouse_db_schema/<folder> migrations to ClickHouse.
+#
+#   pull_request       plan only: status + dry run against production.
+#   workflow_dispatch  plan, then apply if `execute` is ticked. Applying needs
+#                      the `clickhouse-migrate` environment, which only deploys
+#                      from main; a dispatch from another branch fails there.
+#
+# To add a folder, list it under `options` and `paths`. Its database must have
+# a ledger (schema_migrations), or the plan refuses tables that already exist.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/_clickhouse-migrate.yml
+      - .github/workflows/clickhouse-migrate.yml
+      - clickhouse_db_schema/ci/**
+      - clickhouse_db_schema/migrate.py
+  workflow_dispatch:
+    inputs:
+      folder:
+        description: "Migration folder, and the database it migrates"
+        required: true
+        type: choice
+        options:
+          - ci
+      execute:
+        description: "Apply after the plan (main only)"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    # Fork PRs get no secrets, so they cannot read production's ledger.
+    if: >-
+      github.repository == 'pytorch/test-infra' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    uses: ./.github/workflows/_clickhouse-migrate.yml
+    with:
+      folder: ${{ inputs.folder || 'ci' }}
+      execute: ${{ github.event_name == 'workflow_dispatch' && inputs.execute }}
+    secrets: inherit
