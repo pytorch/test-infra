@@ -144,6 +144,11 @@ class _FakeRef:
 
 
 @dataclass(frozen=True)
+class _FakeLabel:
+    name: str
+
+
+@dataclass(frozen=True)
 class _FakeUser:
     login: str | None
 
@@ -165,6 +170,7 @@ class _FakePR:
     base: _FakeRef = field(default_factory=lambda: _FakeRef("main"))
     raw_data: dict[str, object] = field(default_factory=dict)
     changed_files: int | None = None
+    labels: tuple[_FakeLabel, ...] = ()
 
     def __post_init__(self) -> None:
         if self.changed_files is None:
@@ -320,6 +326,7 @@ def _run_scan(
     emit_shadow: list[tuple[int, bool]] = []
     reverted_shadow: list[tuple[int, bool]] = []
     updated_calls: list[datetime] = []
+    live_labels = {pr.number: pr.labels for pr in [*listed, *updated]} | fetched_labels
 
     def fake_fetch(_client, listed_repo, authors):
         repos_seen.add(listed_repo)
@@ -378,6 +385,7 @@ def _run_scan(
             files_read=files_fetched,
             base=_FakeRef(base_refs.get(number, "main")),
             raw_data={} if trunk is None else {"stack": {"base": {"ref": trunk}}},
+            labels=tuple(_FakeLabel(name) for name in live_labels.get(number, ())),
         )
 
     def fake_upsert(pr, *, marker, body, author_login, run_id=None):
