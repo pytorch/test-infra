@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import logging
 import random
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from greenlight import repo_config
-from greenlight.constants import FINGERPRINT_QUIET
+from greenlight.constants import DEFAULT_FULL_TICK_MINUTES, FINGERPRINT_QUIET
 from greenlight.fingerprint_cache import FingerprintCache, FingerprintEntry, FingerprintKey
 from greenlight.guards import IterationTimeout
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
@@ -50,6 +52,19 @@ def test_a_tick_starting_just_under_fifteen_minutes_after_the_last_full_one_is_f
 
 def test_a_clock_stepped_back_past_the_last_full_tick_makes_one_due():
     assert _marked().full_tick_due(_STARTED - timedelta(seconds=1))
+
+
+def test_a_custom_interval_is_due_at_the_interval_less_the_tolerance():
+    memory = _marked()
+    interval = timedelta(minutes=240)
+
+    assert not memory.full_tick_due(_STARTED + timedelta(minutes=239), interval=interval)
+    assert not memory.full_tick_due(_STARTED + interval - timedelta(seconds=31), interval=interval)
+    assert memory.full_tick_due(_STARTED + interval - timedelta(seconds=30), interval=interval)
+    assert memory.full_tick_due(_STARTED - timedelta(seconds=1), interval=interval)
+    assert ScanMemory().full_tick_due(_STARTED, interval=interval)
+    # The default interval still applies to the same memory.
+    assert memory.full_tick_due(_STARTED + timedelta(minutes=15))
 
 
 def test_the_interval_counts_from_the_latest_full_tick_marked():
@@ -113,6 +128,33 @@ def test_a_human_decided_skip_is_reused_like_a_fingerprint():
 )
 def test_a_change_to_any_part_of_the_key_misses(change):
     assert _tick(_cached(), **change).lookup(1) is None
+
+
+def _counted(memory: ScanMemory, counts: dict[int, int] | None, *, reuse: bool = True) -> FingerprintCache:
+    return FingerprintCache(
+        memory,
+        reuse=reuse,
+        authorized_logins=_LOGINS,
+        updated_at={1: _UPDATED},
+        head_sha={1: "headsha1"},
+        now=_STARTED,
+        event_counts=counts,
+    )
+
+
+def test_the_event_count_is_part_of_the_key_and_a_pr_absent_from_it_counts_zero():
+    memory = ScanMemory()
+    seed = _counted(memory, {1: 3}, reuse=False)
+    seed.store(1, _RESULT)
+    seed.commit()
+
+    assert _counted(memory, {1: 3}).lookup(1) == _RESULT
+    assert _counted(memory, {1: 4}).lookup(1) is None
+    assert _counted(memory, None).lookup(1) is None
+    assert _counted(memory, {2: 3}).lookup(1) is None
+    assert _tick(_cached()).lookup(1) == _RESULT
+    assert _counted(_cached(), {1: 0}).lookup(1) == _RESULT
+    assert _counted(_cached(), {1: 1}).lookup(1) is None
 
 
 def test_a_fingerprint_read_at_a_head_pushed_after_the_listing_is_not_kept():
@@ -215,6 +257,35 @@ def test_a_commit_logs_how_many_results_were_reused_and_fetched_fresh(caplog):
     assert "fingerprints: 1 reused from the cache, 1 fetched fresh" in caplog.text
 
 
+_BASE_KEY = ("headsha1", "stack-below", "stack-top")
+
+
+def test_an_accepted_base_is_reused_only_under_the_exact_key_it_was_kept_under():
+    memory = ScanMemory()
+    memory.remember_base(1, _BASE_KEY)
+
+    assert memory.base_accepted(1, _BASE_KEY)
+    assert not memory.base_accepted(1, ("headsha2", "stack-below", "stack-top"))
+    assert not memory.base_accepted(1, ("headsha1", "main", "stack-top"))
+    assert not memory.base_accepted(1, ("headsha1", "stack-below", "other"))
+    assert not memory.base_accepted(3, _BASE_KEY)
+
+
+def test_forget_keep_and_clear_bases_drop_accepted_bases():
+    memory = ScanMemory()
+    for number in (1, 2, 4):
+        memory.remember_base(number, _BASE_KEY)
+
+    memory.forget_base(4)
+    memory.forget_base(5)
+    assert not memory.base_accepted(4, _BASE_KEY)
+    memory.keep_bases({2, 3})
+    assert not memory.base_accepted(1, _BASE_KEY)
+    assert memory.base_accepted(2, _BASE_KEY)
+    memory.clear_bases()
+    assert not memory.base_accepted(2, _BASE_KEY)
+
+
 def test_off_since_is_the_first_time_the_repo_was_seen_off_until_the_drain_is_cleared():
     memory = ScanMemory()
 
@@ -278,8 +349,10 @@ _DIGEST_A = "d" * 64
 _DIGEST_B = "e" * 64
 
 
-def _entry(updated_at: datetime, head_sha: str, digest: str, result: tuple[str, str] | ReviewSkip) -> FingerprintEntry:
-    return FingerprintEntry(FingerprintKey(updated_at, head_sha, digest), result)
+def _entry(
+    updated_at: datetime, head_sha: str, digest: str, result: tuple[str, str] | ReviewSkip, events: int = 0
+) -> FingerprintEntry:
+    return FingerprintEntry(FingerprintKey(updated_at, head_sha, digest, events), result)
 
 
 def _full() -> ScanMemory:
@@ -287,10 +360,12 @@ def _full() -> ScanMemory:
     memory = ScanMemory()
     memory.mark_full_tick(_MICRO)
     memory._fingerprints = {
-        7: _entry(_MICRO, "headsha7", _DIGEST_A, ("headsha7", "a" * 64)),
+        7: _entry(_MICRO, "headsha7", _DIGEST_A, ("headsha7", "a" * 64), events=12),
         8: _entry(_MICRO - timedelta(days=400), "headsha8", _DIGEST_B, ("otherhead", "b" * 64)),
         9: _entry(datetime(1969, 12, 31, 23, 59, 59, 1), "h9", _DIGEST_A, ReviewSkip(CHANGES_REQUESTED, "by Zoë ✓")),
     }
+    memory.remember_base(11, ("headsha11", "stack-below", "stack-top"))
+    memory.remember_base(12, ("headsha12", "master", "feature-ü"))
     memory.off_since(_MICRO + timedelta(microseconds=1))
     current = memory.start_drain_pass("runs unfinished: ünïcode", recorded=frozenset({3, 1, 2}))
     current.visited.update({(0, 3), (1, 10), (1, 2)})
@@ -300,7 +375,9 @@ def _full() -> ScanMemory:
     memory.last_settings = repo_config.Settings(
         "pytorch/vision",
         "unreadable",
-        repo_config.RepoEntry("pytorch/vision", "greenlight", "gate", "write_permission", "shadow", "maintain"),
+        repo_config.RepoEntry(
+            "pytorch/vision", "greenlight", "gate", "write_permission", "shadow", "maintain", "clickhouse", 90
+        ),
         served=False,
         problem="config unreadable — 503",
     )
@@ -311,6 +388,16 @@ def _full() -> ScanMemory:
 
 def _round_trip(memory: ScanMemory) -> ScanMemory:
     return ScanMemory.from_bytes(memory.to_bytes())
+
+
+def test_the_stored_form_is_version_two_with_the_event_count_after_the_digest():
+    form = _good_form()
+
+    assert form["version"] == 2
+    assert form["fingerprints"][0][:5] == [7, form["fingerprints"][0][1], "headsha7", 0, 12]
+    assert form["last_settings"]["entry"]["change_source"] == "clickhouse"
+    assert form["last_settings"]["entry"]["full_tick_minutes"] == 90
+    assert form["bases"] == [[11, "headsha11", "stack-below", "stack-top"], [12, "headsha12", "master", "feature-ü"]]
 
 
 def test_a_cold_memory_round_trips_cold():
@@ -351,6 +438,13 @@ def test_a_decoded_memory_keeps_deciding_as_the_original():
         None,
         repo_config.Settings("acme/widgets", "absent", None, served=False),
         repo_config.Settings("pytorch/pytorch", "valid", repo_config.BUILTIN_PYTORCH, served=True),
+        repo_config.Settings(
+            "pytorch/pytorch",
+            "unreadable",
+            replace(repo_config.BUILTIN_PYTORCH, change_source="clickhouse", full_tick_minutes=1440),
+            served=True,
+            problem="config unreadable — 503",
+        ),
         repo_config.Settings("acme/widgets", "invalid", None, served=False, problem="invalid config, refused: x"),
     ],
 )
@@ -386,7 +480,8 @@ def test_random_memories_round_trip_exactly():
                 else (head if rng.random() < 0.8 else "x", f"{rng.getrandbits(256):064x}")
             )
             when = _EPOCH_NAIVE + timedelta(microseconds=rng.randrange(10**17))
-            memory._fingerprints[number] = _entry(when, head, rng.choice([_DIGEST_A, _DIGEST_B, "f"]), result)
+            digest = rng.choice([_DIGEST_A, _DIGEST_B, "f"])
+            memory._fingerprints[number] = _entry(when, head, digest, result, events=rng.randrange(0, 10**6))
         if rng.random() < 0.5:
             current = memory.start_drain_pass(
                 rng.choice([None, "blocked"]), recorded=frozenset(rng.sample(range(99), 5))
@@ -394,6 +489,8 @@ def test_random_memories_round_trip_exactly():
             current.visited.update((rng.randrange(2), rng.randrange(99)) for _ in range(rng.randrange(9)))
             current.clean.update((rng.randrange(99), _MICRO + timedelta(seconds=rng.random())) for _ in range(3))
         memory.last_settings_raw = rng.randbytes(rng.randrange(0, 50)) if rng.random() < 0.5 else None
+        for number in rng.sample(range(1, 200000), rng.randrange(0, 5)):
+            memory.remember_base(number, (f"{rng.getrandbits(160):040x}", "b", f"h{number}"))
 
         assert vars(_round_trip(memory)) == vars(memory)
 
@@ -407,7 +504,7 @@ def test_each_distinct_approvers_digest_is_stored_once():
     form = json.loads(gzip.decompress(memory.to_bytes()))
 
     assert form["digests"] == [_DIGEST_B, _DIGEST_A]
-    assert all(row[5] is None for row in form["fingerprints"])
+    assert all(row[6] is None for row in form["fingerprints"])
     assert memory.to_bytes() == memory.to_bytes()
 
 
@@ -466,7 +563,7 @@ def _without(key: str) -> bytes:
         pytest.param(gzip.compress(b"{not json"), id="not-json"),
         pytest.param(gzip.compress(b"\xff\xfe"), id="not-utf8"),
         pytest.param(_blob([1, 2]), id="not-an-object"),
-        pytest.param(_with(("version",), 2), id="unknown-version"),
+        pytest.param(_with(("version",), 3), id="unknown-version"),
         pytest.param(_with(("version",), True), id="bool-version"),
         pytest.param(_with(("version",), 1.0), id="float-version"),
         pytest.param(_without("version"), id="no-version"),
@@ -478,13 +575,26 @@ def _without(key: str) -> bytes:
         pytest.param(_with(("digests", 0), 5), id="digest-not-string"),
         pytest.param(_with(("fingerprints", 0), [1, 2, 3]), id="short-row"),
         pytest.param(_with(("fingerprints", 0, 3), 9), id="digest-index-out-of-range"),
-        pytest.param(_with(("fingerprints", 0, 4), "x"), id="unknown-result-kind"),
-        pytest.param(_with(("fingerprints", 0, 6), None), id="null-eval-hash"),
+        pytest.param(_with(("fingerprints", 0, 4), "x"), id="event-count-not-int"),
+        pytest.param(_with(("fingerprints", 0, 4), True), id="event-count-bool"),
+        pytest.param(_with(("fingerprints", 0, 5), "x"), id="unknown-result-kind"),
+        pytest.param(_with(("fingerprints", 0, 7), None), id="null-eval-hash"),
+        pytest.param(_without("bases"), id="no-bases"),
+        pytest.param(_with(("bases",), {"11": 1}), id="bases-not-array"),
+        pytest.param(_with(("bases", 0), [11, "h", "b"]), id="short-base-row"),
+        pytest.param(_with(("bases", 0), [11, "h", "b", "t", True]), id="long-base-row"),
+        pytest.param(_with(("bases", 0, 2), None), id="base-ref-null"),
+        pytest.param(_with(("bases", 0, 0), "11"), id="base-number-not-int"),
         pytest.param(_with(("drain_pass", "visited", 0), [1]), id="visited-not-a-pair"),
         pytest.param(_with(("drain_pass", "clean"), {"10": 1}), id="clean-not-array"),
         pytest.param(_with(("drain_pass", "recorded", 0), "1"), id="recorded-not-int"),
         pytest.param(_with(("last_settings", "kind"), "weird"), id="unknown-settings-kind"),
         pytest.param(_with(("last_settings", "entry", "mode"), "turbo"), id="unknown-mode"),
+        pytest.param(_with(("last_settings", "entry", "change_source"), "kafka"), id="unknown-change-source"),
+        pytest.param(_with(("last_settings", "entry", "full_tick_minutes"), 59), id="full-tick-minutes-too-low"),
+        pytest.param(_with(("last_settings", "entry", "full_tick_minutes"), 1441), id="full-tick-minutes-too-high"),
+        pytest.param(_with(("last_settings", "entry", "full_tick_minutes"), "240"), id="full-tick-minutes-string"),
+        pytest.param(_with(("last_settings", "entry", "full_tick_minutes"), True), id="full-tick-minutes-bool"),
         pytest.param(_with(("last_settings", "served"), 1), id="served-not-bool"),
         pytest.param(_with(("last_settings_raw",), "!!not base64!!"), id="bad-base64"),
         pytest.param(_with(("last_settings_etag",), 3), id="etag-not-string"),
@@ -503,6 +613,103 @@ def test_a_blob_it_cannot_read_starts_cold_with_a_warning(data, caplog):
 
 def test_the_good_form_used_for_corruption_cases_decodes():
     assert vars(ScanMemory.from_bytes(_blob(_good_form()))) == vars(_full())
+
+
+_V1_US = (_MICRO - _EPOCH_NAIVE) // timedelta(microseconds=1)
+
+
+def _v1_form() -> dict[str, Any]:
+    """A memory as version 1 stored it: fingerprint rows without an event count, no bases, and a settings
+    entry without ``change_source`` or ``full_tick_minutes``."""
+    return {
+        "version": 1,
+        "last_full_tick_started": _V1_US,
+        "digests": [_DIGEST_A],
+        "fingerprints": [
+            [7, _V1_US, "headsha7", 0, "h", None, "a" * 64],
+            [9, _V1_US, "h9", 0, "s", CHANGES_REQUESTED, "by Zoë ✓"],
+        ],
+        "off_since": _V1_US + 1,
+        "drain_passes": 2,
+        "drain_pass": {
+            "number": 2,
+            "blocker": "runs unfinished",
+            "recorded": [1, 2, 3],
+            "visited": [[0, 3], [1, 10]],
+            "clean": [[10, _V1_US]],
+            "checked": 5,
+            "dismissed": 2,
+            "failures": 1,
+        },
+        "drain_completed_by": 1,
+        "last_settings": {
+            "repo": "pytorch/pytorch",
+            "kind": "valid",
+            "entry": {
+                "repo": "pytorch/pytorch",
+                "status_comment": "drci",
+                "safety": "pytorchbot",
+                "eligibility": "merge_rules",
+                "mode": "off",
+                "minimum_role": "write",
+            },
+            "served": True,
+            "problem": None,
+        },
+        "last_settings_etag": 'W/"etag-v1"',
+        "last_settings_raw": base64.b64encode(b"mode: off\n").decode("ascii"),
+    }
+
+
+def test_a_version_one_blob_keeps_its_settings_and_drain_but_drops_its_fingerprints():
+    decoded = ScanMemory.from_bytes(_blob(_v1_form()))
+
+    expected = ScanMemory()
+    expected.mark_full_tick(_MICRO)
+    expected.off_since(_MICRO + timedelta(microseconds=1))
+    expected._drain_passes = 2
+    expected._drain_pass = DrainPass(
+        2, "runs unfinished", frozenset({1, 2, 3}), {(0, 3), (1, 10)}, {10: _MICRO}, 5, 2, 1
+    )
+    expected.complete_drain(1)
+    expected.last_settings = repo_config.Settings(
+        "pytorch/pytorch", "valid", replace(repo_config.BUILTIN_PYTORCH, mode="off"), served=True
+    )
+    expected.last_settings_etag = 'W/"etag-v1"'
+    expected.last_settings_raw = b"mode: off\n"
+    assert vars(decoded) == vars(expected)
+    assert decoded.last_settings.entry.change_source == "github"  # type: ignore[union-attr]
+    assert decoded.last_settings.entry.full_tick_minutes == DEFAULT_FULL_TICK_MINUTES  # type: ignore[union-attr]
+    assert json.loads(gzip.decompress(decoded.to_bytes()))["version"] == 2
+    assert vars(_round_trip(decoded)) == vars(expected)
+
+
+def _v1_with(path: tuple[object, ...], value: object) -> bytes:
+    form = _v1_form()
+    target: Any = form
+    for step in path[:-1]:
+        target = target[step]
+    target[path[-1]] = value
+    return _blob(form)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(_v1_with(("off_since",), "2026-10-13T12:00:00"), id="string-off-since"),
+        pytest.param(_v1_with(("drain_pass", "visited", 0), [1]), id="visited-not-a-pair"),
+        pytest.param(_v1_with(("last_settings", "entry", "mode"), "turbo"), id="unknown-mode"),
+        pytest.param(_v1_with(("last_settings", "entry", "minimum_role"), None), id="minimum-role-null"),
+        pytest.param(_v1_with(("last_settings_raw",), "!!not base64!!"), id="bad-base64"),
+        pytest.param(_v1_with(("last_settings_etag",), 3), id="etag-not-string"),
+    ],
+)
+def test_a_version_one_blob_with_a_malformed_field_starts_cold(data, caplog):
+    with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
+        decoded = ScanMemory.from_bytes(data)
+
+    assert vars(decoded) == vars(ScanMemory())
+    assert "starting cold" in caplog.text
 
 
 def test_an_iteration_timeout_while_reading_propagates(monkeypatch):
