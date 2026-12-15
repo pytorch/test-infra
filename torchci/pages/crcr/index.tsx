@@ -545,11 +545,7 @@ function NightlyTable({
   );
 }
 
-function ReleaseTable({
-  releaseData,
-}: {
-  releaseData: ReleaseMetricsRow[];
-}) {
+function ReleaseTable({ releaseData }: { releaseData: ReleaseMetricsRow[] }) {
   return (
     <TableContainer component={Paper} elevation={1}>
       <Table size="small">
@@ -991,7 +987,7 @@ export default function CrcrSummaryPage() {
   );
   const activeRelease = releaseVersions.includes(selectedRelease ?? "")
     ? selectedRelease
-    : (releaseVersions[0] ?? null);
+    : releaseVersions[0] ?? null;
   const visibleReleaseData = releaseData.filter(
     (row) => row.release === activeRelease
   );
@@ -1533,9 +1529,7 @@ export default function CrcrSummaryPage() {
                         fontWeight:
                           activeRelease === release ? "bold" : "normal",
                       }}
-                      underline={
-                        activeRelease === release ? "always" : "hover"
-                      }
+                      underline={activeRelease === release ? "always" : "hover"}
                     >
                       {release}
                     </Link>
@@ -1545,11 +1539,7 @@ export default function CrcrSummaryPage() {
                   PyTorch {activeRelease} release candidates
                 </Typography>
                 {releaseOverview === undefined ? (
-                  <Skeleton
-                    variant="rectangular"
-                    height={240}
-                    sx={{ mt: 2 }}
-                  />
+                  <Skeleton variant="rectangular" height={240} sx={{ mt: 2 }} />
                 ) : visibleReleaseData.length > 0 ? (
                   <ReleaseTable releaseData={visibleReleaseData} />
                 ) : !releaseHasError ? (

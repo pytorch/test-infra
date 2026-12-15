@@ -56,7 +56,11 @@ latest_attempts AS (
         AND release IN (SELECT release FROM recent_releases)
         AND status = 'completed'
         AND (downstream_repo, release, rc, run_id) IN (
-            SELECT downstream_repo, release, rc, run_id
+            SELECT
+                downstream_repo,
+                release,
+                rc,
+                run_id
             FROM latest_runs
         )
     GROUP BY downstream_repo, release, rc, run_id, job_name
@@ -79,7 +83,13 @@ WHERE
     AND release IN (SELECT release FROM recent_releases)
     AND status = 'completed'
     AND (downstream_repo, release, rc, run_id, job_name, run_attempt) IN (
-        SELECT downstream_repo, release, rc, run_id, job_name, max_attempt
+        SELECT
+            downstream_repo,
+            release,
+            rc,
+            run_id,
+            job_name,
+            max_attempt
         FROM latest_attempts
     )
 GROUP BY release, rc

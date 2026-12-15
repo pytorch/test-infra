@@ -107,7 +107,13 @@ export default async function handler(
       days: days as number,
     });
   } else if (view === "release") {
-    await runSection(data, errors, "releaseSummary", "crcr_release_summary", {});
+    await runSection(
+      data,
+      errors,
+      "releaseSummary",
+      "crcr_release_summary",
+      {}
+    );
   } else {
     // Deliberately serial: one page visit must not reserve six ClickHouse slots
     // at once. Each saved query is grouped across repositories, so this remains
