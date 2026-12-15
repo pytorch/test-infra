@@ -1021,13 +1021,6 @@
     "https://github.com/pytorch/pytorch/issues/188692",
     []
   ],
-  "test_module_dispatch_serves_a_call_the_guard_tree_accepts (__main__.TestAOTCompile)": [
-    "207437",
-    "https://github.com/pytorch/pytorch/issues/207437",
-    [
-      "linux"
-    ]
-  ],
   "test_multiple_module (__main__.TestInvokeSubgraphExportStrict)": [
     "150877",
     "https://github.com/pytorch/pytorch/issues/150877",
@@ -1090,14 +1083,6 @@
     "https://github.com/pytorch/pytorch/issues/200917",
     [
       "inductor"
-    ]
-  ],
-  "test_no_match_message_when_a_guard_answers_inconsistently (__main__.TestAOTCompile)": [
-    "207729",
-    "https://github.com/pytorch/pytorch/issues/207729",
-    [
-      "asan",
-      "linux"
     ]
   ],
   "test_non_contiguous_tensors_nn_LinearCrossEntropyLoss_mps_float16 (__main__.TestModuleMPS)": [
