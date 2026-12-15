@@ -188,11 +188,33 @@ const ROWS: Record<string, unknown[]> = {
       stale_count: 0,
     },
   ],
-  queue_times_historical: [
+  // Buckets 22 and 27 (the one in progress) of the 7 days.
+  queue_waits_historical: [
     {
-      granularity_bucket: BUCKET,
-      avg_queue_s: 7200,
+      bucket: "2026-12-09T20:00:00Z",
       machine_type: "linux.2xlarge",
+      started: 12,
+      started_s: 7200,
+      started_repo: "pytorch/pytorch",
+      never_started: 0,
+      never_started_s: 0,
+      never_started_repo: "",
+      queued: 0,
+      queued_s: 0,
+      queued_repo: "",
+    },
+    {
+      bucket: "2026-12-11T02:00:00Z",
+      machine_type: "linux.2xlarge",
+      started: 40,
+      started_s: 600,
+      started_repo: "pytorch/pytorch",
+      never_started: 1,
+      never_started_s: 1200,
+      never_started_repo: "meta-pytorch/monarch",
+      queued: 3,
+      queued_s: 5400,
+      queued_repo: "pytorch/vision",
     },
   ],
   queued_jobs: [
@@ -440,12 +462,13 @@ describe("the /metrics page", () => {
       stopTime: STOP_7D,
       granularity: "hour",
     });
-    // Ask with minQueuedJobs: 0 so single-job queues still appear in history.
-    expect(asked("queue_times_historical")[0].params).toEqual({
+    // The queue's history covers the repositories its two tables cover.
+    expect(asked("queue_waits_historical")[0].params).toEqual({
       startTime: START_7D,
       stopTime: STOP_7D,
-      granularity: "hour",
-      minQueuedJobs: 0,
+      bucketSeconds: 6 * 3600,
+      orgs: ["pytorch", "meta-pytorch"],
+      repo: "",
     });
     expect(asked("tts_avg").map((question) => question.params.branch)).toEqual(
       expect.arrayContaining(["%", "main"])
@@ -801,8 +824,7 @@ describe("the /metrics page", () => {
     const grid = part(renderer, "Queue times historical");
     expect(zones("Queue times historical")).toEqual([inProgress]);
     expect(textOf(grid)).toContain("still filling");
-    // Its bucket in progress holds what the live table reads now (1.5h),
-    // though no snapshot of the range's last hours says so.
+    // Its bucket in progress holds the jobs still waiting (1.5h so far).
     const cells = grid.findAll(
       (child) => typeof child.type === "string" && hasClass(child, "cell")
     );
@@ -822,10 +844,43 @@ describe("the /metrics page", () => {
       expect(readout()).not.toContain("Still filling");
       leave();
     }
-    const grid27 = pointer(renderer, "Queue times historical");
-    grid27.at(27);
-    expect(grid27.readout()).toContain("linux.2xlarge1.5h");
-    grid27.leave();
+    // A cell says its longest wait, then tables the jobs behind it: the same
+    // three rows on every cell, a row with no job included.
+    const cell = pointer(renderer, "Queue times historical");
+    const table = () =>
+      elements(renderer, (node) => node.props.role === "status")[0]
+        .findAll((node) => node.type === "tr")
+        .map((row) =>
+          row
+            .findAll((node) => node.type === "th" || node.type === "td")
+            .map(textOf)
+        );
+    const head = ["", "Count", "Queue time", "Repo"];
+    cell.at(27);
+    expect(cell.readout()).toContain("linux.2xlarge1.5h");
+    expect(table()).toEqual([
+      head,
+      ["Started", "40", "10.0m", "pytorch"],
+      ["Never started", "1", "20.0m", "meta-pytorch/monarch"],
+      ["Queued", "3", "1.5h", "vision"],
+    ]);
+    cell.at(22);
+    expect(cell.readout()).toContain("linux.2xlarge2.0h");
+    expect(table()).toEqual([
+      head,
+      ["Started", "12", "2.0h", "pytorch"],
+      ["Never started", "0", "—", "—"],
+      ["Queued", "0", "—", "—"],
+    ]);
+    cell.at(21);
+    expect(cell.readout()).toContain("linux.2xlargeno queue");
+    expect(table()).toEqual([
+      head,
+      ["Started", "0", "—", "—"],
+      ["Never started", "0", "—", "—"],
+      ["Queued", "0", "—", "—"],
+    ]);
+    cell.leave();
     // The failures' chart names the mark, and each kind's small plot draws
     // its two filling buckets as the chart does.
     const failures = part(renderer, "Failed Jobs Log Classifications");
@@ -842,7 +897,7 @@ describe("the /metrics page", () => {
     expect(header().props.title).toContain("still in progress");
 
     // A range that ended days ago has nothing in progress: no chart marks a
-    // bucket, the grid holds its snapshots alone, and the page says when
+    // bucket, the grid has no job still waiting, and the page says when
     // its series end.
     act(() =>
       mockNavigate({

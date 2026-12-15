@@ -246,5 +246,8 @@ export const SECTIONS = {
 
 export type SectionId = keyof typeof SECTIONS;
 
+// A job has queued once it has waited this long: the queue tables leave out
+// a job's first five minutes (queued_jobs_by_label).
+export const QUEUE_MIN_SECONDS = 300;
 export const QUEUE_WARN_SECONDS = 3600;
 export const QUEUE_BAD_SECONDS = 4 * 3600;

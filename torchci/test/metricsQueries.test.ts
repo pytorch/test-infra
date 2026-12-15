@@ -450,15 +450,58 @@ describe("the /metrics page's sibling queries keep their originals' rules", () =
   });
 });
 
-describe("the queue history's filter is the caller's to set", () => {
-  test("a caller who says nothing gets the filter the query always had", () => {
-    const sql = normalize(read("queue_times_historical"));
-    expect(sql).toContain("avg(q.count) > {minqueuedjobs: int64}");
-    expect(sql).not.toContain("avg(q.count) > 5");
-    const spec = JSON.parse(
-      readFileSync(queryPath("queue_times_historical", "params.json"), "utf-8")
+// queue_waits_historical reads job records where queued_jobs_by_label reads
+// the queue as it stands, so that the grid and the table beside it name the
+// same machine types and cover the same jobs.
+describe("the queue's history keeps the live table's rules", () => {
+  // The live table reads its jobs through a join, as `job.<column>`.
+  const live = normalize(read("queued_jobs_by_label")).split("job.").join("");
+  const history = normalize(read("queue_waits_historical"));
+
+  test("a machine type is named the same way", () => {
+    const named =
+      "if(length(labels) = 0, if(runner_group_name is not null and runner_group_name != 'default' and runner_group_name != 'github actions' and runner_group_name != '' and runner_group_name != 'linux.rocm.gpu.group', runner_group_name, 'n/a'), if(length(labels) > 1, labels[2], labels[1])) as machine_type";
+    expect(live).toContain(named);
+    expect(history).toContain(named);
+  });
+
+  test("GitHub's own pools are told by the same signs, and hidden outside pytorch/pytorch", () => {
+    const hosted =
+      "runner_name != '' and length(labels) = 1 and (runner_group_name = 'github actions' or (startswith(runner_name, concat(labels[1], '-')) and match(substring(runner_name, length(labels[1]) + 2), '^\\\\d+$')))";
+    expect(live).toContain(hosted);
+    expect(history).toContain(`${hosted}) as github_pools`);
+    expect(live).toContain(
+      "and not (workflow.repo_full_name != 'pytorch/pytorch' and has((select pools from github_hosted_runner_pools), labels))"
     );
-    expect(spec.params.minQueuedJobs).toBe("Int64");
-    expect(spec.defaults).toEqual({ minQueuedJobs: 5 });
+    expect(history).toContain(
+      "and not (not startswith(dynamokey, 'pytorch/pytorch/') and has(github_pools, labels))"
+    );
+  });
+
+  test("a job is still waiting by the same test, and queued from five minutes", () => {
+    for (const rule of [
+      "status = 'queued'",
+      "conclusion = ''",
+      "length(steps) = 0",
+      "workflow.status != 'completed'",
+      "created_at < (current_timestamp() - interval 5 minute)",
+    ]) {
+      expect(live).toContain(`and ${rule}`);
+    }
+    // The same on a job's own row: no step, and its run, looked up apart,
+    // not completed.
+    expect(history).toContain(
+      "(runner_id = 0 and conclusion = '' and status = 'queued' and steps.size0 = 0 and created_at > now() - interval 2 day and has(live_runs, run_id))"
+    );
+    expect(history).toContain("and status != 'completed') as live_runs");
+    // Five minutes: every job a runner took counts, the others once queued.
+    expect(history).toContain("where state = 1 or waited >= 300");
+  });
+
+  test("a wait is capped at the 48 hours the lookback reaches", () => {
+    expect(history).toContain("and until - created <= 172800");
+    expect(
+      history.split("created_at >= {starttime: datetime64(3)} - interval 2 day")
+    ).toHaveLength(3);
   });
 });

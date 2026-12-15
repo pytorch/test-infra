@@ -1,9 +1,4 @@
-import {
-  lfRollover,
-  queueGrid,
-  QueueGridRow,
-  QueueTimeRow,
-} from "lib/ciMetrics/data";
+import { lfRollover, queueGrid, QueueGridRow } from "lib/ciMetrics/data";
 import {
   bucketText,
   durationText,
@@ -14,6 +9,7 @@ import {
 import {
   METRICS,
   QUEUE_BAD_SECONDS,
+  QUEUE_MIN_SECONDS,
   QUEUE_WARN_SECONDS,
 } from "lib/ciMetrics/metrics";
 import {
@@ -23,7 +19,8 @@ import {
   machineQueue,
   MachineQueue,
   MachineRow,
-  QUEUE_HISTORY_SCOPE,
+  QUEUE_CELL_HEAD,
+  queueCellTable,
   QUEUED_JOBS_SCOPE,
   QueuedByLabelRow,
   QueuedJobRow,
@@ -53,9 +50,9 @@ import {
 import { Tipped, useHoverHere, useHoverIndex, usePlotPointer } from "../hover";
 import { fillingOf, LineChart } from "../MetricChart";
 import {
+  bucketParams,
   Selection,
   seriesParams,
-  settled,
   useNowQuery,
   useRangeQuery,
 } from "../useMetricsQuery";
@@ -70,7 +67,18 @@ const queueKeys = (
   </span>
 );
 
-function useMachineQueue(countStuck: boolean) {
+/* ── Queued Jobs by Machine Type ── */
+
+function MachinesPart({
+  picked,
+  onPick,
+  onHover,
+}: {
+  picked: string | null;
+  onPick: (_machineType: string | null) => void;
+  onHover: (_machineType: string | null) => void;
+}) {
+  const [countStuck, setCountStuck] = useState(false);
   const query = useNowQuery<QueuedByLabelRow>(
     "queued_jobs_by_label",
     QUEUED_JOBS_SCOPE
@@ -84,25 +92,6 @@ function useMachineQueue(countStuck: boolean) {
       rows: [...read.rows].sort((a, b) => b.queueSeconds - a.queueSeconds),
     };
   }, [rows, countStuck]);
-  return { query, queue };
-}
-
-/* ── Queued Jobs by Machine Type ── */
-
-function MachinesPart({
-  countStuck,
-  setCountStuck,
-  picked,
-  onPick,
-  onHover,
-}: {
-  countStuck: boolean;
-  setCountStuck: (_value: boolean) => void;
-  picked: string | null;
-  onPick: (_machineType: string | null) => void;
-  onHover: (_machineType: string | null) => void;
-}) {
-  const { query, queue } = useMachineQueue(countStuck);
   const columns: Column<MachineRow>[] = [
     {
       key: "machine",
@@ -204,12 +193,13 @@ function MachinesPart({
 
 /* ── Queue times historical: every machine type on one clock ── */
 
+// A wait's level: 1 once it counts as a queue, 2 from an hour, 3 from four.
 const cellLevel = (hours: number) =>
   hours >= QUEUE_BAD_SECONDS / 3600
     ? 3
     : hours >= QUEUE_WARN_SECONDS / 3600
     ? 2
-    : hours > 0
+    : hours >= QUEUE_MIN_SECONDS / 3600
     ? 1
     : 0;
 const CELL_CLASS = [undefined, s.cellCalm, s.cellWarn, s.cellBad];
@@ -237,17 +227,22 @@ function HeatRow({
   const n = range.n;
   const filling = fillingOf(range, false);
   const plotId = `queue:${row.name}`;
-  const pointer = usePlotPointer(plotId, n, (i) => ({
-    time: bucketText(range, i),
-    rows: [
-      {
-        swatch: CELL_SWATCH[cellLevel(row.hours[i])],
-        label: row.name,
-        value: row.hours[i] > 0 ? valueText(row.hours[i], "h") : "no queue",
-      },
-    ],
-    note: filling.note(i),
-  }));
+  // The longest wait, then the jobs behind it in a table.
+  const pointer = usePlotPointer(plotId, n, (i) => {
+    const level = cellLevel(row.hours[i]);
+    return {
+      time: bucketText(range, i),
+      rows: [
+        {
+          swatch: CELL_SWATCH[level],
+          label: row.name,
+          value: level > 0 ? valueText(row.hours[i], "h") : "no queue",
+        },
+      ],
+      table: { head: QUEUE_CELL_HEAD, rows: queueCellTable(row.cells[i]) },
+      note: filling.note(i),
+    };
+  });
   const index = useHoverIndex();
   const here = useHoverHere(plotId);
   const on = index !== null && index < n;
@@ -292,28 +287,20 @@ function HeatRow({
 
 function QueueGridPart({
   sel,
-  countStuck,
   hovered,
 }: {
   sel: Selection;
-  countStuck: boolean;
   hovered: string | null;
 }) {
-  const { query: now, queue } = useMachineQueue(countStuck);
+  // Waits come from job records, the present included: a job that is still
+  // waiting is in the bucket in progress for as long as it has waited.
   const { shaped, ...history } = useRangeQuery(
     sel,
-    "queue_times_historical",
-    { ...seriesParams(sel.range), ...QUEUE_HISTORY_SCOPE },
-    (rows: QueueTimeRow[], range) =>
-      queue &&
-      queueGrid(
-        rows,
-        range,
-        new Map(queue.rows.map((row) => [row.machineType, row.queueSeconds]))
-      ),
-    [queue]
+    "queue_waits_historical",
+    { ...bucketParams(sel.range), ...QUEUED_JOBS_SCOPE },
+    queueGrid
   );
-  const grid = shaped?.view ? { range: shaped.range, ...shaped.view } : null;
+  const grid = shaped ? { range: shaped.range, ...shaped.view } : null;
   // Highlight the footer note when hovering a type absent from the grid.
   const footLit =
     hovered !== null &&
@@ -321,7 +308,7 @@ function QueueGridPart({
     !grid.rows.some((row) => row.name === hovered);
   return (
     <Part cols={8} rows={2} narrower={[7, 12]}>
-      <Block title="Queue times historical" status={settled(history, now)}>
+      <Block title="Queue times historical" status={history}>
         {grid && (
           <>
             <div
@@ -585,20 +572,13 @@ const Waiting = memo(WaitingPart);
 const Lf = memo(LfPart);
 
 export function QueueSection({ sel }: { sel: Selection }) {
-  const [countStuck, setCountStuck] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const clearPicked = useCallback(() => setPicked(null), []);
   return (
     <Section id="queue">
-      <Machines
-        countStuck={countStuck}
-        setCountStuck={setCountStuck}
-        picked={picked}
-        onPick={setPicked}
-        onHover={setHovered}
-      />
-      <QueueGrid sel={sel} countStuck={countStuck} hovered={hovered} />
+      <Machines picked={picked} onPick={setPicked} onHover={setHovered} />
+      <QueueGrid sel={sel} hovered={hovered} />
       <Waiting picked={picked} onClear={clearPicked} />
       <Lf sel={sel} />
     </Section>

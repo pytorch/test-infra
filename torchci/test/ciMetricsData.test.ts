@@ -564,83 +564,101 @@ describe("query rows as the page's charts", () => {
     expect(load.total).toBe(25.5);
   });
 
-  test("the queue grid: queueing now first, then by the latest long queue", () => {
-    const queued = (
-      hours: number,
+  test("the queue grid: waiting now first, then by the latest long wait", () => {
+    // A machine type's 3-hour bucket: the longest wait, in hours, of the jobs
+    // a runner took, of those that ended without one, and of those still
+    // waiting when it ended.
+    const cell = (
+      bucket: number,
       machine_type: string,
-      queueHours: number
+      [started = 0, neverStarted = 0, queued = 0]: number[]
     ) => ({
-      granularity_bucket: at(hours),
+      bucket: at(bucket * 3),
       machine_type,
-      avg_queue_s: queueHours * 3600,
+      started: started > 0 ? 2 : 0,
+      started_s: started * 3600,
+      started_repo: started > 0 ? "pytorch/pytorch" : "",
+      never_started: neverStarted > 0 ? 1 : 0,
+      never_started_s: neverStarted * 3600,
+      never_started_repo: neverStarted > 0 ? "pytorch/pytorch" : "",
+      queued: queued > 0 ? 1 : 0,
+      queued_s: queued * 3600,
+      queued_repo: queued > 0 ? "pytorch/pytorch" : "",
     });
-    const grid = queueGrid(
-      [
-        queued(1, "old", 6),
-        queued(2, "old", 2),
-        queued(46, "recent", 1.5),
-        queued(20, "now", 1),
-        queued(30, "calm", 0.4),
-      ],
-      range,
-      new Map([
-        ["now", 2 * 3600],
-        ["old", 600], // <1h now does not promote
-      ])
-    );
-    expect(grid.rows.map((row) => row.name)).toEqual(["now", "recent", "old"]);
-    expect(grid.calm).toBe(1);
-    expect(grid.rows[2].hours[0]).toBe(6);
-
-    // Prefers max_queue_s over avg_queue_s, falling back for older payloads;
-    // same-bucket ties sort longer queue first.
-    const peaked = queueGrid(
-      [
-        {
-          granularity_bucket: at(1),
-          machine_type: "peaked",
-          avg_queue_s: 0.5 * 3600,
-          max_queue_s: 6 * 3600,
-        },
-        { granularity_bucket: at(2), machine_type: "older", avg_queue_s: 7200 },
-      ],
-      range,
-      new Map()
-    );
-    expect(
-      peaked.rows.map((row) => [row.name, Math.max(...row.hours)])
-    ).toEqual([
-      ["peaked", 6],
-      ["older", 2],
-    ]);
-    expect(peaked.calm).toBe(0);
-
-    // The bucket in progress also holds what the live table reads now: a
-    // queue no snapshot has caught yet is a row by that reading alone, and a
-    // queue that has eased since its snapshot keeps the longer reading.
-    const snapshots = [
-      queued(46, "recent", 0.5),
-      queued(46, "easing", 4),
-      queued(20, "old", 2),
+    const rows = [
+      cell(0, "old", [6]),
+      cell(1, "old", [2]),
+      cell(15, "got one now", [5]),
+      cell(15, "waiting now", [0.5, 0, 1.25]),
+      cell(15, "waiting briefly", [0, 0, 0.5]),
+      cell(3, "waiting briefly", [3]),
+      cell(10, "calm", [0.4]),
+      // Three minutes is no queue: this type is in neither count.
+      cell(10, "brief", [0.05]),
+      // A cell is its longest group, whichever that is: jobs got a runner at
+      // once here while one waited a day and ended without one.
+      cell(11, "passed over", [0.01, 0, 18]),
+      cell(12, "passed over", [0.01, 24]),
     ];
-    const live = new Map([
-      ["fresh", 1.25 * 3600],
-      ["recent", 3 * 3600],
-      ["easing", 2 * 3600],
-      ["brief", 600],
+    const grid = queueGrid(rows, range);
+    expect(grid.rows.map((row) => row.name)).toEqual([
+      "got one now",
+      "waiting now",
+      "passed over",
+      "waiting briefly",
+      "old",
     ]);
-    const open = queueGrid(snapshots, openRange, live);
+    expect(grid.calm).toBe(1);
+    const old = grid.rows[4];
+    expect(old.hours.slice(0, 3)).toEqual([6, 2, 0]);
+    // A cell keeps the row behind it, for its readout.
+    expect(old.cells.slice(0, 3)).toEqual([rows[0], rows[1], null]);
+    const passed = grid.rows[2];
+    expect([passed.hours[11], passed.hours[12]]).toEqual([18, 24]);
+
+    // Rows of a bucket the range does not hold are left out, and a type that
+    // only they name is no row.
+    const outside = queueGrid(
+      [
+        ...rows,
+        { ...cell(0, "earlier", [9]), bucket: isoAt(START - 3 * HOUR) },
+        { ...cell(0, "old", [9]), bucket: isoAt(STOP) },
+      ],
+      range
+    );
+    expect(outside.rows.map((row) => row.name)).toEqual(
+      grid.rows.map((row) => row.name)
+    );
+    expect(outside.rows[4].hours.slice(0, 3)).toEqual([6, 2, 0]);
+
+    // The same rows in a range read before it ends: the last bucket is the
+    // present, and a type whose jobs have been queued an hour or more by now
+    // leads one whose longer wait is over. Half an hour so far promotes
+    // nothing.
+    const open = queueGrid(rows, openRange);
     expect(open.rows.map((row) => [row.name, row.hours[15]])).toEqual([
-      ["recent", 3],
-      ["easing", 4],
-      ["fresh", 1.25],
+      ["waiting now", 1.25],
+      ["got one now", 5],
+      ["passed over", 0],
+      ["waiting briefly", 0.5],
       ["old", 0],
     ]);
-    expect(open.calm).toBe(1);
-    // A range that is over holds its snapshots only.
-    const over = queueGrid(snapshots, range, live);
-    expect(over.rows.map((row) => row.name)).toEqual(["easing", "old"]);
-    expect(over.calm).toBe(1);
+
+    // Rows whose latest long wait is the same bucket: the longer wait in
+    // that bucket leads, whatever shorter waits came after it; and with
+    // nothing else to tell them apart, the name does.
+    const tied = queueGrid(
+      [
+        cell(5, "b", [2]),
+        cell(5, "a", [2]),
+        cell(5, "c", [4]),
+        cell(9, "a", [0.01]),
+        cell(12, "b", [0.9]),
+      ],
+      range
+    );
+    expect(tied.rows.map((row) => row.name)).toEqual(["c", "a", "b"]);
+    expect(tied.calm).toBe(0);
   });
 
   test("job charts: all branches beside pushes to main, in the first's order", () => {
