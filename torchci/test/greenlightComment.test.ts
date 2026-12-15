@@ -4,6 +4,7 @@ import {
   buildGreenlightOpenedLine,
   buildGreenlightSections,
 } from "lib/greenlight/greenlightComment";
+import * as greenlightConfig from "lib/greenlight/greenlightConfig";
 import * as greenlightEligibility from "lib/greenlight/greenlightEligibility";
 import { renderGreenlightEligibility } from "lib/greenlight/greenlightEligibility";
 import * as greenlightRender from "lib/greenlight/greenlightRender";
@@ -671,6 +672,95 @@ describe("buildGreenlightSections", () => {
       thrown
     );
   });
+
+  describe("on a greenlight repo other than the primary one", () => {
+    beforeEach(() => {
+      jest.spyOn(greenlightConfig, "isGreenlightRepo").mockReturnValue(true);
+    });
+
+    function expectNoGithubRequest() {
+      expect(gateFactory).not.toHaveBeenCalled();
+      expect(check).not.toHaveBeenCalled();
+      expect(octokit.rest.pulls.get).not.toHaveBeenCalled();
+    }
+
+    it("renders every non-shadow row under its own repo, firing no GitHub request", async () => {
+      const inFlight = inFlightRow();
+      queryClickhouseSaved.mockResolvedValue([
+        LAND_ROW,
+        NO_LAND_ROW,
+        inFlight,
+        REVERTED_ROW,
+      ]);
+
+      const sections = await buildGreenlightSections(
+        "PyTorch",
+        "ExecuTorch",
+        heads(LAND_ROW, NO_LAND_ROW, inFlight, REVERTED_ROW),
+        github
+      );
+
+      expect(queryClickhouseSaved).toHaveBeenCalledWith(
+        "greenlight_pr_states",
+        {
+          repo: "pytorch/executorch",
+          prNumbers: [
+            LAND_ROW.pr_number,
+            NO_LAND_ROW.pr_number,
+            inFlight.pr_number,
+            REVERTED_ROW.pr_number,
+          ],
+        }
+      );
+      expect([...sections.keys()]).toEqual([
+        LAND_ROW.pr_number,
+        NO_LAND_ROW.pr_number,
+        inFlight.pr_number,
+        REVERTED_ROW.pr_number,
+      ]);
+      expect(sections.get(LAND_ROW.pr_number)).toContain(
+        `/pytorch/executorch/pull/${LAND_ROW.pr_number}`
+      );
+      expect(sections.get(NO_LAND_ROW.pr_number)).toContain(
+        greenlightRender.GREENLIGHT_NO_LAND_HEADLINE
+      );
+      expect(sections.get(inFlight.pr_number)).toContain(
+        GREENLIGHT_PENDING_ALT_ATTR
+      );
+      expectNoGithubRequest();
+    });
+
+    it("keeps a verdict on an earlier commit, marked outdated, firing no GitHub request", async () => {
+      queryClickhouseSaved.mockResolvedValue([LAND_ROW]);
+
+      const sections = await buildGreenlightSections(
+        "pytorch",
+        "executorch",
+        pushed(LAND_ROW),
+        github
+      );
+
+      expect(sections.get(LAND_ROW.pr_number)).toContain(
+        greenlightRender.GREENLIGHT_OUTDATED_HEADLINE_PREFIX
+      );
+      expectNoGithubRequest();
+    });
+
+    it("renders nothing for a shadow-only PR or a PR with no state, firing no GitHub request", async () => {
+      queryClickhouseSaved.mockResolvedValue([SHADOW_ROW]);
+      check.mockResolvedValue("merge_rules");
+
+      const sections = await buildGreenlightSections(
+        "pytorch",
+        "executorch",
+        heads(SHADOW_ROW, NO_STATE_PR),
+        github
+      );
+
+      expect(sections.size).toBe(0);
+      expectNoGithubRequest();
+    });
+  });
 });
 
 describe("buildGreenlightOpenedLine", () => {
@@ -717,6 +807,20 @@ describe("buildGreenlightOpenedLine", () => {
     );
 
     expect(line).toBe("");
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("renders nothing and checks nothing on a greenlight repo other than the primary one", async () => {
+    jest.spyOn(greenlightConfig, "isGreenlightRepo").mockReturnValue(true);
+
+    const line = await buildGreenlightOpenedLine(
+      "pytorch",
+      "executorch",
+      context("opened")
+    );
+
+    expect(line).toBe("");
+    expect(gateFactory).not.toHaveBeenCalled();
     expect(check).not.toHaveBeenCalled();
   });
 
