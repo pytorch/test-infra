@@ -46,10 +46,19 @@ export function seriesWithInterpolatedTimes(
   filter: string | undefined = undefined,
   isRegex: boolean = false
 ) {
+  const visibleData = data.filter((d: any) => {
+    const time = dayjs.utc(d[timeFieldName]);
+    return (
+      time.isValid() &&
+      (time.isAfter(startTime) || time.isSame(startTime)) &&
+      (time.isBefore(stopTime) || time.isSame(stopTime))
+    );
+  });
+
   // We want to interpolate the data, filling any "holes" in our time series
   // with 0.
   const allTimes: Set<string> = new Set();
-  data.forEach((d: any) => allTimes.add(d[timeFieldName]));
+  visibleData.forEach((d: any) => allTimes.add(d[timeFieldName]));
   const times: Array<string> = Array.from(allTimes).sort();
   const interpolatedTimes: Array<string> = [];
 
@@ -75,9 +84,9 @@ export function seriesWithInterpolatedTimes(
 
   // Group the data by the provided field and generate a time series for each
   // one.
-  let byGroup = _.groupBy(data, (_d) => "");
+  let byGroup = _.groupBy(visibleData, (_d) => "");
   if (groupByFieldName !== undefined) {
-    byGroup = _.groupBy(data, (d) => d[groupByFieldName]);
+    byGroup = _.groupBy(visibleData, (d) => d[groupByFieldName]);
   }
 
   var series = _.map(byGroup, (value, key) => {

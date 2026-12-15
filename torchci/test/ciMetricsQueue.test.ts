@@ -1,7 +1,10 @@
+import { QueueWaitRow } from "lib/ciMetrics/data";
 import {
   jobSource,
   jobSourceText,
   machineQueue,
+  QUEUE_CELL_HEAD,
+  queueCellTable,
   QueuedJobRow,
   splitJobName,
 } from "lib/ciMetrics/queue";
@@ -70,6 +73,100 @@ describe("Queued Jobs by Machine Type", () => {
       expect(machineQueue([bad as never], false).canLeaveOutStuck).toBe(false);
     }
     expect(machineQueue([], false).canLeaveOutStuck).toBe(false);
+  });
+});
+
+describe("Queue times historical", () => {
+  const cell = (values: Partial<QueueWaitRow>): QueueWaitRow => ({
+    bucket: "2026-12-13T20:00:00Z",
+    machine_type: "nv-l-arm64grace-16-200-gb300",
+    started: 0,
+    started_s: 0,
+    started_repo: "",
+    never_started: 0,
+    never_started_s: 0,
+    never_started_repo: "",
+    queued: 0,
+    queued_s: 0,
+    queued_repo: "",
+    ...values,
+  });
+  const none = (name: string) => ({
+    cells: [name, "0", "—", "—"],
+    faint: true,
+  });
+
+  test("a cell tables its jobs in the same three rows, whatever they did", () => {
+    // A pool that started its jobs in seconds while another repository's job
+    // sat for a day.
+    expect(
+      queueCellTable(
+        cell({
+          started: 19,
+          started_s: 15,
+          started_repo: "pytorch/pytorch",
+          queued: 1,
+          queued_s: 82440,
+          queued_repo: "pytorch/helion",
+        })
+      )
+    ).toEqual([
+      { cells: ["Started", "19", "15.0s", "pytorch"], faint: false },
+      none("Never started"),
+      { cells: ["Queued", "1", "22.9h", "helion"], faint: false },
+    ]);
+    // Every group filled: counts by the thousand, another org's repository
+    // by its full name.
+    expect(
+      queueCellTable(
+        cell({
+          started: 1204,
+          started_s: 7200,
+          started_repo: "pytorch/pytorch",
+          never_started: 1,
+          never_started_s: 86401,
+          never_started_repo: "meta-pytorch/data",
+          queued: 2,
+          queued_s: 600,
+          queued_repo: "pytorch/vision",
+        })
+      )
+    ).toEqual([
+      { cells: ["Started", "1,204", "2.0h", "pytorch"], faint: false },
+      {
+        cells: ["Never started", "1", "1.0d", "meta-pytorch/data"],
+        faint: false,
+      },
+      { cells: ["Queued", "2", "10.0m", "vision"], faint: false },
+    ]);
+    // The heads the rows are read under.
+    expect(QUEUE_CELL_HEAD.map((column) => column.label)).toEqual([
+      "",
+      "Count",
+      "Queue time",
+      "Repo",
+    ]);
+  });
+
+  test("a bucket without jobs is the same table of zeros", () => {
+    const empty = [none("Started"), none("Never started"), none("Queued")];
+    expect(queueCellTable(null)).toEqual(empty);
+    expect(queueCellTable(cell({}))).toEqual(empty);
+    // A group without a job says nothing of a wait or a repository, even if
+    // the row carries them.
+    expect(
+      queueCellTable(cell({ queued: 0, queued_s: 900, queued_repo: "x/y" }))
+    ).toEqual(empty);
+    // Figures that arrive as text read the same.
+    expect(
+      queueCellTable(
+        cell({
+          queued: "3" as never,
+          queued_s: "5400" as never,
+          queued_repo: "pytorch/vision",
+        })
+      )[2]
+    ).toEqual({ cells: ["Queued", "3", "1.5h", "vision"], faint: false });
   });
 });
 

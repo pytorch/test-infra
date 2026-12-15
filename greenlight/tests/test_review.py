@@ -305,6 +305,7 @@ def _run_scan(
     entry: RepoEntry = BUILTIN_PYTORCH,
     optional: bool = True,
     feed: ChangeFeed | None = None,
+    feed_reverted: Sequence[OpenPR] = (),
     get_pr_errors: dict[int, Exception] | None = None,
     live_labels: dict[int, tuple[str, ...]] | None = None,
     deadline: float | None = None,
@@ -343,7 +344,7 @@ def _run_scan(
     updated_calls: list[datetime] = []
     feed_calls: list[tuple[str, frozenset[str], datetime]] = []
     listed_labels = {
-        pr.number: pr.labels for pr in [*listed, *updated, *(feed.prs if feed is not None else ())]
+        pr.number: pr.labels for pr in [*listed, *updated, *(feed.prs if feed is not None else ()), *feed_reverted]
     } | fetched_labels
     live_labels = listed_labels | (live_labels or {})
 
@@ -358,6 +359,10 @@ def _run_scan(
         if listing_error is not None:
             raise listing_error
         return list(listed)
+
+    def fake_fetch_reverted(_client, _repo, authors):
+        listed_authors.append(authors)
+        return list(feed_reverted)
 
     def fake_fetch_updated(_client, _repo, authors, cutoff):
         updated_calls.append(cutoff)
@@ -469,6 +474,7 @@ def _run_scan(
             fetch=fake_fetch,
             fetch_updated=fake_fetch_updated,
             read_feed=fake_read_feed,
+            fetch_reverted=fake_fetch_reverted,
             fetch_labels=fake_fetch_labels,
             fingerprint=fake_fingerprint,
             read_state=fake_read_state,
@@ -4312,6 +4318,25 @@ def test_a_feed_pr_listed_reverted_but_not_live_stays_a_candidate(make_config):
     assert scan.dismissals == []
     assert scan.reverted_emitted == []
     assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+
+
+def test_a_reverted_label_the_feed_never_received_is_still_excluded_from_githubs_listing(make_config):
+    unlabelled = _open_pr(1, updated_at=_FRESH)
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={1: ("headsha1", _HASH_A), 5: ("headsha5", _HASH_A)},
+        feed=_feed(unlabelled),
+        feed_reverted=[
+            replace(unlabelled, labels=("Reverted",), base_accepted=None),
+            _open_pr(5, labels=("Reverted",), base_accepted=None),
+        ],
+        bot_login=_APP_BOT,
+    )
+
+    assert sorted(emitted[1] for emitted in scan.reverted_emitted) == [1, 5]
+    assert scan.dispatched == []
 
 
 def test_a_feed_prs_resolved_base_is_reused_by_the_next_fast_tick_and_reread_after_a_full_tick(make_config):

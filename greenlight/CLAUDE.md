@@ -82,8 +82,9 @@ PyTorch Green Light has one unit of work — the `review` phase:
   or a repo with no webhook rows falls that tick back to the GitHub listing, in full once 15 minutes
   have passed since the last full tick. A feed PR whose base is neither `main` nor a ghstack head has
   its base read from GitHub (an accepted one kept in `scan_memory` until its head, base or head branch
-  changes, or the next full tick; a refused one read again every tick), and a feed `Reverted` label is confirmed on the live PR before the revert
-  guard acts on it.
+  changes, or the next full tick; a refused one read again every tick). A feed tick also lists GitHub's
+  open `Reverted` PRs and takes their labels, and a feed `Reverted` label is confirmed on the live PR
+  before the revert guard acts on it.
   Once a listing tick's fan-out finishes, the process keeps only the fingerprint results
   (`scan_memory`) that tick reused and those it fetched (a hash only when read at the listed head)
   when the listed `updated_at` was at least `FINGERPRINT_QUIET` (2 minutes) old at the clock read
@@ -154,8 +155,9 @@ The `eval_hash` land-guard (`pr_hash.compute_pr_hash` /
 back over HTTP through `https://hud.pytorch.org/api/greenlight/pr_state` and gates on the stored
 `head_sha`, not on `eval_hash`. The fingerprint covers the head SHA, the merge-authorized human
 comments and reviews, and from scheme 7 the PR description normalized by `pr_hash.normalize_pr_body`
-(ghstack's stack list, `ghstack-source-id:` and `Differential Revision:` lines and pytorchbot's
-`cc @...` line removed), so an edited description is reviewed again.
+(ghstack's stack list, `ghstack-source-id:` and `Differential Revision:` lines, pytorchbot's
+`cc @...` line and the `@diff-train-skip-merge` marker line removed), so an edited description is
+reviewed again.
 A repo without pytorchbot (`safety: gate`) is guarded instead by a required workflow pinned by an org
 ruleset (`greenlight-gate.yml`, `gate_check.py`) and the scan's approval-backing check, which runs before
 `review.run()` (`approval_backing.py`, GATE.md).

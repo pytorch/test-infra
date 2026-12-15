@@ -126,6 +126,28 @@ dispatched, and the scan fails every tick until the file is fixed. A broken atte
 turn it off therefore stops its dispatches rather than keeping them going. With no file at all it
 is served under the built-in entry.
 
+## Dr. CI as the status surface (`status_comment: drci`)
+
+Dr. CI renders a repo's GreenLight section only when the repo is in torchci's `GREENLIGHT_REPOS`
+(`torchci/lib/greenlight/greenlightConfig.ts`), which must equal
+`constants.DRCI_STATUS_COMMENT_REPOS`. It reads the section from the ledger in one ClickHouse
+query per sweep.
+
+- `pytorch/pytorch` (`GREENLIGHT_PRIMARY_REPO`, equal to `constants.TARGET_REPO`) also gets the
+  eligibility lines ("waiting", too big, `merge_rules.yaml`), which Dr. CI checks over the GitHub
+  API against `pytorch/pytorch`'s merge rules.
+- Every other `drci` repo gets only its recorded non-shadow rows: an outdated verdict stays marked
+  outdated, and a PR with no row or only shadow rows gets no section. Dr. CI sends no GitHub request
+  for GreenLight on these repos.
+
+To make a repo `drci`, in this order:
+
+1. A test-infra PR adds it to `constants.DRCI_STATUS_COMMENT_REPOS` and `GREENLIGHT_REPOS` (and to
+   Dr. CI's own repo list and sweep, `isDrCIEnabled` and `update-drci-comments.yml`, if missing).
+2. A pinned `greenlight-scan` release includes that PR.
+3. The repo's `.github/greenlight/config.yml` sets `status_comment: drci`, while it is still in
+   shadow.
+
 ## Live checks
 
 Before any work on the scan, and before recording a `LAND` or `NO_LAND` in `verdict` (after a
@@ -228,8 +250,10 @@ valid approval). A read that fails drops the PR from that tick and fails the sca
 webhook tables is stale (no row for 10 minutes for PRs, 15 for conversation comments, 60 for reviews
 and inline comments), a query fails or times out, or the repo has no webhook rows at all, the tick
 lists from GitHub as a `github` repo would, in full when 15 minutes have passed since the last full
-tick. A `Reverted` label read from the feed is confirmed on the live PR before the revert guard acts
-on it. The feed misses what its tables never hold: a deleted conversation comment whose webhook
+tick. Each feed tick also lists GitHub's open `Reverted` PRs, as a GitHub fast tick does, and takes
+their labels, so a label whose webhook never reached the feed still reaches the revert guard on that
+tick. A `Reverted` label from the feed is confirmed on the live PR before the revert guard acts on it.
+The feed misses what its tables never hold: a deleted conversation comment whose webhook
 keeps its old `updated_at`, a PR whose close never reached them (it keeps reading as open), and a PR
 with no `pull_request` webhook row; the next full tick finds them.
 

@@ -23,10 +23,20 @@ export interface ReadoutRow {
   value: string;
 }
 
+// A small table under the rows: the same columns on every row, so that
+// figures are read down a column. The first column names the rows.
+export interface ReadoutTable {
+  // A column of names (`text`) is set left; one of figures, right.
+  head: { label: string; text?: boolean }[];
+  // A row that holds nothing (a count of zero) is `faint`.
+  rows: { cells: string[]; faint?: boolean }[];
+}
+
 // Readout payload; limits are shown on the plot, never repeated here.
 export interface ReadoutContent {
   time?: string;
   rows: ReadoutRow[];
+  table?: ReadoutTable;
   facts?: string[];
   note?: string;
 }
@@ -289,6 +299,41 @@ export function Tipped({
   );
 }
 
+function TipTable({ table }: { table: ReadoutTable }) {
+  const side = (column: number) =>
+    column === 0 || table.head[column]?.text ? s.tipText : undefined;
+  return (
+    <table className={s.tipTable}>
+      <thead>
+        <tr>
+          {table.head.map((column, j) => (
+            <th key={j} scope="col" className={side(j)}>
+              {column.label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {table.rows.map((row, i) => (
+          <tr key={i} className={row.faint ? s.tipFaint : undefined}>
+            {row.cells.map((cell, j) =>
+              j === 0 ? (
+                <th key={j} scope="row" className={side(j)}>
+                  {cell}
+                </th>
+              ) : (
+                <td key={j} className={side(j)}>
+                  {cell}
+                </td>
+              )
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 // Floating readout/definition card. Readouts flip sides across the mark's
 // midpoint and stay below its top edge so they never cover the card header.
 export function Readout() {
@@ -353,7 +398,7 @@ export function Readout() {
       ref={tip}
       className={`${s.tip} ${shown !== null ? s.tipOn : ""} ${
         drawn?.kind === "words" ? s.tipWords : ""
-      }`}
+      } ${drawn?.kind === "readout" && drawn.content.table ? s.tipWide : ""}`}
       role="status"
       aria-live="off"
     >
@@ -379,6 +424,7 @@ export function Readout() {
               <span className={s.tipValue}>{row.value}</span>
             </div>
           ))}
+          {drawn.content.table && <TipTable table={drawn.content.table} />}
           {drawn.content.facts && drawn.content.facts.length > 0 && (
             <div className={s.tipFacts}>{drawn.content.facts.join(" · ")}</div>
           )}
