@@ -4,6 +4,25 @@ Each repo GreenLight serves holds its own config at `.github/greenlight/config.y
 branch. The directory also holds the repo's GreenLight review policy file. The modules involved are
 listed under "Modules" below.
 
+For `pytorch/pytorch` the review policy is `.github/greenlight/SKILL.md`. The reviewer workflow reads
+it from the repo's default branch (a trusted sparse checkout of `main`) and stages it at
+`.claude/skills/greenlight-review/SKILL.md` before the model runs, so a PR cannot change the policy
+it is reviewed under; a PR that touches `.github/greenlight/` is declined with a NO_LAND before any
+model runs. The drift tests that parse the policy read it from `GREENLIGHT_SKILL_PATH` when set,
+else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one. The reusable action
+`.github/actions/greenlight-config-check`, run by pytorch/pytorch's `greenlight-config-check`
+workflow on changes to `.github/greenlight/`, runs them against the PR's policy, and test-infra's
+`greenlight-tests.yml` runs them against pytorch/pytorch main's policy. Each side checks against the
+other's `main`, so the checks only bind in the direction that keeps live reviews working:
+
+- Reason codes: the policy may offer only codes GreenLight accepts. A new code lands in test-infra
+  first, then in the policy; a retired code leaves the policy first, then test-infra.
+- Budget figures and the final-tier wording (`test_budget_reminder.py`): pytorch/pytorch's check
+  enforces them, test-infra CI only warns. A budget change lands in test-infra first, then in the
+  policy.
+
+A PR checked before the other side's change reached `main` needs its check re-run.
+
 A repo's own config decides whom GreenLight approves there, so its owners should protect the
 directory with both a CODEOWNERS line for `/.github/greenlight/` and branch protection's "Require
 review from Code Owners" on the default branch: a CODEOWNERS line alone only requests their review.
@@ -17,6 +36,8 @@ safety: gate                  # pytorchbot | gate
 eligibility: merge_rules      # merge_rules | write_permission
 mode: shadow                  # shadow | active | off
 # minimum_role: maintain      # write | maintain; optional, only with eligibility: write_permission
+# change_source: clickhouse   # github | clickhouse; optional, github when absent
+# full_tick_minutes: 240      # 60 to 1440; optional, only with change_source: clickhouse
 ```
 
 - `status_comment`: `drci` leaves the status to Dr. CI's comment (and pokes Dr. CI after each
@@ -32,9 +53,19 @@ mode: shadow                  # shadow | active | off
 - `mode`: see "Modes" below.
 - `minimum_role`: optional, for `eligibility: write_permission` only. `write` (the default when the
   key is absent) counts push access; `maintain` counts only the maintain and admin roles.
+- `change_source`: optional. `github` (the default) lists PRs from GitHub on every tick: in full
+  every 15 minutes, the recently updated ones in between. `clickhouse` lists the ticks in between
+  from HUD's ClickHouse webhook tables instead (`change_feed.py`), and lists in full from GitHub
+  only every `full_tick_minutes`; whenever the feed is stale, unreachable or has no rows for the
+  repo, that tick lists from GitHub as `github` would. The scan's ClickHouse user then needs
+  `SELECT` on `default.pull_request`, `default.pull_request_review`,
+  `default.pull_request_review_comment` and `default.issue_comment`, and the repo needs pytorchbot's
+  webhooks, which feed those tables.
+- `full_tick_minutes`: optional, for `change_source: clickhouse` only: an integer from 60 to 1440,
+  240 when absent.
 
-The file names no repo: it belongs to the repo it sits in. Every value is read as a string: a bare
-`off` is the mode `off`, not a YAML boolean. `greenlight check-config PATH --repo OWNER/NAME`
+The file names no repo: it belongs to the repo it sits in. Every value but `full_tick_minutes` (an
+integer) is read as a string: a bare `off` is the mode `off`, not a YAML boolean. `greenlight check-config PATH --repo OWNER/NAME`
 validates a file offline as the scan would read it, printing every problem and exiting non-zero on
 any.
 
@@ -45,7 +76,7 @@ Every problem is logged and reported by the scan.
 | The file | Any other repo | `pytorch/pytorch` |
 | --- | --- | --- |
 | absent (a 404) | not configured: no work | served under the built-in entry, no problem |
-| valid | served | served under the built-in entry with the file's `mode` |
+| valid | served | served under the built-in entry with the file's `mode`, `change_source` and `full_tick_minutes` |
 | valid with an unknown key | safety-only | served (the key is ignored) |
 | invalid | refused: no work | safety-only under the built-in entry |
 | unreadable | the last settings read; with none, no work | the last settings read; with none, served under the built-in entry |
@@ -61,7 +92,9 @@ Every problem is logged and reported by the scan.
   `pytorch/pytorch` also: a field missing or outside its values; `pytorchbot` outside
   `constants.PYTORCHBOT_GUARDED_REPOS`; `drci` outside `constants.DRCI_STATUS_COMMENT_REPOS`;
   `safety: gate` with `mode: active`, which this release cannot serve safely; `minimum_role` with
-  any `eligibility` but `write_permission`. Only `minimum_role` may be absent.
+  any `eligibility` but `write_permission`; `change_source` outside its values; `full_tick_minutes`
+  not an integer from 60 to 1440, or with any `change_source` but `clickhouse`. Only
+  `minimum_role`, `change_source` and `full_tick_minutes` may be absent.
 - **safety-only**: the repo gets its safety work by its known fields and nothing else. An unknown
   key makes a repo safety-only so a newer config never takes safety work away from an older pinned
   release, and an older release never serves a file it does not fully understand.
@@ -78,7 +111,9 @@ The primary repo is never refused. Its `status_comment`, `safety`, `eligibility`
 are pinned to the built-in entry (`drci`, `pytorchbot`, `merge_rules`, `write`, mode `active`): a
 different or missing value is logged and ignored (an absent `minimum_role` is not reported), so a
 config edit cannot widen whom GreenLight approves there. Unknown keys on it are logged and ignored
-too; only its `mode` comes from the file. Its file spells out
+too; only its `mode`, `change_source` and `full_tick_minutes` come from the file. An invalid
+`change_source` or `full_tick_minutes` there is logged and ignored, leaving that key at its default,
+so a typo costs GitHub requests but never stops reviews. Its file spells out
 the built-in values with mode `active`, and `greenlight check-config` reports every value it pins
 or ignores as a problem, so a CI check running it can keep the file truthful.
 
@@ -173,6 +208,27 @@ scan's log, then remove the file (removing the file first leaves any approval Gr
 holds there in place). For `pytorch/pytorch`, keep `mode: off` in `.github/greenlight/config.yml`
 instead: removing the file returns `pytorch/pytorch` to the built-in active entry.
 
+## Change detection (`change_source`)
+
+A repo whose config sets `change_source: clickhouse` runs its full GitHub listing every
+`full_tick_minutes` (240 by default) instead of every 15 minutes, and its fast ticks read HUD's ClickHouse webhook
+tables (`change_feed.py`) instead of GitHub: the open PRs updated since the review window's edge or
+labelled `Reverted`, those with a review, inline review comment or conversation comment since that
+edge, those whose recorded review is in flight or retry-eligible, and those that ever recorded a
+`REVERTED` row, each taken from its newest webhook row. Such a fast tick also lists the idle
+unfinished and recorded-reverted PRs a GitHub fast tick leaves to the next full tick. A PR whose
+base the feed cannot judge (neither `main` nor a ghstack head, typically a GitHub-native stack) has
+its base read from GitHub; an accepted base is kept until its head, base or head branch changes, or
+the next full tick, and a refused one is read again every tick (a stale refusal would dismiss a
+valid approval). A read that fails drops the PR from that tick and fails the scan. When any of the four
+webhook tables is stale (no row for 10 minutes for PRs, 15 for conversation comments, 60 for reviews
+and inline comments), a query fails or times out, or the repo has no webhook rows at all, the tick
+lists from GitHub as a `github` repo would, in full when 15 minutes have passed since the last full
+tick. A `Reverted` label read from the feed is confirmed on the live PR before the revert guard acts
+on it. The feed misses what its tables never hold: a deleted conversation comment whose webhook
+keeps its old `updated_at`, a PR whose close never reached them (it keeps reading as open), and a PR
+with no `pull_request` webhook row; the next full tick finds them.
+
 ## Caches and the TTL trade-off
 
 The scan keeps, between scans (in the `greenlight-scan` Lambda's DynamoDB state table, or in one
@@ -195,6 +251,8 @@ cohort keeps an approval already given until it is dismissed by hand.
   the markers and `check-config`.
 - `repo_scan.py`: one repo's scan: its settings, the live checks, its eligibility cache, then a
   review or a drain.
+- `pr_listing.py`: which listing a tick runs (full, fast from GitHub, or the change feed) and the
+  listings themselves; `change_feed.py`: the ClickHouse change feed.
 - `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke);
   `review_finish.py`: its optional work (fingerprint fan-out, dispatch, label pass, refusals) and
   its error aggregation.

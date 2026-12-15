@@ -81,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 53)
+        self.assertEqual(len(resolved["steps"]), 56)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -120,23 +120,6 @@ class TestCommittedConfig(TestCase):
     def test_every_step_id_is_unique_and_in_its_phase(self):
         steps = cfg.load_resolved("2.16.0")["steps"]
         self.assertEqual(len({s["id"] for s in steps}), len(steps))
-
-    def test_promotion_uses_release_channel_validation_and_keeps_artifact_collection(
-        self,
-    ):
-        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
-        check = steps["4.1"]["check"]
-        self.assertEqual(check["type"], "index_listing")
-        self.assertEqual(check["package_types"], ["wheel", "libtorch"])
-        self.assertEqual(
-            check["validation"],
-            {
-                "type": "github_workflow_run",
-                "repo": "pytorch/test-infra",
-                "workflow": "validate-release-binaries.yml",
-                "ref": "main",
-            },
-        )
 
 
 class TestValidateShared(TestCase):
@@ -384,28 +367,6 @@ class TestChecks(TestCase):
     def errors(self, check):
         return validate_shared(_shared(_step("1.1", check=check)))
 
-    def test_index_validation_requires_the_release_channel_and_promotion_workflow(self):
-        check = cfg.load_resolved("2.16.0")["steps"]
-        check = copy.deepcopy(
-            next(step["check"] for step in check if step["id"] == "4.1")
-        )
-        self.assertEqual(self.errors(check), [])
-        self.assertTrue(self.errors({**check, "channel": "test"}))
-        self.assertTrue(self.errors({**check, "index": "pypi"}))
-        for validation in (
-            None,
-            {"type": "manual_link", "what_to_check": "x", "link": "https://x"},
-            {**check["validation"], "channel": "test"},
-            {**check["validation"], "channel": "nightly"},
-            {**check["validation"], "workflow": "pull.yml"},
-            {key: value for key, value in check["validation"].items() if key != "repo"},
-        ):
-            with self.subTest(validation=validation):
-                self.assertTrue(self.errors({**check, "validation": validation}))
-        self.assertTrue(
-            validate_shared(_shared(_step("1.1", check=check, rc_scoped=True)))
-        )
-
     def test_unknown_type(self):
         self.assertTrue(
             any("unknown check type" in e for e in self.errors({"type": "magic"}))
@@ -426,6 +387,60 @@ class TestChecks(TestCase):
             self.errors({"type": "url_exists", "url": "https://x/{triton_version}"}), []
         )
 
+    def test_github_release_assets_are_file_names(self):
+        check = {
+            "type": "github_release_exists",
+            "repo": "pytorch/pytorch",
+            "tag": "v{version}",
+            "assets": ["torch-{version}.tar.gz"],
+        }
+        self.assertEqual(self.errors(check), [])
+        for assets in ([], "torch.tar.gz", [""], [1]):
+            with self.subTest(assets=assets):
+                errors = self.errors({**check, "assets": assets})
+                self.assertTrue(any("`assets`" in e for e in errors), errors)
+        errors = self.errors({**check, "assets": ["torch-{nope}.tar.gz"]})
+        self.assertTrue(any("unknown template variable" in e for e in errors), errors)
+
+    def test_tag_workflow_run_parameters(self):
+        check = {
+            "type": "tag_workflow_run",
+            "repo": "pytorch/pytorch",
+            "workflow": "create_release.yml",
+            "tag": "v{version}",
+            "events": ["push", "release"],
+        }
+        self.assertEqual(self.errors(check), [])
+        no_events = {k: v for k, v in check.items() if k != "events"}
+        self.assertEqual(self.errors(no_events), [])
+        for change, key in (
+            ({"repo": "pytorch"}, "`repo`"),
+            ({"workflow": "Create Release"}, "`workflow`"),
+            ({"tag": ""}, "`tag`"),
+            ({"events": []}, "`events`"),
+            ({"events": "push"}, "`events`"),
+        ):
+            with self.subTest(change=change):
+                errors = self.errors({**check, **change})
+                self.assertTrue(any(key in e for e in errors), errors)
+
+    def test_release_day_checks_the_create_release_run_and_the_sdists(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.15.1")["steps"]}
+        self.assertEqual(
+            steps["4.13"]["check"],
+            {
+                "type": "tag_workflow_run",
+                "repo": "pytorch/pytorch",
+                "workflow": "create_release.yml",
+                "tag": "v{version}",
+                "events": ["push", "release"],
+            },
+        )
+        self.assertEqual(
+            steps["4.14"]["check"]["assets"],
+            ["pytorch-v{version}.tar.gz", "torch-{version}.tar.gz"],
+        )
+
     def test_url_exists_contains(self):
         self.assertEqual(
             self.errors(
@@ -435,6 +450,28 @@ class TestChecks(TestCase):
         )
         errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
         self.assertTrue(any("non-empty string" in error for error in errors), errors)
+
+    def test_require_sha256_is_only_for_release_wheels(self):
+        check = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel"],
+            "require_sha256": True,
+        }
+        self.assertEqual(self.errors(check), [])
+        self.assertEqual(
+            self.errors({**check, "package_types": ["wheel", "libtorch"]}), []
+        )
+        for change in (
+            {"require_sha256": False},
+            {"index": "pypi"},
+            {"channel": "test"},
+            {"package_types": ["libtorch"]},
+        ):
+            with self.subTest(change=change):
+                errors = self.errors({**check, **change})
+                self.assertTrue(any("require_sha256" in e for e in errors), errors)
 
     def test_enumerated_parameters(self):
         bad = [

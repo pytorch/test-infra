@@ -107,6 +107,19 @@ describe("the suspected-stuck classifier is identical in both queries", () => {
   });
 });
 
+describe("which jobs are waiting is the same rule in both queries", () => {
+  test("a queued job with a conclusion on record is left out of both", () => {
+    // A job cancelled before a runner took it can keep status 'queued' for
+    // good. Left in one query and out of the other, the summary would count
+    // a job its list does not show.
+    for (const sql of [BY_LABEL, JOB_LIST]) {
+      expect(normalize(sql)).toContain(
+        "AND job.status = 'queued' AND job.conclusion = ''"
+      );
+    }
+  });
+});
+
 describe("the summary query only adds columns", () => {
   test("count, avg_queue_s and the row order are untouched", () => {
     // Served unauthenticated at /api/clickhouse/queued_jobs_by_label, so these

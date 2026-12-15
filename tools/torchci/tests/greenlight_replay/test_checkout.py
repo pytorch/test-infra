@@ -18,7 +18,10 @@ from torchci.greenlight_replay.checkout import (
     PYTORCH_CHECKOUT_DIRNAME,
     WorktreePool,
 )
-from torchci.greenlight_replay.trusted_skills import materialize_trusted_skills
+from torchci.greenlight_replay.trusted_skills import (
+    materialize_trusted_skills,
+    TRUSTED_CONE,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -29,6 +32,16 @@ def git(args, cwd):
     subprocess.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
     )
+
+
+def sparse_list(cwd):
+    return subprocess.run(
+        ["git", "sparse-checkout", "list"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
 
 
 def rev_parse(ref, cwd):
@@ -336,6 +349,53 @@ class TestTrustedSkillsCheckout(ScratchTestCase):
         return materialize_trusted_skills(
             self.dest, repo_url=repo_url or f"file://{self.origin}"
         )
+
+    def commit_policy(self, *, symlinked=False):
+        policy = self.origin / (".agents" if symlinked else ".github") / "greenlight"
+        policy.mkdir(parents=True)
+        (policy / "SKILL.md").write_text("policy\n")
+        if symlinked:
+            (self.origin / ".github").mkdir()
+            (self.origin / ".github" / "greenlight").symlink_to("../.agents/greenlight")
+        git(["add", "-A"], self.origin)
+        git(["commit", "-qm", "policy"], self.origin)
+
+    def test_the_cone_holds_the_skills_and_the_policy(self):
+        self.commit_skills(symlinked=False)
+        self.commit_policy()
+        dest = self.materialize()
+        self.assertEqual(sparse_list(dest), sorted(TRUSTED_CONE))
+        self.assertEqual((dest / ".github/greenlight/SKILL.md").read_text(), "policy\n")
+        self.assertEqual((dest / ".claude/skills/ci/SKILL.md").read_text(), "trusted\n")
+        self.assertFalse((dest / "torch").exists())
+        self.assertEqual(self.materialize(repo_url="file:///nonexistent"), dest)
+
+    def test_a_symlinked_policy_directory_is_checked_out_as_the_dangling_link(self):
+        self.commit_policy(symlinked=True)
+        link = self.materialize() / ".github" / "greenlight"
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(link.exists(), "the link's target lies outside the cone")
+
+    def test_a_tree_without_a_policy_is_still_checked_out(self):
+        self.commit_skills(symlinked=False)
+        dest = self.materialize()
+        self.assertFalse((dest / ".github" / "greenlight").exists())
+        self.assertTrue((dest / ".claude" / "skills").is_dir())
+
+    def test_a_checkout_with_only_the_skills_cone_is_refused_rather_than_reused(self):
+        # What a checkout of .claude/skills alone looks like; reusing it would
+        # leave the policy to stage missing in every slot.
+        self.commit_skills(symlinked=False)
+        self.commit_policy()
+        git(
+            ["clone", "-q", "--sparse", f"file://{self.origin}", str(self.dest)],
+            self.root,
+        )
+        git(["sparse-checkout", "set", "--skip-checks", ".claude/skills"], self.dest)
+        self.assertTrue((self.dest / ".claude" / "skills").is_dir())
+        with self.assertRaises(GitError) as caught:
+            self.materialize()
+        self.assertIn("another cone", str(caught.exception))
 
     def test_a_symlinked_skills_tree_is_checked_out_as_the_dangling_link(self):
         self.commit_skills(symlinked=True)

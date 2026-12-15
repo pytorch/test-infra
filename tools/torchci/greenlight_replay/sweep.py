@@ -41,7 +41,11 @@ from torchci.greenlight_replay.runner import (
 )
 from torchci.greenlight_replay.settings import assert_hooks_present
 from torchci.greenlight_replay.trusted_skills import materialize_trusted_skills
-from torchci.greenlight_replay.workspace import install_policy_half, sanitize_checkout
+from torchci.greenlight_replay.workspace import (
+    check_policy_source,
+    install_policy_half,
+    sanitize_checkout,
+)
 
 
 # A run directory is passed to the reviewer as its own ``--add-dir``, and
@@ -122,14 +126,16 @@ def open_sweep(
     context_window: int,
     interrupted: threading.Event,
 ) -> Sweep:
-    """Materialize the policy, the shared clone and the trusted skills tree.
+    """Materialize the policy, the trusted skills tree and the shared clone.
 
     ``model`` overrides what the policy's own inference profile maps to; without
     one an unrecognised profile stops a sweep off Bedrock here, before the clone
-    and before anything is spent.
+    and before anything is spent. So does a review skill no slot could get.
     """
     preflight(workdir, policy_ref)
     policy, model = prepare_policy(policy_ref, workdir, model)
+    trusted_skills = materialize_trusted_skills(workdir / TRUSTED_SKILLS_DIRNAME)
+    check_policy_source(policy.root, trusted_skills)
     pool = WorktreePool(
         workdir / BARE_CLONE_DIRNAME,
         parallelism,
@@ -139,7 +145,7 @@ def open_sweep(
     return Sweep(
         policy=policy,
         pool=pool,
-        trusted_skills=materialize_trusted_skills(workdir / TRUSTED_SKILLS_DIRNAME),
+        trusted_skills=trusted_skills,
         model=model,
         context_window=context_window,
         workdir=workdir,
@@ -337,7 +343,7 @@ def prepare_workspace(sweep: Sweep, worktree: Path) -> Path:
     workspace = WorktreePool.workspace_of(worktree)
     with sweep.workspace_lock:
         if workspace not in sweep.prepared:
-            install_policy_half(sweep.policy.root, worktree)
+            install_policy_half(sweep.policy.root, worktree, sweep.trusted_skills)
             sweep.prepared.add(workspace)
     return workspace
 

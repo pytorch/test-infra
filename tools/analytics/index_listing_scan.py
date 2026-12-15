@@ -55,14 +55,14 @@ from dev_discuss_scan import github_get  # noqa: E402
 from github_analyze import (  # noqa: E402
     insert_clickhouse_rows,
     release_outcome,
-    release_step_states,
+    release_step_events,
     workflow_run_info,
     write_step_summary,
 )
 from nightly_scan import (  # noqa: E402
     BINARY_WORKFLOW,
+    latest_rc,
     rc_runs,
-    release_target,
     run_started_at,
 )
 from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E402
@@ -70,6 +70,20 @@ from torchci.release_portal_config import load_resolved, RELEASES_DIR  # noqa: E
 
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 REPO = "pytorch/pytorch"
+
+
+def release_target(release: str) -> Optional[Dict[str, str]]:
+    ref = github_get(f"repos/{REPO}/git/ref/tags/v{release}", allow_404=True)
+    if ref:
+        obj = ref["object"]
+        while obj["type"] == "tag":
+            obj = github_get(f"repos/{REPO}/git/tags/{obj['sha']}")["object"]
+        return {"release": release, "ref": f"v{release}", "sha": obj["sha"], "rc": ""}
+    candidate = latest_rc(REPO, release)
+    if candidate is None:
+        return None
+    rc, tag, sha = candidate
+    return {"release": release, "ref": tag, "sha": sha, "rc": rc}
 
 
 def open_release_milestones() -> Set[str]:
@@ -85,10 +99,25 @@ def open_release_milestones() -> Set[str]:
         page += 1
 
 
-def listing_step_id(step: Dict[str, Any]) -> str:
-    # A separate status lets the artifact collector stop after its own successful
-    # snapshot without overwriting the workflow status shown on the board.
-    return f"{step['id']}:artifacts" if "validation" in step["check"] else step["id"]
+def index_steps(config: Dict[str, Any], rc: str) -> List[Dict[str, Any]]:
+    channel = "test" if rc else "release"
+    return [
+        step
+        for step in config["steps"]
+        if not step.get("informational")
+        and step["check"]["type"] == "index_listing"
+        and step["check"]["channel"] == channel
+        and (rc or step.get("window", {}).get("closes") != "ga")
+    ]
+
+
+def listing_is_complete(step: Dict[str, Any], event: Dict[str, Any]) -> bool:
+    if event.get("status") != "done":
+        return False
+    if not step["check"].get("require_sha256"):
+        return True
+    details = json.loads(event.get("details") or "{}")
+    return isinstance(details, dict) and details.get("missing_artifacts") == 0
 
 
 def collection_stop_reason(
@@ -102,22 +131,18 @@ def collection_stop_reason(
     if not os.environ.get("CLICKHOUSE_ENDPOINT"):
         return None
     config = load_resolved(release)
-    states = release_step_states(release)
+    events = release_step_events(release)
+    states = {key: event["status"] for key, event in events.items()}
     if release_outcome(config, states) == "Cancelled":
         return "release is cancelled"
-    final_steps = [
-        step
-        for step in config["steps"]
-        if not step.get("informational")
-        and step["check"]["type"] == "index_listing"
-        and step["check"]["channel"] == "release"
-    ]
+    final_steps = index_steps(config, "")
     # The portal's Released status alone is insufficient: publication is after GA.
     if (
         not target["rc"]
         and final_steps
         and all(
-            states.get((listing_step_id(step), "")) == "done" for step in final_steps
+            listing_is_complete(step, events.get((step["id"], ""), {}))
+            for step in final_steps
         )
     ):
         return "final artifact publication is complete"
@@ -222,6 +247,7 @@ def observed_wheels(
                 file.size_bytes,
                 file.uploaded_at,
                 200,
+                file.sha256,
             )
         )
     return observed
@@ -420,10 +446,6 @@ def observation_rows(
     details: Dict[str, Any],
     rc_evidence: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    if not expected:
-        raise ValueError(
-            "cannot collect an artifact snapshot with no expected artifacts"
-        )
     if rc and rc_evidence is None and needs_rc_evidence(step):
         raise ValueError(
             "successful workflow evidence is required to attribute test artifacts to an RC"
@@ -474,7 +496,7 @@ def observation_rows(
         evidence += f"; {len(size_warnings)} exceed the {PYPI_WARNING_SIZE_BYTES // 1_000_000} MB PyPI warning size"
     event = {
         **common,
-        "step_id": listing_step_id(step),
+        "step_id": step["id"],
         "status": "todo" if counts["missing"] else "done",
         "blocking": 0,
         "evidence_text": evidence,
@@ -486,6 +508,53 @@ def observation_rows(
         "details": json.dumps(details),
     }
     return rows, event
+
+
+def checksum_event(
+    release: str,
+    step: Dict[str, Any],
+    expected: List[ExpectedArtifact],
+    observed: List[ListedArtifact],
+) -> Dict[str, Any]:
+    """The require_sha256 status: every expected wheel is listed with a SHA256."""
+    observed_by_key = {artifact.key: artifact for artifact in observed}
+    missing_artifacts = sum(
+        artifact.key not in observed_by_key for artifact in expected
+    )
+    expected = [
+        artifact for artifact in expected if artifact.key.package_type == "wheel"
+    ]
+    unlisted = [
+        f"{a.key.accelerator} py{a.key.python} {a.key.os}-{a.key.arch}"
+        for a in expected
+        if a.key not in observed_by_key
+    ]
+    listed = [observed_by_key[a.key] for a in expected if a.key in observed_by_key]
+    without = [artifact.url for artifact in listed if artifact.sha256 is None]
+    run_id, run_url = workflow_run_info()
+    observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return {
+        "release": release,
+        "rc": "",
+        "run_id": run_id,
+        "run_url": run_url,
+        "observed_at": observed_at,
+        "step_id": step["id"],
+        "status": "todo" if without or unlisted else "done",
+        "blocking": 0,
+        "evidence_text": f"{len(listed) - len(without)}/{len(expected)} expected wheels listed with a SHA256; {len(without)} without one; {len(unlisted)} not listed",
+        "evidence_url": "https://download.pytorch.org/whl/torch/",
+        "check_type": "index_listing",
+        "source": "collector",
+        "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
+        "details": json.dumps(
+            {
+                "without_sha256": without,
+                "not_listed": unlisted,
+                "missing_artifacts": missing_artifacts,
+            }
+        ),
+    }
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -560,12 +629,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output.write(
                     "\n".join(f"- {problem}" for problem in attribution_problems) + "\n"
                 )
-    for step in config["steps"]:
+    for step in index_steps(config, target["rc"]):
         check = step["check"]
-        if check["type"] != "index_listing" or step.get("informational"):
-            continue
-        if (check["channel"] == "test") != bool(target["rc"]):
-            continue
         if unattributed and needs_rc_evidence(step):
             continue
         try:
@@ -595,6 +660,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(
                     f"::warning::{args.release} step {step['id']}: {event['evidence_text']}"
                 )
+            if check.get("require_sha256"):
+                event = checksum_event(args.release, step, expected, observed)
             print(
                 json.dumps({"table": "misc.release_artifact_observation", "rows": rows})
             )

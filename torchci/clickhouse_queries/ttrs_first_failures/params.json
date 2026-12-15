@@ -1,0 +1,27 @@
+{
+  "params": {
+    "startTime": "DateTime64(3)",
+    "stopTime": "DateTime64(3)",
+    "workflow": "String"
+  },
+  "tests": [
+    {
+      "startTime": {
+        "from_now": -7
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "workflow": "pull"
+    },
+    {
+      "startTime": {
+        "from_now": -30
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "workflow": "pull"
+    }
+  ]
+}

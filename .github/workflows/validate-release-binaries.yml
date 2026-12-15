@@ -1,8 +1,5 @@
 # Scheduled validation of the release binaries
 name: Release Binaries Validations
-# The release portal reads this title even if the run fails before a job starts.
-run-name: >-
-  ${{ inputs.version && format('Validate promoted PyTorch {0} (channel=release, os=all, index=download.pytorch.org)', inputs.version) || 'Release Binaries Validations' }}
 
 on:
   schedule:
@@ -10,11 +7,6 @@ on:
     - cron: "0 3 * * *"
   # Have the ability to trigger this job manually through the API
   workflow_dispatch:
-    inputs:
-      version:
-        description: "PyTorch X.Y.Z to validate from download.pytorch.org for release promotion. Leave empty for a regular stable-channel run."
-        type: string
-        required: false
 
 jobs:
   release:
@@ -22,7 +14,3 @@ jobs:
     with:
       channel: release
       os: all
-      version: ${{ inputs.version }}
-      torchonly: ${{ inputs.version != '' }}
-      use-only-dl-pytorch-org: ${{ inputs.version && 'true' || 'false' }}
-      test-infra-ref: ${{ inputs.version && github.sha || 'main' }}

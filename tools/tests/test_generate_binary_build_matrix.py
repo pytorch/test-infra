@@ -1,11 +1,9 @@
 import argparse
 import importlib.util
-import io
 import json
 import os
 import sys
-from contextlib import redirect_stdout
-from unittest import main, mock, TestCase
+from unittest import main, TestCase
 
 from tools.scripts.generate_binary_build_matrix import (
     generate_build_matrix,
@@ -17,19 +15,9 @@ from tools.scripts.generate_binary_build_matrix import (
     ROCM_PREVIEW_VERSION,
     validation_runner,
 )
-from tools.scripts.generate_release_matrix import main as release_matrix_main
 
 
 ASSETS_DIR = "tools/tests/assets"
-
-
-class PromotionValidationMatrixTest(TestCase):
-    def test_modern_promotion_version_is_available_to_the_torch_smoke_test(self):
-        with mock.patch.dict(os.environ, {"TORCH_ONLY": "true"}), redirect_stdout(
-            io.StringIO()
-        ) as output:
-            release_matrix_main(["--version", "2.16.0"])
-        self.assertEqual(json.loads(output.getvalue()), {"torch": "2.16.0"})
 
 
 class GenerateBuildMatrixTest(TestCase):

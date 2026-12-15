@@ -4,6 +4,7 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
@@ -81,13 +82,10 @@ def file_metadata(
     if uploaded_at is None and headers.get("last-modified"):
         uploaded_at = parsedate_to_datetime(headers["last-modified"]).isoformat()
     length = headers.get("content-length")
-    return PublishedFile(
-        file.filename,
-        file.url,
-        int(length) if length is not None else None,
-        uploaded_at,
-        file.os,
-        file.arch,
+    return replace(
+        file,
+        size_bytes=int(length) if length is not None else None,
+        uploaded_at=uploaded_at,
     )
 
 
@@ -128,7 +126,9 @@ def download_wheels(
             or link.filename.split("-")[1].split("+", 1)[0] != release
         ):
             continue
-        file = PublishedFile(link.filename, link.url, None, link.uploaded_at)
+        file = PublishedFile(
+            link.filename, link.url, None, link.uploaded_at, sha256=link.sha256
+        )
         parsed = urlsplit(file.url)
         directory = f"{base_path}{wheel_accelerator(file)}/"
         # A filename alone cannot establish publication to this channel/folder.

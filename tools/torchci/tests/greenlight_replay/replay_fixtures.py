@@ -39,6 +39,7 @@ from torchci.greenlight_replay.runner import BEDROCK_SWITCH, Outcome
 POLICY_MODEL = "global.anthropic.claude-opus-5"
 POLICY_MARKER = "policy-marker"
 SANITIZE_RELPATH = ".claude/hooks/greenlight/sanitize-untrusted-checkout.sh"
+TRUSTED_POLICY_TEXT = "pytorch main's review policy\n"
 SCRATCH_PREFIX = "greenlight-replay-test-"
 VERDICTS = frozenset({"LAND", "NO_LAND"})
 VALID_SCHEMA = '{"type": "object"}'
@@ -143,6 +144,8 @@ class Fakes:
         too_large=False,
         outcomes=None,
         on_review=None,
+        trusted_policy=True,
+        policy_skill=None,
     ):
         self.rows = [dict(row) for row in rows]
         self.statuses = dict(statuses or {})
@@ -155,6 +158,8 @@ class Fakes:
         self.too_large = too_large
         self.outcomes = dict(outcomes or {})
         self.on_review = on_review
+        self.trusted_policy = trusted_policy
+        self.policy_skill = policy_skill
         self.checkpoint = {}
         self.pools = []
         self.materialized = []
@@ -247,6 +252,10 @@ class Fakes:
         for name in self.policy_claude:
             (root / ".claude" / name).mkdir(parents=True, exist_ok=True)
         (root / POLICY_MARKER).write_text(ref, encoding="utf-8")
+        if self.policy_skill is not None:
+            skill = root / ".claude/skills/greenlight-review/SKILL.md"
+            skill.parent.mkdir(parents=True, exist_ok=True)
+            skill.write_text(self.policy_skill, encoding="utf-8")
         script = root / SANITIZE_RELPATH
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
@@ -273,6 +282,10 @@ class Fakes:
     def materialize_trusted_skills(self, dest):
         dest = Path(dest)
         (dest / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+        if self.trusted_policy:
+            policy = dest / ".github" / "greenlight" / "SKILL.md"
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(TRUSTED_POLICY_TEXT, encoding="utf-8")
         return dest
 
     def build_inputs(self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol):

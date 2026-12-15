@@ -9,9 +9,8 @@ Will output a JSON representing PyTorch Release versions. To be used with valida
 import argparse
 import json
 import os
-import re
 import sys
-from typing import List
+from typing import Dict, List
 
 
 mod = sys.modules[__name__]
@@ -114,11 +113,7 @@ def main(args: List[str]) -> None:
     )
     options = parser.parse_args(args)
 
-    if options.version and os.getenv("TORCH_ONLY") == "true":
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", options.version):
-            raise ValueError("PyTorch version must be X.Y.Z")
-        print(json.dumps({"torch": options.version}))
-    elif options.version and options.version not in RELEASE_DICT:
+    if options.version and options.version not in RELEASE_DICT.keys():
         raise ValueError(f"{options.version} is not a valid release")
     elif options.version:
         print(json.dumps(RELEASE_DICT[options.version]))

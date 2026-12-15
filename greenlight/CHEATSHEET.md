@@ -24,13 +24,18 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   for the next full tick; so does a PR idle longer than the review window (24 h by default) whose
   review is unfinished: a failed, cancelled or stuck one is retried at the first full tick after its
   `--timeout-minutes` timer (45 minutes by default), and an in-flight one whose fingerprint changed
-  without bumping `updated_at` is re-dispatched there. Once a listing tick's fan-out finishes, the
+  without bumping `updated_at` is re-dispatched there. A repo with `change_source: clickhouse`
+  (REPOS.md) lists in full only every `full_tick_minutes` (240 by default) and reads its fast ticks
+  from HUD's ClickHouse webhook tables, which also list those idle PRs; when the feed is stale, fails
+  or has no rows for the repo, the tick lists from GitHub, in full once 15 minutes have passed since
+  the last full tick. Once a listing tick's fan-out finishes, the
   process keeps only the fingerprint results that tick reused and those it fetched (a hash only when
   read at the listed head) when the listed `updated_at` was at least two minutes old at the clock
   read after the listing, before the fan-out, keyed on that `updated_at`, the listed head and the
-  merge-authorized login set; a fast tick decides a PR whose key is unchanged on its kept result and
+  merge-authorized login set (on a feed tick also the PR's count of review and comment events); a fast tick decides a PR whose key is unchanged on its kept result and
   fingerprints afresh any PR that would dispatch, so a dispatch never carries a cached head or hash.
-  Full ticks never reuse a result, so what the key cannot see waits at most for the next full tick:
+  Full ticks never reuse a result, so what the key cannot see waits at most for the next full tick
+  (a feed tick also catches a dismissal and an inline comment edit or deletion):
   an inline review comment edit (never bumps `updated_at`) or deletion (unmeasured), a conversation
   comment deletion that does not bump it (unmeasured; the one observed case bumped), an approver's
   login rename or account deletion, and a review dismissal that does not bump it. A bump that shows
@@ -163,7 +168,7 @@ recheck skips a PR already reviewed at its current fingerprint. Eligibility is n
 fingerprint, so a PR already reviewed in shadow, or one whose approval the scan dismissed while it
 was ineligible, is not re-reviewed when it becomes eligible, whatever the cause: a rule naming its
 author or covering its files, a retarget to `main`, or a change to the eligibility check. A push, a comment the
-fingerprint covers, or a local `just review --pr N --force` re-reviews it. Unlike the listing scan, `--pr` ignores an existing approval and reviews anyway; if the PR
+fingerprint covers, a description edit beyond what tools rewrite, or a local `just review --pr N --force` re-reviews it. Unlike the listing scan, `--pr` ignores an existing approval and reviews anyway; if the PR
 has a changes-requested review it does not review but posts a single comment that it will not
 re-review while a reviewer's requested changes stand, reconsidering once the reviewer dismisses or
 resolves that review. That refusal comment carries its own marker and is posted by greenlight on

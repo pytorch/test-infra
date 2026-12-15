@@ -14,6 +14,8 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 SIZE_THRESHOLD_PCT = 35
 PYPI_WARNING_SIZE_BYTES = 850_000_000
 DOWNLOAD_HOSTS = {"download.pytorch.org", "download-r2.pytorch.org"}
+# PEP 503 hash fragment of a simple-index link
+SHA256_FRAGMENT = re.compile(r"sha256=([0-9a-f]{64})")
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ class ListedArtifact:
     size_bytes: Optional[int] = None
     uploaded_at: Optional[str] = None
     http_status: Optional[int] = None
+    sha256: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,7 @@ class SimpleLink:
     url: str
     filename: str
     uploaded_at: Optional[str]
+    sha256: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,7 @@ class PublishedFile:
     uploaded_at: Optional[str]
     os: str = ""
     arch: str = ""
+    sha256: Optional[str] = None
 
 
 def unrecognized_key(
@@ -97,7 +102,7 @@ class _SimpleIndex(HTMLParser):
         href = attributes.get("href")
         if not href:
             return
-        url = urldefrag(urljoin(self.base_url, href)).url
+        url, fragment = urldefrag(urljoin(self.base_url, href))
         # Public simple indexes can contain absolute links. Keep only the
         # download host that was requested; an index is not a general URL list.
         host = urlsplit(url).netloc
@@ -105,7 +110,15 @@ class _SimpleIndex(HTMLParser):
         if host != base_host and not {host, base_host} <= DOWNLOAD_HOSTS:
             return
         filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-        self.links.append(SimpleLink(url, filename, attributes.get("data-upload-time")))
+        sha256 = SHA256_FRAGMENT.fullmatch(fragment)
+        self.links.append(
+            SimpleLink(
+                url,
+                filename,
+                attributes.get("data-upload-time"),
+                sha256[1] if sha256 else None,
+            )
+        )
 
 
 def parse_simple_index(html: str, base_url: str) -> List[SimpleLink]:

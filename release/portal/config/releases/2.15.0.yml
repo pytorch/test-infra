@@ -29,3 +29,9 @@ dates:
   branch_cut: 2026-10-05
   final_rc: 2026-10-19
   ga: 2026-10-28
+
+override:
+  "4.1":
+    # Keep the listing result from before release-channel workflow validation.
+    window: {closes: ga}
+    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel, libtorch]}

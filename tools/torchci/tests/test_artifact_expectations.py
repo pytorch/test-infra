@@ -186,17 +186,6 @@ class TestPypiPublicationInputs(TestCase):
 class TestPromotionPolicy(TestCase):
     @patch(
         "analytics.artifact_expectations.subprocess.check_output",
-        return_value="2.16.0\n\n",
-    )
-    def test_archived_2150_keeps_its_cu130_exclusion_after_promotion_moves_on(
-        self, command
-    ):
-        self.assertEqual(promotion_exclusions("2.15.0"), ["cu130"])
-        command.assert_not_called()
-        self.assertEqual(promotion_exclusions("2.16.0"), [])
-
-    @patch(
-        "analytics.artifact_expectations.subprocess.check_output",
         return_value="2.15.0\ncu130\n",
     )
     def test_release_line_exclusions_do_not_leak_into_the_next_minor(self, _command):

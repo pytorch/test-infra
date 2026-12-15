@@ -7,7 +7,6 @@ on:
       - .github/workflows/greenlight-pr-review.yml
       - greenlight/**
       - .claude/hooks/greenlight/**
-      - .claude/skills/greenlight-review/**
       # Holds the other side of the greenlight_pr_state column contract
       # (test_state_row_schema_sync.py). Its own workflow does not run these tests, so
       # without this path an adapter-only edit ships green and rows stop arriving.
@@ -31,7 +30,6 @@ on:
       - .github/workflows/greenlight-pr-review.yml
       - greenlight/**
       - .claude/hooks/greenlight/**
-      - .claude/skills/greenlight-review/**
       - aws/lambda/clickhouse-replicator-s3/**
       - torchci/lib/greenlight/**
       - torchci/lib/advisor/advisorBadge.ts
@@ -66,3 +64,18 @@ jobs:
         run: just typecheck
       - name: Test
         run: just test
+      - name: Fetch pytorch/pytorch's review policy
+        run: |
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/greenlight-SKILL.md" \
+            https://raw.githubusercontent.com/pytorch/pytorch/main/.github/greenlight/SKILL.md
+      - name: Reason codes against pytorch/pytorch main's policy
+        env:
+          GREENLIGHT_SKILL_PATH: ${{ runner.temp }}/greenlight-SKILL.md
+        run: mise exec -- uv run pytest tests/test_reason_enum_sync.py -p no:cacheprovider
+      # Warning only: pytorch/pytorch's greenlight-config-check enforces these, so a budget change can
+      # land here before the policy quotes the new figures.
+      - name: Budgets against pytorch/pytorch main's policy (warning only)
+        continue-on-error: true
+        env:
+          GREENLIGHT_SKILL_PATH: ${{ runner.temp }}/greenlight-SKILL.md
+        run: mise exec -- uv run pytest tests/test_budget_reminder.py -k skill -p no:cacheprovider

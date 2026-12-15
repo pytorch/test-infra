@@ -29,10 +29,12 @@ RETRY_STATUSES: frozenset[str] = frozenset({STATUS_CANCELLED, STATUS_FAILED})
 SCAN_ONLY_STATUSES: frozenset[str] = frozenset({STATUS_AI_REVIEW_DISPATCHED})
 VERDICT_STATUSES: frozenset[str] = (TERMINAL_STATUSES | IN_FLIGHT_STATUSES | RETRY_STATUSES) - SCAN_ONLY_STATUSES
 
-# Canonical verdict reason codes. Three files mirror this set byte-for-byte:
-# .claude/hooks/greenlight/verdict-schema.json, .claude/hooks/greenlight/validate-on-stop.sh,
-# and .claude/skills/greenlight-review/SKILL.md; agreement is enforced by
-# greenlight/tests/test_reason_enum_sync.py.
+# Canonical verdict reason codes. .claude/hooks/greenlight/verdict-schema.json and
+# .claude/hooks/greenlight/validate-on-stop.sh mirror this set byte-for-byte, and pytorch/pytorch's
+# .github/greenlight/SKILL.md (the review policy) may offer only codes from it. Both are enforced by
+# greenlight/tests/test_reason_enum_sync.py, which reads the policy from GREENLIGHT_SKILL_PATH when set,
+# else .claude/skills/greenlight-review/SKILL.md. pytorch/pytorch's greenlight-config-check workflow runs
+# it against a PR's policy, and greenlight-tests.yml against pytorch/pytorch main's policy.
 ALLOWED_REASONS: frozenset[str] = frozenset(
     {
         "clean",
@@ -115,6 +117,18 @@ FULL_TICK_TOLERANCE = timedelta(seconds=30)
 # the first), stamp two events with the same second, or serve updated_at and the reviews out of step,
 # so a younger fingerprint can miss an event without its updated_at ever changing.
 FINGERPRINT_QUIET = timedelta(seconds=120)
+# change_source: clickhouse stretches the full GitHub listing to full_tick_minutes, within these bounds.
+DEFAULT_FULL_TICK_MINUTES = 240
+MIN_FULL_TICK_MINUTES = 60
+MAX_FULL_TICK_MINUTES = 1440
+# The HUD webhook tables the change feed reads count as stale once their newest row is older than this.
+# Reviews and inline review comments arrive more sparsely than PR and issue-comment events, so a quiet
+# night or weekend does not read as a wedged stream.
+CHANGE_FEED_PR_MAX_LAG = timedelta(minutes=10)
+CHANGE_FEED_COMMENT_MAX_LAG = timedelta(minutes=15)
+CHANGE_FEED_REVIEW_MAX_LAG = timedelta(minutes=60)
+CHANGE_FEED_CONNECT_TIMEOUT_SECONDS = 10
+CHANGE_FEED_QUERY_TIMEOUT_SECONDS = 20
 # The scan's label pass starts a PR only this soon after the tick's listing starts, in every run mode. Against the
 # scan Lambda's 300 s function timeout, that typically leaves room, though it guarantees none, for the writes of a
 # PR started just before it and for the Dr. CI poke drain that ends the scan.

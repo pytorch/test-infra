@@ -41,6 +41,13 @@ WITH possible_queued_jobs AS (
         )
 ),
 
+--- Scalar tuple (.1 job ids, .2 run ids) evaluated once; see
+--- queued_jobs_by_label/query.sql.
+(
+    SELECT (groupArray(id), groupUniqArray(run_id))
+    FROM possible_queued_jobs
+) AS possible_queued,
+
 --- Runner pools demonstrably serving work — see queued_jobs_by_label/query.sql
 --- for why the abandoned label is withheld from a pool that is not, and why the
 --- key is the whole label array. Keep this CTE identical to the one there;
@@ -108,7 +115,7 @@ ec2_queued_jobs AS (
             AND LENGTH(job.labels) > 0
             AND job.labels IN (SELECT labels FROM live_runner_pools)
         ) AS is_stale,
-        workflow.repository.'full_name' AS repo,
+        workflow.repo_full_name AS repo,
         workflow.head_sha AS head_sha,
         workflow.head_branch AS head_branch,
         workflow.event AS event,
@@ -130,27 +137,58 @@ ec2_queued_jobs AS (
             WHEN workflow.head_branch LIKE 'ciflow/%' THEN
                 replaceRegexpOne(workflow.head_branch, '^ciflow/[^/]+/', '')
         END AS ciflow_id
-    FROM
-        default.workflow_job job FINAL
-    JOIN default.workflow_run workflow FINAL ON workflow.id = job.run_id
+    FROM (
+        --- Narrow subcolumn reads (steps.size0, repository.*); see
+        --- queued_jobs_by_label/query.sql.
+        SELECT
+            id,
+            run_id,
+            name,
+            html_url,
+            created_at,
+            status,
+            conclusion,
+            labels,
+            runner_name,
+            runner_group_name,
+            arrayWithConstant(steps.size0, 0) AS steps
+        FROM default.workflow_job FINAL
+        WHERE id IN (SELECT arrayJoin(possible_queued.1))
+    ) job
+    JOIN (
+        SELECT
+            id,
+            name,
+            status,
+            created_at,
+            updated_at,
+            head_sha,
+            head_branch,
+            event,
+            `repository.owner.login` AS owner_login,
+            `repository.name` AS repo_name,
+            `repository.full_name` AS repo_full_name
+        FROM default.workflow_run FINAL
+        WHERE id IN (SELECT arrayJoin(possible_queued.2))
+    ) workflow ON workflow.id = job.run_id
     WHERE
-        job.id IN (SELECT id FROM possible_queued_jobs)
-        AND workflow.id IN (SELECT run_id FROM possible_queued_jobs)
-        AND workflow.repository.'owner'.'login' IN {orgs: Array(String)}
+        workflow.owner_login IN {orgs: Array(String)}
         AND (
             --- pytorch-canary is for testing CI changes, so it is left out of
             --- the org-wide view
             (
                 {repo: String} = ''
-                AND workflow.repository.'name' != 'pytorch-canary'
+                AND workflow.repo_name != 'pytorch-canary'
             )
-            OR workflow.repository.'name' = {repo: String}
+            OR workflow.repo_name = {repo: String}
         )
         AND NOT (
-            workflow.repository.'full_name' != 'pytorch/pytorch'
+            workflow.repo_full_name != 'pytorch/pytorch'
             AND has((SELECT pools FROM github_hosted_runner_pools), job.labels)
         )
         AND job.status = 'queued'
+        --- Cancelled-before-start jobs can retain status = 'queued'.
+        AND job.conclusion = ''
         AND LENGTH(job.steps) = 0
         AND workflow.status != 'completed'
         --- Exclude ARC runners from this path
@@ -181,7 +219,7 @@ arc_queued_jobs AS (
             AND LENGTH(job.labels) > 0
             AND job.labels IN (SELECT labels FROM live_runner_pools)
         ) AS is_stale,
-        workflow.repository.'full_name' AS repo,
+        workflow.repo_full_name AS repo,
         workflow.head_sha AS head_sha,
         workflow.head_branch AS head_branch,
         workflow.event AS event,
@@ -203,24 +241,51 @@ arc_queued_jobs AS (
             WHEN workflow.head_branch LIKE 'ciflow/%' THEN
                 replaceRegexpOne(workflow.head_branch, '^ciflow/[^/]+/', '')
         END AS ciflow_id
-    FROM
-        default.workflow_job job FINAL
-    JOIN default.workflow_run workflow FINAL ON workflow.id = job.run_id
+    FROM (
+        SELECT
+            id,
+            run_id,
+            name,
+            html_url,
+            created_at,
+            status,
+            conclusion,
+            labels,
+            runner_name,
+            runner_group_name,
+            arrayWithConstant(steps.size0, 0) AS steps
+        FROM default.workflow_job FINAL
+        WHERE id IN (SELECT arrayJoin(possible_queued.1))
+    ) job
+    JOIN (
+        SELECT
+            id,
+            name,
+            status,
+            created_at,
+            updated_at,
+            head_sha,
+            head_branch,
+            event,
+            `repository.owner.login` AS owner_login,
+            `repository.name` AS repo_name,
+            `repository.full_name` AS repo_full_name
+        FROM default.workflow_run FINAL
+        WHERE id IN (SELECT arrayJoin(possible_queued.2))
+    ) workflow ON workflow.id = job.run_id
     WHERE
-        job.id IN (SELECT id FROM possible_queued_jobs)
-        AND workflow.id IN (SELECT run_id FROM possible_queued_jobs)
-        AND workflow.repository.'owner'.'login' IN {orgs: Array(String)}
+        workflow.owner_login IN {orgs: Array(String)}
         AND (
             --- pytorch-canary is for testing CI changes, so it is left out of
             --- the org-wide view
             (
                 {repo: String} = ''
-                AND workflow.repository.'name' != 'pytorch-canary'
+                AND workflow.repo_name != 'pytorch-canary'
             )
-            OR workflow.repository.'name' = {repo: String}
+            OR workflow.repo_name = {repo: String}
         )
         AND NOT (
-            workflow.repository.'full_name' != 'pytorch/pytorch'
+            workflow.repo_full_name != 'pytorch/pytorch'
             AND has((SELECT pools FROM github_hosted_runner_pools), job.labels)
         )
         --- ARC runner detection: labels contain l- pattern

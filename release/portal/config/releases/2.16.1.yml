@@ -1,0 +1,18 @@
+# Per-release file for PyTorch 2.16.1, a patch release cut from release/2.16. The steps
+# are the shared ones in ../steps.yml; the branch-cut steps are left out because they are
+# marked `types: [minor]`. The milestone (#74) and, once it exists, the tracker issue are
+# found on GitHub by the rules under `discovery` in steps.yml.
+#
+# `dates` are PLANNED dates and none is published yet: the cadence table in RELEASE.md
+# says only "(Jan 2027)" for the first patch release, and the milestone has no due date.
+# Fill them in when the 2.16.1 schedule is announced on dev-discuss. A patch release has
+# no branch cut, so `branch_cut` stays null.
+#
+# `versions` is not set: add it once it is known whether the patch release ships a new
+# triton (for example 3.9.1), torchvision or torchaudio.
+release: "2.16.1"
+
+dates:
+  branch_cut: null
+  final_rc: null
+  ga: null

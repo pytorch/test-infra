@@ -1,10 +1,11 @@
 """Read per-PR greenlight state from ClickHouse.
 
-Three reads live here. ``read_latest_states`` observes the authoritative
+Four reads live here. ``read_latest_states`` observes the authoritative
 ``misc.greenlight_pr_state`` row per PR to decide whether to dispatch a review;
 ``read_reverted_pr_numbers`` asks a separate question -- has this PR *ever* recorded a
 ``REVERTED`` row -- which deliberately does not depend on that row winning the
-authoritative-row selection below; ``read_gate_rows`` reads what pytorch's land gate reads, for
+authoritative-row selection below; ``read_non_terminal_pr_numbers`` lists the PRs whose
+authoritative row is not a terminal verdict; ``read_gate_rows`` reads what pytorch's land gate reads, for
 greenlight's PR labels.
 
 Writes go through the S3 -> replicator path
@@ -20,7 +21,7 @@ with a later ``version`` still loses to the newer dispatch's higher ``run_id``.
 ``next_run_id`` is the write-side counterpart of that selection: it is what every scan-written
 row stamps to become the row these reads return.
 
-The first two reads are deliberately shadow-UNfiltered, and that is the one place this reader
+The first three reads are deliberately shadow-UNfiltered, and that is the one place this reader
 diverges from the two HUD readers: the ``/api/greenlight/pr_state`` route filters ``shadow = false``
 in ``WHERE``, and Dr. CI drops shadow rows after its ``greenlight_pr_states`` query sorts them last.
 Those two answer "does an authoritative verdict exist"; this one answers "has a review already been
@@ -44,7 +45,15 @@ if TYPE_CHECKING:
 
     from clickhouse_connect.driver.client import Client
 
-__all__ = ["PRState", "naive_utc", "next_run_id", "read_gate_rows", "read_latest_states", "read_reverted_pr_numbers"]
+__all__ = [
+    "PRState",
+    "naive_utc",
+    "next_run_id",
+    "read_gate_rows",
+    "read_latest_states",
+    "read_non_terminal_pr_numbers",
+    "read_reverted_pr_numbers",
+]
 
 _QUERY = (
     "SELECT pr_number, status, eval_hash, head_sha, version, run_id FROM misc.greenlight_pr_state WHERE repo = %(repo)s"
@@ -53,6 +62,7 @@ _PR_FILTER = " AND pr_number IN %(pr_numbers)s"
 _AUTHORITATIVE = " AND shadow = false"
 _ORDER_LIMIT = " ORDER BY pr_number, run_id DESC, version DESC LIMIT 1 BY pr_number"
 _GATE_ORDER_LIMIT = _ORDER_LIMIT + ", status IN %(verdicts)s"
+_NON_TERMINAL_QUERY = "SELECT pr_number FROM (" + _QUERY + _ORDER_LIMIT + ") WHERE status NOT IN %(terminal)s"  # noqa: S608
 _REVERTED_QUERY = (
     "SELECT DISTINCT pr_number FROM misc.greenlight_pr_state WHERE repo = %(repo)s AND status = %(status)s"
 )
@@ -187,3 +197,19 @@ def read_reverted_pr_numbers(
         query += _PR_FILTER
         params["pr_numbers"] = tuple(pr_numbers)
     return {int(row["pr_number"]) for row in _query(connect, query, params)}
+
+
+def read_non_terminal_pr_numbers(
+    repo: str,
+    *,
+    connect: Callable[[], Client] = clickhouse_client.connect,
+) -> set[int]:
+    """Return the PRs of ``repo`` whose authoritative row's status is not in ``TERMINAL_STATUSES``.
+
+    The authoritative row is the one ``read_latest_states`` selects, shadow rows included; a PR counts
+    whenever ``candidate_filter.recency_filter`` would keep it as non-terminal, so an in-flight, retry or
+    unknown status is listed. Selecting first and filtering after keeps a PR out once a newer row moved it
+    to a terminal verdict. Query and connection errors propagate; the connection is always closed.
+    """
+    params: dict[str, object] = {"repo": repo, "terminal": tuple(sorted(TERMINAL_STATUSES))}
+    return {int(row["pr_number"]) for row in _query(connect, _NON_TERMINAL_QUERY, params)}

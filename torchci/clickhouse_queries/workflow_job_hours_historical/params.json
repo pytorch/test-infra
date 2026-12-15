@@ -1,0 +1,30 @@
+{
+  "params": {
+    "bucketSeconds": "UInt32",
+    "repo": "String",
+    "startTime": "DateTime64(3)",
+    "stopTime": "DateTime64(3)"
+  },
+  "tests": [
+    {
+      "startTime": {
+        "from_now": -7
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 21600,
+      "repo": "pytorch/pytorch"
+    },
+    {
+      "startTime": {
+        "from_now": -30
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 43200,
+      "repo": "pytorch/pytorch"
+    }
+  ]
+}

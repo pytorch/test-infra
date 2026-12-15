@@ -101,15 +101,19 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "github_release_exists": {
         "required": {"repo", "tag"},
-        "optional": set(),
+        "optional": {"assets"},
+    },
+    "tag_workflow_run": {
+        "required": {"repo", "workflow", "tag"},
+        "optional": {"events"},
     },
     "github_workflow_run": {
         "required": {"repo", "workflow", "ref"},
-        "optional": set(),
+        "optional": {"channel"},
     },
     "index_listing": {
         "required": {"index", "channel", "package_types"},
-        "optional": {"validation"},
+        "optional": {"require_sha256"},
     },
     "crcr_summary": {"required": set(), "optional": set()},
     "nightly_binaries": {"required": {"repo", "branch"}, "optional": set()},
@@ -186,6 +190,14 @@ class ConfigError(Exception):
 def _load(path: Path) -> Any:
     with open(path) as f:
         return yaml.safe_load(f)
+
+
+def _non_empty_strings(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(v, str) and v for v in value)
+    )
 
 
 def _placeholders(value: Any) -> Set[str]:
@@ -291,6 +303,30 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check github_release_exists `tag` must be a non-empty string"
             )
+        if "assets" in check and not _non_empty_strings(check["assets"]):
+            errors.append(
+                f"{where}: check github_release_exists `assets` must be a list of file names"
+            )
+    elif ctype == "tag_workflow_run":
+        repo, workflow, tag = check.get("repo"), check.get("workflow"), check.get("tag")
+        if "repo" in check and not (isinstance(repo, str) and "/" in repo):
+            errors.append(f"{where}: check tag_workflow_run `repo` must be owner/name")
+        if "workflow" in check and not (
+            isinstance(workflow, str) and workflow.endswith((".yml", ".yaml"))
+        ):
+            errors.append(
+                f"{where}: check tag_workflow_run `workflow` must be a workflow file name"
+            )
+        if "tag" in check and not (isinstance(tag, str) and tag):
+            errors.append(
+                f"{where}: check tag_workflow_run `tag` must be a non-empty string"
+            )
+        if "events" in check and not _non_empty_strings(check["events"]):
+            errors.append(
+                f"{where}: check tag_workflow_run `events` must be a list of event names"
+            )
+    elif ctype == "github_workflow_run":
+        one_of("channel", CHANNELS)
     elif ctype == "index_listing":
         one_of("index", INDEXES)
         one_of("channel", CHANNELS)
@@ -303,28 +339,18 @@ def _check_errors(where: str, check: Any) -> List[str]:
             errors.append(
                 f"{where}: check index_listing `package_types` must be a non-empty list from {list(PACKAGE_TYPES)}"
             )
-        if "validation" in check:
-            validation = check["validation"]
-            if (
-                not isinstance(validation, dict)
-                or validation.get("type") != "github_workflow_run"
-            ):
-                errors.append(
-                    f"{where}: validation must be a github_workflow_run check"
-                )
-            else:
-                errors.extend(_check_errors(f"{where} validation", validation))
-                if validation.get("workflow") != "validate-release-binaries.yml":
-                    errors.append(
-                        f"{where}: validation requires validate-release-binaries.yml"
-                    )
-            if (
-                check.get("index") != "download.pytorch.org"
-                or check.get("channel") != "release"
-            ):
-                errors.append(
-                    f"{where}: validation requires the download.pytorch.org release channel"
-                )
+        # only the release channel's download.pytorch.org wheel index carries hashes
+        if "require_sha256" in check and (
+            check["require_sha256"] is not True
+            or check.get("index") != "download.pytorch.org"
+            or check.get("channel") != "release"
+            or not isinstance(types, list)
+            or "wheel" not in types
+            or any(t not in ("wheel", "libtorch") for t in types)
+        ):
+            errors.append(
+                f"{where}: check index_listing `require_sha256` must be true, on download.pytorch.org release wheels only"
+            )
     elif ctype == "dev_discuss_post":
         errors.extend(_dev_discuss_post_errors(where, check))
     elif ctype == "nightly_binaries":
@@ -555,12 +581,6 @@ def _step_errors(where: str, step: Any) -> List[str]:
             )
     if "check" in step:
         errors.extend(_check_errors(where, step["check"]))
-        if (
-            step.get("rc_scoped")
-            and isinstance(step["check"], dict)
-            and "validation" in step["check"]
-        ):
-            errors.append(f"{where}: promotion validation cannot be scoped to an RC")
     return errors
 
 

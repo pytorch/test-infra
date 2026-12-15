@@ -105,7 +105,9 @@ flagged, so it does not stay red for good.
 (its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
 done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
 RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
-`nightly_scan.py` and `triton_scan.py`) skip it, whether or not its milestone is still open.
+`nightly_scan.py` and `triton_scan.py`) skip the in-flight checks, whether or not its milestone
+is still open. The nightly collector continues checking an unfinished release-channel
+validation (step 4.1) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
 cannot read the state, scans the release as before.
@@ -125,9 +127,10 @@ cannot read the state, scans the release as before.
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
 | `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
-| `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
-| `github_workflow_run` | `repo`, `workflow`, `ref` | the latest completed run on the ref succeeded |
-| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `validation` (a `github_workflow_run` check for `validate-release-binaries.yml` on a release-channel download.pytorch.org listing) | every expected artifact is present, or the promotion validation succeeded when configured |
+| `github_release_exists` | `repo`, `tag`, `assets` (optional) | a non-draft GitHub Release exists for the exact tag; with `assets`, it lists each named file as an uploaded asset, and the Source code (zip) and (tar.gz) archives |
+| `tag_workflow_run` | `repo`, `workflow`, `tag`, `events` (optional) | the newest run of `workflow` on the tag for each of `events` (default: every event that ran it) succeeded (below) |
+| `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
+| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `require_sha256` (below) | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
@@ -142,14 +145,25 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped` and
-`issue_checklist` are collected by `record_github_steps` in
-`tools/analytics/github_analyze.py`, part of the daily in-flight scan. A
+`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped`,
+`issue_checklist` and `tag_workflow_run` are collected by `record_github_steps` in
+`tools/analytics/github_analyze.py`, part of the daily in-flight scan. The tag, release,
+issue and `tag_workflow_run` steps of the latest shipped release of each release line are
+scanned too, since they finish on or after release day. A
 `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
 `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
 `repo`; its evidence links to the issue, which is also where HUD takes the release's
 tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
 so a bare tag does not satisfy the check.
+
+On release day, step 4.13 checks `create_release.yml` on the `v<version>` tag: the run of
+the tag push, which builds the source distributions, and the run that publishing the GitHub
+release starts, which uploads them to it. Each must succeed; a cancelled or skipped run is
+ignored, and a re-run replaces a failed one. Step 4.14 checks the result: the GitHub
+release lists `pytorch-v<version>.tar.gz` and `torch-<version>.tar.gz` as uploaded assets,
+next to the Source code archives GitHub generates for the tag. The two can differ: for
+2.15.0 both `create_release.yml` runs failed and the source distributions were uploaded by
+hand, so 4.14 is done and 4.13 is blocked.
 
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
@@ -288,6 +302,15 @@ The step is in progress while that run is going, blocked when it failed, in prog
 green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`site`) of
 `docs_repo` (`pytorch/docs`), and done when both hold.
 
+After the release-day stable version update, dispatch Validate binaries on the test-infra
+release branch with `channel=release`, `os=all`, and the default empty `version` for step 4.1.
+The release matrix checks out the dispatch commit on every attempt. The collector reads
+`CURRENT_STABLE_VERSION` at that same commit and uses the newest completed release-channel
+run for that version whose title records `version=default`. The shipped 2.15.0 and 2.15.1
+releases keep their original listing results. Steps 2.5 and 3.4 use `channel=test`,
+which includes older Validate binaries runs whose titles have no channel.
+[Validate binaries workflow](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml)
+
 A **blocked** step is the red flag: the collector writes it with the blocking flag, the board
 counts it in the blocking steps, shows the row in red and shows the release as blocked. A step
 with `blocks_until_branch_cut: true` (needs `types: [minor]`; steps 1.4 and 1.5) stops being
@@ -347,36 +370,11 @@ RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Dock
 It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
-For step 4.1, manually run **Release Binaries Validations** (`validate-release-binaries.yml`)
-on `main` with the exact PyTorch `version`. A versioned run tests torch wheels directly
-from download.pytorch.org and uses the same version in the libtorch URLs. It builds the
-Linux x86_64, Linux aarch64, Windows x86_64, and macOS arm64 matrices from the PyTorch
-GA tag or the latest RC tag for that exact version, applying the promotion exclusions.
-The Linux aarch64 smoke jobs test wheels. Libtorch smoke jobs run on the other three platforms.
-The artifact matrix also tracks published Linux s390x and Windows arm64 artifacts.
-Those platforms are outside step 4.1's smoke-test coverage.
-
-The GitHub run title records the version, channel, OS selection, and index. Each
-promotion matrix job name records the PyTorch commit it checks out. The daily
-`release-validation-scan` job reads both for configured releases, including ones whose
-artifact collection has finished. A success counts only when all four matrices used
-the commit currently selected by the release's GA or newest RC tag. A new tag that
-points at another commit requires fresh validation. A failure blocks the step only
-when its matrix jobs record the current commit. If a dispatch failed before recording
-a commit and no matching result exists, the step stays pending and links to that run
-for diagnosis. With neither kind of evidence, it links to the workflow to run.
-
-The validation job can record step 4.1 before GA. The artifact collector records
-release-channel snapshots after GA and only marks a listing complete after saving
-the snapshot. Its status is stored separately so snapshot errors or completion do not
-affect the board's validation result.
-
 The wheel set comes from PyTorch's build matrix at that commit. Tag builds exclude the
 nightly-only ROCm preview lane. Libtorch expectations include the release's advertised
 installation-selector URLs and planned extraction builds. The selector generator supplies
-test URLs for the current candidate. Release-channel exclusions come from the archived
-policy for releases such as 2.15.0, or `release_package_vars` in
-`release/release_versions.sh` for the active release line. PyPI uses the staging workflow's
+test URLs for the current candidate. Release-channel exclusions come from
+`release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
 default for the current candidate/stable release). RC Docker expectations use the test
 rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
@@ -384,6 +382,15 @@ Container Registry package. Docker Hub expectations use the release rows and the
 workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
 configured candidate or stable version; otherwise the check leaves prior observations
 unchanged until the publishing policy is updated.
+
+Step 4.12 sets `require_sha256: true` on the release channel's download.pytorch.org
+wheels. It is `done` when every expected torch wheel is listed in
+`https://download.pytorch.org/whl/torch/` with a `#sha256=` fragment, which
+`release-post-promotion.yml` fills in after promotion. The event details list the wheels
+without one and the expected wheels that are not listed. The same scan records the
+release wheels and libtorch archives in `misc.release_artifact_observation`. The collector
+also records the number of missing wheels and archives in the 4.12 event. It keeps scanning
+while that snapshot is incomplete, even when every wheel has a checksum.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are
