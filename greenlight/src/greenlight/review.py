@@ -176,7 +176,7 @@ def run(
             target = admit_target(
                 client,
                 pr,
-                repo=repo,
+                entry=entry,
                 rules=snapshot.rules,
                 get_pr=get_pr,
                 allow_untrusted_author=allow_untrusted_author,
@@ -214,6 +214,7 @@ def run(
             cutoff=None if full_tick else listed_at - window,
             fetch_updated=fetch_updated,
             listed=listing.feed,
+            strict_base=entry.strict_base,
         )
         states = read_state(repo, pr_numbers)
         evaluated_at = now()
@@ -226,6 +227,7 @@ def run(
             recorded=states.keys(),
             target=target,
             forced_shadow=entry.mode == "shadow",
+            strict_base=entry.strict_base,
         )
         poke = _poke_submitter(entry, config, stack, poke_drci)
         excluded = revert_guard.exclude_reverted(

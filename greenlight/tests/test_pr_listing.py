@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 from dataclasses import replace
@@ -187,6 +188,7 @@ def test_full_listing_maps_pull_fields():
             updated_at=datetime(2026, 7, 30, 9, 0, 0),
             base_accepted=True,
             labels=(),
+            base_ref="main",
         )
     ]
 
@@ -546,6 +548,7 @@ def _candidates(
     fast: list[OpenPR] | None = None,
     repo: str = TARGET_REPO,
     listed: list[OpenPR] | None = None,
+    strict_base: bool = False,
 ) -> tuple[tuple[object, ...], list[str]]:
     calls: list[str] = []
 
@@ -566,6 +569,7 @@ def _candidates(
         cutoff=cutoff,
         fetch_updated=fetch_updated,
         listed=listed,
+        strict_base=strict_base,
     )
     return result, calls
 
@@ -609,6 +613,34 @@ def test_a_listed_pull_on_a_refused_base_never_reaches_the_authors_the_scan_judg
 
     assert numbers == [1, 2]
     assert authors == {1: "alice"}
+
+
+def test_under_strict_base_only_a_pr_listed_on_main_keeps_its_author(caplog):
+    listed = [
+        dataclasses.replace(_open_pr(1), base_ref="main"),
+        dataclasses.replace(_open_pr(2), base_ref="gh/alice/1/base"),
+        dataclasses.replace(_open_pr(3), base_ref="alice/part-1"),
+        _open_pr(4, base_accepted=None),
+    ]
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        (numbers, _updated, _labels, authors, _heads), _calls = _candidates(full=listed, strict_base=True)
+
+    # A gate repo has no trymerge to land a stack, and an issues-endpoint PR's base is unknown.
+    assert numbers == [1, 2, 3, 4]
+    assert authors == {1: "alice"}
+    assert all(f"PR #{n} by alice: base not accepted" in caplog.text for n in (2, 3, 4))
+
+
+def test_a_listed_pull_carries_its_base_branch_for_the_strict_rule():
+    repo = _FakeRepo([[_FakePull(1, "alice"), _FakePull(2, "alice", base_ref="alice/part-1", stack_trunk="main")]])
+
+    listed = pr_listing.list_open_prs_by_authors(_FakeClient(repo), TARGET_REPO, ["alice"])
+    (_numbers, _updated, _labels, lenient, _heads), _calls = _candidates(full=listed)
+    (_numbers, _updated, _labels, strict, _heads), _calls = _candidates(full=listed, strict_base=True)
+
+    assert [pr.base_ref for pr in listed] == ["main", "alice/part-1"]
+    assert (lenient, strict) == ({1: "alice", 2: "alice"}, {1: "alice"})
 
 
 def test_candidate_numbers_with_a_cutoff_runs_the_fast_listing(caplog):

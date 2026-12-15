@@ -2,8 +2,8 @@
 
 ``eligible_rule`` asks ``cohort.assess_coverage`` about one PR and logs the answer. ``Authority``
 answers eligibility and ``shadow_for_pr`` for one pass, lazily and at most once per PR: a listed PR
-is eligible when the listing did not show a base trymerge refuses and one valid merge rule naming its
-author covers every file it changes. ``eligible`` picks who is fingerprinted; ``revocable`` picks
+is eligible when the listing did not show a base the repo's rule refuses and one valid merge rule naming
+its author covers every file it changes. ``eligible`` picks who is fingerprinted; ``revocable`` picks
 conclusively ineligible PRs whose live approval may be dismissed; ``shadow`` is the stamp, which a
 repo in shadow mode (``forced_shadow``) puts on every PR. A catch-all author and a PR nobody asks
 about cost no GitHub call; any other author costs one files read. The scan therefore never dispatches
@@ -23,7 +23,7 @@ from greenlight import cohort
 from greenlight.constants import MAX_DIFF_FILES
 from greenlight.github_client import is_rate_limit_error
 from greenlight.guards import IterationTimeout
-from greenlight.merge_authz import accepts_base, changed_files
+from greenlight.merge_authz import accepts_base, changed_files, is_target_branch
 
 if TYPE_CHECKING:
     import threading
@@ -73,8 +73,11 @@ def eligible_rule(
 class Authority:
     """The scan's eligibility and ``shadow_for_pr``: a PR is shadow when forced or when its author is not eligible.
 
-    ``authors`` maps each listed PR to its author, except a PR listed on a base trymerge refuses
-    (``pr_listing.candidate_numbers``); a number outside it is not eligible. ``target`` seeds the
+    ``authors`` maps each listed PR to its author, except a PR listed on a base the repo's rule refuses
+    (``pr_listing.candidate_numbers``); a number outside it is not eligible. ``strict_base`` (a ``gate``
+    repo) also holds the files read to a base of exactly ``main`` (``merge_authz.is_target_branch``; the
+    scan already refused a repo whose default branch is not ``main``): a PR on any other base is firmly
+    ineligible. ``target`` seeds the
     ``--pr`` gate's answer, which is never re-judged. A PR whose files read fails is ineligible and
     undetermined, and recorded in ``failed`` so the pass still fails; a rate limit also trips
     ``cancel_event``, after which reads are skipped and the PR is undetermined and ``abandoned``
@@ -94,9 +97,11 @@ class Authority:
         recorded: Collection[int],
         target: Target | None = None,
         forced_shadow: bool = False,
+        strict_base: bool = False,
     ) -> None:
         self._rules = rules
         self._forced_shadow = forced_shadow
+        self._strict_base = strict_base
         self._authors = dict(authors)
         self._fetch_pr = fetch_pr
         self._failed = failed
@@ -177,6 +182,9 @@ class Authority:
                 raise _ReadSkipped
             pr = self._fetch_pr(number)
             self._heads[number] = pr.head.sha
+            if self._strict_base and not is_target_branch(pr.base.ref):
+                logger.info("PR #%d: its base %r is not accepted", number, pr.base.ref)
+                return None
             changed = changed_files(pr)
             # Past MAX_DIFF_FILES or on a refused base the PR is firmly ineligible; only an empty
             # listing or one that disagrees with GitHub's own count leaves its files unknown.

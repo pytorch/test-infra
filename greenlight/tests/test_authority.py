@@ -87,6 +87,8 @@ def _authority(
     reads: list[int] | None = None,
     counts: dict[int, int] | None = None,
     forced_shadow: bool = False,
+    bases: dict[int, str] | None = None,
+    strict_base: bool = False,
 ) -> authority.Authority:
     def fetch_pr(number: int) -> Any:
         if reads is not None:
@@ -95,7 +97,10 @@ def _authority(
         if error is not None:
             raise error
         return _PR(
-            (files or {}).get(number, ()), head=_Ref("feature", f"headsha{number}"), count=(counts or {}).get(number)
+            (files or {}).get(number, ()),
+            head=_Ref("feature", f"headsha{number}"),
+            base=_Ref((bases or {}).get(number, "main")),
+            count=(counts or {}).get(number),
         )
 
     return authority.Authority(
@@ -107,6 +112,7 @@ def _authority(
         recorded=recorded,
         target=target,
         forced_shadow=forced_shadow,
+        strict_base=strict_base,
     )
 
 
@@ -303,3 +309,38 @@ def test_forced_shadow_reverted_shadow_short_circuits_on_unrecorded_prs_without_
     assert judge.reverted_shadow(1) is False
     assert judge.reverted_shadow(2) is True
     assert reads == []
+
+
+def test_under_strict_base_a_files_read_on_a_base_other_than_main_is_firmly_ineligible(caplog):
+    reads: list[int] = []
+    judge = _authority(
+        {1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR},
+        files={1: (_DOCS_FILE,), 2: (_DOCS_FILE,)},
+        bases={2: "gh/carol/1/base"},
+        reads=reads,
+        strict_base=True,
+    )
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert [judge.shadow(number) for number in (1, 2)] == [False, True]
+
+    assert reads == [1, 2]
+    assert judge.revocable(2) is True
+    assert judge.assessed_head(2) == "headsha2"
+    assert "PR #2: its base 'gh/carol/1/base' is not accepted" in caplog.text
+
+
+@pytest.mark.parametrize(("strict_base", "shadow"), [(False, False), (True, True)])
+def test_a_ghstack_pr_trymerge_lands_is_eligible_only_without_strict_base(strict_base, shadow):
+    ghstack = _PR((_DOCS_FILE,), head=_Ref("gh/carol/1/head", "headsha1"), base=_Ref("gh/carol/1/base"))
+    judge = authority.Authority(
+        rules=_RULES,
+        authors={1: _SCOPED_AUTHOR},
+        fetch_pr=lambda number: ghstack,
+        failed=[],
+        cancel_event=threading.Event(),
+        recorded=frozenset(),
+        strict_base=strict_base,
+    )
+
+    assert judge.shadow(1) is shadow

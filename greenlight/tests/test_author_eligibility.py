@@ -25,7 +25,9 @@ def _boom_build_github(*_args: object, **_kwargs: object) -> NoReturn:
 
 @pytest.fixture
 def eligible(monkeypatch):
-    def check(client: FakeRulesClient, author: str | None, *, repo: str = constants.TARGET_REPO) -> bool:
+    def check(
+        client: FakeRulesClient, author: str | None, *, repo: str = constants.TARGET_REPO, strict_base: bool = False
+    ) -> bool:
         monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
         return has_eligible_author(
             "tok",
@@ -36,6 +38,7 @@ def eligible(monkeypatch):
             eligibility="merge_rules",
             minimum_role="write",
             author_type="User",
+            strict_base=strict_base,
         )
 
     return check
@@ -118,6 +121,53 @@ def test_has_eligible_author_refuses_an_author_no_valid_rule_names_without_readi
 @pytest.mark.parametrize("author", ["CatchAll", "Scoped"])
 def test_has_eligible_author_passes_a_pr_on_any_base_trymerge_accepts(eligible, live, author):
     assert eligible(FakeRulesClient(files=DOCS_FILES, **live), author) is True
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        pytest.param({"head_ref": "gh/scoped/1/head", "base_ref": "gh/scoped/1/base"}, id="ghstack-off-main"),
+        pytest.param({"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH}, id="native-stack-on-main"),
+        pytest.param({"default_branch": "trunk"}, id="main-no-longer-the-default"),
+    ],
+)
+@pytest.mark.parametrize("author", ["CatchAll", "Scoped"])
+def test_has_eligible_author_on_a_gate_repo_refuses_any_base_but_main_as_the_default(eligible, caplog, live, author):
+    # files=None: a refusal before the listing never lists the files.
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert eligible(FakeRulesClient(**live), author, strict_base=True) is False
+
+    assert f"author {author!r} is not eligible: base not accepted" in caplog.text
+
+
+def test_has_eligible_author_on_a_gate_repo_passes_a_pr_on_main(eligible):
+    assert eligible(FakeRulesClient(files=DOCS_FILES), "Scoped", strict_base=True) is True
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        pytest.param({"default_branch": "trunk"}, id="default-branch-changed"),
+        pytest.param({"base_ref": "release/2.9"}, id="base-moved"),
+    ],
+)
+def test_has_eligible_author_on_a_gate_repo_refuses_a_base_its_rule_refuses_by_the_re_read(eligible, caplog, then):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert eligible(FakeRulesClient(files=DOCS_FILES, then=then), "Scoped", strict_base=True) is False
+
+    assert "not eligible: head or base moved" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "live", [{"base_ref": "scoped/part-1", "trunk": constants.TARGET_BRANCH}, {"default_branch": "trunk"}]
+)
+def test_a_write_permission_author_on_a_gate_repo_refuses_any_base_but_main_as_the_default(
+    writer_eligible, caplog, live
+):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert writer_eligible(FakeRulesClient(**live), "Writer", strict_base=True) is False
+
+    assert "author 'Writer' is not eligible: base not accepted" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -249,6 +299,7 @@ def writer_eligible(monkeypatch):
         author: str | None,
         author_type: str | None = "User",
         minimum_role: MinimumRole = "write",
+        strict_base: bool = False,
     ) -> bool:
         monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
         return has_eligible_author(
@@ -260,6 +311,7 @@ def writer_eligible(monkeypatch):
             eligibility="write_permission",
             minimum_role=minimum_role,
             author_type=author_type,
+            strict_base=strict_base,
         )
 
     return check
@@ -375,6 +427,7 @@ def test_an_unknown_eligibility_fails_closed_before_any_read(monkeypatch, eligib
             eligibility=eligibility,
             minimum_role="write",
             author_type="User",
+            strict_base=False,
         )
 
     assert (client.contents_reads, client.requester.urls) == (0, [])
@@ -385,4 +438,4 @@ def test_has_eligible_author_rejects_invalid_repo_before_opening_client(monkeypa
     monkeypatch.setattr(github_client, "build_authz_client", _boom_build_github)
 
     with pytest.raises(ValueError, match="owner/name"):
-        has_eligible_author("tok", bad_repo, 7, REVIEWED, "Writer", eligibility="write_permission")
+        has_eligible_author("tok", bad_repo, 7, REVIEWED, "Writer", eligibility="write_permission", strict_base=False)

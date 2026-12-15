@@ -26,6 +26,7 @@ def has_eligible_author(
     eligibility: Eligibility = "merge_rules",
     minimum_role: MinimumRole = "write",
     author_type: str | None = None,
+    strict_base: bool,
 ) -> bool:
     """True when ``repo``'s eligibility source qualifies ``author`` and covers the PR as reviewed.
 
@@ -34,13 +35,15 @@ def has_eligible_author(
     ``merge_rules``: ``cohort.assess_rules`` decides on the author against ``repo``'s merge rules,
     and after the first PR read ``cohort.assess_coverage`` decides on the files: for an author no
     ``covers_all`` rule names, ``merge_authz.changed_files`` lists them from that read and a second
-    read must find the same head commit and base branch name on a base ``accepts_base`` still
+    read must find the same head commit and base branch name on a base the repo's rule still
     accepts; ``changed_files`` leaves them unknown past ``constants.MAX_DIFF_FILES``.
     ``write_permission``: ``writers.author_holds_role`` decides on the author's live permission
     against ``minimum_role`` and on ``author_type``, the account type on the PR the caller read.
     In both modes one fresh read of the PR must find its head still at ``head_sha``, the reviewed
-    commit, on a base ``merge_authz.accepts_base`` accepts, so a PR reviewed for its native stack
-    on main must still be in one. A push to the base branch is not caught.
+    commit, on a base the repo's rule accepts (``merge_authz.accepts_base_for``, ``strict_base`` on
+    a ``gate`` repo): on a ``pytorchbot`` repo a PR reviewed for its native stack on main must still
+    be in one; on a ``gate`` repo the base is exactly ``main``, which that same read must report as
+    the repo's default branch. A push to the base branch is not caught.
     """
     constants.validate_repo(repo)
     client = github_client.build_authz_client(token)
@@ -71,7 +74,7 @@ def has_eligible_author(
                 if (
                     fresh.head.sha != pull.head.sha
                     or fresh.base.ref != pull.base.ref
-                    or not merge_authz.accepts_base(fresh)
+                    or not merge_authz.accepts_base_for(fresh, strict=strict_base)
                 ):
                     moved = "head or base moved"
                     return None
@@ -79,7 +82,7 @@ def has_eligible_author(
 
             if pull.head.sha != head_sha:
                 rule, reason = None, "head moved"
-            elif not merge_authz.accepts_base(pull):
+            elif not merge_authz.accepts_base_for(pull, strict=strict_base):
                 rule, reason = None, "base not accepted"
             elif rules:
                 rule, reason = cohort.assess_coverage(author, rules, files)

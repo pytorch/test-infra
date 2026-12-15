@@ -8,9 +8,9 @@ reverted only by its recorded row; a PR whose place in GitHub's updated order la
 cancelled or stuck one is retried at the first full listing after its timeout, and an in-flight one
 whose fingerprint changed without bumping ``updated_at`` is re-dispatched there. Every source keeps
 a PR only when its author is in the evaluation cohort and it is not a draft, and every listing comes
-back de-duplicated and sorted by number. A PR from the pulls endpoint also carries whether
-``merge_authz.accepts_base``, trymerge's base rule matched by branch names, accepts it, judged from
-the listing's own payload.
+back de-duplicated and sorted by number. A PR from the pulls endpoint also carries its base branch and
+whether ``merge_authz.accepts_base``, trymerge's base rule matched by branch names, accepts it, judged
+from the listing's own payload.
 
 ``select_listing`` picks each tick's source: a full GitHub listing, the GitHub fast listing, or, for
 ``change_source: clickhouse``, the change feed (``change_feed.read_changes``), whose PRs on a base it
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from greenlight.constants import REVERTED_LABELS
 from greenlight.github_client import is_rate_limit_error
 from greenlight.guards import IterationTimeout
-from greenlight.merge_authz import accepts_base
+from greenlight.merge_authz import accepts_base, is_target_branch
 from greenlight.state import naive_utc
 
 if TYPE_CHECKING:
@@ -61,11 +61,12 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class OpenPR:
-    """One listed PR; ``head_sha`` and ``base_accepted`` are None when it came from the issues endpoint.
+    """One listed PR; ``head_sha``, ``base_accepted`` and ``base_ref`` are None from the issues endpoint.
 
     That endpoint carries no head and no base; the scan's files read checks the base of such a PR
-    whose author no catch-all rule names, and a catch-all author's is judged by the author alone.
-    ``base_ref`` and ``head_ref`` are set only by the change feed, which keys its resolved bases on them.
+    whose author no catch-all rule names, and a catch-all author's is judged by the author alone. On a
+    ``gate`` repo such a PR gets no author at all (``candidate_numbers``). ``head_ref`` is set only by the
+    change feed, which keys its resolved bases on ``head_sha``, ``base_ref`` and ``head_ref``.
     """
 
     repo: str
@@ -115,6 +116,7 @@ def _to_open_pr(pr: _ListedPR, repo: str, cohort: frozenset[str], pull: _PullReq
         updated_at=naive_utc(updated_at) if updated_at is not None else None,
         base_accepted=_listed_base_accepted(pull) if pull is not None else None,
         labels=tuple(label.name for label in pr.labels),
+        base_ref=pull.base.ref if pull is not None else None,
     )
 
 
@@ -155,7 +157,7 @@ def list_reverted_prs(client: _IssueClient, repo: str, authors: Iterable[str]) -
 
     One issues-endpoint listing per label in ``REVERTED_LABELS``. The endpoint matches a label
     case-insensitively, as the guard does. Its payload carries each PR's author, labels,
-    ``updated_at`` and draft flag but no head or base, so ``head_sha`` and ``base_accepted`` are None.
+    ``updated_at`` and draft flag but no head or base, so ``head_sha``, ``base_accepted`` and ``base_ref`` are None.
     """
     cohort = _lowered(authors)
     repo_obj = client.get_repo(repo)
@@ -307,6 +309,12 @@ def _base_key(open_pr: OpenPR) -> tuple[str, str, str] | None:
     return open_pr.head_sha, open_pr.base_ref, open_pr.head_ref
 
 
+def _base_refused(open_pr: OpenPR, *, strict_base: bool) -> bool:
+    if strict_base:
+        return not is_target_branch(open_pr.base_ref)
+    return open_pr.base_accepted is False
+
+
 def candidate_numbers(
     client: Github,
     *,
@@ -317,6 +325,7 @@ def candidate_numbers(
     cutoff: datetime | None,
     fetch_updated: FetchUpdatedFn,
     listed: list[OpenPR] | None = None,
+    strict_base: bool = False,
 ) -> tuple[list[int], dict[int, datetime | None], dict[int, tuple[str, ...]], dict[int, str], dict[int, str | None]]:
     """Return the candidate PR numbers with their ``updated_at``, labels, author, and head.
 
@@ -324,8 +333,10 @@ def candidate_numbers(
     (``fetch``) and with one it is fast (``fetch_updated``). The ``--pr`` path has no listing to read
     labels, an author or a head from, so it returns none: the one caller that needs labels
     (``revert_guard``) fetches that single PR's, and the PR's author and authority come from its gate. A
-    PR listed on a base ``merge_authz.accepts_base`` refuses is still a candidate but gets no author, so
-    the scan treats it as shadow.
+    PR listed on a base the repo's rule refuses is still a candidate but gets no author, so the scan
+    treats it as shadow. The rule is ``merge_authz.accepts_base``, or under ``strict_base`` (a ``gate``
+    repo) ``merge_authz.is_target_branch`` on the listed ``base_ref``, which also refuses a PR listed with
+    no base.
     """
     if pr is not None:
         logger.info("targeting single PR #%d in %s", pr, repo)
@@ -340,14 +351,15 @@ def candidate_numbers(
         open_prs = fetch_updated(client, repo, authors, cutoff)
         tick = f"fast tick, updated since {cutoff:%Y-%m-%d %H:%M:%S} UTC"
     logger.info("found %d open PR(s) from %d author(s) in %s (%s)", len(open_prs), len(authors), repo, tick)
+    refused = {open_pr.number for open_pr in open_prs if _base_refused(open_pr, strict_base=strict_base)}
     for open_pr in open_prs:
         logger.debug("open PR #%d by %s: %s (%s)", open_pr.number, open_pr.author, open_pr.title, open_pr.url)
-        if open_pr.base_accepted is False:
+        if open_pr.number in refused:
             logger.info("PR #%d by %s: base not accepted", open_pr.number, open_pr.author)
     return (
         [open_pr.number for open_pr in open_prs],
         {open_pr.number: open_pr.updated_at for open_pr in open_prs},
         {open_pr.number: open_pr.labels for open_pr in open_prs},
-        {open_pr.number: open_pr.author for open_pr in open_prs if open_pr.base_accepted is not False},
+        {open_pr.number: open_pr.author for open_pr in open_prs if open_pr.number not in refused},
         {open_pr.number: open_pr.head_sha for open_pr in open_prs},
     )

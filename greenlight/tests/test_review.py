@@ -40,6 +40,7 @@ from greenlight.constants import (
     STATUS_LAND,
     STATUS_NO_LAND,
     STATUS_REVERTED,
+    TARGET_BRANCH,
     TARGET_REPO,
 )
 from greenlight.guards import IterationTimeout
@@ -107,6 +108,7 @@ def _open_pr(
     labels: tuple[str, ...] = (),
     author: str = "albanD",
     base_accepted: bool | None = True,
+    base_ref: str | None = TARGET_BRANCH,
 ) -> OpenPR:
     return OpenPR(
         repo=TARGET_REPO,
@@ -118,6 +120,7 @@ def _open_pr(
         updated_at=updated_at,
         base_accepted=base_accepted,
         labels=labels,
+        base_ref=base_ref,
     )
 
 
@@ -140,8 +143,14 @@ class _FakeHead:
 
 
 @dataclass(frozen=True)
+class _FakeBaseRepo:
+    default_branch: str = "main"
+
+
+@dataclass(frozen=True)
 class _FakeRef:
     ref: str
+    repo: _FakeBaseRepo = field(default_factory=_FakeBaseRepo)
 
 
 @dataclass(frozen=True)
@@ -2465,7 +2474,7 @@ def test_pr_target_gate_refuses_any_author_on_a_base_trymerge_refuses(make_confi
     assert scan.files_fetched == []
     assert scan.fingerprinted == []
     assert scan.dispatched == []
-    assert f"--pr 5 by {author}: trymerge refuses its base" in caplog.text
+    assert f"--pr 5 by {author}: its base {pr_refs['base_refs'][5]!r} is not accepted" in caplog.text
 
 
 @pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
@@ -3897,6 +3906,72 @@ def test_a_repo_whose_status_comment_is_greenlights_is_never_poked(make_config):
     assert scan.poked == []
     assert scan.repos_seen == {"pytorch/vision"}
     assert [row[0] for row in scan.emitted] == ["pytorch/vision"]
+
+
+@pytest.mark.parametrize(
+    "pr_refs",
+    [
+        pytest.param({"head_refs": {5: "gh/carol/7/head"}, "base_refs": {5: "gh/carol/7/base"}}, id="ghstack"),
+        pytest.param({"base_refs": {5: "carol/part-1"}, "stack_trunks": {5: "main"}}, id="native-stack-on-main"),
+    ],
+)
+def test_a_gate_repos_pr_target_gate_refuses_a_stacked_pr_trymerge_would_accept(make_config, caplog, pr_refs):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_VISION,
+            pr=5,
+            fingerprints={5: ("headsha5", _HASH_A)},
+            author=_SCOPED_AUTHOR,
+            files={5: (_DOCS_FILE,)},
+            **pr_refs,
+        )
+
+    # A gate repo has no trymerge to land a stack: only a PR on main may carry GreenLight's authority there.
+    assert (scan.files_fetched, scan.fingerprinted, scan.dispatched) == ([], [], [])
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: its base {pr_refs['base_refs'][5]!r} is not accepted" in caplog.text
+
+
+def test_a_gate_repos_pr_target_gate_admits_a_pr_on_main(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+    )
+
+    assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_a_gate_repos_listing_gives_no_author_to_a_pr_listed_off_main(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1), _open_pr(2, base_ref="gh/albanD/1/base"), _open_pr(3, base_accepted=None, base_ref=None)],
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
+    )
+
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, False)]
+
+
+def test_a_gate_repos_files_read_refuses_a_pr_retargeted_off_main_after_the_listing(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR), _open_pr(2, author=_SCOPED_AUTHOR)],
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,), 2: (_DOCS_FILE,)},
+        head_refs={2: "gh/carol/7/head"},
+        base_refs={2: "gh/carol/7/base"},
+    )
+
+    assert scan.files_fetched == [1]
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, False)]
 
 
 def test_safety_only_runs_the_revert_guard_and_the_revoke_and_nothing_optional(make_config):
