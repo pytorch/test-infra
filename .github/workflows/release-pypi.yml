@@ -1,4 +1,5 @@
 name: Release binary to pypi
+run-name: Release ${{ inputs.package || 'torchao' }} to PyPI (dryrun=${{ inputs.dryrun || 'enabled' }})
 
 on:
   workflow_dispatch:
@@ -11,7 +12,7 @@ on:
           - enabled
           - disabled
       package:
-        description: "Domain to prepare and release"
+        description: "Package to release from its PyPI staging bucket"
         required: true
         type: choice
         default: torchao
@@ -29,12 +30,118 @@ permissions:
   contents: read
 
 jobs:
-  trigger:
+  # Runs before the approval gate on `approve`: the environment approval screen does
+  # not show workflow inputs, but this job's summary is on the run page while the
+  # deployment waits for a reviewer.
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The environment the stage_wheels role is assumed from; it has no reviewers.
+    environment: pytorchbot-env
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Configure aws credentials (pytorch account)
+        uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
+        with:
+          role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_stage_wheels
+          aws-region: us-east-1
+      - name: Show what approval will publish
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package || 'torchao' }}
+          DRY_RUN: ${{ inputs.dryrun || 'enabled' }}
+        run: |
+            set -euo pipefail
+            source ./release/release_versions.sh
+            release_package_vars "${PACKAGE}"
+            prefix="${PACKAGE}-${!version}-pypi-staging/"
+            mkdir -p pypi-manifest
+            # Key, size and ETag of every staged object; `publish` refuses to upload
+            # if the bucket no longer matches this list.
+            aws s3api list-objects-v2 --bucket pytorch-backup --prefix "${prefix}" \
+              --query 'Contents[].[Key,Size,ETag]' --output text > "${RUNNER_TEMP}/listing.txt"
+            # An empty prefix lists as "None"
+            { grep -v '^None$' "${RUNNER_TEMP}/listing.txt" || true; } | sort > pypi-manifest/files.tsv
+            echo "${PACKAGE} ${!version}" > pypi-manifest/package.txt
+            # When the reviewer was shown the list; `publish` refuses a real run
+            # approved more than an hour later.
+            date +%s > pypi-manifest/previewed_at.txt
+            count=$(wc -l < pypi-manifest/files.tsv)
+            {
+              echo "## Release ${PACKAGE} ${!version} to PyPI"
+              echo
+              echo "| Input | Value |"
+              echo "|---|---|"
+              echo "| package | \`${PACKAGE}\` |"
+              echo "| version | \`${!version}\` |"
+              echo "| source | \`s3://pytorch-backup/${prefix}\` |"
+              echo "| dryrun | \`${DRY_RUN}\` |"
+              echo "| ref | \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA::7}\`) |"
+              echo "| requested by | ${GITHUB_ACTOR} |"
+              echo
+              if [[ "${DRY_RUN}" == "disabled" ]]; then
+                echo "> **Not a dry run.** Approving uploads the files listed below to PyPI, where a release cannot be replaced."
+                echo "> Approve within 1 hour; after that the release fails without uploading, and you re-run all jobs."
+              else
+                echo "> Dry run: approving only downloads and lists what would be uploaded."
+              fi
+              echo
+              echo "### ${count} files"
+              echo
+              echo "| File | Size (MB) |"
+              echo "|---|---:|"
+              awk -F'\t' '{ n = split($1, p, "/"); printf "| `%s` | %.1f |\n", p[n], $2 / 1e6 }' pypi-manifest/files.tsv
+            } >> "${GITHUB_STEP_SUMMARY}"
+            if (( count == 0 )); then
+              echo "- ERROR: nothing is staged under s3://pytorch-backup/${prefix}"
+              exit 1
+            fi
+      - name: Upload the approved file list
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pypi-manifest
+          path: pypi-manifest/
+          if-no-files-found: error
+
+  # The approval gate. Publishing stays in pytorchbot-env, the environment the PyPI
+  # trusted publishers are registered for, so this job only waits for a reviewer.
+  approve:
+    needs: preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: promote-env
+    permissions:
+      contents: read
+    steps:
+      - name: Approved
+        run: echo "Approved by a promote-env reviewer"
+
+  publish:
+    needs: approve
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: pytorchbot-env
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Download the approved file list
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pypi-manifest
+          path: ${{ runner.temp }}/pypi-manifest
+      - name: Check the approval came within an hour of the preview
+        if: ${{ inputs.dryrun == 'disabled' }}
+        shell: bash
+        run: |
+            set -euo pipefail
+            previewed_at=$(cat "${RUNNER_TEMP}/pypi-manifest/previewed_at.txt")
+            age=$(( $(date +%s) - previewed_at ))
+            echo "The preview was generated $(( age / 60 )) minutes ago."
+            if (( age > 3600 )); then
+              echo "- ERROR: approved more than an hour after the preview, so the list may be stale."
+              echo "-        Nothing was uploaded. Use 'Re-run all jobs' for a fresh preview and approve"
+              echo "-        within an hour ('Re-run failed jobs' would reuse this preview)."
+              exit 1
+            fi
       - name: Configure aws credentials (pytorch account)
         uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
         with:
@@ -48,27 +155,33 @@ jobs:
           rm -rf /tmp/aws/ /tmp/awscliv2.zip
       - name: Verify AWS CLI installation
         run: aws --version
-      - name: Copy staged binaries
+      - name: Copy the approved staged binaries
         shell: bash
         env:
-          PACKAGE: ${{ inputs.package || 'torchvision' }}
-          DRY_RUN: ${{ inputs.dryrun || 'enabled' }}
+          PACKAGE: ${{ inputs.package || 'torchao' }}
         run: |
             set -exo pipefail
-
-            # Init release versions variables
             source ./release/release_versions.sh
-            # torch's version variable is PYTORCH_VERSION, not TORCH_VERSION
-            if [[ ${PACKAGE} == 'torch' ]]; then
-              version="PYTORCH_VERSION"
-            else
-              version="${PACKAGE^^}_VERSION"
+            release_package_vars "${PACKAGE}"
+            manifest="${RUNNER_TEMP}/pypi-manifest"
+            if [[ "$(cat "${manifest}/package.txt")" != "${PACKAGE} ${!version}" ]]; then
+              echo "- ERROR: the preview listed '$(cat "${manifest}/package.txt")', this job publishes '${PACKAGE} ${!version}'"
+              exit 1
+            fi
+            prefix="${PACKAGE}-${!version}-pypi-staging/"
+            aws s3api list-objects-v2 --bucket pytorch-backup --prefix "${prefix}" \
+              --query 'Contents[].[Key,Size,ETag]' --output text > "${RUNNER_TEMP}/listing.txt"
+            { grep -v '^None$' "${RUNNER_TEMP}/listing.txt" || true; } | sort > "${RUNNER_TEMP}/current.tsv"
+            if ! diff "${manifest}/files.tsv" "${RUNNER_TEMP}/current.tsv"; then
+              echo "- ERROR: s3://pytorch-backup/${prefix} changed after the preview; nothing was uploaded."
+              echo "-        Use 'Re-run all jobs' for a fresh preview."
+              exit 1
             fi
             mkdir dist/
-            # Only stdout is teed; --debug goes to stderr and stays in the job log.
-            # shellcheck disable=SC2086
-            aws s3 sync "s3://pytorch-backup/${PACKAGE}-${!version}-pypi-staging/" dist/ --debug \
-              | tee -a "${RUNNER_TEMP}/download.log"
+            # Only the files the preview showed the approver.
+            while IFS=$'\t' read -r key _ _; do
+              aws s3 cp "s3://pytorch-backup/${key}" dist/ | tee -a "${RUNNER_TEMP}/download.log"
+            done < "${manifest}/files.tsv"
       - name: Display structure of downloaded files
         run: ls -R dist/
 
@@ -78,17 +191,12 @@ jobs:
         if: always()
         shell: bash
         env:
-          PACKAGE: ${{ inputs.package || 'torchvision' }}
+          PACKAGE: ${{ inputs.package || 'torchao' }}
           DRY_RUN: ${{ inputs.dryrun || 'enabled' }}
         run: |
             set -euo pipefail
             source ./release/release_versions.sh
-            # torch's version variable is PYTORCH_VERSION, not TORCH_VERSION
-            if [[ ${PACKAGE} == 'torch' ]]; then
-              version="PYTORCH_VERSION"
-            else
-              version="${PACKAGE^^}_VERSION"
-            fi
+            release_package_vars "${PACKAGE}"
             ./release/summarize_promoted_files.sh \
               "${RUNNER_TEMP}/download.log" \
               "${PACKAGE} ${!version} - files to publish to PyPI" \
