@@ -139,7 +139,7 @@ def test_live_approvals_all_on_the_reviewed_head_are_left_as_they_are_on_a_pytor
     # Nothing to re-read either: no approval was posted.
     assert events == []
     assert pr.review_reads == 1
-    assert f"already approved {_REPO}#7 at {_HEAD}; skipping re-approval" in caplog.text
+    assert f"already approved {_REPO}#7; skipping re-approval" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -180,16 +180,16 @@ def test_a_pytorchbot_repo_keeps_greenlights_approval_only_when_its_counted_revi
         pytest.param([None], id="counted-approval-on-no-known-commit"),
     ],
 )
-def test_a_pytorchbot_repo_re_approves_when_any_live_approval_is_off_the_head(commits):
+def test_a_pytorchbot_repo_keeps_a_counted_approval_on_any_commit(commits):
     events: list[str] = []
     standing = [_Review(i, _BOT, "APPROVED", commit, events) for i, commit in enumerate(commits, start=1)]
-    dismissals = [f"dismiss:{review.id}" for review in standing]
     pr = _PR(events, reviews=standing)
 
-    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, strict_base=False)
+    assert _approve(_Client(events), pr, strict_base=False) is True
 
-    assert events == [*dismissals, f"approve:{_HEAD}", "reread:7"]
-    assert pr.pinned == [_HEAD]
+    assert events == []
+    assert pr.pinned == []
+    assert [review.state for review in standing] == ["APPROVED"] * len(standing)
 
 
 def test_a_gate_repo_never_keeps_an_approval_even_one_standing_on_the_reviewed_head():
@@ -223,7 +223,7 @@ def test_a_gate_repo_posts_first_then_dismisses_every_other_approval_once_confir
     assert f"dismissed 2 other greenlight approval(s) on {_REPO}#7" in caplog.text
 
 
-def test_an_approval_on_the_head_behind_a_newer_dismissed_review_is_given_again():
+def test_an_approval_on_the_head_behind_a_newer_dismissed_review_is_given_again_without_dismissing():
     # trymerge counts an author's latest review that is not a comment: once a human dismisses GreenLight's
     # newest approval, the older one on the head no longer counts on pytorch/pytorch.
     events: list[str] = []
@@ -233,8 +233,8 @@ def test_an_approval_on_the_head_behind_a_newer_dismissed_review_is_given_again(
 
     _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, strict_base=False)
 
-    assert events == ["dismiss:1", f"approve:{_HEAD}", "reread:7"]
-    assert older.dismissed_with == land_approval.SUPERSEDED_MESSAGE
+    assert events == [f"approve:{_HEAD}", "reread:7"]
+    assert older.state == "APPROVED"
     assert pr.review_reads == 1
 
 
@@ -252,11 +252,11 @@ def test_no_review_of_greenlights_yet_approves_without_dismissing():
 @pytest.mark.parametrize(
     ("strict_base", "expected"),
     [
-        pytest.param(False, ["dismiss:1", f"approve:{_HEAD}", "reread:7"], id="pytorchbot"),
-        pytest.param(True, [f"approve:{_HEAD}", "reread:7", "dismiss:1"], id="gate"),
+        pytest.param(False, [], id="pytorchbot-keeps-it"),
+        pytest.param(True, [f"approve:{_HEAD}", "reread:7", "dismiss:1"], id="gate-replaces-it"),
     ],
 )
-def test_a_live_approval_on_an_unknown_commit_is_dismissed_and_replaced(strict_base, expected):
+def test_a_live_approval_on_an_unknown_commit(strict_base, expected):
     events: list[str] = []
     pr = _PR(events, reviews=[_Review(1, _BOT, "APPROVED", None, events)])
 
@@ -455,26 +455,19 @@ def test_a_failed_dismissal_after_a_failed_re_read_is_logged_and_the_read_error_
     assert str(record.exc_info[1]) == "dismiss 403"
 
 
-@pytest.mark.parametrize("stage", ["supersede", "moved"])
-def test_a_failed_dismissal_raises(stage):
+@pytest.mark.parametrize("strict_base", [False, True], ids=["pytorchbot", "gate"])
+def test_a_failed_dismissal_of_the_approval_just_posted_raises(strict_base):
     events: list[str] = []
-    strict_base = stage != "supersede"
-    if stage == "supersede":
-        stale = _Review(1, _BOT, "APPROVED", _OLD, events)
-        pr = _PR(events, reviews=[stale])
-        stale.dismiss_error = RuntimeError("dismiss 403")
-        client = _Client(events)
-    else:
-        pr = _PR(events)
-        client = _Client(events, fresh=_PR(events, head=_NEW, reviews=pr.reviews))
-        original = pr.create_review
+    pr = _PR(events)
+    client = _Client(events, fresh=_PR(events, head=_NEW, reviews=pr.reviews))
+    original = pr.create_review
 
-        def create_unremovable(**kwargs: Any) -> _Review:
-            review = original(**kwargs)
-            review.dismiss_error = RuntimeError("dismiss 403")
-            return review
+    def create_unremovable(**kwargs: Any) -> _Review:
+        review = original(**kwargs)
+        review.dismiss_error = RuntimeError("dismiss 403")
+        return review
 
-        pr.create_review = create_unremovable  # type: ignore[method-assign]
+    pr.create_review = create_unremovable  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="dismiss 403"):
         _approve(client, pr, strict_base=strict_base)

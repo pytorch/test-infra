@@ -1,13 +1,13 @@
 """GreenLight's approval of an authoritative LAND: pinned to the reviewed head, and withdrawn when the PR moved.
 
 The approval is posted on the reviewed commit, never on whatever the head is by then. On a ``pytorchbot`` repo
-GreenLight's live approvals stand as they are only when every one of them is on that commit and so is the review
-pytorchbot's trymerge counts (``approvals.counted_review``), which must be an approval. Otherwise they are
-dismissed and a pinned one is posted. Right after posting, a fresh read of the PR must still find the reviewed head
-on a base the repo's rule accepts (``merge_authz.accepts_base_for``). When it does not, the approval just posted is
-dismissed, then every other live GreenLight approval not on the freshly read head, so a newer record job's approval
-of that head stands; on a base the rule refuses, those on the fresh head go too. When the approval itself fails, a
-fresh read clears the approvals the same way before the error propagates.
+GreenLight's approval stands as it is whenever its counted review (``approvals.counted_review``, the one review per
+author pytorchbot's trymerge counts) is an approval, on whatever commit; otherwise a pinned one is posted, with nothing
+dismissed first. Right after posting, a fresh read of the PR must still find the reviewed head on a base the repo's
+rule accepts (``merge_authz.accepts_base_for``). When it does not, the approval just posted is dismissed, then every
+other live GreenLight approval not on the freshly read head, so a newer record job's approval of that head stands; on
+a base the rule refuses, those on the fresh head go too. When the approval itself fails, a fresh read clears the
+approvals the same way before the error propagates.
 
 On a ``gate`` repo an approval on an older commit holds the merge gate, so only a completed verdict for the current head
 takes it away: nothing is dismissed before the pinned approval is posted. When the fresh read finds the head and base
@@ -87,25 +87,19 @@ def approve(
     strict_base: bool,
     keep_standing: bool,
 ) -> bool:
-    """Approve ``pr`` at ``head_sha``, then confirm it; whether greenlight's approval stands on ``head_sha``.
+    """Approve ``pr`` at ``head_sha``, then confirm it; whether greenlight's approval stands.
 
     ``keep_standing`` (a ``pytorchbot`` repo) leaves greenlight's approval as it is when its counted review is an
-    approval on ``head_sha`` and so is every live one, and dismisses the live ones before posting otherwise.
-    Without it (a ``gate`` repo) nothing is dismissed before posting, and only a confirmed approval dismisses the
-    others. ``strict_base`` is the ``gate`` repo's base rule (``merge_authz.accepts_base_for``).
+    approval, on any commit. Without it (a ``gate`` repo) the approval is always posted, and only a confirmed
+    approval dismisses the older ones. Nothing is dismissed before posting on either. ``strict_base`` is the
+    ``gate`` repo's base rule (``merge_authz.accepts_base_for``).
 
     Returns True when the approval was kept standing, or posted and confirmed; False when the fresh read found
     the PR moved and the approval just posted was withdrawn. Every failure raises.
     """
-    if keep_standing:
-        reviews = list(pr.get_reviews())
-        live = approvals.live_approvals(reviews, bot_login)
-        if _stands(reviews, live, bot_login, head_sha):
-            logger.info("already approved %s#%d at %s; skipping re-approval", repo, number, head_sha)
-            return True
-        if live:
-            dismissed = approvals.dismiss_approvals(live, SUPERSEDED_MESSAGE)
-            logger.info("dismissed %d prior greenlight approval(s) on %s#%d", len(dismissed), repo, number)
+    if keep_standing and _counts_as_approved(pr, bot_login):
+        logger.info("already approved %s#%d; skipping re-approval", repo, number)
+        return True
     commit = client.get_repo(repo).get_commit(head_sha)
     try:
         review = github_client.post_review(
@@ -135,14 +129,9 @@ def approve(
     )
 
 
-def _stands(reviews: list[_VerdictReview], live: list[_VerdictReview], bot_login: str, head_sha: str) -> bool:
-    counted = approvals.counted_review(reviews, bot_login)
-    return (
-        counted is not None
-        and counted.state == approvals.REVIEW_STATE_APPROVED
-        and approvals.on_commit(counted, head_sha)
-        and all(approvals.on_commit(review, head_sha) for review in live)
-    )
+def _counts_as_approved(pr: VerdictPR, bot_login: str) -> bool:
+    counted = approvals.counted_review(pr.get_reviews(), bot_login)
+    return counted is not None and counted.state == approvals.REVIEW_STATE_APPROVED
 
 
 def _dismiss_where(

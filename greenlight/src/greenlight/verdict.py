@@ -13,8 +13,8 @@ uploads it to ``s3://gha-artifacts/``, where the clickhouse-replicator-s3 path i
 and NO_LAND upsert one canonical verdict comment -- edited in place across runs, found by a hidden
 marker and restricted to greenlight's own account (``bot_login``); a LAND that is not shadow
 additionally approves the PR through ``land_approval`` (pinned to the reviewed head, on a ``pytorchbot``
-repo left as it is when greenlight's counted review and every live approval already stand there, withdrawn
-when a re-read finds the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
+repo left as it is when greenlight's counted review is already an approval, withdrawn when a re-read finds
+the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
 (both matched by ``bot_login``). A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's
 settings read from its own ``.github/greenlight/config.yml`` on its default branch (``repo_config``) are
 safety-only or not ``active``, on a ``gate`` repo a LAND that ``land_approval.gate_backs`` refuses (a

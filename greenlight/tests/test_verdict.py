@@ -2754,7 +2754,7 @@ def test_the_lookup_is_handed_the_entrys_base_rule(make_config, tmp_path, eligib
     assert eligibility.strict_bases == [strict_base]
 
 
-def test_a_re_land_after_a_push_on_pytorch_dismisses_the_old_approval_and_posts_a_pinned_one(make_config, tmp_path):
+def test_a_re_land_after_a_push_on_pytorch_keeps_the_standing_approval(make_config, tmp_path):
     rec = _Recorder()
     old = _FakeReview(1, _BOT, "APPROVED", rec, "old-head")
     pr = _FakePR("new-head", rec, reviews=[old])
@@ -2771,9 +2771,9 @@ def test_a_re_land_after_a_push_on_pytorch_dismisses_the_old_approval_and_posts_
         now=lambda: _FIXED,
     )
 
-    assert old.dismissed_with == land_approval.SUPERSEDED_MESSAGE
-    assert pr.review_commits == ["new-head"]
-    assert rec.events == ["emit", "dismiss:1", "review:APPROVE"]
+    assert old.dismissed_with is None
+    assert pr.review_commits == []
+    assert rec.events == ["emit"]
 
 
 def test_a_gate_repo_land_replaces_an_approval_already_standing_on_the_reviewed_head(make_config, tmp_path):
