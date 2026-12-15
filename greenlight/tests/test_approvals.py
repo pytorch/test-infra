@@ -127,8 +127,8 @@ def test_counted_review_is_the_latest_review_of_the_login_that_is_not_a_comment(
     reviews = [
         _record(1, commit_id=OLD),
         _record(2, state="DISMISSED"),
-        _record(3, state="COMMENTED"),
-        _record(4, state="PENDING"),
+        _record(3, state="PENDING"),
+        _record(4, state="COMMENTED"),
         _record(5, login="alice"),
         _record(6, login=None, type=None),
     ]
@@ -137,7 +137,7 @@ def test_counted_review_is_the_latest_review_of_the_login_that_is_not_a_comment(
 
     # As pytorchbot's trymerge reads reviews: every state but COMMENTED counts, PENDING included.
     assert counted is not None
-    assert counted.id == 4
+    assert counted.id == 3
 
 
 def test_counted_review_folds_the_logins_case():
