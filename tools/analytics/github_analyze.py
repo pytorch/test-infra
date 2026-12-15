@@ -1321,14 +1321,7 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 )
                 continue
             record_github_steps(
-                release,
-                load_resolved(release),
-                write,
-                (
-                    "github_ref_exists",
-                    "github_release_exists",
-                    "github_issue_state",
-                ),
+                release, load_resolved(release), write, SHIPPED_GITHUB_STEP_CHECK_TYPES
             )
         except Exception as err:
             print(f"::error::{release}: {err!r}")
@@ -2016,8 +2009,8 @@ def record_release_test_pr_steps(
 # exists (github_release_exists), the tracker or validation issue is open or closed
 # (github_issue_state), the version on the default branch is past the release
 # (version_bumped), the tracker has no outstanding cherry-pick pull requests
-# (release_tracker_cherry_picks), or an issue has no unchecked checkboxes
-# (issue_checklist).
+# (release_tracker_cherry_picks), an issue has no unchecked checkboxes
+# (issue_checklist), or a workflow succeeded on a tag (tag_workflow_run).
 GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
     "github_release_exists",
@@ -2025,6 +2018,15 @@ GITHUB_STEP_CHECK_TYPES = (
     "version_bumped",
     "release_tracker_cherry_picks",
     "issue_checklist",
+    "tag_workflow_run",
+)
+# The steps scanned for a release after it shipped: the release tag, the GitHub release
+# and its assets, the workflows that run on the tag, and the issues closed on release day.
+SHIPPED_GITHUB_STEP_CHECK_TYPES = (
+    "github_ref_exists",
+    "github_release_exists",
+    "github_issue_state",
+    "tag_workflow_run",
 )
 SIMPLE_GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
@@ -2256,6 +2258,145 @@ def _minor_tuple(version: str) -> Optional[Tuple[int, int]]:
     return (int(match[1]), int(match[2])) if match else None
 
 
+def release_assets_result(
+    check: Dict[str, Any],
+    release: str,
+    branch: str,
+    tag: str,
+    published: Dict[str, Any],
+) -> Tuple[str, str, List[str]]:
+    """
+    Whether a published GitHub release lists every file of the check's `assets` as an
+    uploaded asset, and the Source code (zip) and (tar.gz) archives GitHub generates
+    from the tag. Returns the status, the evidence and the missing files.
+    """
+    assets = published.get("assets", [])
+    uploaded = {a.get("name") for a in assets if a.get("state") == "uploaded"}
+    expected = [fill_step_template(a, release, branch) for a in check["assets"]]
+    missing = [name for name in expected if name not in uploaded]
+    for label, key in (("zip", "zipball_url"), ("tar.gz", "tarball_url")):
+        if not published.get(key):
+            missing.append(f"Source code ({label})")
+    if missing:
+        return "in_progress", f"release {tag} is missing {', '.join(missing)}", missing
+    names = ", ".join(expected)
+    evidence = f"release {tag} has {names} and the Source code (zip, tar.gz) archives"
+    return "done", evidence, missing
+
+
+def gh_tag_workflow_runs(
+    repo_name: str, workflow: str, tag: str
+) -> List[Dict[str, Any]]:
+    """Every run of a workflow whose ref is the tag."""
+    url = (
+        f"https://api.github.com/repos/{repo_name}/actions/workflows/"
+        f"{quote(workflow, safe='')}/runs"
+    )
+    runs: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        params = {"branch": quote(tag, safe=""), "per_page": 100, "page": page}
+        found = cast(Dict[str, Any], fetch_json(url, params))["workflow_runs"]
+        runs.extend(found)
+        if len(found) < 100:
+            return [run for run in runs if run.get("head_branch") == tag]
+        page += 1
+
+
+def tag_workflow_result(
+    check: Dict[str, Any], tag: str, runs: List[Dict[str, Any]]
+) -> Tuple[str, str, str, Dict[str, Any]]:
+    """
+    The state of a workflow on a tag: the newest run of each event that started it (or of
+    each of the check's `events`), ignoring cancelled and skipped runs. Done when each of
+    them succeeded, blocked when one failed, in progress while one is running, todo while
+    there is none (or none yet for one of the events).
+    """
+    newest: Dict[str, Dict[str, Any]] = {}
+    for run in runs:
+        if run.get("conclusion") in ("cancelled", "skipped"):
+            continue
+        current = newest.get(run["event"])
+        if current is None or run["created_at"] > current["created_at"]:
+            newest[run["event"]] = run
+    events = check.get("events") or sorted(newest)
+    workflow = check["workflow"]
+    url = (
+        f"https://github.com/{check['repo']}/actions/workflows/{workflow}"
+        f"?query=branch%3A{quote(tag, safe='')}"
+    )
+    found = [newest[e] for e in events if e in newest]
+    details: Dict[str, Any] = {
+        "tag": tag,
+        "runs": [
+            {
+                "id": run["id"],
+                "event": run["event"],
+                "status": run.get("status"),
+                "conclusion": run.get("conclusion"),
+                "url": run.get("html_url"),
+            }
+            for run in found
+        ],
+    }
+    waiting = [e for e in events if e not in newest]
+    if not events or waiting:
+        what = f" ({', '.join(waiting)})" if waiting else ""
+        return "todo", f"no {workflow} run on {tag} yet{what}", url, details
+    running = [r for r in found if r.get("status") != "completed"]
+    failed = [r for r in found if r not in running and r.get("conclusion") != "success"]
+    summary = ", ".join(
+        f"{r['event']} run {r['id']} {r.get('conclusion') or r.get('status')}"
+        for r in found
+    )
+    evidence = f"{workflow} on {tag}: {summary}"
+    if failed:
+        return "blocked", evidence, failed[0].get("html_url") or url, details
+    if running:
+        return "in_progress", evidence, running[0].get("html_url") or url, details
+    return "done", evidence, found[-1].get("html_url") or url, details
+
+
+def tag_workflow_step_rows(
+    release: str,
+    config: Dict[str, Any],
+    runs_for: Callable[[str, str, str], List[Dict[str, Any]]],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """The misc.release_event rows of the release's tag_workflow_run steps."""
+    rows = []
+    for step in config["steps"]:
+        check = step["check"]
+        if check["type"] != "tag_workflow_run":
+            continue
+        tag = fill_step_template(check["tag"], release, config["branch"])
+        status, evidence, url, details = tag_workflow_result(
+            check, tag, runs_for(check["repo"], check["workflow"], tag)
+        )
+        rows.append(
+            {
+                "release": release,
+                "step_id": step["id"],
+                "rc": "",
+                "status": status,
+                "blocking": 0,
+                "evidence_text": evidence,
+                "evidence_url": url,
+                "check_type": "tag_workflow_run",
+                "source": "collector",
+                "run_id": run_id,
+                "run_url": run_url,
+                "config_sha": config_sha,
+                "details": json.dumps(details),
+                "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            }
+        )
+    return rows
+
+
 def github_step_rows(
     release: str,
     config: Dict[str, Any],
@@ -2329,6 +2470,10 @@ def github_step_rows(
                     evidence = f"release {tag} is published in {check['repo']}"
                     url = published["html_url"]
                     details["published_at"] = published.get("published_at")
+                if published is not None and "assets" in check:
+                    status, evidence, details["missing"] = release_assets_result(
+                        check, release, branch, tag, published
+                    )
             elif ctype == "github_issue_state":
                 issue = issue_for(str(check["issue"]), check["repo"])
                 expect = check["expect"]
@@ -2486,6 +2631,9 @@ def record_github_steps(
     checklist_steps = [
         step for step in steps if step["check"]["type"] == "issue_checklist"
     ]
+    tag_workflow_steps = [
+        step for step in steps if step["check"]["type"] == "tag_workflow_run"
+    ]
     links: Optional[Dict[str, Any]] = None
     issue_repo = config["discovery"]["tracker_issue"]["repo"]
 
@@ -2601,6 +2749,15 @@ def record_github_steps(
             run_url,
             observed_at,
         )
+    rows += tag_workflow_step_rows(
+        release,
+        {**config, "steps": tag_workflow_steps},
+        gh_tag_workflow_runs,
+        os.environ.get("GITHUB_SHA", "0" * 40),
+        run_id,
+        run_url,
+        observed_at,
+    )
     for row in rows:
         suffix = f" {row['rc']}" if row["rc"] else ""
         print(f"step {row['step_id']}{suffix}: {row['status']}: {row['evidence_text']}")

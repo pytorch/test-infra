@@ -156,6 +156,18 @@ class TestDownloadIndex(TestCase):
         self.assertEqual(files[0].size_bytes, 123)
         self.assertEqual(warnings, [])
 
+    def test_the_index_sha256_survives_the_head_request(self):
+        digest = "0123456789abcdef" * 4
+        html = f'<a href="/whl/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl#sha256={digest}">current</a>'.encode()
+        files, _ = download_wheels(
+            "2.16.0",
+            "release",
+            lambda _url, method="GET": (200, {}, html)
+            if method == "GET"
+            else (200, {"content-length": "123"}, b""),
+        )
+        self.assertEqual((files[0].size_bytes, files[0].sha256), (123, digest))
+
     def test_stale_index_entry_is_absent_after_404(self):
         html = b'<a href="/whl/test/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl">current</a>'
         files, warnings = download_wheels(
