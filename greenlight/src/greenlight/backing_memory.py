@@ -89,8 +89,9 @@ class BackingMemory:
 
     ``keys`` holds each open PR's key as of its last settled read; ``checked_at`` is when the check last ran, or
     None. ``waiting`` holds the PRs read again next run: their approval may yet be backed by a LAND row not
-    ingested, the ledger, the rules or the gate's check run could not be read to judge it, or the run's deadline
-    left them unread. ``attempts`` records every read attempt of a run, which ``reading_order`` orders the changed
+    ingested, it is held on an older commit until the head's gate check passes or the head's review resolves it,
+    the ledger, the rules or the gate's check run could not be read to judge it, or the run's deadline left them
+    unread. ``attempts`` records every read attempt of a run, which ``reading_order`` orders the changed
     and waiting PRs by. ``sweep`` is the sweep under way, or None, and ``sweep_started_at`` opens its window;
     ``sweeps`` is the last sweep number given. ``decode_error`` says why the stored form did not decode, so this
     memory started cold, until the next backing report carries it.

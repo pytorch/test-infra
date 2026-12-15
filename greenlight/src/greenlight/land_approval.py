@@ -9,14 +9,15 @@ dismissed, then every other live GreenLight approval not on the freshly read hea
 of that head stands; on a base the rule refuses, those on the fresh head go too. When the approval itself fails, a
 fresh read clears the approvals the same way before the error propagates.
 
-On a ``gate`` repo an approval on an older commit holds the merge gate, so only a completed verdict for the current
-head takes it away: nothing is dismissed before the pinned approval is posted. When the fresh read finds the head
-and base unchanged, every other live GreenLight approval is dismissed, so the new one is the only one and postdates
-the review it records. When the head moved onto a base the rule accepts, only the approval just posted is
-dismissed: the new head's gate check may already have seen the older approvals, and holds on them. On a base the
-rule refuses, the approval just posted goes, then every other live GreenLight approval. When the approval fails, a
-fresh read decides: on a refused base every live GreenLight approval is dismissed; when the head moved, those on the
-reviewed head (an approval GitHub may have applied before failing); otherwise none.
+On a ``gate`` repo an approval on an older commit holds the merge gate, so only a completed verdict for the current head
+takes it away: nothing is dismissed before the pinned approval is posted. When the fresh read finds the head and base
+unchanged, every live GreenLight approval older than it (GitHub's review ids grow) is dismissed, so the new one
+postdates the review it records and a newer record job's approval stands. When the head moved onto a base the rule
+accepts, only the approval just posted is dismissed: the new head's gate check may already have seen the older
+approvals, and holds on them. On a base the rule refuses, the approval just posted goes, then every other live
+GreenLight approval. When the approval fails, a fresh read decides: on a refused base every live GreenLight approval is
+dismissed; otherwise none, since an approval GitHub may have applied before failing cannot be told from one already
+there, and the scan's approval-backing check dismisses it once the head's gate check has passed without it.
 
 On every repo, when the fresh read after posting fails, the approval just posted is dismissed before the error
 propagates. Every dismissal and approval raises on failure: they are what the merge gate reads.
@@ -115,7 +116,6 @@ def approve(
             client,
             repo=repo,
             number=number,
-            head_sha=head_sha,
             bot_login=bot_login,
             strict=strict_base,
             keep_standing=keep_standing,
@@ -162,25 +162,15 @@ def _off(sha: str | None) -> Callable[[_VerdictReview], bool]:
     return lambda review: sha is None or not approvals.on_commit(review, sha)
 
 
-def _on(sha: str) -> Callable[[_VerdictReview], bool]:
-    return lambda review: approvals.on_commit(review, sha)
-
-
 def _clear_after_failed_post(
-    client: VerdictClient, *, repo: str, number: int, head_sha: str, bot_login: str, strict: bool, keep_standing: bool
+    client: VerdictClient, *, repo: str, number: int, bot_login: str, strict: bool, keep_standing: bool
 ) -> None:
     try:
         fresh = github_client.get_pr(client, repo, number)
         accepted = merge_authz.accepts_base_for(fresh, strict=strict)
-        doomed: Callable[[_VerdictReview], bool] | None
+        dismissed = 0
         if keep_standing or not accepted:
             doomed = _off(fresh.head.sha if accepted else None)
-        elif approvals.same_sha(fresh.head.sha, head_sha):
-            doomed = None
-        else:
-            doomed = _on(head_sha)
-        dismissed = 0
-        if doomed is not None:
             dismissed = _dismiss_where(fresh, bot_login=bot_login, doomed=doomed, skip=None, message=UNPOSTED_MESSAGE)
     except Exception:
         logger.error(
@@ -258,7 +248,11 @@ def _confirm(
 def _supersede_others(fresh: VerdictPR, review: PostedReview, *, repo: str, number: int, bot_login: str) -> None:
     try:
         dismissed = _dismiss_where(
-            fresh, bot_login=bot_login, doomed=_off(None), skip=review.id, message=SUPERSEDED_MESSAGE
+            fresh,
+            bot_login=bot_login,
+            doomed=lambda other: other.id < review.id,
+            skip=review.id,
+            message=SUPERSEDED_MESSAGE,
         )
     except Exception:
         logger.error(

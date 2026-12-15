@@ -574,19 +574,33 @@ def test_a_gate_repos_failed_approval_on_an_unmoved_pr_dismisses_nothing_and_rai
     assert f"greenlight's approval of {_REPO}#7 failed; dismissed 0 approval(s)" in caplog.text
 
 
-def test_a_gate_repos_failed_approval_after_the_head_moved_dismisses_only_those_on_the_reviewed_head():
+def test_a_gate_repos_failed_approval_after_the_head_moved_dismisses_nothing():
     events: list[str] = []
     older = _Review(2, _BOT, "APPROVED", _OLD, events)
-    applied = _Review(3, _BOT, "APPROVED", _HEAD, events)
+    on_reviewed = _Review(3, _BOT, "APPROVED", _HEAD, events)
     newer = _Review(4, _BOT, "APPROVED", _NEW, events)
-    fresh = _PR(events, head=_NEW, reviews=[older, applied, newer])
+    fresh = _PR(events, head=_NEW, reviews=[older, on_reviewed, newer])
 
     with pytest.raises(RuntimeError, match="approve 422"):
         _approve(_Client(events, fresh=fresh), _Refusing(events))
 
-    assert events == ["reread:7", "dismiss:3"]
-    assert applied.dismissed_with == land_approval.UNPOSTED_MESSAGE
-    assert (older.state, newer.state) == ("APPROVED", "APPROVED")
+    # An approval the failed post may have applied cannot be told from one already on the reviewed head: the new
+    # head's gate holds on both, and the scan's backing check dismisses one posted after that gate passed.
+    assert events == ["reread:7"]
+    assert [review.state for review in (older, on_reviewed, newer)] == ["APPROVED"] * 3
+
+
+def test_a_confirmed_gate_approval_leaves_a_newer_record_jobs_approval_standing():
+    events: list[str] = []
+    older = _Review(1, _BOT, "APPROVED", _OLD, events)
+    newer_job = _Review(500, _BOT, "APPROVED", _NEW, events)
+    pr = _PR(events, reviews=[older])
+    fresh = _PR(events, reviews=[older, newer_job])
+
+    assert _approve(_Client(events, fresh=fresh), pr) is True
+
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:1"]
+    assert (older.dismissed_with, newer_job.state) == (land_approval.SUPERSEDED_MESSAGE, "APPROVED")
 
 
 def test_a_failed_cleanup_after_a_failed_approval_is_logged_and_the_approval_error_raised(caplog):
