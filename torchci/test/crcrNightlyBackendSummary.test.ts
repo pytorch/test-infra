@@ -93,6 +93,22 @@ describe("crcr_nightly_backend_summary", () => {
     );
   });
 
+  test("does not emit trend points from missing or out-of-window job starts", () => {
+    expect(successRateQuery).toContain(
+      "WHERE started_at >= toDateTime64('2000-01-01 00:00:00', 9)"
+    );
+    expect(successRateQuery).toContain(
+      "run_day >= toDate(now() - INTERVAL {days: UInt64} DAY)"
+    );
+    expect(successRateQuery).toContain("AND run_day <= toDate(now())");
+  });
+
+  test("keeps out-of-range metric rows away from chart interpolation", () => {
+    expect(metricsPage).toContain("const visibleData = useMemo(() => {");
+    expect(metricsPage).toContain("data.filter((row) => {");
+    expect(metricsPage).toContain("<PassRateChart data={visibleData}");
+  });
+
   test("shares one set of range options across CRCR views", () => {
     expect(CRCR_TIME_RANGES.map(({ days }) => days)).toEqual([
       1, 7, 14, 30, 90,

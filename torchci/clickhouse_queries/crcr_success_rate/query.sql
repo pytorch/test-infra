@@ -56,6 +56,7 @@ run_dates AS (
         run_id,
         toDate(max(started_at)) AS run_day
     FROM latest_jobs
+    WHERE started_at >= toDateTime64('2000-01-01 00:00:00', 9)
     GROUP BY downstream_repo, run_id
 )
 
@@ -99,6 +100,9 @@ SELECT
     if(total > 0, successes / total, 0) AS pass_rate
 FROM latest_jobs AS jobs
 INNER JOIN run_dates USING (downstream_repo, run_id)
+WHERE
+    run_day >= toDate(now() - INTERVAL {days: UInt64} DAY)
+    AND run_day <= toDate(now())
 GROUP BY
     run_day, jobs.downstream_repo
 ORDER BY

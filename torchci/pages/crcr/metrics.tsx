@@ -169,10 +169,28 @@ function MetricsCharts({
   error: Error | undefined;
   eventSuffix: string;
 }) {
+  const visibleData = useMemo(() => {
+    if (!data) return data;
+
+    const startTime = dayjs.utc().subtract(days, "day").startOf("day");
+    const stopTime = dayjs.utc().endOf("day");
+
+    return data.filter((row) => {
+      if (typeof row.day !== "string") return false;
+
+      const day = dayjs.utc(row.day);
+      return (
+        day.isValid() &&
+        (day.isAfter(startTime) || day.isSame(startTime)) &&
+        (day.isBefore(stopTime) || day.isSame(stopTime))
+      );
+    });
+  }, [data, days]);
+
   const repos = useMemo(() => {
-    if (!data) return [];
-    return [...new Set(data.map((r) => r.repo))].sort();
-  }, [data]);
+    if (!visibleData) return [];
+    return [...new Set(visibleData.map((r) => r.repo))].sort();
+  }, [visibleData]);
 
   const isLoading = !data && !error;
 
@@ -191,15 +209,15 @@ function MetricsCharts({
         </Stack>
       )}
 
-      {data && (
+      {visibleData && (
         <Stack spacing={3}>
-          <PassRateChart data={data} days={days} />
-          <FailuresChart data={data} days={days} />
-          <TotalJobsChart data={data} days={days} />
+          <PassRateChart data={visibleData} days={days} />
+          <FailuresChart data={visibleData} days={days} />
+          <TotalJobsChart data={visibleData} days={days} />
         </Stack>
       )}
 
-      {data && repos.length > 0 && (
+      {visibleData && repos.length > 0 && (
         <Box>
           <Typography variant="subtitle2" color="text.secondary" gutterBottom>
             Repos in view ({repos.length}):
