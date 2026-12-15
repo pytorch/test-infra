@@ -80,11 +80,11 @@ PyTorch Green Light has one unit of work — the `review` phase:
   default) and reads its fast ticks from HUD's ClickHouse webhook tables (`change_feed`), which also
   list the idle unfinished and recorded-reverted PRs above; a stale table, a failed or timed-out query
   or a repo with no webhook rows falls that tick back to the GitHub listing, in full once 15 minutes
-  have passed since the last full tick. A feed PR whose base is neither `main` nor a ghstack head has
-  its base read from GitHub (an accepted one kept in `scan_memory` until its head, base or head branch
-  changes, or the next full tick; a refused one read again every tick). A feed tick also lists GitHub's
-  open `Reverted` PRs and takes their labels, and a feed `Reverted` label is confirmed on the live PR
-  before the revert guard acts on it.
+  have passed since the last full tick. A feed PR whose base is neither `main`, a ghstack head nor a
+  native stack whose `stack.base.ref` is `main` has its base read from GitHub (an accepted one kept in
+  `scan_memory` until its head, base or head branch changes, or the next full tick; a refused one read
+  again every tick). A feed tick also lists GitHub's open `Reverted` PRs and takes their labels, and a
+  feed `Reverted` label is confirmed on the live PR before the revert guard acts on it.
   Once a listing tick's fan-out finishes, the process keeps only the fingerprint results
   (`scan_memory`) that tick reused and those it fetched (a hash only when read at the listed head)
   when the listed `updated_at` was at least `FINGERPRINT_QUIET` (2 minutes) old at the clock read
