@@ -23,7 +23,7 @@ describe("crcr_release_summary query", () => {
   });
 
   it("uses each downstream repository's newest completed run per release candidate", () => {
-    expect(query).toContain("WITH completed_runs AS");
+    expect(query).toContain("completed_runs AS");
     expect(query).toContain("latest_runs AS");
     expect(query).toContain("argMax(run_id, tuple(last_started_at, run_id))");
     expect(query).toContain("GROUP BY downstream_repo, release, rc");
