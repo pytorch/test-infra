@@ -333,6 +333,20 @@ def test_normalize_pr_body_removes_tool_trailer_lines():
     assert normalize_pr_body(body) == "Fix the thing."
 
 
+@pytest.mark.parametrize("marker", ["@diff-train-skip-merge", "#diff-train-skip-merge", "diff-train-skip-merge"])
+def test_normalize_pr_body_adding_the_skip_merge_marker_does_not_change_result(marker):
+    body = "Fix the thing.\n\nMore detail."
+
+    assert normalize_pr_body(f"{body}\n\n {marker} \n") == normalize_pr_body(body)
+    assert normalize_pr_body(f"{marker}\n{body}") == normalize_pr_body(body)
+
+
+def test_normalize_pr_body_keeps_the_skip_merge_marker_inside_a_sentence():
+    body = "Do not add @diff-train-skip-merge here.\nnot #diff-train-skip-merge-ish"
+
+    assert normalize_pr_body(body) == body
+
+
 def test_normalize_pr_body_keeps_trailer_words_not_at_line_start():
     body = "See the Differential Revision: D1 note.\nnot ghstack-source-id: x"
 

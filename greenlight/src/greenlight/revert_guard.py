@@ -117,13 +117,15 @@ def _revoke_and_record(
     """
     try:
         pr = get_pr(client, repo, number)
+        # The scan's client is lazy: this read is the PR's GET, so it fails here, not past the handler.
+        live_labels = tuple(label.name for label in pr.labels) if label_only else ()
     except IterationTimeout:
         raise
     except Exception as exc:
         # The only failure that costs the row: its ``head_sha`` is read off this PR.
         _note_revoke_failure(number, exc, failed=failed, cancel_event=cancel_event)
         return True
-    if label_only and not constants.carries_any_label((label.name for label in pr.labels), REVERTED_LABELS):
+    if label_only and not constants.carries_any_label(live_labels, REVERTED_LABELS):
         logger.info("PR #%d: listed as Reverted but the live PR carries no Reverted label; not excluded", number)
         return False
     shadow = shadow_for_pr(number)

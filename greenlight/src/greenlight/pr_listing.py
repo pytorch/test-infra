@@ -205,6 +205,7 @@ def select_listing(
     listed_at: datetime,
     window: timedelta,
     read_feed: ReadFeedFn,
+    fetch_reverted: Callable[[], list[OpenPR]],
     fetch_pr: Callable[[int], _BasedPR],
     failed: list[int],
     cancel_event: threading.Event,
@@ -214,9 +215,12 @@ def select_listing(
     Without ``memory`` every tick is full. ``change_source: github`` and the ``--pr`` path list in full
     once ``ScanMemory.full_tick_due``, else fast. ``change_source: clickhouse`` lists in full once its
     ``full_tick_minutes`` are due, else reads the change feed since the review window's cutoff; when the
-    feed is unavailable it lists from GitHub, in full when the default full tick is due. A feed listing's
-    unknown bases are resolved first (``resolve_unknown_bases``); a full listing forgets every accepted
-    base kept, so each is read live again at least once per full tick.
+    feed is unavailable it lists from GitHub, in full when the default full tick is due. A feed listing
+    also takes GitHub's open ``Reverted`` PRs (``fetch_reverted``, read before any base read so a rate
+    limit there cannot stop it, as a GitHub fast tick does), so a label whose webhook never reached the
+    feed still reaches the revert guard this tick; only the feed's own unknown bases are resolved
+    (``resolve_unknown_bases``). A full listing forgets every accepted base kept, so each is read live
+    again at least once per full tick.
     """
     if memory is None:
         return TickListing(full_tick=True)
@@ -229,15 +233,34 @@ def select_listing(
     else:
         feed = read_feed(entry.repo, authors, listed_at - window)
         if feed is not None:
+            reverted = fetch_reverted()
             prs = resolve_unknown_bases(
                 feed.prs, memory=memory, fetch_pr=fetch_pr, failed=failed, cancel_event=cancel_event
             )
-            return TickListing(full_tick=False, feed=prs, event_counts=feed.event_counts)
+            return TickListing(full_tick=False, feed=_with_reverted(prs, reverted), event_counts=feed.event_counts)
         full_tick = memory.full_tick_due(listed_at)
         logger.warning("change feed unavailable for %s; listing from GitHub (%s)", entry.repo, _kind(full_tick))
     if full_tick:
         memory.clear_bases()
     return TickListing(full_tick=full_tick)
+
+
+def _with_reverted(feed: list[OpenPR], reverted: list[OpenPR]) -> list[OpenPR]:
+    """``feed`` with the labels of GitHub's open ``Reverted`` listing, plus that listing's PRs the feed missed.
+
+    A PR in both keeps the feed's head, base and ``updated_at`` and takes the listing's labels, read live.
+    A PR only the listing has carries no head or base, as on a GitHub fast tick: the revert guard, which
+    reads it live, excludes it.
+    """
+    labels = {pr.number: pr.labels for pr in reverted}
+    listed = {pr.number for pr in feed}
+    added = [pr for pr in reverted if pr.number not in listed]
+    if added:
+        logger.warning(
+            "%d open Reverted PR(s) missing from the change feed: %s", len(added), [pr.number for pr in added]
+        )
+    merged = [dataclasses.replace(pr, labels=labels[pr.number]) if pr.number in labels else pr for pr in feed]
+    return _by_number([*merged, *added])
 
 
 def _kind(full_tick: bool) -> str:
