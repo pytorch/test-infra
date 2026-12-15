@@ -1,8 +1,12 @@
 {
   "params": {
     "granularity": "String",
+    "minQueuedJobs": "Int64",
     "startTime": "DateTime64(3)",
     "stopTime": "DateTime64(3)"
+  },
+  "defaults": {
+    "minQueuedJobs": 5
   },
   "tests": []
 }

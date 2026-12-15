@@ -5,9 +5,12 @@ select
 from
     -- No final because info is unlikely to change after conclusion gets set
     default .workflow_job job
-where
+-- Few rows have these names: read the name first, and the other columns
+-- only around the rows that have one
+prewhere
     job.name in {jobNames: Array(String) }
-    and job.conclusion = 'success'
+where
+    job.conclusion = 'success'
     and job.head_branch = 'main'
     and job.html_url like '%/pytorch/pytorch/%' -- proxy for workflow.repository.'full_name' = 'pytorch/pytorch'
     and job.started_at > now() - interval 60 day

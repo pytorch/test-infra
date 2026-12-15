@@ -1,29 +1,27 @@
-WITH workflow AS (
-    SELECT
-        head_commit.id AS head_commit_id,
-        created_at
-    FROM default.workflow_run
-    WHERE
-        conclusion = 'success'
-        AND created_at > CURRENT_TIMESTAMP() - INTERVAL 15 DAY
-        AND name = {workflowName: String}
-    ORDER BY created_at DESC
-),
-
-push AS (
-    SELECT push.head_commit.id AS head_commit_id
-    FROM default.push
-    WHERE
-        ref IN ('refs/heads/master', 'refs/heads/main')
-        AND repository.owner.name = 'pytorch'
-        AND repository.name = 'pytorch'
-)
-
+-- Seconds since the workflow last succeeded on pytorch/pytorch main (15d).
+-- Lower-bounding sort-key id via workflow_run_by_created_at turns the scan
+-- into a key range without dropping any run created in the window.
 SELECT
-    DATE_DIFF('second', workflow.created_at, CURRENT_TIMESTAMP())
+    DATE_DIFF('second', created_at, CURRENT_TIMESTAMP())
         AS last_success_seconds_ago
-FROM workflow JOIN push
-    ON workflow.head_commit_id = push.head_commit_id
+FROM default.workflow_run
+WHERE
+    id >= (
+        SELECT min(id)
+        FROM materialized_views.workflow_run_by_created_at
+        WHERE created_at > CURRENT_TIMESTAMP() - INTERVAL 15 DAY
+    )
+    AND conclusion = 'success'
+    AND created_at > CURRENT_TIMESTAMP() - INTERVAL 15 DAY
+    AND name = {workflowName: String}
+    AND head_commit.id IN (
+        SELECT head_commit.id
+        FROM default.push
+        WHERE
+            ref IN ('refs/heads/master', 'refs/heads/main')
+            AND repository.owner.name = 'pytorch'
+            AND repository.name = 'pytorch'
+    )
 ORDER BY
-    workflow.created_at DESC
+    created_at DESC
 LIMIT 1

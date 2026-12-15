@@ -1,0 +1,36 @@
+{
+  "params": {
+    "startTime": "DateTime64(3)",
+    "stopTime": "DateTime64(3)",
+    "bucketSeconds": "UInt32",
+    "workflowNames": "Array(String)"
+  },
+  "tests": [
+    {
+      "startTime": {
+        "from_now": -7
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 21600,
+      "workflowNames": [
+        "pull",
+        "trunk"
+      ]
+    },
+    {
+      "startTime": {
+        "from_now": -30
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "bucketSeconds": 43200,
+      "workflowNames": [
+        "pull",
+        "trunk"
+      ]
+    }
+  ]
+}
