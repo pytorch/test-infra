@@ -199,7 +199,9 @@ class DynamoScanStore:
             "until": _n(record.until),
             "ttl": _n(int(record.until) + _STACK_FALLBACK_TTL_MARGIN_SECONDS),
         }
-        self._client.put_item(TableName=self._table, Item=item)
+        self._put_if(
+            item, "attribute_not_exists(pk) OR #until < :until", {":until": _n(record.until)}, {"#until": "until"}
+        )
 
     def leases(self, repos: Sequence[str]) -> dict[str, Lease]:
         unique = _unique(repos)
@@ -344,7 +346,8 @@ class MemoryScanStore:
         return self._stack_fallback
 
     def save_stack_fallback(self, record: StackFallbackRecord) -> None:
-        self._stack_fallback = record
+        if self._stack_fallback is None or self._stack_fallback.until < record.until:
+            self._stack_fallback = record
 
     def leases(self, repos: Sequence[str]) -> dict[str, Lease]:
         found: dict[str, Lease] = {}

@@ -578,8 +578,14 @@ def test_a_spent_graphql_quota_raises_without_latching_rest(monkeypatch: pytest.
     ("status", "headers", "trips"),
     [
         pytest.param(403, {"x-ratelimit-remaining": "0", "X-RateLimit-Resource": "GraphQL"}, False, id="graphql-403"),
-        pytest.param(429, {"x-ratelimit-resource": "graphql"}, False, id="graphql-429"),
-        pytest.param(429, {"x-ratelimit-resource": "graphql", "retry-after": "30"}, True, id="graphql-secondary"),
+        pytest.param(429, {"x-ratelimit-remaining": "0", "x-ratelimit-resource": "graphql"}, False, id="graphql-429"),
+        pytest.param(429, {"x-ratelimit-resource": "graphql"}, True, id="graphql-429-quota-unknown"),
+        pytest.param(
+            403,
+            {"x-ratelimit-remaining": "0", "x-ratelimit-resource": "graphql", "retry-after": "30"},
+            True,
+            id="graphql-secondary",
+        ),
         pytest.param(200, {"x-ratelimit-remaining": "0", "x-ratelimit-resource": "core"}, True, id="core-spent"),
     ],
 )
@@ -598,10 +604,22 @@ def test_only_a_graphql_primary_limit_spares_the_rest_latch(
 def test_a_graphql_rate_limit_exception_does_not_latch_rest(monkeypatch: pytest.MonkeyPatch) -> None:
     latch = _Latch()
     http = _FakeHTTP()
-    http.error = GithubException(429, {}, {"x-ratelimit-resource": "graphql"})
+    http.error = GithubException(429, {}, {"x-ratelimit-remaining": "0", "x-ratelimit-resource": "graphql"})
     client = _client(QuotaGuard(latch, clock=_Clock()), http, monkeypatch)
 
     with pytest.raises(GithubException):
         _send(client)
 
     assert latch.trips == []
+
+
+def test_a_graphql_secondary_limit_with_quota_left_still_latches(monkeypatch: pytest.MonkeyPatch) -> None:
+    latch = _Latch()
+    headers = {"x-ratelimit-remaining": "4950", "x-ratelimit-resource": "graphql"}
+    http = _FakeHTTP({"/graphql": (403, headers, json.dumps({"message": _SECONDARY_LIMIT}))})
+    client = _client(QuotaGuard(latch, clock=_Clock()), http, monkeypatch)
+
+    with pytest.raises(RateLimitExceededException):
+        client.requester.graphql_query("query { viewer { login } }", {})
+
+    assert latch.trips == [NOW + 120]

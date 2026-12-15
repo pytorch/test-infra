@@ -261,13 +261,23 @@ def test_the_stack_fallback_round_trips_with_an_hour_of_ttl_past_until(stubbed):
         "until": {"N": str(_NOW + 10800.5)},
         "ttl": {"N": str(int(_NOW + 10800.5) + 3600)},
     }
+    put = {
+        "TableName": _TABLE,
+        "Item": item,
+        "ConditionExpression": "attribute_not_exists(pk) OR #until < :until",
+        "ExpressionAttributeValues": {":until": {"N": str(_NOW + 10800.5)}},
+        "ExpressionAttributeNames": {"#until": "until"},
+    }
     stubber.add_response("get_item", {}, _get_params("latch#stack_fallback"))
-    stubber.add_response("put_item", {}, {"TableName": _TABLE, "Item": item})
+    stubber.add_response("put_item", {}, put)
     stubber.add_response("get_item", {"Item": item}, _get_params("latch#stack_fallback"))
+    _conditional_failure(stubber, "put_item")
 
     assert store.load_stack_fallback() is None
     store.save_stack_fallback(StackFallbackRecord("head_list", _NOW + 10800.5))
     assert store.load_stack_fallback() == StackFallbackRecord("head_list", _NOW + 10800.5)
+    # A record holding until no later than the stored one loses the conditional write, silently.
+    store.save_stack_fallback(StackFallbackRecord("graphql", _NOW + 10800.5))
 
 
 def test_a_stored_stack_fallback_of_an_unknown_method_is_ignored(stubbed, caplog):
@@ -450,6 +460,10 @@ def test_memory_round_trips_its_records():
     assert store.load_stack_fallback() is None
     store.save_stack_fallback(StackFallbackRecord("graphql", _NOW + 5))
     assert store.load_stack_fallback() == StackFallbackRecord("graphql", _NOW + 5)
+    store.save_stack_fallback(StackFallbackRecord("head_list", _NOW + 4))
+    assert store.load_stack_fallback() == StackFallbackRecord("graphql", _NOW + 5)
+    store.save_stack_fallback(StackFallbackRecord("head_list", _NOW + 6))
+    assert store.load_stack_fallback() == StackFallbackRecord("head_list", _NOW + 6)
 
     store.save_discovery(discovery)
     store.save_eligibility(_REPO, eligibility)

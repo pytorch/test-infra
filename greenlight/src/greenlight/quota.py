@@ -2,10 +2,10 @@
 
 Every repo's worker spends the same installation quota, so a rate limit one client sees must stop
 the others until it resets. ``QuotaGuard`` wraps each client's ``Requester.requestJson``: it refuses
-to send while the shared ``RateLimitLatch`` holds and trips the latch on a rate-limited response. GraphQL
-draws on a primary quota of its own, so its exhaustion (``x-ratelimit-resource: graphql``, no
-``Retry-After``) trips nothing: the REST quota every scan needs is still there, and the GraphQL caller
-(``stack_lookup``) falls back to REST.
+to send while the shared ``RateLimitLatch`` holds and trips the latch on a rate-limited response.
+GraphQL draws on a primary quota of its own, so its exhaustion (``x-ratelimit-resource: graphql``
+with ``x-ratelimit-remaining: 0`` and no ``Retry-After``) trips nothing: the REST quota every scan
+needs is still there, and the GraphQL caller (``stack_lookup``) falls back to REST.
 """
 
 from __future__ import annotations
@@ -85,11 +85,12 @@ def parse_rate_limit_until(headers: Mapping[str, str] | None, now: float) -> flo
 def _graphql_quota_spent(headers: Mapping[str, str] | None) -> bool:
     """Whether a rate limit is GraphQL's primary quota running out, which leaves the REST quota untouched.
 
-    A secondary limit (``Retry-After``) is not keyed on one quota, so it is never this.
+    A secondary limit (``Retry-After``, or quota left) is not keyed on one quota, so it is never this.
     """
     lowered = {key.lower(): value for key, value in (headers or {}).items()}
     return (
         lowered.get(_RATELIMIT_RESOURCE_HEADER, "").lower() == _GRAPHQL_RESOURCE
+        and lowered.get(github_client.RATELIMIT_REMAINING_HEADER) == "0"
         and github_client.RETRY_AFTER_HEADER not in lowered
     )
 
