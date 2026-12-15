@@ -32,6 +32,7 @@ def _pop_caches(kwargs: Mapping[str, object]) -> dict[str, object]:
     """
     remaining = dict(kwargs)
     assert remaining.pop("eligibility_caches") is cli._ELIGIBILITY_CACHES
+    assert remaining.pop("stack_resolver") is cli._STACK_RESOLVER
     return remaining
 
 

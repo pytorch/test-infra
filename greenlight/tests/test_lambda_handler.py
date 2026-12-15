@@ -9,6 +9,7 @@ import secrets
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -22,7 +23,7 @@ from greenlight.fingerprint_cache import FingerprintCache
 from greenlight.merge_authz import MergeRulesSnapshot, compile_rule
 from greenlight.quota import QuotaGuard, RateLimitActiveError
 from greenlight.scan_memory import ScanMemory
-from greenlight.scan_store import DiscoveryRecord, EligibilityRecord, MemoryScanStore
+from greenlight.scan_store import DiscoveryRecord, EligibilityRecord, MemoryScanStore, StackFallbackRecord
 from greenlight.snapshot_cache import SnapshotCache, deserialize_merge_rules, serialize_merge_rules
 
 _PEM = "-----BEGIN RSA PRIVATE KEY-----\nline-one\nline-two\n-----END RSA PRIVATE KEY-----\n"
@@ -407,11 +408,32 @@ def test_worker_scan_arguments_match_the_cli_review_path(fakes, monkeypatch):
 
     lambda_handler.handler(_worker(), object())
 
-    worker_only = {"eligibility_caches", "memories", "build_github", "build_eligibility_github", "on_memory_checkpoint"}
+    worker_only = {
+        "eligibility_caches",
+        "memories",
+        "build_github",
+        "build_eligibility_github",
+        "on_memory_checkpoint",
+        "stack_resolver",
+    }
     cli_kwargs = {k: v for k, v in captured[0].keywords.items() if k not in worker_only}
     worker_kwargs = {k: v for k, v in fakes.scan.kwargs.items() if k not in worker_only}
     assert captured[0].func is repo_scan.scan_repo
     assert worker_kwargs == cli_kwargs
+
+
+def test_worker_scan_shares_the_native_stack_fallback_through_the_table(fakes):
+    fakes.store.save_stack_fallback(StackFallbackRecord("head_list", time.time() + 600))
+    lambda_handler.handler(_worker(), object())
+
+    resolver = fakes.scan.kwargs["stack_resolver"]
+    requester = MagicMock()
+    requester.requestJsonAndCheck.return_value = ({}, [{"number": 7, "stack": {"base": {"ref": "main"}}}])
+    pr = SimpleNamespace(raw_data={"head": {"label": "pytorch:part-2", "ref": "part-2"}})
+
+    assert resolver.trunk(SimpleNamespace(requester=requester), _PRIMARY, 7, pr) == "main"
+    requester.graphql_query.assert_not_called()
+    assert requester.requestJsonAndCheck.call_args.kwargs["parameters"]["head"] == "pytorch:part-2"
 
 
 @pytest.mark.parametrize(

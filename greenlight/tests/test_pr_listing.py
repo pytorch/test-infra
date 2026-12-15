@@ -18,7 +18,7 @@ from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.scan_memory import ScanMemory
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from github import Github
 
@@ -989,3 +989,51 @@ def test_only_the_bases_of_the_listed_prs_whose_base_is_still_unknown_are_kept()
     assert not memory.base_accepted(6, ("sha6", "stack-below", "stack-top"))
     assert memory.base_accepted(7, ("sha7", "stack-below", "stack-top"))
     assert memory.base_accepted(1, _STACK_KEY)
+
+
+def test_a_feed_pr_whose_stack_trunk_only_the_resolver_finds_on_main_is_accepted_and_kept():
+    memory = _memory_marked(timedelta(minutes=20))
+    asked: list[int] = []
+
+    def resolve_for(number: int) -> Callable[[object], str | None]:
+        asked.append(number)
+        return lambda pr: "main"
+
+    listing = pr_listing.select_listing(
+        _FEED_REPO,
+        memory=memory,
+        pr=None,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=lambda repo, authors, cutoff: _STACK_FEED,
+        fetch_reverted=list,
+        fetch_pr=lambda number: _LivePR("stack-below", None),
+        failed=[],
+        cancel_event=threading.Event(),
+        resolve_trunk_for_pr=resolve_for,
+    )
+
+    assert listing.feed is not None
+    assert [pr.base_accepted for pr in listing.feed] == [True]
+    assert asked == [1]
+    assert memory.base_accepted(1, _STACK_KEY)
+
+
+def test_a_failed_native_stack_lookup_drops_the_pr_as_a_failed_read():
+    failed: list[int] = []
+
+    def resolve(pr: object) -> str | None:
+        raise RuntimeError("every stack lookup failed")
+
+    resolved = pr_listing.resolve_unknown_bases(
+        [_stacked(1)],
+        memory=ScanMemory(),
+        fetch_pr=lambda number: _LivePR("stack-below", None),
+        failed=failed,
+        cancel_event=threading.Event(),
+        resolve_trunk_for_pr=lambda number: resolve,
+    )
+
+    assert resolved == []
+    assert failed == [1]

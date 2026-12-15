@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     )
     from greenlight.repo_config import RepoEntry
     from greenlight.scan_memory import ScanMemory
+    from greenlight.stack_lookup import ResolveTrunkForPR
 
     FetchFn = Callable[[Github, str, frozenset[str]], list["OpenPR"]]
     FetchUpdatedFn = Callable[[Github, str, frozenset[str], datetime], list["OpenPR"]]
@@ -209,6 +210,7 @@ def select_listing(
     fetch_pr: Callable[[int], _BasedPR],
     failed: list[int],
     cancel_event: threading.Event,
+    resolve_trunk_for_pr: ResolveTrunkForPR | None = None,
 ) -> TickListing:
     """Pick the tick's listing: a full GitHub listing, the GitHub fast listing, or the change feed.
 
@@ -235,7 +237,12 @@ def select_listing(
         if feed is not None:
             reverted = fetch_reverted()
             prs = resolve_unknown_bases(
-                feed.prs, memory=memory, fetch_pr=fetch_pr, failed=failed, cancel_event=cancel_event
+                feed.prs,
+                memory=memory,
+                fetch_pr=fetch_pr,
+                failed=failed,
+                cancel_event=cancel_event,
+                resolve_trunk_for_pr=resolve_trunk_for_pr,
             )
             return TickListing(full_tick=False, feed=_with_reverted(prs, reverted), event_counts=feed.event_counts)
         full_tick = memory.full_tick_due(listed_at)
@@ -274,6 +281,7 @@ def resolve_unknown_bases(
     fetch_pr: Callable[[int], _BasedPR],
     failed: list[int],
     cancel_event: threading.Event,
+    resolve_trunk_for_pr: ResolveTrunkForPR | None = None,
 ) -> list[OpenPR]:
     """``prs`` with each unknown ``base_accepted`` judged on the live PR by ``merge_authz.accepts_base``.
 
@@ -288,7 +296,8 @@ def resolve_unknown_bases(
     native stack's trunk can move onto main without changing the PR's own key, and a live PR that moved
     since the feed listed it is not kept under the listing's lagging key; a cache miss drops the
     PR's earlier answer. ``memory`` keeps answers only for the PRs in ``prs`` whose base the feed left
-    unknown.
+    unknown. ``resolve_trunk_for_pr`` finds a native stack's trunk the live PR's payload lacks; a lookup
+    that raises counts as a failed read.
     """
     resolved: list[OpenPR] = []
     for open_pr in prs:
@@ -306,7 +315,8 @@ def resolve_unknown_bases(
             continue
         try:
             live = fetch_pr(open_pr.number)
-            accepted = accepts_base(live)
+            resolve = None if resolve_trunk_for_pr is None else resolve_trunk_for_pr(open_pr.number)
+            accepted = accepts_base(live, resolve)
         except IterationTimeout:
             raise
         except Exception as exc:

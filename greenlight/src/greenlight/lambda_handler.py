@@ -32,6 +32,7 @@ from greenlight.repo_config import ELIGIBILITIES, MINIMUM_ROLES
 from greenlight.scan_memory import ScanMemory
 from greenlight.scan_store import AWS_REGION, DynamoScanStore, EligibilityRecord
 from greenlight.snapshot_cache import deserialize_merge_rules, serialize_merge_rules
+from greenlight.stack_lookup import NativeStackResolver
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -361,6 +362,7 @@ def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: 
         build_github=guard.build_client,
         build_eligibility_github=guard.build_client,
         on_memory_checkpoint=functools.partial(_save_memory, store, repo),
+        stack_resolver=NativeStackResolver(store),
     )
 
     def save_state() -> None:
