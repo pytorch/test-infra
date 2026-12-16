@@ -3,6 +3,10 @@ SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 source "${SCRIPT_DIR}/uv_env.sh"
 install_uv
 create_uv_venv "${ENV_NAME}_poetry" "${MATRIX_PYTHON_VERSION}"
+# linux_job_v3 runs `conda shell.bash hook`, which activates conda base. Poetry
+# then ignores the active venv and installs into the uv-managed interpreter
+# behind it, which is externally managed (PEP 668), so updating a package fails.
+unset CONDA_DEFAULT_ENV
 pip install "numpy<3"
 # Pin Poetry to a released version. Installing from @main has caused
 # recurring CI flakes whenever Poetry's dev branch regresses. Bump
