@@ -6,9 +6,10 @@ Each tick lists every open PR, drafts and every author included, and works throu
 queue: first the PRs that had a ledger row when the pass started, where nearly every real approval
 is, then every open PR by number, so a PR opened or recorded during the pass is still reached. It
 reads greenlight's reviews on at most ``DRAIN_PRS_PER_TICK`` of them, from the listed PR objects (one
-request each), dismissing every live approval through the loop the ineligible revoke uses, and
-records each visited queue entry in the repo's ``ScanMemory`` so the next tick resumes without
-skipping lower-numbered PRs that appear mid-pass. A pass ends when every entry in the queue has been
+request each), and none once a ``ScanDeadline``'s dispatch cutoff has passed, dismissing every live
+approval through the loop the ineligible revoke uses, and records each visited queue entry in the
+repo's ``ScanMemory`` so the next tick resumes without skipping lower-numbered PRs that appear
+mid-pass. A pass ends when every entry in the queue has been
 visited once. Within a pass a PR found clean is skipped while its listed
 ``updated_at`` is unchanged, and is remembered as clean only when that ``updated_at`` was at least
 ``FINGERPRINT_QUIET`` old at the clock read after the listing; a new pass forgets them.
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 
     from greenlight.config import Config
     from greenlight.github_types import VerdictPR
+    from greenlight.guards import ScanDeadline
     from greenlight.scan_memory import DrainPass, ScanMemory
     from greenlight.state import PRState
 
@@ -121,6 +123,7 @@ def drain(
     unfinished_runs: _RunsFn = count_unfinished_review_runs,
     dismiss: Callable[..., list[int]] = github_client.dismiss_prior_greenlight_approvals,
     now: Callable[[], datetime] = _utcnow,
+    deadline: ScanDeadline | None = None,
 ) -> DrainReport:
     """Run one tick's slice of ``repo``'s drain. Listing raises; ledger errors fall back; PR errors report."""
     token = config.github_token
@@ -153,7 +156,9 @@ def drain(
         queue = [(0, number) for number in sorted(current.recorded) if number in pulls]
         queue.extend((1, number) for number in sorted(pulls))
         failed: list[int] = []
-        reached_end = _work(client, repo, current, queue, pulls, listed_at, bot_login, dismiss, failed)
+        reached_end = _work(
+            client, repo, current, queue, pulls, listed_at, bot_login, dismiss, failed, deadline=deadline
+        )
     finally:
         github_client.close_client(client)
     return _report(memory, repo, current, reached_end=reached_end, failed=failed)
@@ -169,6 +174,8 @@ def _work(
     bot_login: str,
     dismiss: Callable[..., list[int]],
     failed: list[int],
+    *,
+    deadline: ScanDeadline | None = None,
 ) -> bool:
     """Work every unvisited entry in ``queue``; True once the pass reached its end."""
     cancel_event = threading.Event()
@@ -183,6 +190,8 @@ def _work(
             current.visited.add(key)
             continue
         if reads >= DRAIN_PRS_PER_TICK or cancel_event.is_set():
+            return False
+        if deadline is not None and deadline.dispatch_expired():
             return False
         reads += 1
         outcome = dismiss_each(

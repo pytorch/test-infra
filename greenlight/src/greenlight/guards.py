@@ -1,15 +1,17 @@
-"""Single-instance, per-iteration timeout, and hard-deadline guards for greenlight."""
+"""Single-instance, per-iteration timeout, hard-deadline and soft scan-deadline guards for greenlight."""
 
 from __future__ import annotations
 
 import fcntl
 import logging
+import math
 import os
 import signal
 import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Protocol
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Protocol, Self
 
 from greenlight.exit_codes import EXIT_FAILURE
 
@@ -29,6 +31,87 @@ class IterationTimeout(TimeoutError): ...
 
 
 class LockError(OSError): ...
+
+
+def _check_seconds(name: str, value: float) -> None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite, non-negative number of seconds, got {value!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class ScanDeadline:
+    """A scan's cooperative soft deadline: monotonic cutoffs for each stage, earliest first.
+
+    ``start <= authority_at <= scan_at <= dispatch_at <= hard_at - poke_tail_reserve <= hard_at``. Past
+    ``authority_at`` optional eligibility checks stop, past ``scan_at`` fingerprinting stops, past
+    ``dispatch_at`` dispatching stops, and Dr. CI pokes end ``poke_tail_reserve`` before ``hard_at``,
+    the point the caller's environment kills the process.
+    """
+
+    authority_at: float
+    scan_at: float
+    dispatch_at: float
+    hard_at: float
+    poke_tail_reserve: float
+    monotonic: Callable[[], float] = field(default=time.monotonic, repr=False, compare=False)
+
+    @classmethod
+    def from_remaining(
+        cls,
+        remaining_seconds: float,
+        *,
+        authority_reserve: float = 135.0,
+        scan_reserve: float = 90.0,
+        dispatch_reserve: float = 40.0,
+        poke_tail_reserve: float = 15.0,
+        monotonic: Callable[[], float] = time.monotonic,
+        start: float | None = None,
+    ) -> Self:
+        """Cutoffs for ``remaining_seconds`` from ``start`` (default ``monotonic()``).
+
+        Each reserve is at least the next stage's and at most a fixed share of the budget (poke tail
+        15%, dispatch 25%, scan 40%, authority 55%), so a short budget keeps every stage in order.
+        """
+        for name, value in (
+            ("remaining_seconds", remaining_seconds),
+            ("authority_reserve", authority_reserve),
+            ("scan_reserve", scan_reserve),
+            ("dispatch_reserve", dispatch_reserve),
+            ("poke_tail_reserve", poke_tail_reserve),
+        ):
+            _check_seconds(name, value)
+        r = float(remaining_seconds)
+        poke_tail = min(poke_tail_reserve, r * 0.15)
+        dispatch_res = min(max(dispatch_reserve, poke_tail), r * 0.25)
+        scan_res = min(max(scan_reserve, dispatch_res), r * 0.40)
+        auth_res = min(max(authority_reserve, scan_res), r * 0.55)
+        hard_at = (monotonic() if start is None else start) + r
+        return cls(
+            authority_at=hard_at - auth_res,
+            scan_at=hard_at - scan_res,
+            dispatch_at=hard_at - dispatch_res,
+            hard_at=hard_at,
+            poke_tail_reserve=float(poke_tail),
+            monotonic=monotonic,
+        )
+
+    def authority_expired(self) -> bool:
+        return self.monotonic() >= self.authority_at
+
+    def scan_expired(self) -> bool:
+        return self.monotonic() >= self.scan_at
+
+    def dispatch_expired(self) -> bool:
+        return self.monotonic() >= self.dispatch_at
+
+    def remaining_scan(self) -> float:
+        return max(0.0, self.scan_at - self.monotonic())
+
+    def remaining_dispatch(self) -> float:
+        return max(0.0, self.dispatch_at - self.monotonic())
+
+    def remaining_poke(self) -> float:
+        return max(0.0, self.hard_at - self.poke_tail_reserve - self.monotonic())
 
 
 @contextmanager

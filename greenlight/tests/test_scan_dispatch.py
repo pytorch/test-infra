@@ -8,7 +8,7 @@ import pytest
 
 from greenlight import scan_dispatch, scan_runner
 from greenlight.constants import TARGET_REPO
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.state import PRState
 
 if TYPE_CHECKING:
@@ -353,3 +353,120 @@ def test_dispatch_pending_dispatches_and_records_on_the_scanned_repo():
     )
 
     assert dispatched == emitted == ["pytorch/vision"]
+
+
+class _Clock:
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _deadline(clock: _Clock) -> ScanDeadline:
+    """Dispatching stops at monotonic 260 (300 s budget)."""
+    return ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
+
+
+class _Run:
+    """Dispatch, emit and poke doubles; dispatching ``expire_on`` moves the clock to the dispatch cutoff."""
+
+    def __init__(self, clock: _Clock, *, expire_on: int | None = None, fail: frozenset[int] = frozenset()) -> None:
+        self.clock = clock
+        self.expire_on = expire_on
+        self.fail = fail
+        self.dispatched: list[int] = []
+        self.emitted: list[int] = []
+        self.poked: list[int] = []
+
+    def dispatch(self, _client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
+        self.dispatched.append(number)
+        if number == self.expire_on:
+            self.clock.now = 260.0
+        if number in self.fail:
+            raise RuntimeError(f"dispatch boom {number}")
+
+    def emit(self, **kwargs):
+        self.emitted.append(kwargs["pr_number"])
+
+    def __call__(self, numbers: list[int], *, max_dispatches: int | None = None) -> list[int]:
+        return scan_dispatch._dispatch_pending(
+            _CLIENT,
+            [_candidate(number, run_id=None) for number in numbers],
+            repo=TARGET_REPO,
+            ref="main",
+            max_dispatches=max_dispatches,
+            dispatch=self.dispatch,
+            emit_dispatched=self.emit,
+            poke=self.poked.append,
+            shadow_for_pr=_never_shadow,
+            deadline=_deadline(self.clock),
+        )
+
+
+def test_dispatch_pending_stops_at_the_soft_deadline_and_defers_the_rest(caplog):
+    run = _Run(_Clock(100.0), expire_on=2)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        failed = run([1, 2, 3, 4])
+
+    # PR2's dispatch already fired when the cutoff passed, so it is marked and poked; PR3 and PR4 are
+    # left for the next tick: not failed, no marker, no poke.
+    assert failed == []
+    assert run.dispatched == [1, 2]
+    assert run.emitted == [1, 2]
+    assert run.poked == [1, 2]
+    assert "deferred PR #3 dispatch: soft deadline reached" in caplog.text
+    assert "deferred PR #4 dispatch: soft deadline reached" in caplog.text
+    assert "deferred PR #2" not in caplog.text
+    assert "--max cap reached" not in caplog.text
+
+
+def test_dispatch_pending_defers_everything_when_the_deadline_passed_before_it_started(caplog):
+    run = _Run(_Clock(260.0))
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        failed = run([1, 2])
+
+    assert failed == []
+    assert run.dispatched == run.emitted == run.poked == []
+    assert "deferred PR #1 dispatch: soft deadline reached" in caplog.text
+    assert "deferred PR #2 dispatch: soft deadline reached" in caplog.text
+
+
+def test_dispatch_pending_logs_the_soft_deadline_up_to_the_cap_and_the_cap_after_it(caplog):
+    run = _Run(_Clock(), expire_on=1)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        failed = run([1, 2, 3, 4, 5], max_dispatches=3)
+
+    assert failed == []
+    assert run.dispatched == [1]
+    deferred = [r.message for r in caplog.records if r.message.startswith("deferred")]
+    assert deferred == [
+        "deferred PR #2 dispatch: soft deadline reached",
+        "deferred PR #3 dispatch: soft deadline reached",
+        "deferred PR #4 dispatch: --max cap reached",
+        "deferred PR #5 dispatch: --max cap reached",
+    ]
+
+
+def test_dispatch_pending_keeps_a_failure_before_the_cutoff_and_none_after_it():
+    run = _Run(_Clock(), expire_on=2, fail=frozenset({1, 2, 3}))
+
+    failed = run([1, 2, 3])
+
+    assert failed == [1, 2]
+    assert run.dispatched == [1, 2]
+    assert run.emitted == run.poked == []
+
+
+def test_dispatch_pending_dispatches_everything_before_the_soft_deadline(caplog):
+    run = _Run(_Clock(259.9))
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        failed = run([1, 2, 3])
+
+    assert failed == []
+    assert run.dispatched == run.emitted == run.poked == [1, 2, 3]
+    assert "deferred" not in caplog.text

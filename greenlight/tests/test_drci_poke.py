@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import concurrent.futures
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from greenlight import drci_poke
 from greenlight.constants import DRCI_ENDPOINT
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 
 if TYPE_CHECKING:
     from greenlight.config import Config
@@ -231,6 +233,44 @@ def test_poke_propagates_iteration_timeout_from_the_sleep(poke_config):
     assert post.calls == []
 
 
+class _BoundedPost:
+    def __init__(self, status: int = 200) -> None:
+        self._status = status
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, url: str, body: bytes, headers: dict[str, str], **kwargs: Any) -> int:
+        self.calls.append((url, kwargs))
+        return self._status
+
+
+def test_poke_without_max_seconds_posts_without_the_keyword(poke_config):
+    post = _BoundedPost()
+
+    drci_poke.poke("pytorch/pytorch", 3, poke_config(), sleep=_boom_sleep, post=post)
+
+    assert [kwargs for _, kwargs in post.calls] == [{}]
+
+
+def test_poke_with_max_seconds_bounds_the_post(poke_config, caplog):
+    post = _BoundedPost()
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        drci_poke.poke("pytorch/pytorch", 3, poke_config(), sleep=_boom_sleep, post=post, max_seconds=4.5)
+
+    assert [kwargs for _, kwargs in post.calls] == [{"max_seconds": 4.5}]
+    assert "poked Dr. CI for pytorch/pytorch#3 (HTTP 200)" in caplog.text
+
+
+def test_poke_with_max_seconds_still_swallows_a_transport_error(poke_config, caplog):
+    def timing_out_post(url: str, body: bytes, headers: dict[str, str], *, max_seconds: float) -> int:
+        raise TimeoutError(f"no answer within {max_seconds}s")
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        drci_poke.poke("pytorch/pytorch", 3, poke_config(), sleep=_boom_sleep, post=timing_out_post, max_seconds=2.0)
+
+    assert "Dr. CI poke for pytorch/pytorch#3 failed: no answer within 2.0s" in caplog.text
+
+
 class _FakeResponse:
     def __init__(self, status: int) -> None:
         self.status = status
@@ -285,6 +325,30 @@ def test_default_post_issues_a_bounded_untried_post(fake_pool_managers):
     assert manager.timeout.connect_timeout == drci_poke._CONNECT_TIMEOUT_SECONDS
     assert manager.timeout.read_timeout == drci_poke._READ_TIMEOUT_SECONDS
     assert manager.cleared == 1
+
+
+@pytest.mark.parametrize(
+    ("max_seconds", "connect", "read"),
+    [(100.0, drci_poke._CONNECT_TIMEOUT_SECONDS, drci_poke._READ_TIMEOUT_SECONDS), (20.0, 10.0, 20.0), (5.0, 5.0, 5.0)],
+)
+def test_default_post_with_max_seconds_caps_the_whole_request(fake_pool_managers, max_seconds, connect, read):
+    import urllib3
+
+    status = drci_poke._default_post("https://hud.example/api?prNumber=3", b"", {}, max_seconds=max_seconds)
+
+    assert status == 207
+    timeout = fake_pool_managers[0].timeout
+    assert isinstance(timeout, urllib3.Timeout)
+    assert timeout.total == max_seconds
+    assert timeout.connect_timeout == connect
+    assert timeout.read_timeout == read
+    assert fake_pool_managers[0].retries is False
+
+
+def test_default_post_without_max_seconds_sets_no_total(fake_pool_managers):
+    drci_poke._default_post("https://hud.example/api?prNumber=3", b"", {})
+
+    assert fake_pool_managers[0].timeout.total is None
 
 
 def test_default_post_timeouts_stay_well_under_a_ci_job_budget():
@@ -366,3 +430,204 @@ def test_poke_submitter_logs_a_failure_raised_inside_the_pool(poke_config, caplo
     # failure and total silence. It stays out of the scan's end-of-pass error aggregation either way:
     # the poke is cosmetic and must never turn a scan red over a comment refresh.
     assert "Dr. CI poke for PR #1 failed: drci unreachable for #1" in caplog.text
+
+
+class _Clock:
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _deadline(clock: _Clock) -> ScanDeadline:
+    """Pokes may run until monotonic 285 (300 s budget, 15 s poke tail)."""
+    return ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
+
+
+class _SpyPool(ThreadPoolExecutor):
+    def __init__(self, built: list[_SpyPool], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.kwargs = kwargs
+        self.shutdowns: list[tuple[bool, bool]] = []
+        built.append(self)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        self.shutdowns.append((wait, cancel_futures))
+        super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+@pytest.fixture
+def spy_pools(monkeypatch):
+    built: list[_SpyPool] = []
+    monkeypatch.setattr(drci_poke, "ThreadPoolExecutor", lambda **kwargs: _SpyPool(built, **kwargs))
+    return built
+
+
+class _RecordingPoke:
+    def __init__(self, release: threading.Event | None = None) -> None:
+        self.release = release
+        self.calls: list[tuple[str, int, dict[str, Any]]] = []
+        self.started = threading.Semaphore(0)
+        self._lock = threading.Lock()
+
+    def __call__(self, repo: str, pr_number: int, config: Config, **kwargs: Any) -> None:
+        with self._lock:
+            self.calls.append((repo, pr_number, kwargs))
+        self.started.release()
+        if self.release is not None:
+            self.release.wait(timeout=30)
+
+
+def test_poke_pool_without_a_deadline_pokes_unbounded_and_joins_every_poke(poke_config, spy_pools):
+    poke = _RecordingPoke()
+
+    with drci_poke.poke_pool("pytorch/pytorch", poke_config(), poke) as submit:
+        submit(1)
+        submit(2)
+
+    assert sorted(poke.calls) == [("pytorch/pytorch", 1, {}), ("pytorch/pytorch", 2, {})]
+    (pool,) = spy_pools
+    assert pool.kwargs == {"max_workers": drci_poke.POKE_WORKERS, "thread_name_prefix": "greenlight-poke"}
+    assert pool.shutdowns == [(True, False)]
+
+
+def test_poke_pool_drains_on_an_exception_inside_its_block(poke_config, spy_pools):
+    poke = _RecordingPoke()
+
+    def scan() -> None:
+        with drci_poke.poke_pool("o/r", poke_config(), poke) as submit:
+            submit(1)
+            raise RuntimeError("scan failed")
+
+    with pytest.raises(RuntimeError, match="scan failed"):
+        scan()
+
+    assert poke.calls == [("o/r", 1, {})]
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_with_a_deadline_bounds_each_poke_by_the_time_left(poke_config, spy_pools, caplog):
+    clock = _Clock(100.0)
+    poke = _RecordingPoke()
+
+    with (
+        caplog.at_level(logging.WARNING, logger="greenlight"),
+        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
+    ):
+        submit(1)
+        clock.now = 280.0
+        submit(2)
+
+    assert sorted(poke.calls) == [("o/r", 1, {"max_seconds": 185.0}), ("o/r", 2, {"max_seconds": 5.0})]
+    assert spy_pools[0].shutdowns == [(True, False)]
+    assert caplog.text == ""
+
+
+def test_poke_pool_skips_a_poke_with_less_than_two_seconds_left(poke_config, spy_pools, caplog):
+    clock = _Clock(283.5)
+    poke = _RecordingPoke()
+
+    with (
+        caplog.at_level(logging.INFO, logger="greenlight"),
+        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
+    ):
+        submit(7)
+        clock.now = 283.0
+        submit(8)
+        clock.now = 400.0
+        submit(9)
+
+    assert poke.calls == [("o/r", 8, {"max_seconds": 2.0})]
+    assert "skipped Dr. CI poke for o/r#7: 1.5s left before the soft deadline" in caplog.text
+    assert "skipped Dr. CI poke for o/r#9: 0.0s left before the soft deadline" in caplog.text
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_gives_up_on_unfinished_pokes_at_the_deadline(poke_config, spy_pools, caplog):
+    clock = _Clock(0.0)
+    release = threading.Event()
+    poke = _RecordingPoke(release)
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger="greenlight"),
+            drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
+        ):
+            for number in range(drci_poke.POKE_WORKERS + 1):
+                submit(number)
+            for _ in range(drci_poke.POKE_WORKERS):
+                assert poke.started.acquire(timeout=30)
+            clock.now = 285.0
+    finally:
+        release.set()
+        spy_pools[0].shutdown(wait=True)
+
+    (pool,) = spy_pools
+    assert pool.shutdowns[0] == (False, True)
+    assert f"abandoning {drci_poke.POKE_WORKERS + 1} unfinished Dr. CI poke(s) at the soft deadline" in caplog.text
+    assert "WARNING" in [r.levelname for r in caplog.records if "abandoning" in r.message]
+    assert f"Dr. CI poke for PR #{drci_poke.POKE_WORKERS} cancelled before it ran" in caplog.text
+    assert len(poke.calls) == drci_poke.POKE_WORKERS
+
+
+def test_poke_pool_waits_for_unfinished_pokes_only_until_the_cutoff(poke_config, spy_pools, monkeypatch):
+    clock = _Clock(250.0)
+    waited: list[float | None] = []
+    real_wait = concurrent.futures.wait
+
+    def recording_wait(futures: Any, timeout: float | None = None) -> Any:
+        waited.append(timeout)
+        return real_wait(futures, timeout=timeout)
+
+    monkeypatch.setattr(concurrent.futures, "wait", recording_wait)
+
+    with drci_poke.poke_pool("o/r", poke_config(), _RecordingPoke(), deadline=_deadline(clock)) as submit:
+        submit(1)
+        clock.now = 260.0
+
+    assert waited == [25.0]
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_with_a_deadline_logs_a_refused_submit_and_joins(poke_config, spy_pools, monkeypatch, caplog):
+    def refuse(self: ThreadPoolExecutor, *_args: object, **_kwargs: object) -> NoReturn:
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(_SpyPool, "submit", refuse)
+
+    with (
+        caplog.at_level(logging.ERROR, logger="greenlight"),
+        drci_poke.poke_pool("o/r", poke_config(), _boom_poke, deadline=_deadline(_Clock())) as submit,
+    ):
+        submit(4)
+
+    assert "failed to schedule Dr. CI poke for PR #4" in caplog.text
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_with_a_deadline_lets_the_iteration_timeout_through(poke_config, spy_pools, monkeypatch):
+    def time_out(self: ThreadPoolExecutor, *_args: object, **_kwargs: object) -> NoReturn:
+        raise IterationTimeout("deadline")
+
+    monkeypatch.setattr(_SpyPool, "submit", time_out)
+
+    with (
+        pytest.raises(IterationTimeout),
+        drci_poke.poke_pool("o/r", poke_config(), _boom_poke, deadline=_deadline(_Clock())) as submit,
+    ):
+        submit(4)
+
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_with_a_deadline_logs_a_failure_raised_inside_the_pool(poke_config, spy_pools, caplog):
+    def exploding_poke(repo: str, pr_number: int, config: Config, *, max_seconds: float) -> NoReturn:
+        raise RuntimeError(f"drci unreachable for #{pr_number}")
+
+    with (
+        caplog.at_level(logging.ERROR, logger="greenlight"),
+        drci_poke.poke_pool("o/r", poke_config(), exploding_poke, deadline=_deadline(_Clock())) as submit,
+    ):
+        submit(5)
+
+    assert "Dr. CI poke for PR #5 failed: drci unreachable for #5" in caplog.text
