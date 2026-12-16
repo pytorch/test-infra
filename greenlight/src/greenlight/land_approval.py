@@ -1,4 +1,5 @@
-"""GreenLight's approval of an authoritative LAND: pinned to the reviewed head, and withdrawn when the PR moved.
+"""GreenLight's approval of an authoritative LAND: pinned to the reviewed head, and on a gate repo withdrawn when the PR
+moved.
 
 The approval is posted on the reviewed commit, never on whatever the head is by then.
 
@@ -47,7 +48,7 @@ LAND_REVIEW_BODY = ""
 SUPERSEDED_MESSAGE = "Superseded by a newer greenlight verdict."
 MOVED_MESSAGE = "The PR's head or base changed after greenlight approved it."
 UNCONFIRMED_MESSAGE = "greenlight could not confirm the PR's head and base after approving it."
-UNPOSTED_MESSAGE = "greenlight could not approve the PR's reviewed head; this approval is off its current head or base."
+UNPOSTED_MESSAGE = "greenlight could not approve the PR's reviewed head; this approval is on a base the gate refuses."
 
 
 def dismiss_prior(pr: VerdictPR, *, repo: str, number: int, bot_login: str, message: str = SUPERSEDED_MESSAGE) -> None:
@@ -100,18 +101,17 @@ def approve(
         logger.info("already approved %s#%d; skipping re-approval", repo, number)
         return True
     commit = client.get_repo(repo).get_commit(head_sha)
-    if not gate:
-        github_client.post_review(pr, event=github_client.REVIEW_EVENT_APPROVE, body=LAND_REVIEW_BODY, commit=commit)
-        logger.info("approved %s#%d at %s", repo, number, head_sha)
-        return True
     try:
         review = github_client.post_review(
             pr, event=github_client.REVIEW_EVENT_APPROVE, body=LAND_REVIEW_BODY, commit=commit
         )
     except Exception:
-        _clear_after_failed_post(client, repo=repo, number=number, bot_login=bot_login)
+        if gate:
+            _clear_after_failed_post(client, repo=repo, number=number, bot_login=bot_login)
         raise
     logger.info("approved %s#%d at %s", repo, number, head_sha)
+    if not gate:
+        return True
     return _confirm(client, pr, review, repo=repo, number=number, head_sha=head_sha, bot_login=bot_login)
 
 
@@ -148,7 +148,7 @@ def _clear_after_failed_post(client: VerdictClient, *, repo: str, number: int, b
         )
     else:
         logger.warning(
-            "greenlight's approval of %s#%d failed; dismissed %d approval(s) off its current head or base",
+            "greenlight's approval of %s#%d failed; dismissed %d approval(s) on a base its rule refuses",
             repo,
             number,
             dismissed,
