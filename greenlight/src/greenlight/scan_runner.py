@@ -81,7 +81,9 @@ def _fingerprint_task(
     authorized_logins: frozenset[str],
     skip_on_approval: bool,
     cancel_event: threading.Event,
+    release: Callable[[Github], None] | None = None,
 ) -> FingerprintResult | _Cancelled:
+    """Fingerprint one PR on a client borrowed from ``client_pool``, handed back by ``release`` (default: put back)."""
     if cancel_event.is_set():
         return _CANCELLED
     client = client_pool.get()
@@ -92,7 +94,10 @@ def _fingerprint_task(
             cancel_event.set()
         raise
     finally:
-        client_pool.put(client)
+        if release is None:
+            client_pool.put(client)
+        else:
+            release(client)
 
 
 def _judge(

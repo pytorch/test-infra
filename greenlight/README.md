@@ -56,7 +56,9 @@ Which open PRs a listing scan reads depends on the tick. A **full tick** lists e
 runs on every tick until one completes, and again 15 minutes (less 30 s of tolerance;
 `FULL_TICK_INTERVAL`, `FULL_TICK_TOLERANCE`) after the start of the last full tick that completed —
 one whose listing and fingerprint fan-out finished without a rate-limit abort, even if a PR then
-failed. A clock that steps back past the start of
+failed. A capped scan whose deadline or `--max` cap stopped its walk early (see Deployment) still
+completes once every unfinished review was decided or held back by the cap, with no rate limit or
+hung fingerprint: the PRs it left are inside the review window, which the fast ticks list. A clock that steps back past the start of
 the last full tick counts as due. Every scan in between is a **fast tick**: it walks
 the open PRs most recently updated first, stops at the review window's edge, and adds every open PR
 labelled `Reverted`, at any age (one issues-endpoint listing per Reverted label). Every source
@@ -78,7 +80,8 @@ comment and conversation comment events, so an event stamped in the same second 
 the fingerprint results that tick reused and those it fetched (a hash only when read at the listed
 head) when the listed `updated_at` was at least two minutes old (`FINGERPRINT_QUIET`) at the clock
 read after the listing, before the fan-out. Each is keyed on that `updated_at`, the listed head and
-the merge-authorized login set. A fast tick decides a PR whose key is unchanged on its kept result
+the merge-authorized login set. A tick that left listed PRs unchecked also keeps their results. A
+fast tick decides a PR whose key is unchanged on its kept result
 without fetching its fingerprint, and fingerprints afresh any PR that decision would dispatch, so
 every dispatch carries a head and hash read that tick. Each `updated_at` bump, a bot's comment edit
 such as Dr. CI's included, costs the PR a fresh fetch on every tick until one finds the bump at
@@ -424,10 +427,10 @@ next PR, so a slow or hung Dr. CI costs the scan nothing but the outcome is stil
 reads a poke's result, and a poke that fails — including one the pool refuses to schedule — is
 logged and dropped rather than counted against the scan.
 
-The pool is entered on the scan's `ExitStack`, so `review.run` drains it on the way out. That drain
-runs to completion only where no per-iteration timeout is armed, which is the case that actually
-matters: under Lambda a thread left running is frozen the instant the handler returns and would
-thaw inside a later invocation, and the Lambda disables both hang guards. Under `--loop` or a
+The pool (`drci_poke.poke_pool`) is entered on the scan's `ExitStack`, so `review.run` drains it on
+the way out. Under Lambda, where a thread left running would thaw in a later invocation, the soft
+deadline caps each poke's HTTP timeout and the drain at its poke cutoff and skips a poke with under
+2 s left. Under `--loop` or a
 local one-shot the SIGALRM soft timeout can land inside the pool's `shutdown(wait=True)`, interrupt
 the join, and propagate out of the block. The executor is not shut down with `cancel_futures`, so
 the queued pokes are not dropped — they keep running on non-daemon threads and log their outcomes
@@ -458,7 +461,7 @@ unprefixed `BOT_LOGIN`:
 | `PYTORCH_GREENLIGHT_DRCI_POKE_DELAY_SECONDS` | `10` | How long `drci-poke` waits for the emitted row to reach ClickHouse before requesting the rebuild (`0` = no wait). Does not apply to `review`'s own dispatch poke, which always waits zero |
 | `PYTORCH_GREENLIGHT_DRCI_TOKEN` | unset | Dr. CI endpoint key used by `drci-poke` and by `review`'s dispatch poke, sent as a raw `Authorization` value (the `DRCI_BOT_KEY` secret); unset skips the poke |
 | `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN` | unset | Optional `x-hud-internal-bot` header value for either poke (the `HUD_API_TOKEN` secret). Not an endpoint credential — Dr. CI authenticates on `Authorization` alone; this clears HUD's bot challenge, the same pairing `update-drci-comments.yml` already sends |
-| `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | Read only by the `greenlight-scan` Lambda handler, which passes it through as `review --max`; every other path takes the `--max` flag instead. Caps how many PRs one scheduled pass dispatches so the pass fits the 300 s function timeout — the practical ceiling is roughly 30 at the slow end of the dispatch cost and roughly 50 at the fast end (see Deployment). `0` is a pause switch: the scan still lists its candidates, reads their state, revokes its approval on a reverted or ineligible PR, and runs its [`GL/*` label pass](STATUS_LABELS.md), but the capped fan-out stops before submitting anything, so nothing is fingerprinted afresh or dispatched. Must be a non-negative integer; blank or unset is the default, and the ceiling is documented rather than enforced |
+| `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | Read only by the `greenlight-scan` Lambda handler, which passes it through as `review --max`; every other path takes the `--max` flag instead. Caps how many PRs one scheduled pass dispatches; past the soft deadline's dispatch cutoff the rest wait for the next tick. `0` is a pause switch: the scan still lists its candidates, reads their state, revokes its approval on a reverted or ineligible PR, and runs its [`GL/*` label pass](STATUS_LABELS.md), but the capped fan-out stops before submitting anything, so nothing is fingerprinted afresh or dispatched. Must be a non-negative integer; blank or unset is the default |
 | `PYTORCH_GREENLIGHT_STATE_TABLE` | unset (required) | `greenlight-scan` Lambda only: the DynamoDB table (partition key `pk`, TTL attribute `ttl`) holding the leases, the rate-limit latch, the native-stack lookup's sticky fallback, the discovery cache and each repo's scan memory and eligibility snapshot |
 | `PYTORCH_GREENLIGHT_MAX_WORKERS` | `8` | `greenlight-scan` Lambda only: how many repo workers may run at once; the planner invokes at most this many less the live leases. Integer, at least 1; keep the function's reserved concurrency at this plus 2 |
 | `PYTORCH_GREENLIGHT_DISCOVERY_TTL_SECONDS` | `600` | `greenlight-scan` Lambda only: how long the planner reuses its list of configured repos before reading the installation's repos and their configs again; a transient failure serves the last list for at most three TTLs. Positive number |
@@ -471,15 +474,13 @@ variables (`CLICKHOUSE_HOST` or its `CLICKHOUSE_ENDPOINT` alias, `CLICKHOUSE_USE
 `PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS` (default `600`, `0` = disabled) bounds every iteration in
 both one-shot and `--loop` mode — `runner._bounded_iteration` is shared by `execute_once` and
 `run_forever`, so a plain local `greenlight review` arms both guards too. The scheduled Lambda is
-the only path that runs without them, setting `PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`.
+the only path that runs without them (`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`), under its soft
+deadline instead.
 
-Neither guard bounds the scan's Dr. CI pokes. Those run on the background pool, and the soft
-timeout is a SIGALRM delivered to the main thread only. Where the guards are off, the drain simply
-runs to completion, and because `shutdown(wait=True)` waits out the whole queue rather than only
-what is in flight, its worst case is `ceil(queued / workers)` rounds of `drci_poke`'s connect plus
-read timeout (10 s + 30 s per round, and the connect timeout does not bound DNS) — not one poke's
-40 s. Where they are on, a SIGALRM landing in that drain aborts the iteration instead; the queued
-pokes survive it, as above. In `--loop` mode, SIGTERM/SIGINT are observed only between iterations,
+Neither guard bounds the scan's Dr. CI pokes, which run on the background pool out of SIGALRM's
+reach. With both off and no soft deadline, the drain runs to completion: up to `ceil(queued /
+workers)` rounds of `drci_poke`'s 10 s connect plus 30 s read timeout (DNS unbounded). With them on,
+a SIGALRM in that drain aborts the iteration; the queued pokes survive it, as above. In `--loop` mode, SIGTERM/SIGINT are observed only between iterations,
 so the per-iteration timeout is what interrupts a hung run.
 
 ## Deployment
@@ -499,8 +500,9 @@ slug, reads the App PEM and ClickHouse password from AWS Secrets Manager
 path as `greenlight review --ref main --max N` — no scan-logic change. The handler sets
 `PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`, so it runs with no single-instance lock and both
 hang-guard layers off (the SIGALRM soft timeout and the `os._exit` hard watchdog, which is wrong
-under the Lambda runtime); the repo's lease, held longer than the function timeout, keeps two
-workers off one repo, and the function timeout bounds a hang. Every GitHub client a worker builds
+under the Lambda runtime); a soft deadline bounds each stage instead (below), and the repo's lease,
+held for the invocation's remaining time plus 30 s, keeps two workers off one repo. Every GitHub
+client a worker builds
 goes through `quota.QuotaGuard`, so a rate limit any worker sees latches every repo's requests
 until it resets; a spent GraphQL quota latches nothing, since REST draws on its own. The repo's tick memory (kept fingerprints, an `off` repo's drain, the config's
 ETag) and its eligibility snapshot live in the DynamoDB table named by
@@ -517,35 +519,30 @@ GitHub token must be able to list the repository's issues (`GET /repos/{owner}/{
 through public read access or the Issues: read permission); if it cannot, every fast tick fails
 loudly while full ticks still run.
 
+A capped listing scan (the Lambda's, or `review --max N`) runs as a per-PR pipeline
+(`scan_pipeline`): the main thread checks each recent PR's eligibility and fingerprints the eligible
+ones on the pool while one dispatch thread sends each decided PR; the uncapped scan and `--pr`
+decide everything first. The walk takes `LAND` PRs first, then
+unfinished reviews, then the rest newest `updated_at` first, which is also the dispatch order under
+`--max`, and ends once the cap is queued; nothing is dispatched after the first rate limit.
+
+Each worker's soft deadline (`guards.ScanDeadline`) follows the time its invocation has left. At
+300 s, eligibility checks stop at +220 s (`LAND` PRs at +260 s), fingerprints at +225 s (in-flight
+ones until +240 s), dispatches at +260 s and pokes at +280 s, leaving 20 s to save state; what it
+leaves undone gets no state row, so a later tick picks it up. The worker saves its eligibility
+snapshot once refreshed and its tick memory every 20 kept results or 30 s and once the fingerprints
+are done, marked as the last full tick once the unfinished reviews are decided. A context without
+the remaining time gets a 330 s lease, no deadline and a warning.
+
 The handler caps each pass at `--max 30` (`_DEFAULT_MAX_DISPATCHES_PER_SCAN`, changeable on the
 function through `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` without a redeploy), and
 `greenlight-review.yml`'s `max` input defaults to the same 30. A dispatch costs 3-8 s of serial
-main-thread work, so an uncapped pass over the whole evaluation cohort would both run the Lambda
-out of its 300 s clock and fire an unbounded burst of `workflow_dispatch` POSTs on one token —
-what GitHub's secondary rate limit punishes hardest. Deferring is free: no state row is written
+work, so an uncapped pass over the whole evaluation cohort would fire an unbounded burst of
+`workflow_dispatch` POSTs on one token — what GitHub's secondary rate limit punishes hardest. Deferring is free: no state row is written
 for a PR the cap never reaches, so the next scan that lists it re-evaluates and dispatches it.
 
-The cap also has to cover the poke drain, which is what actually sets the pass's worst case. Taking
-every one of the 30 pokes to `drci_poke`'s full 40 s timeout, across 8 pool workers, against the
-3-8 s dispatch gap `D`:
-
-| `D` | Poke queue | Dispatch phase | Residual drain | Total |
-| --- | --- | --- | --- | --- |
-| 3 s | grows: pokes arrive faster than 8 workers retire them | 87 s | 88 s | 175 s |
-| 5 s | balance point — arrivals match the 8-worker service rate | 145 s | 40 s | 185 s |
-| 8 s | never queues | 232 s | 40 s | 272 s |
-
-At the slow end that leaves about 28 s of the 300 s function timeout for the rest of the pass — the
-PR listing, the ClickHouse state read, the revert guard, the files reads, and the fingerprint fan-out
-— so 30 is close to the practical ceiling there. The files reads run one at a time on the main client,
-about three GitHub requests for every listed PR whose author no catch-all rule names, on every tick
-(two or three dozen on a 24-hour window). At the fast end the same arithmetic puts the ceiling near 50.
-The handler's env parsing enforces neither: it validates non-negative and nothing more, so a cap
-set above that range buys extra dispatches at the price of a pass killed mid-flight.
-
-For proportion, the alternative is far worse: taking those same 30 pokes serially in-line, one
-worst-case 40 s each on top of the dispatch gap, puts the pass at roughly 1290-1440 s. The drain is
-a bound worth stating, not a cost the pool introduced.
+The soft deadline, not the cap, keeps a slow pass inside the function timeout; the files reads (one
+at a time, ~3 requests per path-scoped PR) bound a tick.
 
 The scan's Dr. CI poke needs `PYTORCH_GREENLIGHT_DRCI_TOKEN` (and optionally
 `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN`) wherever the scan runs: the Lambda reads both from its
@@ -766,6 +763,7 @@ src/greenlight/
   __main__.py      # `python -m greenlight` entry point
   cli.py           # CLI parsing (review + verdict + drci-poke + check-config subcommands), dispatch, exit codes
   lambda_handler.py # AWS Lambda entry point: the scheduled planner and the per-repo worker scan (see REPOS.md)
+  lambda_state.py  # the Lambda worker's scan memory and eligibility snapshot save and seed
   discovery.py     # the Lambda planner's configured-repo discovery: installation repos whose config gives them work
   scan_store.py    # the Lambda's DynamoDB state: leases, rate-limit latch, native-stack fallback, discovery cache, per-repo scan memory and eligibility
   stack_lookup.py  # a live PR's native-stack trunk when GET /pulls/{n} lacks `stack`: GraphQL, then the head-branch listing, sticky for 3h
@@ -776,9 +774,10 @@ src/greenlight/
   pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed
   change_feed.py   # a change_source: clickhouse repo's fast-tick candidates from HUD's webhook tables, or None to fall back to GitHub
   scan_memory.py   # per-repo tick state: last full tick start, kept fingerprint results, resolved feed bases, last readable settings and their ETag, and `off` drain progress; serializable for the Lambda
-  fingerprint_cache.py # one listing tick's view of the kept fingerprint results: lookup, keep, store, commit
+  fingerprint_cache.py # one listing tick's view of the kept fingerprint results: lookup, keep, store, flush, commit
   scan_runner.py   # the scan's fingerprint fan-out, which decides cache hits without a fingerprint, and recheck-refusal posting
-  scan_dispatch.py # the scan's dispatch loop: the --max cap, the AI_REVIEW_DISPATCHED marker, and the Dr. CI poke
+  scan_pipeline.py # a capped listing scan's per-PR pipeline: eligibility walk, fingerprints, dispatch thread
+  scan_dispatch.py # the scan's dispatch loop and dispatch thread: the --max cap, the AI_REVIEW_DISPATCHED marker, the Dr. CI poke
   authz_gates.py   # the scan's two authz gates: the --requester login and the --pr target
   cohort.py        # who greenlight evaluates (evaluation_cohort) and whose verdict carries authority (assess_coverage); writers.py resolves write_permission eligibility
   authority.py     # the scan's lazy per-PR eligibility lookup (one files read for a path-scoped author), REVERTED-row stamp and moved-head deferral
@@ -805,7 +804,7 @@ src/greenlight/
   pr_hash.py       # eval_hash land-guard: deterministic PR fingerprint hash
   config.py        # PYTORCH_GREENLIGHT_* environment configuration
   constants.py     # shared constants for the review scan/dispatch flow
-  guards.py        # single-instance lock + per-iteration SIGALRM timeout + hard watchdog
+  guards.py        # single-instance lock + per-iteration SIGALRM timeout + hard watchdog + soft scan deadline
   log.py           # logging setup (process exit codes: exit_codes.py)
 tests/             # unit tests mirroring the modules above
 ```

@@ -26,7 +26,10 @@ without any of them.
 ``run`` runs the safety work (both authz gates once the merge rules resolve, the listing, the state
 read, the revert guard, the recency filter and the ineligible revoke) and hands off to
 ``review_finish.finish`` for the optional work (fan-out, dispatch, label pass, refusals) and error
-aggregation. Dr. CI is poked only for a repo whose ``status_comment`` is ``drci``.
+aggregation. A capped listing scan checks only the PRs whose latest row is a LAND before revoking,
+until a ``ScanDeadline``'s dispatch cutoff (``scan_pipeline.check_land_tier``); its pipeline checks the
+rest. Dr. CI is poked only for a repo whose ``status_comment`` is ``drci``, each poke bounded by the
+deadline when there is one.
 
 Reverted PRs are excluded before any of that on the listing path, and on the ``--pr`` path once its
 gate admits the target or refuses one whose author GitHub can name (a refused target with no author
@@ -48,7 +51,6 @@ import dataclasses
 import functools
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -60,6 +62,7 @@ from greenlight import (
     github_client,
     revert_guard,
     review_finish,
+    scan_pipeline,
     state,
     state_emit,
     verdict_labels,
@@ -86,10 +89,11 @@ if TYPE_CHECKING:
 
     from greenlight.config import Config
     from greenlight.github_types import VerdictPR
+    from greenlight.guards import ScanDeadline
     from greenlight.merge_authz import MergeRulesSnapshot
     from greenlight.pr_listing import FetchFn, FetchUpdatedFn, ReadFeedFn
     from greenlight.repo_config import RepoEntry
-    from greenlight.review_finish import BuildClient
+    from greenlight.review_finish import BuildClient, ProgressCheckpoint
     from greenlight.scan_dispatch import DispatchFn
     from greenlight.scan_memory import ScanMemory
     from greenlight.scan_runner import FingerprintFn, FingerprintResult
@@ -151,7 +155,7 @@ def run(
     dispatch: DispatchFn = dispatch_module.dispatch_review,
     emit_dispatched: Callable[..., None] = state_emit.emit_ai_review_dispatched,
     emit_reverted: Callable[..., None] = state_emit.emit_reverted,
-    poke_drci: Callable[[str, int, Config], None] = drci_poke.poke,
+    poke_drci: Callable[..., None] = drci_poke.poke,
     get_pr: Callable[[Github, str, int], VerdictPR] = github_client.get_pr,
     dismiss_approvals: Callable[..., list[int]] = github_client.dismiss_prior_greenlight_approvals,
     upsert_comment: Callable[..., None] = github_client.upsert_issue_comment,
@@ -160,11 +164,14 @@ def run(
     now: Callable[[], datetime] = _utcnow,
     memory: ScanMemory | None = None,
     stack_resolver: NativeStackResolver | None = None,
+    deadline: ScanDeadline | None = None,
+    on_progress_checkpoint: ProgressCheckpoint | None = None,
 ) -> None:
     """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure.
 
     ``stack_resolver`` finds a native stack's trunk wherever a live PR's payload lacks it; without it
-    only the payload is read.
+    only the payload is read. ``deadline`` is the scan's soft deadline (None: none), and
+    ``on_progress_checkpoint`` saves a listing tick's memory during and after its fingerprints.
     """
     repo = entry.repo
     if entry.mode == "off":
@@ -247,7 +254,7 @@ def run(
             forced_shadow=entry.mode == "shadow",
             resolve_trunk_for_pr=resolve_trunk_for_pr,
         )
-        poke = _poke_submitter(entry, config, stack, poke_drci)
+        poke = _poke_submitter(entry, config, stack, poke_drci, deadline)
         excluded = revert_guard.exclude_reverted(
             client,
             pr_numbers,
@@ -270,6 +277,7 @@ def run(
         # A human approval skips only the listing scan; on --pr the recheck reviews anyway (an
         # approval must never suppress a manual recheck). Changes-requested still skips on both.
         skip_on_approval = pr is None
+        land_checked: list[int] = []
         if pr is None:
             # A single --pr target is always evaluated: the recency window only prunes the listed
             # scan, where a stale untouched PR would waste a fingerprint.
@@ -281,7 +289,11 @@ def run(
                 now=evaluated_at,
                 window=window,
             )
-            if optional:
+            if optional and max_dispatches is not None:
+                land_checked = scan_pipeline.check_land_tier(recent, states, authority, deadline)
+                fingerprint_numbers = []
+                ineligible = [number for number in land_checked if authority.revocable(number)]
+            elif optional:
                 fingerprint_numbers = [number for number in recent if authority.eligible(number)]
                 ineligible = [number for number in recent if authority.revocable(number)]
             else:
@@ -344,12 +356,19 @@ def run(
             upsert_comment=upsert_comment,
             now=now,
             failed=failed,
+            deadline=deadline,
+            on_progress_checkpoint=on_progress_checkpoint,
+            land_checked=land_checked,
         )
         review_finish.finish(prepared, optional=optional)
 
 
 def _poke_submitter(
-    entry: RepoEntry, config: Config, stack: contextlib.ExitStack, poke_drci: Callable[[str, int, Config], None]
+    entry: RepoEntry,
+    config: Config,
+    stack: contextlib.ExitStack,
+    poke_drci: Callable[..., None],
+    deadline: ScanDeadline | None,
 ) -> Callable[[int], None]:
     """The scan's Dr. CI poke for ``entry``: a no-op unless its status comment is Dr. CI's."""
     if entry.status_comment != "drci":
@@ -362,7 +381,4 @@ def _poke_submitter(
     # Entered on the ExitStack so the drain is __exit__-driven. AWS Lambda freezes the execution
     # environment the instant the handler returns, so an unjoined poke thread would not finish
     # here -- it would thaw and log its outcome inside some later invocation instead.
-    poke_pool = stack.enter_context(
-        ThreadPoolExecutor(max_workers=drci_poke.POKE_WORKERS, thread_name_prefix="greenlight-poke")
-    )
-    return drci_poke.poke_submitter(poke_pool, entry.repo, poke_drci, poke_config)
+    return stack.enter_context(drci_poke.poke_pool(entry.repo, poke_config, poke_drci, deadline=deadline))

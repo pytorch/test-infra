@@ -378,3 +378,46 @@ def test_the_prepared_event_counts_reach_the_fingerprint_cache(monkeypatch):
 
     assert seen["event_counts"] == {1: 4}
     assert seen["reuse"] is True
+
+
+@pytest.mark.parametrize("rate_limited", [False, True], ids=["clean", "rate-limited"])
+def test_an_uncapped_fast_tick_keeps_unreached_results_only_after_a_rate_limit_and_saves_its_memory(rate_limited):
+    old = _NOW - timedelta(minutes=5)
+    memory = ScanMemory()
+    seed = FingerprintCache(
+        memory,
+        reuse=False,
+        authorized_logins=frozenset({"alice"}),
+        updated_at={2: old},
+        head_sha={2: "h" * 40},
+        now=_NOW,
+    )
+    seed.store(2, ("h" * 40, _HASH))
+    seed.commit()
+    cancel_event = threading.Event()
+    if rate_limited:
+        cancel_event.set()
+    saved: list[tuple[ScanMemory, datetime | None]] = []
+
+    def checkpoint(target: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        saved.append((target, mark_full_tick_at))
+
+    prepared = _prepared(
+        memory=memory,
+        full_tick=False,
+        fingerprint_numbers=[],
+        recent=[1],
+        updated_at_by_number={1: _NOW, 2: old},
+        head_sha_by_number={1: "h" * 40, 2: "h" * 40},
+        cancel_event=cancel_event,
+        build_github=lambda _token, **_kwargs: object(),
+        dispatch=lambda *_args, **_kwargs: None,
+        label_prs=lambda _label_pass: None,
+        on_progress_checkpoint=checkpoint,
+    )
+    review_finish.finish(prepared)
+
+    # PR2 was never looked up this tick: its kept result survives only when a rate limit cut the tick
+    # short. Either way the memory is saved once the fingerprints are done, carrying no mark of its own.
+    assert (2 in memory.fingerprints()) is rate_limited
+    assert saved == [(memory, None)]

@@ -42,7 +42,7 @@ from greenlight.constants import (
     STATUS_REVERTED,
     TARGET_REPO,
 )
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.pr_listing import OpenPR
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
@@ -626,6 +626,50 @@ def test_poke_drops_the_ingestion_delay_but_keeps_the_credentials(make_config):
     assert poke_config.drci_internal_token == "hud-key"
 
 
+def test_a_deadline_bounds_each_poke_and_the_capped_scan_checkpoints_its_memory(make_config):
+    pokes: list[tuple[int, object]] = []
+    saved: list[ScanMemory] = []
+    deadline = ScanDeadline(
+        authority_at=220.0,
+        scan_at=225.0,
+        dispatch_at=260.0,
+        hard_at=300.0,
+        poke_tail_reserve=20.0,
+        monotonic=lambda: 100.0,
+    )
+
+    def poke_drci(_repo: str, pr_number: int, _config: object, *, max_seconds: float) -> None:
+        pokes.append((pr_number, max_seconds))
+
+    def checkpoint(memory: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        saved.append(memory)
+
+    memory = ScanMemory()
+    review.run(
+        make_config(github_token="t", drci_token="drci-key"),
+        max_dispatches=5,
+        build_github=lambda _token, **_kwargs: _CLIENT,
+        fetch=lambda _client, _repo, _authors: [_open_pr(1)],
+        fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+        read_state=lambda _repo, _numbers: {},
+        read_reverted=_no_reverted,
+        dispatch=lambda *_args, **_kwargs: None,
+        emit_dispatched=lambda **_kwargs: None,
+        poke_drci=poke_drci,
+        label_prs=_no_label_pass,
+        resolve_merge_rules=_merge_rules,
+        now=lambda: _NOW,
+        memory=memory,
+        deadline=deadline,
+        on_progress_checkpoint=checkpoint,
+    )
+
+    # The poke gets the time left before the poke cutoff (280 - 100), and the tick's memory is saved
+    # once its fingerprints are done.
+    assert pokes == [(1, 180.0)]
+    assert saved == [memory]
+
+
 def test_run_default_poke_seam_is_drci_poke():
     import inspect
 
@@ -956,10 +1000,12 @@ def test_reverted_row_still_excludes_after_the_label_is_removed(make_config):
     assert scan.poked == []
 
 
-def test_reverted_pr_target_is_not_exempt_and_is_dropped_silently(make_config):
+@pytest.mark.parametrize("max_dispatches", [None, 1], ids=["uncapped", "capped"])
+def test_reverted_pr_target_is_not_exempt_and_is_dropped_silently(make_config, max_dispatches):
     scan = _run_scan(
         make_config,
         pr=5,
+        max_dispatches=max_dispatches,
         fingerprints={5: ("headsha5", _HASH_A)},
         fetched_labels={5: ("Reverted",)},
         bot_login="greenlight-app[bot]",
@@ -1024,18 +1070,20 @@ def test_reverted_without_app_bot_login_raises(make_config):
         )
 
 
-def test_max_caps_only_dispatches(make_config):
+def test_max_caps_only_dispatches(make_config, monkeypatch):
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1), _open_pr(2), _open_pr(3)],
-        fingerprints={1: ("headsha1", _HASH_B), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
-        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
         max_dispatches=1,
     )
 
-    # PR2 skips (decided, same hash); PR1 and PR3 both dispatch, but the cap of 1 must go to
-    # the stalest (never-reviewed PR3) and the skip must not consume the single slot.
-    assert scan.dispatched == [(3, "headsha3", _HASH_A, DEFAULT_DISPATCH_REF)]
+    # The LAND PR1 is decided first and skips (same hash) without taking the single slot; PR2 is the
+    # next decided candidate and takes it, and the cap then stops PR3 from being fingerprinted at all.
+    assert scan.fingerprinted == [1, 2]
+    assert scan.dispatched == [(2, "headsha2", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
 def test_max_zero_dispatches_nothing(make_config):
@@ -1068,24 +1116,32 @@ def test_max_early_stop_limits_fingerprints(make_config):
         max_dispatches=1,
     )
 
-    # 29 equally stale never-reviewed PRs: staleness ties break on listing order, so PR1 takes the
-    # single slot. Early-stop fingerprints only the first worker-sized batch, never all 29.
-    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
-    assert sorted(scan.fingerprinted) == list(range(1, review_finish._FINGERPRINT_WORKERS + 1))
+    # 29 never-reviewed PRs walked in listing order: the first finished fingerprint takes the single
+    # slot and closes submission, so only PRs among the first worker-sized group are ever fingerprinted.
+    assert 1 <= len(scan.fingerprinted) <= review_finish._FINGERPRINT_WORKERS
+    assert set(scan.fingerprinted) <= set(range(1, review_finish._FINGERPRINT_WORKERS + 1))
+    assert len(scan.dispatched) == 1
+    assert scan.dispatched[0][0] in scan.fingerprinted
 
 
-def test_max_dispatches_most_stale_first(make_config):
+def test_max_dispatches_in_decision_order_land_prs_first(make_config, monkeypatch):
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1), _open_pr(2), _open_pr(3)],
-        fingerprints={1: ("headsha1", _HASH_B), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_B)},
-        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 3: _state(3, STATUS_LAND, _HASH_A, _OLD)},
+        fingerprints={1: ("headsha1", _HASH_B), 2: ("headsha2", _HASH_B), 3: ("headsha3", _HASH_B)},
+        states={
+            1: _state(1, STATUS_LAND, _HASH_A, _NEW),
+            2: _state(2, STATUS_NO_LAND, _HASH_A, _NOW),
+            3: _state(3, STATUS_LAND, _HASH_A, _OLD),
+        },
         max_dispatches=2,
     )
 
-    # Same inputs as the --max-None fairness test but capped at 2: the two stalest dispatchable
-    # (never-reviewed PR2, then oldest-recorded PR3) dispatch in staleness order; PR1 is deferred.
-    assert [number for number, *_ in scan.dispatched] == [2, 3]
+    # Capped at 2, the candidates go out in decision order, not stalest first across the tick: the LAND
+    # PRs 1 and 3 are walked and decided before PR2, and once both are queued the cap leaves PR2 alone.
+    assert [number for number, *_ in scan.dispatched] == [1, 3]
+    assert 2 not in scan.fingerprinted
 
 
 def test_max_continues_past_non_dispatch_batches(make_config):
@@ -1113,12 +1169,13 @@ def test_max_continues_past_non_dispatch_batches(make_config):
     assert sorted(scan.fingerprinted) == numbers
 
 
-def test_max_fingerprint_failure_still_raises(make_config, caplog):
+def test_max_fingerprint_failure_still_raises(make_config, caplog, monkeypatch):
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     numbers = list(range(1, 30))
     dispatched: list[int] = []
 
     def boom_fingerprint(_client, _repo, number, _authorized, _skip):
-        if number == 3:
+        if number == 1:
             raise RuntimeError("fingerprint boom")
         return (f"headsha{number}", _HASH_A)
 
@@ -1127,7 +1184,7 @@ def test_max_fingerprint_failure_still_raises(make_config, caplog):
 
     with (
         caplog.at_level(logging.ERROR, logger="greenlight"),
-        pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[3\]"),
+        pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[1\]"),
     ):
         review.run(
             make_config(github_token="t"),
@@ -1143,11 +1200,11 @@ def test_max_fingerprint_failure_still_raises(make_config, caplog):
             now=lambda: _NOW,
         )
 
-    # PR3 sits in the first (only) launched batch, so its fingerprint failure is attempted and
-    # surfaces as the aggregate RuntimeError; the healthy stalest PR1 still dispatches first, and the
-    # never-fingerprinted PRs beyond that batch are absent from the sorted failed list.
-    assert dispatched == [1]
-    assert "skipping PR #3" in caplog.text
+    # PR1 is decided first and its fingerprint fails, surfacing in the aggregate RuntimeError; the
+    # healthy PR2 still takes the single slot, and the never-fingerprinted PRs after it are absent from
+    # the failed list.
+    assert dispatched == [2]
+    assert "skipping PR #1" in caplog.text
 
 
 def test_pr_targets_single_pr_bypasses_listing(make_config):
@@ -1953,21 +2010,24 @@ def test_rate_limit_on_last_task_skips_dispatch_with_no_abandoned(make_config, m
     assert "abandoned" not in message
 
 
-def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeypatch):
+def test_a_rate_limit_on_the_capped_path_stops_every_dispatch_after_it(make_config, monkeypatch):
     from github import RateLimitExceededException
 
     monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
+    pr1_dispatched = threading.Event()
 
     def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         if number == 2:
+            assert pr1_dispatched.wait(timeout=5)
             raise RateLimitExceededException(403)
         return (f"headsha{number}", _HASH_A)
 
     def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
+        pr1_dispatched.set()
 
     with pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[2\]"):
         review.run(
@@ -1983,12 +2043,11 @@ def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeyp
             now=lambda: _NOW,
         )
 
-    # The capped path (_fingerprint_until_dispatchable) fingerprints in worker-sized batches (size 1
-    # here). PR1 completes, PR2 hits the rate limit and trips the cancel event, so the batch loop
-    # breaks before submitting PR3 -- the cap of 5 is never the limiter, the cancellation is. The
-    # tripped event then gates the dispatch phase, so PR1 is deferred rather than dispatched.
+    # PR1 is decided and dispatched while the walk goes on, before the token is throttled. PR2 then
+    # hits the rate limit and trips the cancel event, which closes fingerprint submission -- the cap
+    # of 5 is never the limiter -- so PR3 is never fingerprinted, let alone dispatched.
     assert fingerprinted == [1, 2]
-    assert dispatched == []
+    assert dispatched == [1]
 
 
 def test_normal_scan_dispatches_when_not_rate_limited(make_config, monkeypatch, caplog):
@@ -2050,14 +2109,29 @@ def test_fetch_failure_still_closes_main_client(make_config):
 
 
 def test_deferred_dispatch_is_logged(make_config, caplog):
+    both_in_flight = threading.Barrier(2, timeout=5)
+
+    def fingerprint(_client, _repo, number, _authorized, _skip):
+        both_in_flight.wait()
+        return (f"h{number}", _HASH_A)
+
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        _run_scan(
-            make_config,
-            listed=[_open_pr(1), _open_pr(2)],
-            fingerprints={1: ("h1", _HASH_A), 2: ("h2", _HASH_A)},
+        review.run(
+            make_config(github_token="t"),
             max_dispatches=1,
+            build_github=lambda _token, **_kwargs: _CLIENT,
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2)],
+            fingerprint=fingerprint,
+            read_state=lambda _repo, _numbers: {},
+            read_reverted=_no_reverted,
+            dispatch=lambda *_args, **_kwargs: None,
+            label_prs=_no_label_pass,
+            resolve_merge_rules=_merge_rules,
+            now=lambda: _NOW,
         )
 
+    # Both fingerprints are in flight when the first candidate takes the single slot, so the second
+    # candidate is deferred to the next tick, and the log says why.
     assert "dispatched review for PR #" in caplog.text
     assert "deferred PR #" in caplog.text
     assert "--max cap reached" in caplog.text
@@ -2419,10 +2493,12 @@ def test_pr_target_gate_refuses_a_path_scoped_author_whose_rule_does_not_cover_t
     assert "refusing --pr 5" in caplog.text
 
 
-def test_allow_untrusted_author_reviews_an_uncovered_path_scoped_pr_in_shadow(make_config):
+@pytest.mark.parametrize("max_dispatches", [None, 1], ids=["uncapped", "capped"])
+def test_allow_untrusted_author_reviews_an_uncovered_path_scoped_pr_in_shadow(make_config, max_dispatches):
     scan = _run_scan(
         make_config,
         pr=5,
+        max_dispatches=max_dispatches,
         fingerprints={5: ("headsha5", _HASH_A)},
         author=_SCOPED_AUTHOR,
         files={5: (_TORCH_FILE,)},
@@ -2783,10 +2859,12 @@ def test_a_pr_listed_on_a_base_trymerge_refuses_is_dispatched_for_no_author(make
     assert scan.dispatch_shadow == [(3, False)]
 
 
-def test_a_refused_pr_target_by_an_author_outside_every_rule_still_has_its_revert_revoked(make_config):
+@pytest.mark.parametrize("max_dispatches", [None, 1], ids=["uncapped", "capped"])
+def test_a_refused_pr_target_by_an_author_outside_every_rule_still_has_its_revert_revoked(make_config, max_dispatches):
     scan = _run_scan(
         make_config,
         pr=5,
+        max_dispatches=max_dispatches,
         fingerprints={5: ("headsha5", _HASH_A)},
         author="Dave",
         fetched_labels={5: ("Reverted",)},
@@ -3548,7 +3626,7 @@ def test_a_scan_without_a_memory_logs_no_fingerprint_cache_counts(make_config, c
     assert "fingerprints:" not in caplog.text
 
 
-def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_cache_hits(make_config):
+def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_cache_hits(make_config, monkeypatch):
     cached = [_open_pr(1, updated_at=_FRESH), _open_pr(2, updated_at=_FRESH)]
     uncached = [_open_pr(n, updated_at=_FRESH) for n in range(3, 3 + 2 * review_finish._FINGERPRINT_WORKERS)]
     states = {
@@ -3559,6 +3637,7 @@ def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_
         pr.number: (f"headsha{pr.number}", _HASH_A) for pr in cached
     }
     memory = _warm_memory(make_config, cached, cached_fingerprints, states)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
 
     scan = _run_scan(
         make_config,
@@ -3569,11 +3648,11 @@ def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_
         memory=memory,
     )
 
-    # Their older LANDs rank the cached PRs stalest, yet they settle before anything is submitted, so the
-    # first worker-sized batch goes to the changed uncached PRs and the cap of one stops submission there.
-    # Submitted with the rest, PRs 1 and 2 would take two of that batch's slots.
+    # Their older LANDs rank the cached PRs stalest and they are walked first, yet they settle without a
+    # fingerprint, so the one worker goes to the changed uncached PR3 and its candidate takes the cap of
+    # one, closing submission. Submitted, PRs 1 and 2 would have taken the worker first.
     assert scan.dispatched == [(3, "headsha3", _HASH_B, DEFAULT_DISPATCH_REF)]
-    assert sorted(scan.fingerprinted) == list(range(3, 3 + review_finish._FINGERPRINT_WORKERS))
+    assert scan.fingerprinted == [3]
 
 
 def test_after_a_rate_limit_a_fast_tick_still_settles_its_cache_hits_and_abandons_the_rest(make_config, caplog):
@@ -3642,7 +3721,7 @@ def test_run_default_label_seam_is_the_label_pass():
     assert inspect.signature(review.run).parameters["label_prs"].default is verdict_labels.label_listed_prs
 
 
-@pytest.mark.parametrize("max_dispatches", [pytest.param(None, id="uncapped"), pytest.param(1, id="capped")])
+@pytest.mark.parametrize("max_dispatches", [pytest.param(None, id="uncapped"), pytest.param(5, id="capped")])
 def test_a_listing_tick_hands_the_label_pass_each_set_it_reads(make_config, max_dispatches):
     passes: list[verdict_labels.LabelPass] = []
     clock = _advancing_clock(_NOW, timedelta(seconds=1))

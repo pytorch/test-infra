@@ -814,3 +814,34 @@ def test_an_iteration_timeout_while_judging_a_cached_result_propagates(monkeypat
             states={1: _pr_state(1, run_id=1)},
             cache=_FakeCache({1: ("headsha1", _EVAL_HASH)}),
         )
+
+
+@pytest.mark.parametrize("outcome", [("headsha", "b" * 64), RuntimeError("fingerprint boom")], ids=["ok", "raises"])
+def test_fingerprint_task_hands_its_client_to_release_instead_of_the_pool(outcome):
+    pool: queue.Queue[Github] = queue.Queue()
+    client = cast("Github", object())
+    pool.put(client)
+    released: list[object] = []
+
+    def fingerprint(*_args):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    if isinstance(outcome, Exception):
+        with pytest.raises(RuntimeError, match="fingerprint boom"):
+            scan_runner._fingerprint_task(
+                fingerprint, pool, TARGET_REPO, 5, frozenset(), True, threading.Event(), released.append
+            )
+    else:
+        assert (
+            scan_runner._fingerprint_task(
+                fingerprint, pool, TARGET_REPO, 5, frozenset(), True, threading.Event(), released.append
+            )
+            == outcome
+        )
+
+    # A pipeline that stopped waiting on a hung fingerprint decides where the client goes, so the
+    # borrowed client never lands back in a pool that is already being closed.
+    assert released == [client]
+    assert pool.empty()
