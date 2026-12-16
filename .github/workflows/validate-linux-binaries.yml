@@ -174,7 +174,7 @@ jobs:
         source ../../test-infra/.github/scripts/validate_binaries.sh
 
   linux-poetry:
-    if: ${{ inputs.channel == 'release' }}
+    if: ${{ contains(fromJSON('["nightly", "test", "release"]'), inputs.channel) }}
     uses: ./.github/workflows/linux_job_v3.yml
     name: poetry-test
     with:
@@ -192,12 +192,14 @@ jobs:
         export TORCH_ONLY=${{ inputs.torchonly }}
         export INCLUDE_TORCHAUDIO=${{ inputs.include-torchaudio }}
         export RELEASE_VERSION=${{ inputs.version }}
+        export USE_ONLY_DL_PYTORCH_ORG=${{ inputs.use-only-dl-pytorch-org }}
+        export MATRIX_CHANNEL=${{ inputs.channel }}
         export TARGET_OS="linux"
         printf '%s\n' ${{ toJson(inputs.release-matrix) }} > release_matrix.json
 
-        # Poetry test is release-channel-only and covers a single
-        # stable-CUDA / Python 3.11 path. The full validate-binaries
-        # matrix above already covers every other combination via pip.
+        # Poetry test covers a single stable-CUDA / Python 3.11 path on each
+        # channel. The full validate-binaries matrix above already covers every
+        # other combination via pip.
         export MATRIX_PYTHON_VERSION="3.11"
         export MATRIX_GPU_ARCH_VERSION=$(python3 ../../test-infra/tools/scripts/get_stable_cuda_version.py --channel ${{ inputs.channel }})
 
