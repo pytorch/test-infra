@@ -107,7 +107,7 @@ done) or done (every step that is not informational is done, an `rc_scoped` one 
 RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
 `nightly_scan.py` and `triton_scan.py`) skip the in-flight checks, whether or not its milestone
 is still open. The nightly collector continues checking an unfinished release-channel
-validation (step 4.17) after the GA tag.
+validation (steps 4.17 and 4.18) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
 cannot read the state, scans the release as before.
@@ -129,7 +129,7 @@ cannot read the state, scans the release as before.
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_release_exists` | `repo`, `tag`, `assets` (optional) | a non-draft GitHub Release exists for the exact tag; with `assets`, it lists each named file as an uploaded asset, and the Source code (zip) and (tar.gz) archives |
 | `tag_workflow_run` | `repo`, `workflow`, `tag`, `events` (optional) | the newest run of `workflow` on the tag for each of `events` (default: every event that ran it) succeeded (below) |
-| `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
+| `github_workflow_run` | `repo`, `workflow`, `ref`, optional `channel` (`test`, `release`) and `use_only_dl_pytorch_org` (with `channel: release`) | the latest run on the ref succeeded; with `channel`, the latest Validate binaries run for that channel (below) |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `require_sha256` (below) | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
@@ -310,20 +310,26 @@ green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`sit
 
 Step 4.1 is done when the promoted wheels and libtorch archives are listed on
 download.pytorch.org (an `index_listing` check, like step 2.4 for the test channel).
-Step 4.17 validates them: after the release-day stable version update, dispatch Validate
-binaries on the test-infra release branch with `channel=release` and `os=all`. Leave
-`version` empty and `torchonly`, `include-torchaudio`, `use-wheel-variants` and
-`use-extra-index-url` set to `false`. Set `use-only-dl-pytorch-org` to `true` before the
-PyPI upload (step 4.2): with `false`, the matrix installs the stable CUDA Linux, the CPU
-Windows and macOS, and the aarch64 wheels from PyPI. Either value counts, and the evidence
-says when only download.pytorch.org was checked.
+Steps 4.17 and 4.18 validate them. After the release-day stable version update, dispatch
+Validate binaries on the test-infra release branch with `channel=release` and `os=all`.
+Leave `version` empty and `torchonly`, `include-torchaudio`, `use-wheel-variants` and
+`use-extra-index-url` set to `false`.
+
+- Step 4.17 needs a run with `use-only-dl-pytorch-org=true`, which installs everything
+  from download.pytorch.org. Dispatch it after promotion (step 4.1).
+- Step 4.18 needs a run with `use-only-dl-pytorch-org=false`, which installs the stable
+  CUDA Linux, the CPU Windows and macOS, and the aarch64 wheels from PyPI. Dispatch it
+  after the PyPI upload (step 4.2).
+
+The check's `use_only_dl_pytorch_org` (release channel only) selects the run; a check
+without it accepts either.
 The collector uses the newest completed run whose title records those inputs and whose
 dispatch commit declares the expected `CURRENT_STABLE_VERSION`. On `release/2.16`, the
 matrix generator checks out the release branch when its job runs. A queued run or rerun
 can therefore use version settings changed after dispatch.
 
-PyTorch 2.15.0 keeps its original listing check and has no step 4.17. The 2.15.1 release
-was cancelled.
+PyTorch 2.15.0 keeps its original listing check and has no steps 4.17 and 4.18. The 2.15.1
+release was cancelled.
 [Release announcement](https://dev-discuss.pytorch.org/t/no-pytorch-2-15-1-release/3536)
 
 Steps 2.5 and 3.4 use `channel=test`,

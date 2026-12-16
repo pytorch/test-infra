@@ -929,6 +929,42 @@ class TestReleaseChannelValidation(TestCase):
                 self.assertIs(details["use_only_dl_pytorch_org"], evidence_note)
                 self.assertEqual("download.pytorch.org only" in evidence, evidence_note)
 
+    def test_steps_4_17_and_4_18_each_need_their_own_index_choice(self):
+        base = {
+            **TestWorkflowStepRows.config["steps"][0]["check"],
+            "channel": "release",
+        }
+        dl_only_run = workflow_run(
+            1,
+            "2026-11-17T07:00:00Z",
+            "success",
+            head_sha="a" * 40,
+            display_title=self.title.replace(
+                "use-only-dl-pytorch-org=false", "use-only-dl-pytorch-org=true"
+            ),
+        )
+        with mock.patch(
+            "analytics.nightly_scan.workflow_stable_version", return_value="2.16.0"
+        ):
+            status, evidence, _, details = workflow_run_result(
+                {**base, "use_only_dl_pytorch_org": True}, [dl_only_run], "2.16.0"
+            )
+            self.assertEqual((status, details["run_id"]), ("done", 1))
+            self.assertIn("download.pytorch.org only", evidence)
+            status, evidence, _, _ = workflow_run_result(
+                {**base, "use_only_dl_pytorch_org": False}, [dl_only_run], "2.16.0"
+            )
+            self.assertEqual(status, "todo")
+            self.assertIn("os=all and use-only-dl-pytorch-org=false", evidence)
+            pypi_run = {**dl_only_run, "id": 2, "display_title": self.title}
+            status, evidence, _, details = workflow_run_result(
+                {**base, "use_only_dl_pytorch_org": False},
+                [dl_only_run, pypi_run],
+                "2.16.0",
+            )
+            self.assertEqual((status, details["run_id"]), ("done", 2))
+            self.assertIn("download.pytorch.org and PyPI", evidence)
+
     def test_tagged_only_scan_skips_archived_releases_before_network_requests(self):
         tags = mock.Mock(side_effect=OSError("GitHub unavailable"))
         events = mock.Mock(side_effect=OSError("ClickHouse unavailable"))
@@ -964,10 +1000,11 @@ class TestReleaseChannelValidation(TestCase):
                     {},
                     {},
                     {
-                        ("4.17", ""): {
+                        (step_id, ""): {
                             "status": "done",
                             "check_type": "github_workflow_run",
                         }
+                        for step_id in ("4.17", "4.18")
                     },
                 ]
             ),
@@ -997,7 +1034,8 @@ class TestReleaseChannelValidation(TestCase):
             )
         self.assertEqual(
             [(row["step_id"], row["rc"], row["status"]) for row in rows],
-            [("4.17", "", "done")],
+            # the run installs from PyPI too (use-only-dl-pytorch-org=false)
+            [("4.18", "", "done")],
         )
 
     def test_explicit_ga_scan_preserves_2_15_and_replaces_legacy_green_for_2_16(self):
@@ -1233,6 +1271,7 @@ class TestConfig(TestCase):
             ("2.6", None),
             ("3.4", "test"),
             ("4.17", "release"),
+            ("4.18", "release"),
         ):
             with self.subTest(step_id=step_id):
                 self.assertEqual(steps[step_id]["check"]["ref"], "{branch}")

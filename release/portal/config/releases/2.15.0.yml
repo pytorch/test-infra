@@ -30,8 +30,8 @@ dates:
   final_rc: 2026-10-19
   ga: 2026-10-28
 
-# Predates the release-channel Validate binaries step (4.17).
-remove: ["4.17"]
+# Predates the release-channel Validate binaries steps (4.17 and 4.18).
+remove: ["4.17", "4.18"]
 
 override:
   "4.1":

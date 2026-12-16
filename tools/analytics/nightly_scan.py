@@ -63,9 +63,10 @@ VIABLE_STRICT_CHECK_TYPE = "viable_strict_lag"
 RC_CHECK_TYPE = "rc_binaries"
 WORKFLOW_RUN_CHECK_TYPE = "github_workflow_run"
 # The inputs a release-channel Validate binaries run must record in its title
-# (validate-binaries.yml run-name). use-only-dl-pytorch-org may be either: true checks
-# only download.pytorch.org, which is all there is to check before the PyPI upload
-# (step 4.2); false also installs the PyPI wheels.
+# (validate-binaries.yml run-name). use-only-dl-pytorch-org=true checks only
+# download.pytorch.org (step 4.17, before the PyPI upload); false also installs wheels
+# from PyPI (step 4.18). A check's `use_only_dl_pytorch_org` picks one; without it,
+# either counts.
 RELEASE_VALIDATION_INPUTS = {
     "channel": ("release",),
     "os": ("all",),
@@ -509,6 +510,7 @@ def workflow_run_result(
     channel = check.get("channel")
     if channel:
         details["channel"] = channel
+    dl_only = check.get("use_only_dl_pytorch_org")
     runs = sorted(
         (
             run
@@ -526,6 +528,10 @@ def workflow_run_result(
             inputs = release_validation_inputs(title)
             if (
                 inputs is None
+                or (
+                    dl_only is not None
+                    and inputs["use-only-dl-pytorch-org"] != str(dl_only).lower()
+                )
                 or not sha
                 or workflow_stable_version(check["repo"], sha) != release
             ):
@@ -541,13 +547,19 @@ def workflow_run_result(
         break
     else:
         if channel == "release":
+            source = (
+                f"use-only-dl-pytorch-org={str(dl_only).lower()}"
+                if dl_only is not None
+                else ""
+            )
             return (
                 "todo",
-                f"No release-channel {check['workflow']} run for {release} on {check['ref']}. "
-                "Dispatch Validate binaries on that branch with channel=release and os=all. "
-                "Leave version, torchonly, include-torchaudio, use-wheel-variants, and "
-                "use-extra-index-url at their defaults. Set use-only-dl-pytorch-org to "
-                "true before the PyPI upload.",
+                f"No release-channel {check['workflow']} run for {release} on "
+                f"{check['ref']}{f' with {source}' if source else ''}. Dispatch Validate "
+                f"binaries on that branch with channel=release, os=all"
+                f"{f' and {source}' if source else ''}. Leave version, torchonly, "
+                "include-torchaudio, use-wheel-variants, and use-extra-index-url at "
+                "their defaults.",
                 f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}",
                 details,
             )
@@ -569,9 +581,11 @@ def workflow_run_result(
     evidence = f"{check['workflow']} run {run['id']} on {check['ref']} {conclusion}"
     if channel == "release":
         source = (
-            ", download.pytorch.org only" if details["use_only_dl_pytorch_org"] else ""
+            "download.pytorch.org only"
+            if details["use_only_dl_pytorch_org"]
+            else "download.pytorch.org and PyPI"
         )
-        evidence += f" (release channel, {release}{source})"
+        evidence += f" (release channel, {release}, {source})"
     return (
         "done" if conclusion in WORKFLOW_GREEN else "blocked",
         evidence,

@@ -626,16 +626,29 @@ steps:
     check: {type: release_test_pr, repo: pytorch/tutorials, title_regex: '(?i)stable binaries.*(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
   - id: "4.17"
     phase: 4
-    name: Validate Binaries workflow is green on the release channel
+    name: Validate Binaries workflow is green on the release channel (download.pytorch.org only)
     tier: A
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
     depends_on: ["4.1"]
     window: {opens: branch_cut}
     runbook: {url: "https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml"}
-    # A channel=release, os=all run on the test-infra release branch, dispatched after
-    # CURRENT_STABLE_VERSION is moved to the release (see the README).
-    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release}
+    # A channel=release, os=all Validate binaries run on the test-infra release branch with
+    # use-only-dl-pytorch-org=true, dispatched after CURRENT_STABLE_VERSION is moved to the
+    # release (see the README).
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release, use_only_dl_pytorch_org: true}
+  - id: "4.18"
+    phase: 4
+    name: Validate Binaries workflow is green on the release channel (download.pytorch.org and PyPI)
+    tier: A
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.1", "4.2"]
+    window: {opens: branch_cut}
+    runbook: {url: "https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml"}
+    # The same run with use-only-dl-pytorch-org=false, after the PyPI upload: the stable
+    # CUDA Linux, CPU Windows and macOS, and aarch64 wheels are installed from PyPI.
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release, use_only_dl_pytorch_org: false}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"
