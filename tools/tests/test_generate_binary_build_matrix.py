@@ -8,7 +8,9 @@ from tools.scripts.generate_binary_build_matrix import (
     generate_build_matrix,
     OSDC_RUNNERS,
     parse_version,
+    PYPI_UNPUBLISHED_PYTHON_ARCHES,
     ROCM_ARCHES_DICT,
+    STABLE_CUDA_VERSIONS,
     TORCH_ONLY_DESIRED_CUDA,
     validation_runner,
 )
@@ -247,6 +249,40 @@ class GenerateBuildMatrixTest(TestCase):
     def test_nightly_validation_matrix_still_installs_torchvision(self):
         for _, command in self._install_commands("nightly", getting_started=False):
             self.assertIn("torch torchvision", command)
+
+    def test_release_aarch64_uses_pypi_only_for_cpu_and_stable_cuda(self):
+        # PyPI has one linux-aarch64 torch, the stable-CUDA build. CPU and stable
+        # CUDA install from PyPI; the other CUDA versions need download.pytorch.org,
+        # as on x86.
+        out = generate_build_matrix(
+            "wheel",
+            "linux-aarch64",
+            "release",
+            "enable",
+            "disable",
+            "enable",
+            "disable",
+            "false",
+            "false",
+            "disable",
+        )
+        stable = f"{STABLE_CUDA_VERSIONS['release']}-aarch64"
+        seen_non_stable = False
+        for entry in out["include"]:
+            if entry["python_version"] in PYPI_UNPUBLISHED_PYTHON_ARCHES:
+                continue
+            on_pypi = "--index-url" not in entry["installation"]
+            if entry["gpu_arch_type"] == "cpu-aarch64" or (
+                entry["gpu_arch_version"] == stable
+            ):
+                self.assertTrue(on_pypi, entry)
+            else:
+                seen_non_stable = True
+                self.assertIn(
+                    f"--index-url https://download.pytorch.org/whl/{entry['desired_cuda']}",
+                    entry["installation"],
+                )
+        self.assertTrue(seen_non_stable)
 
     def test_python_3_15_excluded_on_windows_arm64(self):
         # windows-arm64 pins its own short version list.
