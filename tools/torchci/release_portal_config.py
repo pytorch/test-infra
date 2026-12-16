@@ -109,7 +109,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     },
     "github_workflow_run": {
         "required": {"repo", "workflow", "ref"},
-        "optional": {"channel"},
+        "optional": {"channel", "use_only_dl_pytorch_org"},
     },
     "index_listing": {
         "required": {"index", "channel", "package_types"},
@@ -327,6 +327,14 @@ def _check_errors(where: str, check: Any) -> List[str]:
             )
     elif ctype == "github_workflow_run":
         one_of("channel", CHANNELS)
+        # which indexes a release-channel Validate binaries run installs from
+        if "use_only_dl_pytorch_org" in check and (
+            not isinstance(check["use_only_dl_pytorch_org"], bool)
+            or check.get("channel") != "release"
+        ):
+            errors.append(
+                f"{where}: check github_workflow_run `use_only_dl_pytorch_org` must be true or false, with channel: release"
+            )
     elif ctype == "index_listing":
         one_of("index", INDEXES)
         one_of("channel", CHANNELS)

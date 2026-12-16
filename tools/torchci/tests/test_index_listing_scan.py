@@ -1085,6 +1085,69 @@ class TestCommand(TestCase):
         self.assertEqual((event["step_id"], event["status"]), ("4.12", "done"))
         self.assertEqual(json.loads(event["details"])["missing_artifacts"], 1)
 
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    def test_steps_listing_the_same_files_record_them_once(self):
+        sha = "a" * 40
+        listing = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel", "libtorch"],
+        }
+        target = {"release": RELEASE, "ref": "v2.16.0", "sha": sha, "rc": ""}
+        steps = [
+            {"id": "4.1", "check": listing},
+            {"id": "4.12", "check": {**listing, "require_sha256": True}},
+        ]
+        writer = Mock()
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=target),
+            load_build_matrix=Mock(return_value=object()),
+            load_resolved=Mock(return_value={"steps": steps}),
+            previous_release=Mock(return_value=None),
+            baseline_sizes=Mock(return_value={}),
+            open_release_milestones=Mock(return_value={RELEASE}),
+            collection_stop_reason=Mock(return_value=None),
+            collect_step=Mock(
+                return_value=(
+                    [ExpectedArtifact(KEY, URL)],
+                    [ListedArtifact(KEY, URL, 100, sha256="0" * 64)],
+                    [],
+                )
+            ),
+            insert_clickhouse_rows=writer,
+            write_step_summary=Mock(),
+        ), patch.object(
+            scan.subprocess, "check_output", return_value=sha
+        ), redirect_stdout(io.StringIO()):
+            result = scan.main(
+                [
+                    "--release",
+                    RELEASE,
+                    "--pytorch-path",
+                    "/unused",
+                    "--write-to-clickhouse",
+                ]
+            )
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            [call.args[0] for call in writer.call_args_list],
+            [
+                "misc.release_artifact_observation",
+                "misc.release_event",
+                "misc.release_event",
+            ],
+        )
+        self.assertEqual(
+            [
+                call.args[1][0]["step_id"]
+                for call in writer.call_args_list
+                if call.args[0] == "misc.release_event"
+            ],
+            ["4.1", "4.12"],
+        )
+
     @patch.dict(
         scan.os.environ,
         {"CLICKHOUSE_ENDPOINT": "https://example.test", "GITHUB_STEP_SUMMARY": ""},
