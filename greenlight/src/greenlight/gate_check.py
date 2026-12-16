@@ -112,7 +112,14 @@ def _writers_override(
     if not approvers:
         return held
     required = gate_rules.read_required_approvals(client, target.repo)
-    holders = [login for login in approvers if writers.holds_write(client, target.repo, login)]
+    holders: list[str] = []
+    for checked, login in enumerate(approvers):
+        if len(holders) + len(approvers) - checked < required:
+            return held
+        if writers.holds_write(client, target.repo, login):
+            holders.append(login)
+        if len(holders) >= required:
+            break
     if len(holders) < required:
         return held
     return GateDecision(

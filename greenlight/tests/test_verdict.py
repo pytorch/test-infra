@@ -11,6 +11,7 @@ import pytest
 from github import GithubException, RateLimitExceededException
 
 from greenlight import (
+    author_eligibility,
     comment_format,
     constants,
     gate_rules,
@@ -2804,6 +2805,7 @@ def test_a_land_whose_approval_was_withdrawn_records_and_comments_but_leaves_its
 
     def withdrawn(*args: Any, **kwargs: Any) -> bool:
         approved.append(kwargs["head_sha"])
+        assert kwargs["stack_resolver"] is author_eligibility.STACK_RESOLVER
         return False
 
     monkeypatch.setattr(land_approval, "approve", withdrawn)

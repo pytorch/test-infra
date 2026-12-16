@@ -74,8 +74,9 @@ def judge(
     2. The base is not ``TARGET_BRANCH``: unbacked.
     3. It was not given on ``head`` (``approvals.on_commit``). ``gate_passed()``, called only here, says whether a
        ``GATE_CHECK_NAME`` check run on ``head`` completed with success (None: it could not be read). With the
-       rules unknown, or no answer: unknown. A passed check never saw this approval: unbacked. Otherwise held: the
-       gate holds the merge on it until the head's own review approves again or revokes it.
+       rules unknown, or no answer: unknown. A passed check either never saw this approval or passed on writers'
+       approvals of the head: unbacked. Otherwise held: the gate holds the merge on it until the head's own
+       review approves again or revokes it.
     4. ``ledger_known`` is False (the ledger could not be read, so ``gate`` and ``ledger_newest`` say nothing):
        unknown.
     5. ``gate``, the PR's latest non-shadow row, is a LAND on ``head``: backed.

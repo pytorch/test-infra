@@ -507,3 +507,32 @@ def test_without_a_client_a_writers_approval_does_not_pass_the_gate():
 
     assert _wait(requester, clock, timeout_minutes=1) == EXIT_FAILURE
     assert _RULES not in requester.urls
+
+
+def test_fewer_head_approvers_than_required_read_no_permission():
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), _human("alice")]])
+    requester._queues[_RULES] = [_rules(2)]
+
+    assert _wait_with_client(requester, clock) == EXIT_FAILURE
+    assert _permission("alice") not in requester.urls
+
+
+def test_enough_writers_end_the_permission_reads():
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), _human("alice"), _human("bob", id=3)]])
+    requester._queues[_RULES] = [_rules(1)]
+    requester._queues[_permission("alice")] = [{"permission": "write"}]
+    requester._queues[_permission("bob")] = [GithubException(502)]
+
+    assert _wait_with_client(requester, clock) == EXIT_OK
+    assert _permission("bob") not in requester.urls
+
+
+def test_a_bot_approval_of_the_head_never_passes_the_gate():
+    clock = _Clock()
+    bot = {"id": 2, "user": {"login": "other-app[bot]", "type": "Bot"}, "state": "APPROVED", "commit_id": HEAD}
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), bot]])
+
+    assert _wait_with_client(requester, clock) == EXIT_FAILURE
+    assert _RULES not in requester.urls

@@ -1092,3 +1092,31 @@ def test_a_failed_native_stack_lookup_drops_the_pr_as_a_failed_read():
 
     assert resolved == []
     assert failed == [1]
+
+
+def test_a_gate_repos_feed_tick_reads_the_live_base_without_a_native_stack_lookup():
+    memory = _memory_marked(timedelta(minutes=20))
+    gate_feed_repo = replace(_FEED_REPO, repo="pytorch/vision", safety="gate", mode="shadow")
+    failed: list[int] = []
+
+    def resolve_for(number: int) -> NoReturn:
+        raise AssertionError("a gate repo's strict base never needs a native stack's trunk")
+
+    listing = pr_listing.select_listing(
+        gate_feed_repo,
+        memory=memory,
+        pr=None,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=lambda repo, authors, cutoff: _STACK_FEED,
+        fetch_reverted=list,
+        fetch_pr=lambda number: _LivePR("stack-below", None),
+        failed=failed,
+        cancel_event=threading.Event(),
+        resolve_trunk_for_pr=resolve_for,
+    )
+
+    assert listing.feed is not None
+    assert [(pr.base_ref, pr.base_accepted) for pr in listing.feed] == [("stack-below", False)]
+    assert failed == []

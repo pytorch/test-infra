@@ -244,7 +244,7 @@ def select_listing(
                 fetch_pr=fetch_pr,
                 failed=failed,
                 cancel_event=cancel_event,
-                resolve_trunk_for_pr=resolve_trunk_for_pr,
+                resolve_trunk_for_pr=None if entry.strict_base else resolve_trunk_for_pr,
             )
             return TickListing(full_tick=False, feed=_with_reverted(prs, reverted), event_counts=feed.event_counts)
         full_tick = memory.full_tick_due(listed_at)

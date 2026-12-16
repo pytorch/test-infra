@@ -597,6 +597,7 @@ def test_head_approvers_are_the_other_reviewers_whose_latest_counted_review_appr
         _record(9, login=None, type=None),
         _record(10, login="", type="User"),
         _record(11, login="erin", type="User", commit_id=HEAD.upper()),
+        _record(12, login="other-app[bot]", type="Bot"),
     ]
 
     assert head_approvers(reviews, HEAD) == ["alice", "dave", "erin"]

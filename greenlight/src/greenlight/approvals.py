@@ -27,6 +27,7 @@ REVIEW_STATE_APPROVED = "APPROVED"
 
 _UNCOUNTED_STATE = "COMMENTED"
 _BOT_USER_TYPE = "Bot"
+_USER_TYPE = "User"
 _PR_STATE_OPEN = "open"
 
 
@@ -126,14 +127,14 @@ def gate_decision(reviews: Iterable[GateReview], head_sha: str) -> GateDecision:
 
 
 def head_approvers(reviews: Iterable[GateReview], head_sha: str) -> list[str]:
-    """The logins other than GreenLight's whose latest review that is not COMMENTED is an approval on ``head_sha``.
+    """The User accounts other than GreenLight whose latest review that is not COMMENTED is an approval on ``head_sha``.
 
     One login per reviewer, as GitHub counts approvals; logins are compared in any case and kept as first listed.
     """
     latest: dict[str, tuple[str, GateReview]] = {}
     for review in reviews:
         user = review.user
-        if user is None or not user.login or review.state == _UNCOUNTED_STATE:
+        if user is None or not user.login or user.type != _USER_TYPE or review.state == _UNCOUNTED_STATE:
             continue
         folded = user.login.lower()
         if folded != GREENLIGHT_LOGIN.lower():

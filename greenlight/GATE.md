@@ -44,7 +44,8 @@ with the run's `GITHUB_TOKEN` alone, fork PRs included.
 reviews with conditional requests (an unchanged page answers 304, which costs no rate-limit request)
 and checks at once, then after 60, 120 and 240 seconds and every 300 seconds after. Any error counts as
 holding. It passes as soon as no live GreenLight approval on another commit remains (GreenLight
-dismissed it, or approved the head). When the PR's head has stayed on another commit for 5 minutes, or
+dismissed it, or approved the head), or as soon as writers approved the head as often as the branch's
+rules require. When the PR's head has stayed on another commit for 5 minutes, or
 the PR is closed on two reads 60 seconds apart, the run exits failing: its commit no longer decides a
 merge, and the run for the new head does. After `--timeout-minutes` (default 300, at most 340) it
 fails, naming the approval that still stands. A ruleset workflow never runs on a review, so an approval
@@ -121,9 +122,14 @@ On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verd
 4. A `NO_LAND`, or a `LAND` passed `--shadow`, dismisses every live GreenLight approval, those on older
    commits included.
 
-**When the gate fails for everyone** (a GitHub outage, a broken action pin), it blocks every PR that
-carries a GreenLight stamp on an older commit until a writer approves the head. A possible later
-improvement: GreenLight stops stamping new PRs on a repo while its gate runs keep failing.
+**When the gate fails for everyone**, what it blocks depends on what broke. A broken workflow (a bad
+action pin, a checkout or install that fails, a GitHub Actions outage) fails every run before
+`gate-check` decides anything, so it blocks every PR on `main`, writer approvals included, until the
+workflow's pin is fixed in the ruleset or Actions recover. A stalled or failing GreenLight with a
+healthy gate blocks only the PRs that carry a GreenLight stamp on an older commit, until writers approve
+the head as often as the rules require; a run that already timed out needs a re-run by hand after
+that. A possible later improvement: GreenLight stops stamping new PRs on a repo while its gate runs keep
+failing.
 
 **Noise on a gate repo.** Every push that gets a new `LAND` costs a new approval and a dismissal of the
 old one: the gate holds on any GreenLight approval on an older commit, so the stamp must leave it. A
@@ -214,9 +220,10 @@ reviewed in shadow and never approved.
 
 **When the review of a new head does not end in a verdict** (it failed for good, the PR became a draft,
 its author left the cohort, a human decided it, a `Stale` label), the old approval stays held and the
-gate fails at its timeout; a re-run holds again. To land such a PR without GreenLight, a writer
-dismisses GreenLight's old approval and re-runs the gate, which then passes; the PR still needs an
-approval under the repo's own rules.
+gate fails at its timeout; a re-run holds again. To land such a PR without GreenLight, writers approve
+the head as often as the repo's rules require and re-run the gate, which then passes; or a writer
+dismisses GreenLight's old approval and re-runs the gate, after which the PR still needs an approval
+under the repo's own rules.
 
 **Windows the gate does not close**, each withdrawn by the record job's re-read or the backing check's
 next scan:
@@ -228,7 +235,10 @@ next scan:
 - a PR retargeted from `main` to a branch whose own rules accept one approval but do not require the
   gate (GitHub keeps approvals on a retarget unless the branch dismisses stale ones);
 - an approval an old record job posts when re-run by hand after a newer `NO_LAND`, which waits on the
-  ledger like any fresh approval before it is withdrawn.
+  ledger like any fresh approval before it is withdrawn;
+- a gate passed by writers' approvals of the head while GreenLight's old approval still stands: if a
+  writer's approval is then dismissed without a push, the old stamp counts again until the backing
+  check, which sees the gate's passed run on the head, dismisses it about a scan later.
 
 **A withdrawal is not undone.** An approval withdrawn while its `LAND` still stands (the ledger stalled
 past 30 minutes, the gate found not enforced) is not given again while the PR's fingerprint is
