@@ -104,6 +104,13 @@
       "xpu"
     ]
   ],
+  "test_benchmark_sub_kernels_captures_on_current_stream (__main__.MultiKernelTestOnlyCuda)": [
+    "209983",
+    "https://github.com/pytorch/pytorch/issues/209983",
+    [
+      "xpu"
+    ]
+  ],
   "test_blockwise_mxfp8_special_scales_M_128_xpu (__main__.TestFP8MatmulDeviceXPU)": [
     "206152",
     "https://github.com/pytorch/pytorch/issues/206152",
@@ -176,6 +183,13 @@
     [
       "linux",
       "rocm"
+    ]
+  ],
+  "test_coalesce_accepts_large_tensor_xpu_float32 (__main__.TestSparseXPU)": [
+    "206912",
+    "https://github.com/pytorch/pytorch/issues/206912",
+    [
+      "xpu"
     ]
   ],
   "test_codegen_per_stream_alignment_copy_multi_stream (__main__.TestUserStreamCompile)": [
@@ -1010,6 +1024,11 @@
     "https://github.com/pytorch/pytorch/issues/188710",
     []
   ],
+  "test_main_loop_scaling_shape1_use_fast_accum_False_scaling_block_sizes1_cuda (__main__.TestFP8LoweringCUDA)": [
+    "188712",
+    "https://github.com/pytorch/pytorch/issues/188712",
+    []
+  ],
   "test_main_loop_scaling_shape1_use_fast_accum_False_scaling_block_sizes2_cuda (__main__.TestFP8LoweringCUDA)": [
     "188713",
     "https://github.com/pytorch/pytorch/issues/188713",
@@ -1061,6 +1080,13 @@
   "test_matmul_output_precision (__main__.TestNativeMatmulRowReduction)": [
     "203499",
     "https://github.com/pytorch/pytorch/issues/203499",
+    [
+      "xpu"
+    ]
+  ],
+  "test_matmul_output_precision_xpu (__main__.TestNativeMatmulRowReductionXPU)": [
+    "209984",
+    "https://github.com/pytorch/pytorch/issues/209984",
     [
       "xpu"
     ]
@@ -1266,6 +1292,13 @@
   "test_row_reduction_output_precision (__main__.TestNativeMatmulRowReduction)": [
     "203500",
     "https://github.com/pytorch/pytorch/issues/203500",
+    [
+      "xpu"
+    ]
+  ],
+  "test_row_reduction_output_precision_xpu (__main__.TestNativeMatmulRowReductionXPU)": [
+    "209985",
+    "https://github.com/pytorch/pytorch/issues/209985",
     [
       "xpu"
     ]
