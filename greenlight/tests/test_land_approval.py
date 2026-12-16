@@ -95,9 +95,7 @@ class _Client:
         return self.fresh
 
 
-def _approve(
-    client: _Client, pr: _PR, *, strict_base: bool = True, keep_standing: bool | None = None, bot_login: str = _BOT
-) -> bool:
+def _approve(client: _Client, pr: _PR, *, gate: bool = True, bot_login: str = _BOT) -> bool:
     return land_approval.approve(
         cast("VerdictClient", client),
         cast("VerdictPR", cast("Any", pr)),
@@ -105,8 +103,7 @@ def _approve(
         number=7,
         head_sha=_HEAD,
         bot_login=bot_login,
-        strict_base=strict_base,
-        keep_standing=not strict_base if keep_standing is None else keep_standing,
+        gate=gate,
     )
 
 
@@ -134,7 +131,7 @@ def test_live_approvals_all_on_the_reviewed_head_are_left_as_they_are_on_a_pytor
     pr = _PR(events, reviews=standing)
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert _approve(_Client(events), pr, strict_base=False) is True
+        assert _approve(_Client(events), pr, gate=False) is True
 
     # Nothing to re-read either: no approval was posted.
     assert events == []
@@ -168,7 +165,7 @@ def test_a_pytorchbot_repo_keeps_greenlights_approval_only_when_its_counted_revi
             review.user = None
     pr = _PR(events, reviews=standing)
 
-    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, strict_base=False)
+    _approve(_Client(events, reread_error=AssertionError("re-read")), pr, gate=False)
 
     assert (pr.pinned == []) is kept
 
@@ -186,7 +183,7 @@ def test_a_pytorchbot_repo_keeps_a_counted_approval_on_any_commit(commits):
     standing = [_Review(i, _BOT, "APPROVED", commit, events) for i, commit in enumerate(commits, start=1)]
     pr = _PR(events, reviews=standing)
 
-    assert _approve(_Client(events), pr, strict_base=False) is True
+    assert _approve(_Client(events), pr, gate=False) is True
 
     assert events == []
     assert pr.pinned == []
@@ -232,9 +229,9 @@ def test_an_approval_on_the_head_behind_a_newer_dismissed_review_is_given_again_
     dismissed = _Review(2, _BOT, "DISMISSED", _HEAD, events)
     pr = _PR(events, reviews=[older, dismissed])
 
-    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, strict_base=False)
+    _approve(_Client(events), pr, gate=False)
 
-    assert events == [f"approve:{_HEAD}", "reread:7"]
+    assert events == [f"approve:{_HEAD}"]
     assert older.state == "APPROVED"
     assert pr.review_reads == 1
 
@@ -251,17 +248,17 @@ def test_no_review_of_greenlights_yet_approves_without_dismissing():
 
 
 @pytest.mark.parametrize(
-    ("strict_base", "expected"),
+    ("gate", "expected"),
     [
         pytest.param(False, [], id="pytorchbot-keeps-it"),
         pytest.param(True, [f"approve:{_HEAD}", "reread:7", "dismiss:1"], id="gate-replaces-it"),
     ],
 )
-def test_a_live_approval_on_an_unknown_commit(strict_base, expected):
+def test_a_live_approval_on_an_unknown_commit(gate, expected):
     events: list[str] = []
     pr = _PR(events, reviews=[_Review(1, _BOT, "APPROVED", None, events)])
 
-    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, strict_base=strict_base)
+    _approve(_Client(events, fresh=_PR(events, reviews=pr.reviews)), pr, gate=gate)
 
     assert events == expected
 
@@ -279,33 +276,31 @@ def test_a_head_that_moved_by_the_re_read_dismisses_greenlights_approvals(caplog
     assert f"head {_HEAD} -> {_NEW}, base 'main' -> 'main'" in caplog.text
 
 
-def test_a_concurrent_record_jobs_approval_on_the_new_head_stands_while_the_one_just_posted_is_dismissed(caplog):
+def test_a_pytorchbot_repo_posts_its_pinned_approval_without_reading_the_pr_again(caplog):
     events: list[str] = []
-    pr = _PR(events)
-    newer = _Review(2, _BOT, "APPROVED", _NEW, events)
-    stale = _Review(3, _BOT, "APPROVED", _OLD, events)
-    comment = _Review(4, _BOT, "COMMENTED", _HEAD, events)
-    fresh = _PR(events, head=_NEW, reviews=pr.reviews)
-
-    def post_then_race(*, commit: Commit, body: str, event: str) -> _Review:
-        posted = _PR.create_review(pr, commit=commit, body=body, event=event)
-        pr.reviews.extend([newer, stale, comment])
-        return posted
-
-    pr.create_review = post_then_race  # type: ignore[method-assign]
+    stale = _Review(1, _BOT, "DISMISSED", _OLD, events)
+    pr = _PR(events, reviews=[stale])
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        assert _approve(_Client(events, fresh=fresh), pr, strict_base=False) is False
+        assert _approve(_Client(events, reread_error=AssertionError("re-read")), pr, gate=False) is True
 
-    # Job A posted on the head it reviewed; job B, which reviewed the newer head, approved it meanwhile.
-    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101", "dismiss:3"]
-    assert pr.reviews[0].dismissed_with == land_approval.MOVED_MESSAGE
-    assert stale.dismissed_with == land_approval.MOVED_MESSAGE
-    assert (newer.state, newer.dismissed_with, comment.dismissed_with) == ("APPROVED", None, None)
-    assert (
-        f"dismissed the approval just posted on {_REPO}#7 and 1 other greenlight approval(s) not on its new head {_NEW}"
-        in caplog.text
-    )
+    # trymerge's land guard lands only the head a LAND row names, so a PR that moved meanwhile gains nothing.
+    assert events == [f"approve:{_HEAD}"]
+    assert (pr.pinned, pr.reviews[-1].state) == ([_HEAD], "APPROVED")
+    assert f"approved {_REPO}#7 at {_HEAD}" in caplog.text
+
+
+def test_a_pytorchbot_repos_failed_approval_raises_without_reading_or_dismissing():
+    events: list[str] = []
+    standing = _Review(1, _BOT, "APPROVED", _OLD, events)
+    dismissed = _Review(2, _BOT, "DISMISSED", _OLD, events)
+    pr = _Refusing(events, reviews=[standing, dismissed])
+
+    with pytest.raises(RuntimeError, match="approve 422"):
+        _approve(_Client(events, reread_error=AssertionError("re-read")), pr, gate=False)
+
+    assert events == []
+    assert standing.state == "APPROVED"
 
 
 def test_a_gate_repo_whose_head_moved_by_the_re_read_dismisses_only_the_approval_just_posted(caplog):
@@ -333,9 +328,9 @@ def test_a_listing_that_omits_the_approval_just_posted_still_sees_it_dismissed()
     events: list[str] = []
     pr = _PR(events)
     stale = _Review(3, _BOT, "APPROVED", _OLD, events)
-    fresh = _PR(events, head=_NEW, reviews=[stale])
+    fresh = _PR(events, head=_NEW, base="release/2.9", reviews=[stale])
 
-    _approve(_Client(events, fresh=fresh), pr, strict_base=False)
+    _approve(_Client(events, fresh=fresh), pr)
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101", "dismiss:3"]
     assert pr.reviews[0].dismissed_with == land_approval.MOVED_MESSAGE
@@ -345,16 +340,15 @@ def test_a_lagging_listing_that_still_shows_the_approval_just_posted_does_not_di
     events: list[str] = []
     pr = _PR(events)
     lagging_copy = _Review(101, _BOT, "APPROVED", _HEAD, events)
-    fresh = _PR(events, head=_NEW, reviews=[lagging_copy])
+    fresh = _PR(events, head=_NEW, base="release/2.9", reviews=[lagging_copy])
 
-    _approve(_Client(events, fresh=fresh), pr, strict_base=False)
+    _approve(_Client(events, fresh=fresh), pr)
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
     assert lagging_copy.dismissed_with is None
 
 
-@pytest.mark.parametrize("strict_base", [True, False])
-def test_a_head_that_moved_onto_a_refused_base_dismisses_every_live_approval(strict_base):
+def test_a_head_that_moved_onto_a_refused_base_dismisses_every_live_approval():
     events: list[str] = []
     pr = _PR(events)
     newer = _Review(2, _BOT, "APPROVED", _NEW, events)
@@ -367,7 +361,7 @@ def test_a_head_that_moved_onto_a_refused_base_dismisses_every_live_approval(str
 
     pr.create_review = post_then_race  # type: ignore[method-assign]
 
-    assert _approve(_Client(events, fresh=fresh), pr, strict_base=strict_base) is False
+    assert _approve(_Client(events, fresh=fresh), pr) is False
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101", "dismiss:2"]
     assert newer.dismissed_with == land_approval.MOVED_MESSAGE
@@ -378,17 +372,12 @@ class _Unlistable(_PR):
         raise RuntimeError("reviews 502")
 
 
-@pytest.mark.parametrize(
-    ("fresh", "strict_base"),
-    [({"head": _NEW}, False), ({"base": "release/2.9"}, True)],
-    ids=["pytorchbot-head-moved", "base-refused"],
-)
-def test_a_failed_listing_after_the_re_read_withdraws_the_approval_just_posted_then_raises(caplog, fresh, strict_base):
+def test_a_failed_listing_after_the_re_read_withdraws_the_approval_just_posted_then_raises(caplog):
     events: list[str] = []
     pr = _PR(events)
 
     with caplog.at_level(logging.ERROR, logger="greenlight"), pytest.raises(RuntimeError, match="reviews 502"):
-        _approve(_Client(events, fresh=_Unlistable(events, **fresh)), pr, strict_base=strict_base)
+        _approve(_Client(events, fresh=_Unlistable(events, base="release/2.9")), pr)
 
     assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
     assert pr.reviews[0].dismissed_with == land_approval.MOVED_MESSAGE
@@ -397,25 +386,21 @@ def test_a_failed_listing_after_the_re_read_withdraws_the_approval_just_posted_t
 
 
 @pytest.mark.parametrize(
-    ("fresh", "strict_base", "dismissed"),
+    ("fresh", "dismissed"),
     [
-        pytest.param({"base": "release/2.9"}, False, True, id="pytorchbot-retarget-off-main"),
-        pytest.param({"base": "alice/part-1", "trunk": "main"}, True, True, id="gate-native-stack-on-main"),
-        pytest.param({"base": "alice/part-1", "trunk": "main"}, False, False, id="pytorchbot-native-stack-on-main"),
-        pytest.param({"base": "main"}, False, False, id="pytorchbot-native-stack-retargeted-to-main"),
-        pytest.param({"base": "main"}, True, False, id="gate-still-on-main"),
-        pytest.param({"base": "main", "default_branch": "trunk"}, True, True, id="gate-main-no-longer-the-default"),
-        pytest.param({"base": "main", "default_branch": "trunk"}, False, False, id="pytorchbot-ignores-the-default"),
+        pytest.param({"base": "release/2.9"}, True, id="retarget-off-main"),
+        pytest.param({"base": "alice/part-1", "trunk": "main"}, True, id="native-stack-on-main"),
+        pytest.param({"base": "main"}, False, id="still-on-main"),
+        pytest.param({"base": "main", "default_branch": "trunk"}, True, id="main-no-longer-the-default"),
     ],
 )
-def test_a_base_the_repos_rule_refuses_by_the_re_read_dismisses_greenlights_approvals(fresh, strict_base, dismissed):
+def test_a_base_the_gate_rule_refuses_by_the_re_read_dismisses_greenlights_approvals(fresh, dismissed):
     events: list[str] = []
-    pr = _PR(events, base="alice/part-1", trunk="main") if not strict_base else _PR(events)
+    pr = _PR(events)
     re_read = _PR(events, reviews=pr.reviews, **fresh)
 
-    assert _approve(_Client(events, fresh=re_read), pr, strict_base=strict_base) is not dismissed
+    assert _approve(_Client(events, fresh=re_read), pr) is not dismissed
 
-    # A gate repo accepts only main; on pytorch a native stack retargeted to main keeps its approval.
     assert events == [f"approve:{_HEAD}", "reread:7", *(["dismiss:101"] if dismissed else [])]
 
 
@@ -456,8 +441,7 @@ def test_a_failed_dismissal_after_a_failed_re_read_is_logged_and_the_read_error_
     assert str(record.exc_info[1]) == "dismiss 403"
 
 
-@pytest.mark.parametrize("strict_base", [False, True], ids=["pytorchbot", "gate"])
-def test_a_failed_dismissal_of_the_approval_just_posted_raises(strict_base):
+def test_a_failed_dismissal_of_the_approval_just_posted_raises():
     events: list[str] = []
     pr = _PR(events)
     client = _Client(events, fresh=_PR(events, head=_NEW, reviews=pr.reviews))
@@ -471,9 +455,9 @@ def test_a_failed_dismissal_of_the_approval_just_posted_raises(strict_base):
     pr.create_review = create_unremovable  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="dismiss 403"):
-        _approve(client, pr, strict_base=strict_base)
+        _approve(client, pr)
 
-    assert events[-1].startswith("dismiss:")
+    assert events[-1] == "dismiss:101"
 
 
 def test_a_gate_repos_failed_dismissal_of_the_others_after_confirming_is_logged_and_raised(caplog):
@@ -525,31 +509,19 @@ def test_a_failed_approval_on_an_unmoved_pr_re_reads_keeps_what_stands_on_its_he
     assert on_head.dismissed_with is None
 
 
-@pytest.mark.parametrize(
-    ("fresh", "strict_base", "dismissed"),
-    [
-        pytest.param({"head": _NEW}, False, ["dismiss:3"], id="pytorchbot-head-moved"),
-        pytest.param({"head": _NEW, "base": "release/2.9"}, False, ["dismiss:2", "dismiss:3"], id="pytorchbot-refused"),
-        pytest.param({"head": _NEW, "base": "release/2.9"}, True, ["dismiss:2", "dismiss:3"], id="gate-refused"),
-    ],
-)
-def test_a_failed_approval_after_the_pr_moved_dismisses_the_approvals_off_its_head_then_raises(
-    caplog, fresh, strict_base, dismissed
-):
+def test_a_failed_approval_after_the_pr_moved_onto_a_refused_base_dismisses_every_approval_then_raises(caplog):
     events: list[str] = []
     newer = _Review(2, _BOT, "APPROVED", _NEW, events)
     stale = _Review(3, _BOT, "APPROVED", _OLD, events)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"), pytest.raises(RuntimeError, match="approve 422"):
         _approve(
-            _Client(events, fresh=_PR(events, reviews=[newer, stale], **fresh)),
-            _Refusing(events),
-            strict_base=strict_base,
+            _Client(events, fresh=_PR(events, head=_NEW, base="release/2.9", reviews=[newer, stale])), _Refusing(events)
         )
 
-    assert events == ["reread:7", *dismissed]
+    assert events == ["reread:7", "dismiss:2", "dismiss:3"]
     assert stale.dismissed_with == land_approval.UNPOSTED_MESSAGE
-    assert f"greenlight's approval of {_REPO}#7 failed; dismissed {len(dismissed)} approval(s)" in caplog.text
+    assert f"greenlight's approval of {_REPO}#7 failed; dismissed 2 approval(s)" in caplog.text
 
 
 def test_a_gate_repos_failed_approval_on_an_unmoved_pr_dismisses_nothing_and_raises(caplog):
@@ -677,62 +649,3 @@ def test_gate_backs_no_land_by_another_account_and_reads_nothing(monkeypatch, ga
 
 def _refuse_client(token: str) -> NoReturn:
     raise AssertionError("a client was built")
-
-
-class _Resolver:
-    """A ``NativeStackResolver`` stand-in: every read's lookup finds the stack's trunk on ``trunk``."""
-
-    def __init__(self, trunk: str | None) -> None:
-        self.trunk = trunk
-        self.lookups: list[int] = []
-
-    def for_pr(self, client: object, repo: str, number: int) -> Any:
-        self.lookups.append(number)
-        return lambda pr: self.trunk
-
-
-@pytest.mark.parametrize(("resolver_trunk", "stands"), [("main", True), (None, False)])
-def test_a_native_stack_pr_whose_re_read_lacks_the_stack_stands_through_the_resolver(resolver_trunk, stands):
-    events: list[str] = []
-    pr = _PR(events, base="alice/part-1")
-    fresh = _PR(events, base="alice/part-1", reviews=pr.reviews)
-    resolver = _Resolver(resolver_trunk)
-
-    approved = land_approval.approve(
-        cast("VerdictClient", _Client(events, fresh=fresh)),
-        cast("VerdictPR", cast("Any", pr)),
-        repo=_REPO,
-        number=7,
-        head_sha=_HEAD,
-        bot_login=_BOT,
-        strict_base=False,
-        keep_standing=True,
-        stack_resolver=cast("Any", resolver),
-    )
-
-    assert approved is stands
-    assert resolver.lookups == [7]
-    assert pr.reviews[-1].state == ("APPROVED" if stands else "DISMISSED")
-
-
-def test_a_failed_post_on_a_native_stack_pr_keeps_what_its_trunk_on_main_keeps():
-    events: list[str] = []
-    applied = _Review(1, _BOT, "APPROVED", _HEAD, events)
-    fresh = _PR(events, base="alice/part-1", reviews=[applied])
-    resolver = _Resolver("main")
-
-    with pytest.raises(RuntimeError, match="approve 422"):
-        land_approval.approve(
-            cast("VerdictClient", _Client(events, fresh=fresh)),
-            cast("VerdictPR", cast("Any", _Refusing(events, base="alice/part-1"))),
-            repo=_REPO,
-            number=7,
-            head_sha=_HEAD,
-            bot_login=_BOT,
-            strict_base=False,
-            keep_standing=True,
-            stack_resolver=cast("Any", resolver),
-        )
-
-    assert applied.state == "APPROVED"
-    assert resolver.lookups == [7]

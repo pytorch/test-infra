@@ -215,7 +215,7 @@ it into `misc.greenlight_pr_state` — the command never writes ClickHouse direc
 repo's `.github/greenlight/config.yml` and checks its live GitHub identity ([REPOS.md](REPOS.md)),
 failing closed with no row if either check fails; unless `--shadow` or non-active/safety-only,
 [the record-time eligibility check](TRUSTED_AUTHORS.md) decides shadow next (failing closed too);
-after the row, a `LAND` approves (pinned to the reviewed head and re-read: [GATE.md](GATE.md)), or
+after the row, a `LAND` approves (pinned to the reviewed head, and on a gate repo re-read: [GATE.md](GATE.md)), or
 dismisses if shadow, and a non-shadow verdict sets its
 [`GL/*` label](STATUS_LABELS.md). Markers (`CANCELLED`, `FAILED`, `AI_REVIEW_STARTED`) emit the row
 without failing closed on config reads. The model's message is asked for as a short markdown outline
@@ -813,7 +813,7 @@ src/greenlight/
   approvals.py     # greenlight's own reviews: live approvals, the gate's predicate, the conditional review reader, dismissals
   gate_check.py    # `greenlight gate-check`: the poll the gate workflow runs (GATE.md)
   gate_rules.py    # whether a gate repo's branch rules enforce the gate
-  land_approval.py # the record job's approval: pinned to the reviewed head and re-read; on a gate repo re-given after a push (GATE.md)
+  land_approval.py # the record job's approval: pinned to the reviewed head; on a gate repo re-read and re-given after a push (GATE.md)
   approval_backing.py # a gate repo's scan check: dismiss approvals neither the ledger backs nor the gate holds on (backing_judge.py, backing_reads.py, backing_memory.py)
   clickhouse_client.py # ClickHouse connection helper for the service's read (SELECT) queries
   pr_hash.py       # eval_hash land-guard: deterministic PR fingerprint hash

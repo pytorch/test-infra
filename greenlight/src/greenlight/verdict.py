@@ -65,7 +65,6 @@ from greenlight import (
     verdict_input,
     verdict_labels,
 )
-from greenlight.author_eligibility import STACK_RESOLVER
 from greenlight.author_eligibility import has_eligible_author as has_eligible_author
 from greenlight.constants import ALLOWED_REASONS, STATUS_LAND, STATUS_NO_LAND, TERMINAL_STATUSES, VERDICT_STATUSES
 
@@ -324,9 +323,7 @@ def _run_full(
             number=request.pr_number,
             head_sha=request.head_sha,
             bot_login=request.bot_login,
-            strict_base=entry.strict_base,
-            keep_standing=entry.safety != "gate",
-            stack_resolver=STACK_RESOLVER,
+            gate=entry.safety == "gate",
         ):
             labelled = False
             logger.warning(

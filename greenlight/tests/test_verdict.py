@@ -11,7 +11,6 @@ import pytest
 from github import GithubException, RateLimitExceededException
 
 from greenlight import (
-    author_eligibility,
     comment_format,
     constants,
     gate_rules,
@@ -267,9 +266,9 @@ def test_full_land_emits_payload_then_approves(make_config, tmp_path):
     )
 
     assert captured["token"] == "tok"
-    # The PR read, the reviewed head's commit, and the re-read after the approval.
-    assert gh.get_repo_names == ["pytorch/pytorch", "pytorch/pytorch", "pytorch/pytorch"]
-    assert repo.get_pull_numbers == [7, 7]
+    # The PR read and the reviewed head's commit: a pytorchbot repo does not read the PR again after approving.
+    assert gh.get_repo_names == ["pytorch/pytorch", "pytorch/pytorch"]
+    assert repo.get_pull_numbers == [7]
     assert pr.review_commits == ["headsha"]
     # pytorch/pytorch delegates its status comment to Dr. CI, so only the merge gate acts.
     assert rec.events == ["emit", "review:APPROVE"]
@@ -1914,8 +1913,8 @@ def test_a_dry_run_verdict_writes_no_label(make_config, tmp_path, status, reason
         pytest.param(
             "LAND",
             "clean",
-            ["emit", "review:APPROVE", "dismiss:1001"],
-            "greenlight withdrew its approval of pytorch/pytorch#77; not labelling it",
+            ["emit", "review:APPROVE"],
+            "PR #77 moved off the reviewed head reviewed; the scan labels it",
             id="land",
         ),
         pytest.param(
@@ -2805,7 +2804,7 @@ def test_a_land_whose_approval_was_withdrawn_records_and_comments_but_leaves_its
 
     def withdrawn(*args: Any, **kwargs: Any) -> bool:
         approved.append(kwargs["head_sha"])
-        assert kwargs["stack_resolver"] is author_eligibility.STACK_RESOLVER
+        assert kwargs["gate"] is True
         return False
 
     monkeypatch.setattr(land_approval, "approve", withdrawn)

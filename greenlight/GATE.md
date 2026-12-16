@@ -101,24 +101,26 @@ How a ruleset workflow behaves (GitHub docs):
 On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verdict`):
 
 1. The approval is pinned to the reviewed commit (`commit_id`).
-2. Right after approving, the record job reads the PR again, finding a native stack's trunk the same
-   way its eligibility check does (`stack_lookup`). When its base is no longer accepted, it
-   dismisses the review it just created and every other live GreenLight approval. When its head moved,
-   it dismisses the review it just created, then, on a `pytorchbot` repo, every live GreenLight approval
-   not on the new head; on a gate repo the older approvals stay, for the new head's gate to hold on and
-   its own review to resolve. When that read fails, it dismisses the review it just created and fails.
-   When posting the approval fails, it reads the PR and dismisses what the new head or base invalidates
-   (on a gate repo, all of them on a refused base and none otherwise: an approval the failed post may
-   have applied is the backing check's to dismiss), then fails, so a failed record job leaves an older
-   approval standing and the gate holding.
+2. On a gate repo, right after approving, the record job reads the PR again. When its base is no
+   longer `main`, it dismisses the review it just created and every other live GreenLight approval.
+   When its head moved, it dismisses the review it just created; the older approvals stay, for the new
+   head's gate to hold on and its own review to resolve. When that read fails, it dismisses the review
+   it just created and fails. When posting the approval fails, it reads the PR and, on a base that is
+   no longer `main`, dismisses every live GreenLight approval (otherwise none: an approval the failed
+   post may have applied is the backing check's to dismiss), then fails, so a failed record job leaves
+   an older approval standing and the gate holding. A `LAND` whose approval the re-read withdrew sets no
+   `GL/*` label.
 3. On a `pytorchbot` repo it keeps an existing approval whenever GreenLight's latest review (the one
    pytorchbot's trymerge reads) is an approval, on whatever commit, and posts nothing: a `LAND` after a
    push leaves the old approval standing, as trymerge's land guard checks the ledger's head, not the
-   review's. Otherwise it approves, pinned, dismissing nothing first. On a gate repo it always approves
-   again, first, and dismisses the live GreenLight approvals older than the new one only once the
-   re-read confirms it stands on the head (a newer record job's approval stays): the new approval is
-   newer than a re-review's in-flight ledger rows, so the backing check waits for its `LAND` instead of
-   withdrawing an older approval. A `LAND` whose approval the re-read withdrew sets no `GL/*` label.
+   review's. Otherwise it approves, pinned, dismissing nothing, and does not read the PR again: that
+   same guard lands a PR GreenLight alone authorizes only on a `LAND` for the exact head it lands, so a
+   head that moved meanwhile gains nothing from the approval, and a failed read could only cost the PR
+   its `LAND`. A failed approval just fails the job. On a gate repo it always approves again, first, and
+   dismisses the live GreenLight approvals older than the new one only once the re-read confirms it
+   stands on the head (a newer record job's approval stays): the new approval is newer than a
+   re-review's in-flight ledger rows, so the backing check waits for its `LAND` instead of withdrawing
+   an older approval.
 4. A `NO_LAND`, or a `LAND` passed `--shadow`, dismisses every live GreenLight approval, those on older
    commits included.
 

@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 # The record job runs once per PR with no access to the scan's shared store, so its sticky
 # native-stack fallback lives in this process.
-STACK_RESOLVER = NativeStackResolver()
+_STACK_RESOLVER = NativeStackResolver()
 
 
 def has_eligible_author(
@@ -32,7 +32,7 @@ def has_eligible_author(
     minimum_role: MinimumRole = "write",
     author_type: str | None = None,
     strict_base: bool,
-    stack_resolver: NativeStackResolver = STACK_RESOLVER,
+    stack_resolver: NativeStackResolver = _STACK_RESOLVER,
 ) -> bool:
     """True when ``repo``'s eligibility source qualifies ``author`` and covers the PR as reviewed.
 
