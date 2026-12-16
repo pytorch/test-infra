@@ -25,6 +25,11 @@ mkdir test_poetry
 cd test_poetry
 poetry init --no-interaction --name test_poetry \
     --python ">=${MATRIX_PYTHON_VERSION},<3.$((${MATRIX_PYTHON_VERSION#*.} + 1))"
+if [[ ${USE_ONLY_DL_PYTORCH_ORG:-false} == 'true' ]]; then
+    # Like pip's --index-url: a primary source replaces PyPI for every package.
+    poetry source add --priority=primary pytorch \
+        "https://download.pytorch.org/whl/cu${MATRIX_GPU_ARCH_VERSION//./}"
+fi
 
 TEST_SUFFIX=""
 if [[ ${TORCH_ONLY} == 'true' ]]; then
