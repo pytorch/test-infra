@@ -11,7 +11,7 @@ pip install "numpy<3"
 # Pin Poetry to a released version. Installing from @main has caused
 # recurring CI flakes whenever Poetry's dev branch regresses. Bump
 # POETRY_VERSION deliberately when you want to upgrade.
-POETRY_VERSION="${POETRY_VERSION:-2.4.1}"
+POETRY_VERSION="${POETRY_VERSION:-2.5.3}"
 curl -sSL https://install.python-poetry.org | python3 - --version "${POETRY_VERSION}"
 export PATH="/root/.local/bin:$PATH"
 
@@ -25,6 +25,11 @@ mkdir test_poetry
 cd test_poetry
 poetry init --no-interaction --name test_poetry \
     --python ">=${MATRIX_PYTHON_VERSION},<3.$((${MATRIX_PYTHON_VERSION#*.} + 1))"
+if [[ ${USE_ONLY_DL_PYTORCH_ORG:-false} == 'true' ]]; then
+    # Like pip's --index-url: a primary source replaces PyPI for every package.
+    poetry source add --priority=primary pytorch \
+        "https://download.pytorch.org/whl/cu${MATRIX_GPU_ARCH_VERSION//./}"
+fi
 
 TEST_SUFFIX=""
 if [[ ${TORCH_ONLY} == 'true' ]]; then
