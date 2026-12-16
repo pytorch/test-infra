@@ -252,10 +252,9 @@ class GenerateBuildMatrixTest(TestCase):
         for _, command in self._install_commands("nightly", getting_started=False):
             self.assertIn("torch torchvision", command)
 
-    def test_release_aarch64_uses_pypi_only_for_cpu_and_stable_cuda(self):
-        # PyPI has one linux-aarch64 torch, the stable-CUDA build. CPU and stable
-        # CUDA install from PyPI; the other CUDA versions need download.pytorch.org,
-        # as on x86.
+    def test_release_aarch64_uses_pypi_only_for_stable_cuda(self):
+        # PyPI has one linux-aarch64 torch, the stable-CUDA build. As on x86, CPU
+        # (+cpu) and the other CUDA versions need download.pytorch.org.
         out = generate_build_matrix(
             "wheel",
             "linux-aarch64",
@@ -269,22 +268,20 @@ class GenerateBuildMatrixTest(TestCase):
             "disable",
         )
         stable = f"{STABLE_CUDA_VERSIONS['release']}-aarch64"
-        seen_non_stable = False
+        seen = set()
         for entry in out["include"]:
             if entry["python_version"] in PYPI_UNPUBLISHED_PYTHON_ARCHES:
                 continue
-            on_pypi = "--index-url" not in entry["installation"]
-            if entry["gpu_arch_type"] == "cpu-aarch64" or (
-                entry["gpu_arch_version"] == stable
-            ):
-                self.assertTrue(on_pypi, entry)
+            if entry["gpu_arch_version"] == stable:
+                seen.add("stable")
+                self.assertNotIn("--index-url", entry["installation"], entry)
             else:
-                seen_non_stable = True
+                seen.add(entry["gpu_arch_type"])
                 self.assertIn(
                     f"--index-url https://download.pytorch.org/whl/{entry['desired_cuda']}",
                     entry["installation"],
                 )
-        self.assertTrue(seen_non_stable)
+        self.assertEqual(seen, {"stable", "cpu-aarch64", "cuda-aarch64"})
 
     def test_python_3_15_excluded_on_windows_arm64(self):
         # windows-arm64 pins its own short version list.
