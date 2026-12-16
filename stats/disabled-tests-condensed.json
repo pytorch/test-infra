@@ -618,15 +618,6 @@
       "xpu"
     ]
   ],
-  "test_equivalent_template_code (__main__.BenchmarkMultiTemplateFusionGpuTest)": [
-    "166601",
-    "https://github.com/pytorch/pytorch/issues/166601",
-    [
-      "linux",
-      "rocm",
-      "slow"
-    ]
-  ],
   "test_event_record_after_input_mutation_non_escaping_cross_stream_wait_cuda (__main__.TestStreamsCUDA)": [
     "205509",
     "https://github.com/pytorch/pytorch/issues/205509",
@@ -1133,13 +1124,6 @@
       "xpu"
     ]
   ],
-  "test_perf_atomic_contention (__main__.TestPartitionedScatterOpt)": [
-    "193150",
-    "https://github.com/pytorch/pytorch/issues/193150",
-    [
-      "rocm"
-    ]
-  ],
   "test_pointwise_query_producer_head_dims0_xpu (__main__.TestFlexDecodingXPU)": [
     "198712",
     "https://github.com/pytorch/pytorch/issues/198712",
@@ -1192,22 +1176,6 @@
     "https://github.com/pytorch/pytorch/issues/205205",
     [
       "xpu"
-    ]
-  ],
-  "test_remove_noop_slice_negative_start_cuda (__main__.GPUTests)": [
-    "205131",
-    "https://github.com/pytorch/pytorch/issues/205131",
-    [
-      "linux",
-      "rocm"
-    ]
-  ],
-  "test_remove_noop_slice_scatter_negative_start_cuda (__main__.GPUTests)": [
-    "205132",
-    "https://github.com/pytorch/pytorch/issues/205132",
-    [
-      "linux",
-      "rocm"
     ]
   ],
   "test_rerun_then_pass (__main__.TestJunitOutcomes)": [
@@ -1370,13 +1338,6 @@
     "https://github.com/pytorch/pytorch/issues/192461",
     [
       "linux"
-    ]
-  ],
-  "test_template_keeps_its_one_config (__main__.TestKernelConfigs)": [
-    "202426",
-    "https://github.com/pytorch/pytorch/issues/202426",
-    [
-      "rocm"
     ]
   ],
   "test_triggers (__main__.CallbackTests)": [
