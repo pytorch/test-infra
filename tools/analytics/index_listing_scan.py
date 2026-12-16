@@ -632,9 +632,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Steps 4.1 and 4.12 list the same release artifacts; record them once per run so
     # the artifact page's newest snapshot does not count each file twice.
     recorded: Set[Tuple[str, str, Tuple[str, ...]]] = set()
-    for step in index_steps(config, target["rc"]):
+    steps = [(step, target["rc"]) for step in index_steps(config, target["rc"])]
+    # Promotion to download.pytorch.org and PyPI precedes the GA tag, which is cut
+    # from the final RC, so until the tag exists the newest RC's matrix is the
+    # expectation. Docker Hub images are built from the GA tag itself.
+    if target["rc"]:
+        steps += [
+            (step, "")
+            for step in index_steps(config, "")
+            if step["check"]["index"] != "dockerhub"
+        ]
+    for step, rc in steps:
         check = step["check"]
-        if unattributed and needs_rc_evidence(step):
+        if unattributed and rc and needs_rc_evidence(step):
             continue
         try:
             expected, observed, warnings = collect_step(
@@ -651,7 +661,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"::warning::{warning}")
             rows, event = observation_rows(
                 args.release,
-                target["rc"],
+                rc,
                 step,
                 expected,
                 observed,
