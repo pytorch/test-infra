@@ -243,6 +243,13 @@
       "linux"
     ]
   ],
+  "test_comprehensive_nn_functional_max_pool3d_cuda_float16 (__main__.TestInductorOpInfoCUDA)": [
+    "209851",
+    "https://github.com/pytorch/pytorch/issues/209851",
+    [
+      "inductor"
+    ]
+  ],
   "test_constants_pinned_async_parallel_copy_tasks_cuda (__main__.AOTInductorTestABICompatibleGpu)": [
     "199423",
     "https://github.com/pytorch/pytorch/issues/199423",
