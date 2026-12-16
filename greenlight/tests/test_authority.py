@@ -344,3 +344,41 @@ def test_a_ghstack_pr_trymerge_lands_is_eligible_only_without_strict_base(strict
     )
 
     assert judge.shadow(1) is shadow
+
+
+def _stacked_authority(resolve: Any, failed: list[int]) -> authority.Authority:
+    return authority.Authority(
+        rules=_RULES,
+        authors={1: _SCOPED_AUTHOR},
+        fetch_pr=lambda number: _PR((_DOCS_FILE,), base=_Ref("part-1")),
+        failed=failed,
+        cancel_event=threading.Event(),
+        recorded=frozenset(),
+        resolve_trunk_for_pr=resolve,
+    )
+
+
+def test_a_native_stack_pr_whose_trunk_the_resolver_finds_on_main_is_eligible():
+    asked: list[int] = []
+
+    def resolve_for(number: int) -> Any:
+        asked.append(number)
+        return lambda pr: "main"
+
+    judge = _stacked_authority(resolve_for, [])
+
+    assert judge.eligible(1) is True
+    assert asked == [1]
+
+
+def test_a_failed_native_stack_lookup_is_undetermined_never_revocable():
+    failed: list[int] = []
+
+    def resolve(pr: object) -> str | None:
+        raise RuntimeError("every stack lookup failed")
+
+    judge = _stacked_authority(lambda number: resolve, failed)
+
+    assert judge.shadow(1) is True
+    assert judge.revocable(1) is False
+    assert failed == [1]

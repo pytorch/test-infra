@@ -1,7 +1,8 @@
 """Cross-tick scan state shared by the planner and its per-repo workers: one DynamoDB table.
 
-Every item is keyed on ``pk`` alone: the shared GitHub rate-limit latch, one lease per repo, the
-configured-repo discovery cache, and each repo's serialized scan memory and eligibility snapshot.
+Every item is keyed on ``pk`` alone: the shared GitHub rate-limit latch, the native-stack lookup's
+sticky fallback (``stack_lookup``), one lease per repo, the configured-repo discovery cache, and each
+repo's serialized scan memory and eligibility snapshot.
 ``DynamoScanStore`` talks to the table; ``MemoryScanStore`` keeps the same rules in process.
 """
 
@@ -10,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from greenlight.constants import validate_repo
 
@@ -28,6 +29,9 @@ ELIGIBILITY_TTL_SECONDS = 7 * 86400
 MEMORY_CLOCK_SKEW_SECONDS = 60.0
 
 _LATCH_PK = "latch#rate_limit"
+_STACK_FALLBACK_PK = "latch#stack_fallback"
+# Kept an hour past ``until`` so a load near expiry still finds it; readers compare ``until`` to now.
+_STACK_FALLBACK_TTL_MARGIN_SECONDS = 3600
 _DISCOVERY_PK = "discovery#repos"
 _LEASE_PREFIX = "lease#"
 _MEMORY_PREFIX = "memory#"
@@ -58,9 +62,21 @@ class EligibilityRecord(NamedTuple):
     data: bytes
 
 
+StackFallbackMethod = Literal["graphql", "head_list"]
+
+
+class StackFallbackRecord(NamedTuple):
+    """The native-stack lookup method every scan uses until ``until`` (epoch seconds)."""
+
+    method: StackFallbackMethod
+    until: float
+
+
 class ScanStore(Protocol):
     def tripped_until(self) -> float: ...
     def trip(self, until: float) -> None: ...
+    def load_stack_fallback(self) -> StackFallbackRecord | None: ...
+    def save_stack_fallback(self, record: StackFallbackRecord) -> None: ...
     def leases(self, repos: Sequence[str]) -> dict[str, Lease]: ...
     def acquire_lease(self, repo: str, owner: str, *, now: float, duration: float) -> bool: ...
     def release_lease(self, repo: str, owner: str) -> None: ...
@@ -162,6 +178,29 @@ class DynamoScanStore:
             "attribute_not_exists(pk) OR #until < :until",
             {":until": _n(until)},
             {"#until": "until"},
+        )
+
+    def load_stack_fallback(self) -> StackFallbackRecord | None:
+        item = self._get(_STACK_FALLBACK_PK)
+        if item is None:
+            return None
+        method: str = item["method"]["S"]
+        match method:
+            case "graphql" | "head_list":
+                return StackFallbackRecord(method, float(item["until"]["N"]))
+            case _:
+                logger.warning("Ignoring the stored native-stack fallback: unknown method %r", method)
+                return None
+
+    def save_stack_fallback(self, record: StackFallbackRecord) -> None:
+        item = {
+            **_pk(_STACK_FALLBACK_PK),
+            "method": _s(record.method),
+            "until": _n(record.until),
+            "ttl": _n(int(record.until) + _STACK_FALLBACK_TTL_MARGIN_SECONDS),
+        }
+        self._put_if(
+            item, "attribute_not_exists(pk) OR #until < :until", {":until": _n(record.until)}, {"#until": "until"}
         )
 
     def leases(self, repos: Sequence[str]) -> dict[str, Lease]:
@@ -288,6 +327,7 @@ class MemoryScanStore:
     def __init__(self, *, clock: Callable[[], float] = time.time) -> None:
         self._clock = clock
         self._until = 0.0
+        self._stack_fallback: StackFallbackRecord | None = None
         self._leases: dict[str, _HeldLease] = {}
         self._discovery: DiscoveryRecord | None = None
         self._memory: dict[str, tuple[bytes, float, int]] = {}
@@ -301,6 +341,13 @@ class MemoryScanStore:
 
     def trip(self, until: float) -> None:
         self._until = max(self._until, until)
+
+    def load_stack_fallback(self) -> StackFallbackRecord | None:
+        return self._stack_fallback
+
+    def save_stack_fallback(self, record: StackFallbackRecord) -> None:
+        if self._stack_fallback is None or self._stack_fallback.until < record.until:
+            self._stack_fallback = record
 
     def leases(self, repos: Sequence[str]) -> dict[str, Lease]:
         found: dict[str, Lease] = {}

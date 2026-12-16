@@ -27,9 +27,11 @@ import yaml
 from greenlight import constants
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from greenlight.github_types import RepoBasedPR, _BasedPR, _FilesPR
+
+    ResolveTrunk = Callable[[_BasedPR], str | None]
 
 logger = logging.getLogger(__name__)
 
@@ -224,28 +226,42 @@ def is_ghstack_head(ref: str) -> bool:
     return _GHSTACK_HEAD_REF.match(ref) is not None
 
 
-def native_stack_trunk(pr: _BasedPR) -> str | None:
-    """Return the trunk branch of the GitHub-native stack the PR is in, or None when it is in none.
+def extract_stack_trunk(raw: Mapping[str, object]) -> str | None:
+    """Return the trunk of the GitHub-native stack a REST PR payload says it is in, or None when it says none.
 
-    PyGithub has no attribute for the REST ``stack`` object, which GitHub omits for a PR in no stack, so
-    it is read from the raw response; any shape but a dict whose ``base`` dict holds a string ``ref``
-    reads as no stack.
+    GitHub omits ``stack`` for a PR in no stack; any shape but a dict whose ``base`` dict holds a string
+    ``ref`` reads as no stack.
     """
-    stack = pr.raw_data.get("stack")
+    stack = raw.get("stack")
     base = stack.get("base") if isinstance(stack, dict) else None
     ref = base.get("ref") if isinstance(base, dict) else None
     return ref if isinstance(ref, str) else None
 
 
-def accepts_base(pr: _BasedPR) -> bool:
+def native_stack_trunk(pr: _BasedPR) -> str | None:
+    """Return the trunk branch of the GitHub-native stack the PR is in, or None when it is in none.
+
+    PyGithub has no attribute for the REST ``stack`` object, so it is read from the raw response.
+    """
+    return extract_stack_trunk(pr.raw_data)
+
+
+def _trunk(pr: _BasedPR, resolve_trunk: ResolveTrunk | None) -> str | None:
+    return native_stack_trunk(pr) if resolve_trunk is None else resolve_trunk(pr)
+
+
+def accepts_base(pr: _BasedPR, resolve_trunk: ResolveTrunk | None = None) -> bool:
     """Whether trymerge accepts the PR's base: main, a ghstack PR's, or any in a GitHub-native stack on main.
 
     trymerge refuses a PR on any other base, so greenlight's verdict carries authority only on these.
+    ``resolve_trunk`` (``stack_lookup.NativeStackResolver.for_pr``) finds the stack's trunk when the PR's
+    own payload may lack it, and is asked only for a PR on neither main nor a ghstack head; what it raises
+    propagates. Without it the trunk is read from the PR's payload alone.
     """
     return (
         pr.base.ref == constants.TARGET_BRANCH
         or is_ghstack_head(pr.head.ref)
-        or native_stack_trunk(pr) == constants.TARGET_BRANCH
+        or _trunk(pr, resolve_trunk) == constants.TARGET_BRANCH
     )
 
 
@@ -254,18 +270,19 @@ def is_target_branch(ref: str | None) -> bool:
     return ref == constants.TARGET_BRANCH
 
 
-def accepts_base_for(pr: RepoBasedPR, *, strict: bool) -> bool:
-    """The repo's base rule: ``accepts_base``, or when ``strict`` (a ``safety: gate`` repo) a base that is
-    ``TARGET_BRANCH`` in a repo whose default branch, as the same PR payload reports it, is ``TARGET_BRANCH`` too.
+def accepts_base_for(pr: RepoBasedPR, *, strict: bool, resolve_trunk: ResolveTrunk | None = None) -> bool:
+    """The repo's base rule: ``accepts_base`` (with ``resolve_trunk``), or when ``strict`` (a ``safety: gate`` repo)
+    a base that is ``TARGET_BRANCH`` in a repo whose default branch, as the same PR payload reports it, is
+    ``TARGET_BRANCH`` too.
 
     A ``gate`` repo has no trymerge to land a ghstack or GitHub-native stack, so only a PR on ``main`` qualifies.
     """
     if strict:
         return is_target_branch(pr.base.ref) and is_target_branch(pr.base.repo.default_branch)
-    return accepts_base(pr)
+    return accepts_base(pr, resolve_trunk)
 
 
-def changed_files(pr: _FilesPR) -> tuple[str, ...] | None:
+def changed_files(pr: _FilesPR, resolve_trunk: ResolveTrunk | None = None) -> tuple[str, ...] | None:
     """Return the paths the PR changes, or None when its listing cannot be checked.
 
     None for a PR trymerge refuses on its base, for more than ``MAX_DIFF_FILES`` listed entries (a cap
@@ -276,15 +293,16 @@ def changed_files(pr: _FilesPR) -> tuple[str, ...] | None:
     GitHub-native stack against that PR's own file list; this mirrors it. That list does not bound what
     trymerge lands from a stack (greenlight/TRUSTED_AUTHORS.md, "Accepted risks"). An entry contributes
     its path and, when GitHub reports one (a rename or copy), its previous path, which a rename deletes.
+    ``resolve_trunk`` is ``accepts_base``'s.
     """
-    if not accepts_base(pr):
+    if not accepts_base(pr, resolve_trunk):
         logger.warning(
             "PR base %r is not %r, head %r is not a ghstack head and its native stack trunk is %r; "
             "its files are not listed",
             pr.base.ref,
             constants.TARGET_BRANCH,
             pr.head.ref,
-            native_stack_trunk(pr),
+            _trunk(pr, resolve_trunk),
         )
         return None
     entries = list(itertools.islice(pr.get_files(), constants.MAX_DIFF_FILES + 1))

@@ -11,6 +11,7 @@ from greenlight import constants, github_client
 # Imported rather than read off ``verdict``: conftest swaps ``verdict.has_eligible_author`` for a refusing
 # guard in every test, while this name keeps the real function for the fake clients.
 from greenlight.author_eligibility import has_eligible_author
+from greenlight.stack_lookup import NativeStackResolver
 from tests.eligibility_fakes import DOCS_FILES, REVIEWED, FakeRulesClient
 
 if TYPE_CHECKING:
@@ -439,3 +440,45 @@ def test_has_eligible_author_rejects_invalid_repo_before_opening_client(monkeypa
 
     with pytest.raises(ValueError, match="owner/name"):
         has_eligible_author("tok", bad_repo, 7, REVIEWED, "Writer", eligibility="write_permission", strict_base=False)
+
+
+def _eligible_with(
+    monkeypatch: pytest.MonkeyPatch, client: FakeRulesClient, author: str, resolver: NativeStackResolver
+) -> bool:
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: client)
+    return has_eligible_author(
+        "tok",
+        constants.TARGET_REPO,
+        7,
+        REVIEWED,
+        author,
+        eligibility="merge_rules",
+        strict_base=False,
+        stack_resolver=resolver,
+    )
+
+
+@pytest.mark.parametrize(("author", "lookups"), [("CatchAll", 1), ("Scoped", 2)])
+def test_a_native_stack_pr_whose_payload_lacks_the_stack_is_eligible_through_the_fallback(monkeypatch, author, lookups):
+    client = FakeRulesClient(
+        files=DOCS_FILES, base_ref="scoped/part-1", trunk=constants.TARGET_BRANCH, rest_stack=False
+    )
+
+    assert _eligible_with(monkeypatch, client, author, NativeStackResolver()) is True
+    # One lookup per PR read: a path-scoped author's files are confirmed on a second, fresh read.
+    assert client.requester.graphql_queries == lookups
+
+
+def test_a_native_stack_lookup_that_fails_on_every_method_fails_the_check(monkeypatch):
+    client = FakeRulesClient(
+        files=DOCS_FILES, base_ref="scoped/part-1", trunk=constants.TARGET_BRANCH, rest_stack=False
+    )
+
+    def down(*_args: object, **_kwargs: object) -> NoReturn:
+        raise GithubException(502)
+
+    monkeypatch.setattr(client.requester, "graphql_query", down)
+    monkeypatch.setattr(client.requester, "requestJsonAndCheck", down)
+
+    with pytest.raises(GithubException):
+        _eligible_with(monkeypatch, client, "CatchAll", NativeStackResolver())

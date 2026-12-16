@@ -461,6 +461,45 @@ def test_changed_files_of_a_pr_on_another_base_with_a_stack_of_any_other_shape_i
     assert pr.get_files_calls == 0
 
 
+@pytest.mark.parametrize(
+    ("trunk", "accepted"), [(constants.TARGET_BRANCH, True), ("release/2.9", False), (None, False)]
+)
+def test_accepts_base_asks_resolve_trunk_instead_of_the_payload(trunk: str | None, accepted: bool) -> None:
+    pr = _stacked_pr(_stack("ignored"))
+    asked: list[object] = []
+
+    def resolve(seen: object) -> str | None:
+        asked.append(seen)
+        return trunk
+
+    assert merge_authz.accepts_base(pr, resolve) is accepted
+    assert asked == [pr]
+
+
+def test_changed_files_lists_a_pr_whose_resolved_trunk_is_main_though_its_payload_has_no_stack():
+    pr = _files_pr("a.py", base_ref="part-1")
+
+    assert merge_authz.changed_files(pr, lambda _pr: constants.TARGET_BRANCH) == ("a.py",)
+
+
+def test_changed_files_logs_the_resolved_trunk_of_a_refused_base(caplog):
+    pr = _files_pr("a.py", base_ref="part-1")
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert merge_authz.changed_files(pr, lambda _pr: "release/2.9") is None
+
+    assert pr.get_files_calls == 0
+    assert "its native stack trunk is 'release/2.9'" in caplog.text
+
+
+def test_a_failing_resolve_trunk_propagates_from_changed_files():
+    def resolve(_pr: object) -> str | None:
+        raise OSError("lookup down")
+
+    with pytest.raises(OSError, match="lookup down"):
+        merge_authz.changed_files(_files_pr("a.py", base_ref="part-1"), resolve)
+
+
 def test_changed_files_lists_the_filenames_of_a_branch_based_on_main():
     assert merge_authz.changed_files(_files_pr("a.py", "b.py")) == ("a.py", "b.py")
 

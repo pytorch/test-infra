@@ -460,7 +460,7 @@ unprefixed `BOT_LOGIN`:
 | `PYTORCH_GREENLIGHT_DRCI_TOKEN` | unset | Dr. CI endpoint key used by `drci-poke` and by `review`'s dispatch poke, sent as a raw `Authorization` value (the `DRCI_BOT_KEY` secret); unset skips the poke |
 | `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN` | unset | Optional `x-hud-internal-bot` header value for either poke (the `HUD_API_TOKEN` secret). Not an endpoint credential — Dr. CI authenticates on `Authorization` alone; this clears HUD's bot challenge, the same pairing `update-drci-comments.yml` already sends |
 | `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | Read only by the `greenlight-scan` Lambda handler, which passes it through as `review --max`; every other path takes the `--max` flag instead. Caps how many PRs one scheduled pass dispatches so the pass fits the 300 s function timeout — the practical ceiling is roughly 30 at the slow end of the dispatch cost and roughly 50 at the fast end (see Deployment). `0` is a pause switch: the scan still lists its candidates, reads their state, revokes its approval on a reverted or ineligible PR, and runs its [`GL/*` label pass](STATUS_LABELS.md), but the capped fan-out stops before submitting anything, so nothing is fingerprinted afresh or dispatched. Must be a non-negative integer; blank or unset is the default, and the ceiling is documented rather than enforced |
-| `PYTORCH_GREENLIGHT_STATE_TABLE` | unset (required) | `greenlight-scan` Lambda only: the DynamoDB table (partition key `pk`, TTL attribute `ttl`) holding the leases, the rate-limit latch, the discovery cache and each repo's scan memory and eligibility snapshot |
+| `PYTORCH_GREENLIGHT_STATE_TABLE` | unset (required) | `greenlight-scan` Lambda only: the DynamoDB table (partition key `pk`, TTL attribute `ttl`) holding the leases, the rate-limit latch, the native-stack lookup's sticky fallback, the discovery cache and each repo's scan memory and eligibility snapshot |
 | `PYTORCH_GREENLIGHT_MAX_WORKERS` | `8` | `greenlight-scan` Lambda only: how many repo workers may run at once; the planner invokes at most this many less the live leases. Integer, at least 1; keep the function's reserved concurrency at this plus 2 |
 | `PYTORCH_GREENLIGHT_DISCOVERY_TTL_SECONDS` | `600` | `greenlight-scan` Lambda only: how long the planner reuses its list of configured repos before reading the installation's repos and their configs again; a transient failure serves the last list for at most three TTLs. Positive number |
 
@@ -503,7 +503,7 @@ hang-guard layers off (the SIGALRM soft timeout and the `os._exit` hard watchdog
 under the Lambda runtime); the repo's lease, held longer than the function timeout, keeps two
 workers off one repo, and the function timeout bounds a hang. Every GitHub client a worker builds
 goes through `quota.QuotaGuard`, so a rate limit any worker sees latches every repo's requests
-until it resets. The repo's tick memory (kept fingerprints, an `off` repo's drain, the config's
+until it resets; a spent GraphQL quota latches nothing, since REST draws on its own. The repo's tick memory (kept fingerprints, an `off` repo's drain, the config's
 ETag) and its eligibility snapshot live in the DynamoDB table named by
 `PYTORCH_GREENLIGHT_STATE_TABLE` (`scan_store`), so the Lambda alternates full and fast ticks; a
 CLI one-shot always lists in full (see Usage). The function's reserved concurrency must leave room
@@ -776,7 +776,8 @@ src/greenlight/
   cli.py           # CLI parsing (review + verdict + drci-poke + check-config + gate-check subcommands), dispatch, exit codes
   lambda_handler.py # AWS Lambda entry point: the scheduled planner and the per-repo worker scan (see REPOS.md)
   discovery.py     # the Lambda planner's configured-repo discovery: installation repos whose config gives them work
-  scan_store.py    # the Lambda's DynamoDB state: leases, rate-limit latch, discovery cache, per-repo scan memory and eligibility
+  scan_store.py    # the Lambda's DynamoDB state: leases, rate-limit latch, native-stack fallback, discovery cache, per-repo scan memory and eligibility
+  stack_lookup.py  # a live PR's native-stack trunk when GET /pulls/{n} lacks `stack`: GraphQL, then the head-branch listing, sticky for 3h
   quota.py         # the shared GitHub rate-limit guard every Lambda worker client goes through
   runner.py        # run_forever(): resilient daemon loop; execute_once(): one-shot phase run
   review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke; review_finish.py fingerprints, dispatches and labels; raises on failure

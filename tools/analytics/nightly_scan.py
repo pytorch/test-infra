@@ -33,11 +33,13 @@ v<version> tag does not exist yet.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
 import sys
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -49,6 +51,8 @@ from dev_discuss_scan import github_get, releases_in_flight  # noqa: E402
 from github_analyze import (  # noqa: E402
     fill_step_template,
     insert_clickhouse_rows,
+    release_outcome,
+    release_step_events,
     workflow_run_info,
     write_step_summary,
 )
@@ -58,6 +62,11 @@ CHECK_TYPE = "nightly_binaries"
 VIABLE_STRICT_CHECK_TYPE = "viable_strict_lag"
 RC_CHECK_TYPE = "rc_binaries"
 WORKFLOW_RUN_CHECK_TYPE = "github_workflow_run"
+RELEASE_VALIDATION_TITLE = (
+    "Validate binaries (channel=release, os=all, version=default, "
+    "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false, "
+    "use-wheel-variants=false, use-extra-index-url=false)"
+)
 DOCS_CHECK_TYPE = "docs_build"
 DOCKER_WORKFLOW = ".github/workflows/docker-release.yml"
 # The workflows that build the binaries, on the nightly branch and on a release candidate tag
@@ -442,26 +451,75 @@ def run_started_at(run: Dict[str, Any]) -> datetime:
     return parse_time(run.get("run_started_at") or run["created_at"])
 
 
+@lru_cache(maxsize=128)
+def workflow_stable_version(repo: str, sha: str) -> Optional[str]:
+    """Read the stable version declared at the workflow run's SHA."""
+    source = github_get(
+        f"repos/{repo}/contents/tools/scripts/generate_binary_build_matrix.py?ref={sha}",
+        allow_404=True,
+    )
+    if source is None:
+        return None
+    contents = base64.b64decode(source["content"]).decode()
+    match = re.search(
+        r"""^CURRENT_STABLE_VERSION\s*=\s*["'](\d+\.\d+\.\d+)["']""",
+        contents,
+        re.MULTILINE,
+    )
+    return match[1] if match else None
+
+
 def workflow_run_result(
     check: Dict[str, Any],
     runs: List[Dict[str, Any]],
+    release: str = "",
 ) -> Tuple[str, str, str, Dict[str, Any]]:
     """The latest completed, non-cancelled workflow run on a release branch."""
-    qualifying = []
-    for run in runs:
-        if run.get("status") != "completed":
-            continue
-        started = run_started_at(run)
-        if run.get("conclusion") in WORKFLOW_IGNORED:
-            continue
-        qualifying.append((started, run))
-
     details: Dict[str, Any] = {
         "repo": check["repo"],
         "workflow": check["workflow"],
         "ref": check["ref"],
     }
-    if not qualifying:
+    channel = check.get("channel")
+    if channel:
+        details["channel"] = channel
+    runs = sorted(
+        (
+            run
+            for run in runs
+            if run.get("status") == "completed"
+            and run.get("conclusion") not in WORKFLOW_IGNORED
+        ),
+        key=run_started_at,
+        reverse=True,
+    )
+    for run in runs:
+        title = run.get("display_title") or ""
+        if channel == "release":
+            sha = run.get("head_sha")
+            if (
+                title != RELEASE_VALIDATION_TITLE
+                or not sha
+                or workflow_stable_version(check["repo"], sha) != release
+            ):
+                continue
+            details["version"] = release
+        elif channel:
+            match = re.search(r"\bchannel=([\w-]+)", title)
+            if (match[1] if match else "test") != channel:
+                continue
+        break
+    else:
+        if channel == "release":
+            return (
+                "todo",
+                f"No release-channel {check['workflow']} run for {release} on {check['ref']}. "
+                "Dispatch Validate binaries on that branch with channel=release and os=all. "
+                "Leave version, torchonly, include-torchaudio, use-only-dl-pytorch-org, "
+                "use-wheel-variants, and use-extra-index-url at their defaults.",
+                f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}",
+                details,
+            )
         return (
             "todo",
             f"no qualifying {check['workflow']} run on {check['ref']}",
@@ -469,7 +527,6 @@ def workflow_run_result(
             details,
         )
 
-    _, run = max(qualifying, key=lambda item: item[0])
     conclusion = run.get("conclusion") or "unknown"
     details.update(
         run_id=run["id"],
@@ -479,6 +536,8 @@ def workflow_run_result(
         event=run.get("event", ""),
     )
     evidence = f"{check['workflow']} run {run['id']} on {check['ref']} {conclusion}"
+    if channel == "release":
+        evidence += f" (release channel, {release})"
     return (
         "done" if conclusion in WORKFLOW_GREEN else "blocked",
         evidence,
@@ -499,48 +558,51 @@ def workflow_step_rows(
     run_url: str,
     observed_at: datetime,
 ) -> List[Dict[str, Any]]:
-    """Rows for workflow checks against the newest release candidate."""
+    """Rows for workflow checks, scoped to the newest candidate when configured."""
     rows = []
     for step in config["steps"]:
         check = step["check"]
         if check["type"] != WORKFLOW_RUN_CHECK_TYPE:
             continue
-        for candidate in candidates[-1:]:
-            window = step.get("window", {})
-            if window.get("opens") == "branch_cut" and not branch_cut:
-                result = (
-                    "todo",
-                    "waiting for the release branch to be cut",
-                    "",
-                    {"window": "before"},
-                )
-            elif window.get("closes") == "ga" and released:
-                result = (
-                    "done",
-                    f"window closed when v{release} was tagged",
-                    "",
-                    {"window": "after"},
-                )
-            else:
-                result = workflow_run_result(check, runs_for(check))
-            status, evidence, url, details = result
-            details = dict(details)
-            details["rc"] = candidate["rc"]
-            if step.get("depends_on"):
-                details["depends_on"] = step["depends_on"]
-            rows.append(
-                step_row(
-                    release,
-                    step["id"],
-                    WORKFLOW_RUN_CHECK_TYPE,
-                    (status, evidence, url, details),
-                    config_sha,
-                    run_id,
-                    run_url,
-                    observed_at,
-                    candidate["rc"],
-                )
+        rc = ""
+        if step.get("rc_scoped"):
+            if not candidates:
+                continue
+            rc = candidates[-1]["rc"]
+        window = step.get("window", {})
+        if window.get("opens") == "branch_cut" and not branch_cut:
+            result = (
+                "todo",
+                "waiting for the release branch to be cut",
+                "",
+                {"window": "before"},
             )
+        elif window.get("closes") == "ga" and released:
+            result = (
+                "done",
+                f"window closed when v{release} was tagged",
+                "",
+                {"window": "after"},
+            )
+        else:
+            result = workflow_run_result(check, runs_for(check), release)
+        status, evidence, url, details = result
+        details = {**details, "rc": rc}
+        if step.get("depends_on"):
+            details["depends_on"] = step["depends_on"]
+        rows.append(
+            step_row(
+                release,
+                step["id"],
+                WORKFLOW_RUN_CHECK_TYPE,
+                (status, evidence, url, details),
+                config_sha,
+                run_id,
+                run_url,
+                observed_at,
+                rc,
+            )
+        )
     return rows
 
 
@@ -712,6 +774,8 @@ def scan_release(
     results: Dict[Tuple[str, str], Tuple[str, str, str, Dict[str, Any]]],
     lag_results: Dict[Tuple[Any, ...], Tuple[str, str, str, Dict[str, Any]]],
     summary_rows: List[Dict[str, Any]],
+    *,
+    tagged_only: bool = False,
 ) -> bool:
     """Scan and print one release; returns False when it has no release file."""
     from torchci.release_portal_config import load_resolved, RELEASES_DIR
@@ -723,6 +787,45 @@ def scan_release(
         )
         return False
     config = load_resolved(release)
+    release_workflow_steps = [
+        step
+        for step in config["steps"]
+        if step["check"]["type"] == WORKFLOW_RUN_CHECK_TYPE
+        and step["check"].get("channel") == "release"
+    ]
+    if tagged_only and not release_workflow_steps:
+        return True
+
+    tagged = (
+        github_get(f"repos/pytorch/pytorch/git/ref/tags/v{release}", allow_404=True)
+        is not None
+    )
+    if tagged_only and not tagged:
+        return True
+
+    replace_legacy_results = set()
+    if tagged:
+        if not release_workflow_steps:
+            return True
+        events = (
+            release_step_events(release)
+            if os.environ.get("CLICKHOUSE_ENDPOINT")
+            else {}
+        )
+        states = {key: event["status"] for key, event in events.items()}
+        if release_outcome(config, states) == "Cancelled":
+            return True
+        steps = []
+        for step in release_workflow_steps:
+            saved = events.get((step["id"], ""), {})
+            if saved.get("status") == "done":
+                if saved.get("check_type") == WORKFLOW_RUN_CHECK_TYPE:
+                    continue
+                replace_legacy_results.add(step["id"])
+            steps.append(step)
+        if not steps:
+            return True
+        config = {**config, "steps": steps}
     types = {s["check"]["type"] for s in config["steps"]}
     before_cut = bool(types & {CHECK_TYPE, VIABLE_STRICT_CHECK_TYPE})
     workflow_steps = [
@@ -737,9 +840,6 @@ def scan_release(
     workflow_needs_branch_cut = any(
         step.get("window", {}).get("opens") == "branch_cut" for step in workflow_steps
     )
-    workflow_needs_ga = any(
-        step.get("window", {}).get("closes") == "ga" for step in workflow_steps
-    )
     if not (
         before_cut
         or RC_CHECK_TYPE in types
@@ -750,18 +850,13 @@ def scan_release(
             f"{release} has no nightly, viable/strict, release candidate, docs or workflow step"
         )
         return True
-    branch_cut = (
-        branch_exists("pytorch/pytorch", config["branch"])
-        if before_cut or workflow_needs_branch_cut
-        else False
+    branch_cut = tagged or (
+        (before_cut or workflow_needs_branch_cut)
+        and branch_exists("pytorch/pytorch", config["branch"])
     )
     if before_cut and branch_cut:
         print(f"{release}: {config['branch']} is cut, the last nightly result stands")
         before_cut = False
-    released = workflow_needs_ga and (
-        github_get(f"repos/pytorch/pytorch/git/ref/tags/v{release}", allow_404=True)
-        is not None
-    )
 
     def result_for(repo: str, branch: str) -> Tuple[str, str, str, Dict[str, Any]]:
         # the nightly is the same for every release: read it once
@@ -864,15 +959,28 @@ def scan_release(
     rows += docs_step_rows(release, config, docs_for, *common)
     if workflow_checks:
         workflow_config = {**config, "steps": workflow_steps}
+        latest = (
+            newest_candidate("pytorch/pytorch", release)
+            if any(step.get("rc_scoped") for step in workflow_steps)
+            else None
+        )
         rows += workflow_step_rows(
             release,
             workflow_config,
-            [c for c in [newest_candidate("pytorch/pytorch", release)] if c],
+            [latest] if latest else [],
             workflow_runs_for,
             branch_cut,
-            released,
+            tagged,
             *common,
         )
+    if tagged:
+        # Replace a legacy green result with pending evidence once. Later scans
+        # only need to write when there is a qualifying run.
+        rows = [
+            row
+            for row in rows
+            if row["status"] != "todo" or row["step_id"] in replace_legacy_results
+        ]
     summary_rows.extend(rows)
     for row in rows:
         rc = f" {row['rc']}" if row["rc"] else ""
@@ -888,7 +996,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--release",
         action="append",
-        help="a release to scan (X.Y.Z); repeatable. Default: the releases in flight",
+        help="a release to scan (X.Y.Z); repeatable. Default: releases in flight and "
+        "unfinished release-channel validation after tagging",
     )
     parser.add_argument(
         "--write-to-clickhouse",
@@ -898,13 +1007,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    from torchci.release_portal_config import RELEASES_DIR
+
     releases = args.release or releases_in_flight()
+    # Tagged releases may have closed milestones. Check existing 4.1 state before
+    # looking for new workflow evidence on any release outside the in-flight scan.
+    tagged_candidates = (
+        [
+            path.stem
+            for path in sorted(RELEASES_DIR.glob("*.yml"))
+            if path.stem not in releases
+        ]
+        if not args.release
+        else []
+    )
     print(f"Releases in flight: {', '.join(releases) if releases else 'none'}")
     ok = True
     results: Dict[Tuple[str, str], Tuple[str, str, str, Dict[str, Any]]] = {}
     lag_results: Dict[Tuple[Any, ...], Tuple[str, str, str, Dict[str, Any]]] = {}
     summary_rows: List[Dict[str, Any]] = []
-    for release in releases:
+    for release in releases + tagged_candidates:
         print(f"::group::{release}")
         try:
             ok = (
@@ -914,6 +1036,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     results,
                     lag_results,
                     summary_rows,
+                    tagged_only=release in tagged_candidates,
                 )
                 and ok
             )

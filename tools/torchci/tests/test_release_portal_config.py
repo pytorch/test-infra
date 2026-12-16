@@ -460,11 +460,14 @@ class TestChecks(TestCase):
             "require_sha256": True,
         }
         self.assertEqual(self.errors(check), [])
+        self.assertEqual(
+            self.errors({**check, "package_types": ["wheel", "libtorch"]}), []
+        )
         for change in (
             {"require_sha256": False},
             {"index": "pypi"},
             {"channel": "test"},
-            {"package_types": ["wheel", "libtorch"]},
+            {"package_types": ["libtorch"]},
         ):
             with self.subTest(change=change):
                 errors = self.errors({**check, **change})

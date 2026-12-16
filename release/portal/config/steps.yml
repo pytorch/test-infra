@@ -284,7 +284,7 @@ steps:
     owner: release-manager
     rc_scoped: true
     depends_on: ["2.4"]
-    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}"}
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: test}
   - id: "2.6"
     phase: 2
     name: CI is green on the release branch
@@ -419,7 +419,7 @@ steps:
     owner: release-manager
     rc_scoped: true
     depends_on: ["3.1"]
-    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}"}
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: test}
   - id: "3.5"
     phase: 3
     name: Milestone issues validated against the final RC
@@ -488,8 +488,9 @@ steps:
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
     depends_on: ["3.4", "3.5", "3.7"]
+    window: {opens: branch_cut}
     runbook: {script: release/promote.sh}
-    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel, libtorch]}
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release}
   - id: "4.2"
     phase: 4
     name: Wheels promoted to PyPI
@@ -530,8 +531,12 @@ steps:
     tier: M
     owner: docs-team
     due: {anchor: ga, offset_days: 0}
-    # Versioned docs exist before GA; their availability does not prove publication.
-    check: {type: manual_link, what_to_check: "The docs team confirms GA docs are published and the stable documentation points to this release", link: "https://docs.pytorch.org/docs/stable/"}
+    depends_on: ["4.5"]
+    # Versioned docs exist before GA; the stable redirect is the publication signal.
+    check:
+      type: url_exists
+      url: "https://docs.pytorch.org/docs/stable/index.html"
+      contains: "url=../{minor}/index.html"
   - id: "4.7"
     phase: 4
     name: Announcement posted on dev-discuss
@@ -580,7 +585,7 @@ steps:
     depends_on: ["4.1"]
     runbook: {url: "https://github.com/pytorch/test-infra/actions/workflows/release-post-promotion.yml"}
     # release-post-promotion.yml fills in the SHA256s missing from the promoted wheels
-    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel], require_sha256: true}
+    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel, libtorch], require_sha256: true}
   - id: "4.13"
     phase: 4
     name: create_release.yml succeeded on the release tag

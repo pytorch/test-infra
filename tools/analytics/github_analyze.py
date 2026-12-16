@@ -896,20 +896,23 @@ def insert_clickhouse_rows(table: str, rows: List[Dict[str, Any]]) -> None:
 RC_NAME = re.compile(r"rc(\d+)")
 
 
-def release_step_states(release: str) -> Dict[Tuple[str, str], str]:
+def release_step_events(release: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
     """
-    The current status of each (step, rc) of a release on the release portal: the latest
-    row of misc.release_event for each, read with argMax as the board reads it.
+    The latest status, check type and details for each (step, rc) of a release.
+    Read all three values from the same row of misc.release_event.
     """
     from urllib.parse import urlencode
 
     endpoint = os.environ["CLICKHOUSE_ENDPOINT"].rstrip("/")
     if not endpoint.startswith("http"):
         endpoint = f"https://{endpoint}"
-    query = """SELECT step_id, rc, argMax(toString(status), observed_at) AS status
-FROM misc.release_event
-WHERE release = {release:String}
-GROUP BY step_id, rc
+    query = """SELECT step_id, rc, latest.1 AS status, latest.2 AS check_type, latest.3 AS details
+FROM (
+    SELECT step_id, rc, argMax((toString(status), check_type, details), observed_at) AS latest
+    FROM misc.release_event
+    WHERE release = {release:String}
+    GROUP BY step_id, rc
+)
 FORMAT JSONEachRow"""
     request = Request(
         f"{endpoint}/?{urlencode({'query': query, 'param_release': release})}",
@@ -920,7 +923,12 @@ FORMAT JSONEachRow"""
     )
     with urlopen(request, timeout=30) as response:
         rows = [json.loads(line) for line in response if line.strip()]
-    return {(row["step_id"], row["rc"]): row["status"] for row in rows}
+    return {(row["step_id"], row["rc"]): row for row in rows}
+
+
+def release_step_states(release: str) -> Dict[Tuple[str, str], str]:
+    """The current portal status of each (step, rc) of a release."""
+    return {key: event["status"] for key, event in release_step_events(release).items()}
 
 
 def release_outcome(

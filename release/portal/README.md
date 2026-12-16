@@ -105,7 +105,9 @@ flagged, so it does not stay red for good.
 (its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
 done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
 RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
-`nightly_scan.py` and `triton_scan.py`) skip it, whether or not its milestone is still open.
+`nightly_scan.py` and `triton_scan.py`) skip the in-flight checks, whether or not its milestone
+is still open. The nightly collector continues checking an unfinished release-channel
+validation (step 4.1) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
 cannot read the state, scans the release as before.
@@ -300,6 +302,22 @@ The step is in progress while that run is going, blocked when it failed, in prog
 green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`site`) of
 `docs_repo` (`pytorch/docs`), and done when both hold.
 
+After the release-day stable version update, dispatch Validate binaries on the test-infra
+release branch with `channel=release` and `os=all` for step 4.1. Leave `version` empty and
+`torchonly`, `include-torchaudio`, `use-only-dl-pytorch-org`, `use-wheel-variants`,
+and `use-extra-index-url` set to `false`.
+The collector uses the newest completed run whose title records those inputs and whose
+dispatch commit declares the expected `CURRENT_STABLE_VERSION`. On `release/2.16`, the
+matrix generator checks out the release branch when its job runs. A queued run or rerun
+can therefore use version settings changed after dispatch.
+
+PyTorch 2.15.0 keeps its original listing check. The 2.15.1 release was cancelled.
+[Release announcement](https://dev-discuss.pytorch.org/t/no-pytorch-2-15-1-release/3536)
+
+Steps 2.5 and 3.4 use `channel=test`,
+which includes older Validate binaries runs whose titles have no channel.
+[Validate binaries workflow](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml)
+
 A **blocked** step is the red flag: the collector writes it with the blocking flag, the board
 counts it in the blocking steps, shows the row in red and shows the release as blocked. A step
 with `blocks_until_branch_cut: true` (needs `types: [minor]`; steps 1.4 and 1.5) stops being
@@ -341,10 +359,11 @@ timeout or server error writes no row, preserving the prior state. Informational
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
 
-Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
-that GA docs are published and the stable documentation points to the release. A versioned
-docs page can answer 200 before GA, so its availability does not establish publication.
-Patch releases share the minor's docs URL and do not include this step.
+Step 4.6 applies only to minor releases. `url_exists` checks the stable documentation page's
+redirect to the release minor (`url=../<major>.<minor>/index.html`). A versioned docs page can
+answer 200 before GA, so its availability does not establish publication. The release-tag check
+is its dependency, so this redirect is not evaluated before the release exists. Patch releases
+share the minor's docs URL and do not include this step.
 
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
@@ -376,9 +395,10 @@ Step 4.12 sets `require_sha256: true` on the release channel's download.pytorch.
 wheels. It is `done` when every expected torch wheel is listed in
 `https://download.pytorch.org/whl/torch/` with a `#sha256=` fragment, which
 `release-post-promotion.yml` fills in after promotion. The event details list the wheels
-without one and the expected wheels that are not listed. This step writes no
-`misc.release_artifact_observation` rows: step 4.1 records the same wheels, and the
-artifact page shows only a channel's newest snapshot.
+without one and the expected wheels that are not listed. The same scan records the
+release wheels and libtorch archives in `misc.release_artifact_observation`. The collector
+also records the number of missing wheels and archives in the 4.12 event. It keeps scanning
+while that snapshot is incomplete, even when every wheel has a checksum.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are

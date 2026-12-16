@@ -242,9 +242,10 @@ tables (`change_feed.py`) instead of GitHub: the open PRs updated since the revi
 labelled `Reverted`, those with a review, inline review comment or conversation comment since that
 edge, those whose recorded review is in flight or retry-eligible, and those that ever recorded a
 `REVERTED` row, each taken from its newest webhook row. Such a fast tick also lists the idle
-unfinished and recorded-reverted PRs a GitHub fast tick leaves to the next full tick. A PR whose
-base the feed cannot judge (neither `main` nor a ghstack head, typically a GitHub-native stack) has
-its base read from GitHub; an accepted base is kept until its head, base or head branch changes, or
+unfinished and recorded-reverted PRs a GitHub fast tick leaves to the next full tick. A PR in a
+GitHub-native stack whose row's `stack.base.ref` is `main` is accepted on its base from the feed. A
+PR whose base the feed cannot judge (neither `main`, a ghstack head nor such a stack: a stack on
+another trunk, or a row without `stack`) has its base read from GitHub; an accepted base is kept until its head, base or head branch changes, or
 the next full tick, and a refused one is read again every tick (a stale refusal would dismiss a
 valid approval). A read that fails drops the PR from that tick and fails the scan. When any of the four
 webhook tables is stale (no row for 10 minutes for PRs, 15 for conversation comments, 60 for reviews
@@ -290,9 +291,11 @@ cohort keeps an approval already given until it is dismissed by hand.
   helpers; `scan_memory.py` keeps its progress between ticks.
 - `snapshot_cache.py`: the TTL cache each repo's eligibility source is read through.
 - `lambda_handler.py`: the scheduled planner and the per-repo worker; `discovery.py` finds the
-  configured repos; `scan_store.py` keeps the leases, the rate-limit latch, the discovery answer and
-  each repo's scan memory and eligibility snapshot in DynamoDB; `quota.py` gates every GitHub
-  request on the shared rate-limit latch.
+  configured repos; `scan_store.py` keeps the leases, the rate-limit latch, the native-stack lookup's
+  sticky fallback, the discovery answer and each repo's scan memory and eligibility snapshot in
+  DynamoDB; `quota.py` gates every GitHub request on the shared rate-limit latch.
+- `stack_lookup.py`: a live PR's native-stack trunk when GitHub's single-PR payload lacks `stack`
+  (GraphQL, then the pulls listing by head branch, sticky for 3 hours).
 - `writers.py`: `write_permission` eligibility: the holders of the repo's minimum role as one rule
   for the scan, and one author's role for the verdict.
 - `author_eligibility.py`: the verdict's live eligibility check (`has_eligible_author`), from either
