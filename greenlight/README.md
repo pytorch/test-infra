@@ -56,10 +56,9 @@ Which open PRs a listing scan reads depends on the tick. A **full tick** lists e
 runs on every tick until one completes, and again 15 minutes (less 30 s of tolerance;
 `FULL_TICK_INTERVAL`, `FULL_TICK_TOLERANCE`) after the start of the last full tick that completed —
 one whose listing and fingerprint fan-out finished without a rate-limit abort, even if a PR then
-failed. A capped scan whose deadline or `--max` cap stopped its walk early (see Deployment) still
-completes once every unfinished review was decided or held back by the cap, with no rate limit or
-hung fingerprint: the PRs it left are inside the review window, which the fast ticks list. A clock that steps back past the start of
-the last full tick counts as due. Every scan in between is a **fast tick**: it walks
+failed. A capped scan whose deadline or `--max` cap stopped its walk early still completes once its
+unfinished reviews are handled (see Deployment): the PRs it left are inside the review window. A
+clock that steps back past the start of the last full tick counts as due. Every scan in between is a **fast tick**: it walks
 the open PRs most recently updated first, stops at the review window's edge, and adds every open PR
 labelled `Reverted`, at any age (one issues-endpoint listing per Reverted label). Every source
 drops drafts and authors outside the evaluation cohort. What a fast tick does not list waits for
@@ -523,16 +522,17 @@ A capped listing scan (the Lambda's, or `review --max N`) runs as a per-PR pipel
 (`scan_pipeline`): the main thread checks each recent PR's eligibility and fingerprints the eligible
 ones on the pool while one dispatch thread sends each decided PR; the uncapped scan and `--pr`
 decide everything first. The walk takes `LAND` PRs first, then
-unfinished reviews, then the rest newest `updated_at` first, which is also the dispatch order under
-`--max`, and ends once the cap is queued; nothing is dispatched after the first rate limit.
+unfinished reviews, then the rest newest `updated_at` first, and ends once the cap is queued; PRs
+are dispatched as their fingerprints are decided; nothing goes out after the first rate limit.
 
 Each worker's soft deadline (`guards.ScanDeadline`) follows the time its invocation has left. At
 300 s, eligibility checks stop at +220 s (`LAND` PRs at +260 s), fingerprints at +225 s (in-flight
 ones until +240 s), dispatches at +260 s and pokes at +280 s, leaving 20 s to save state; what it
 leaves undone gets no state row, so a later tick picks it up. The worker saves its eligibility
 snapshot once refreshed and its tick memory every 20 kept results or 30 s and once the fingerprints
-are done, marked as the last full tick once the unfinished reviews are decided. A context without
-the remaining time gets a 330 s lease, no deadline and a warning.
+are done, marked as the last full tick once the unfinished reviews are decided and sent (or held
+back by the cap) with no rate limit or hung fingerprint. A context without the remaining time gets a
+330 s lease, no deadline and a warning.
 
 The handler caps each pass at `--max 30` (`_DEFAULT_MAX_DISPATCHES_PER_SCAN`, changeable on the
 function through `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` without a redeploy), and
@@ -769,13 +769,13 @@ src/greenlight/
   stack_lookup.py  # a live PR's native-stack trunk when GET /pulls/{n} lacks `stack`: GraphQL, then the head-branch listing, sticky for 3h
   quota.py         # the shared GitHub rate-limit guard every Lambda worker client goes through
   runner.py        # run_forever(): resilient daemon loop; execute_once(): one-shot phase run
-  review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke; review_finish.py fingerprints, dispatches and labels; raises on failure
+  review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke; review_finish.py fingerprints, dispatches, labels and posts recheck refusals; raises on failure
   repo_config.py, repo_scan.py, review_finish.py, drain.py, snapshot_cache.py # per-repo config, scan and drain: see REPOS.md's "Modules"
   pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed
   change_feed.py   # a change_source: clickhouse repo's fast-tick candidates from HUD's webhook tables, or None to fall back to GitHub
   scan_memory.py   # per-repo tick state: last full tick start, kept fingerprint results, resolved feed bases, last readable settings and their ETag, and `off` drain progress; serializable for the Lambda
   fingerprint_cache.py # one listing tick's view of the kept fingerprint results: lookup, keep, store, flush, commit
-  scan_runner.py   # the scan's fingerprint fan-out, which decides cache hits without a fingerprint, and recheck-refusal posting
+  scan_runner.py   # the scan's fingerprint fan-out and worker clients; decides cache hits without a fingerprint
   scan_pipeline.py # a capped listing scan's per-PR pipeline: eligibility walk, fingerprints, dispatch thread
   scan_dispatch.py # the scan's dispatch loop and dispatch thread: the --max cap, the AI_REVIEW_DISPATCHED marker, the Dr. CI poke
   authz_gates.py   # the scan's two authz gates: the --requester login and the --pr target

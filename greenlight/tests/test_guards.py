@@ -225,12 +225,19 @@ def test_hard_deadline_non_positive_arms_nothing(seconds, recording_watchdog):
     assert recording_watchdog.cleared == 0
 
 
-class _Clock:
-    def __init__(self, now: float = 1000.0) -> None:
+class FakeClock:
+    """A monotonic clock a test moves by setting ``now``."""
+
+    def __init__(self, now: float = 0.0) -> None:
         self.now = now
 
     def __call__(self) -> float:
         return self.now
+
+
+def make_deadline(clock: FakeClock) -> ScanDeadline:
+    """A 300 s soft deadline from monotonic 0: authority 220, scan 225, dispatch 260, pokes 280, hard 300."""
+    return ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
 
 
 @pytest.mark.parametrize(
@@ -275,18 +282,8 @@ def test_scan_deadline_mid_budget_caps_only_the_reserves_past_their_share():
     assert d.authority_at == pytest.approx(70.0)
 
 
-def test_scan_deadline_custom_reserves_are_raised_to_the_next_stage():
-    d = ScanDeadline.from_remaining(
-        1000.0, authority_reserve=10.0, scan_reserve=20.0, dispatch_reserve=5.0, poke_tail_reserve=8.0, start=0.0
-    )
-    assert d.poke_tail_reserve == pytest.approx(8.0)
-    assert d.dispatch_at == pytest.approx(992.0)
-    assert d.scan_at == pytest.approx(980.0)
-    assert d.authority_at == pytest.approx(980.0)
-
-
 def test_scan_deadline_start_defaults_to_the_injected_clock():
-    clock = _Clock(500.0)
+    clock = FakeClock(500.0)
     d = ScanDeadline.from_remaining(300.0, monotonic=clock)
     assert d.hard_at == pytest.approx(800.0)
     assert d.monotonic is clock
@@ -305,24 +302,18 @@ def test_scan_deadline_accepts_an_int_budget():
 
 
 @pytest.mark.parametrize("bad", [-1.0, -0.001, math.nan, math.inf, -math.inf, True, False, "300", None])
-@pytest.mark.parametrize(
-    "name", ["remaining_seconds", "authority_reserve", "scan_reserve", "dispatch_reserve", "poke_tail_reserve"]
-)
-def test_scan_deadline_from_remaining_rejects_invalid_seconds(name, bad):
-    kwargs = {"remaining_seconds": 300.0, name: bad}
-    remaining = kwargs.pop("remaining_seconds")
-    with pytest.raises(ValueError, match=name):
-        ScanDeadline.from_remaining(remaining, start=0.0, **kwargs)
+def test_scan_deadline_from_remaining_rejects_invalid_seconds(bad):
+    with pytest.raises(ValueError, match="remaining_seconds"):
+        ScanDeadline.from_remaining(bad, start=0.0)
 
 
 def test_scan_deadline_predicates_follow_the_clock():
-    clock = _Clock(0.0)
+    clock = FakeClock(0.0)
     d = ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
     assert not d.authority_expired()
     assert not d.scan_expired()
     assert not d.dispatch_expired()
     assert d.remaining_scan() == pytest.approx(225.0)
-    assert d.remaining_dispatch() == pytest.approx(260.0)
     assert d.remaining_poke() == pytest.approx(280.0)
 
     clock.now = 219.9
@@ -336,20 +327,18 @@ def test_scan_deadline_predicates_follow_the_clock():
     assert d.scan_expired()
     assert not d.dispatch_expired()
     assert d.remaining_scan() == 0.0
-    assert d.remaining_dispatch() == pytest.approx(35.0)
 
     clock.now = 260.0
     assert d.dispatch_expired()
-    assert d.remaining_dispatch() == 0.0
     assert d.remaining_poke() == pytest.approx(20.0)
 
     clock.now = 1000.0
-    assert d.remaining_scan() == d.remaining_dispatch() == d.remaining_poke() == 0.0
+    assert d.remaining_scan() == d.remaining_poke() == 0.0
 
 
 def test_scan_deadline_is_frozen_and_ignores_the_clock_in_equality():
-    a = ScanDeadline.from_remaining(300.0, start=0.0, monotonic=_Clock())
-    b = ScanDeadline.from_remaining(300.0, start=0.0, monotonic=_Clock())
+    a = ScanDeadline.from_remaining(300.0, start=0.0, monotonic=FakeClock(1000.0))
+    b = ScanDeadline.from_remaining(300.0, start=0.0, monotonic=FakeClock(1000.0))
     assert a == b
     assert "monotonic" not in repr(a)
     with pytest.raises(AttributeError):

@@ -1,11 +1,10 @@
 """Dispatch the review scan's candidates and record each dispatch.
 
-``_dispatch_pending`` gives the ``--max`` cap to the stalest candidates first, and a ``ScanDeadline``'s
-dispatch cutoff defers the candidates not yet dispatched when it passes to the next tick.
-``DispatchConsumer`` dispatches the capped listing scan's candidates on a thread of its own, in the order
-``scan_pipeline`` queues them, deferring each one still queued once a rate limit, the dispatch cutoff or
-the scan giving up on it stops it. A dispatched PR gets an ``AI_REVIEW_DISPATCHED`` marker row and, once
-that row is written and unless the PR is shadow, a Dr. CI poke.
+``_dispatch_pending`` gives the ``--max`` cap to the stalest candidates first. ``DispatchConsumer``
+dispatches the capped listing scan's candidates on a thread of its own, in the order ``scan_pipeline``
+queues them, deferring each one still queued once a rate limit, the dispatch cutoff or the scan giving up
+on it stops it. A dispatched PR gets an ``AI_REVIEW_DISPATCHED`` marker row and, once that row is written
+and unless the PR is shadow, a Dr. CI poke.
 """
 
 from __future__ import annotations
@@ -47,6 +46,9 @@ RATE_LIMITED = "rate limit hit"
 _ABANDONED = "the scan stopped waiting for its dispatches"
 
 _ABORT_JOIN_SECONDS = 30.0
+# A join past the poke cutoff still gives an idle thread time to read its end-of-queue sentinel, so a
+# thread with nothing left to do is never reported as one the scan stopped waiting for.
+_MIN_JOIN_SECONDS = 1.0
 
 
 def _emit_dispatch_marker(
@@ -137,16 +139,11 @@ def _dispatch_pending(
     emit_dispatched: Callable[..., None],
     poke: Callable[[int], None],
     shadow_for_pr: Callable[[int], bool],
-    deadline: ScanDeadline | None = None,
 ) -> list[int]:
     ordered = sorted(pending, key=_staleness_key)
     limit = len(ordered) if max_dispatches is None else max(0, max_dispatches)
     dispatch_failed: list[int] = []
-    for index, candidate in enumerate(ordered[:limit]):
-        if deadline is not None and deadline.dispatch_expired():
-            for deferred in ordered[index:limit]:
-                logger.info(DEFERRED, deferred.pr_number, DEADLINE_REACHED)
-            break
+    for candidate in ordered[:limit]:
         # Resolved once per candidate so the workflow input, the marker row, and the poke decision
         # can never disagree about which cohort this PR is in.
         shadow = shadow_for_pr(candidate.pr_number)
@@ -173,9 +170,9 @@ class DispatchConsumer:
     It owns ``client``, built by the caller, and closes it when it ends. A candidate still queued once
     ``cancel_event`` (a rate limit) is set, the scan aborts it, or ``deadline``'s dispatch cutoff passes is
     deferred: no row, not failed. A dispatch failing on a rate limit sets ``cancel_event``. Once aborted, a
-    dispatch whose POST returns writes no marker and pokes nothing. The failed PRs and the PR in flight
-    sit under one lock, and an exception escaping the per-item handling ends the thread and is raised
-    again by ``finish``.
+    dispatch whose POST returns writes no marker and pokes nothing. The failed PRs, the PRs sent and the PR
+    in flight sit under one lock, and an exception escaping the per-item handling ends the thread and is
+    raised again by ``finish``.
     """
 
     def __init__(
@@ -202,6 +199,7 @@ class DispatchConsumer:
         self._abort = threading.Event()
         self._lock = threading.Lock()
         self._failed: list[int] = []
+        self._sent: set[int] = set()
         self._dispatching: int | None = None
         self._error: BaseException | None = None
         self._thread = threading.Thread(target=self._run, name="greenlight-dispatch", daemon=True)
@@ -212,22 +210,31 @@ class DispatchConsumer:
         with self._lock:
             return list(self._failed)
 
+    @property
+    def sent(self) -> frozenset[int]:
+        """The PRs whose dispatch returned while the scan still waited for it, failed ones included."""
+        with self._lock:
+            return frozenset(self._sent)
+
     def put(self, candidate: _Candidate, shadow: bool) -> None:
         self._items.put((candidate, shadow))
 
     def finish(self) -> bool:
-        """Dispatch what is queued and wait: without a deadline until done, else until its poke cutoff.
+        """Dispatch what is queued and wait: without a deadline until done, else until its poke cutoff or floor.
 
-        True when the thread ended; it raises what ended the thread. At the timeout the thread is
-        aborted and its PR in flight counted failed, since whether that dispatch went out is unknown.
+        True when the thread ended; it raises what ended the thread, once the thread recorded it. At the
+        timeout the thread is aborted and its PR in flight counted failed, since whether that dispatch went
+        out is unknown.
         """
         ended = self._join(None if self._deadline is None else self._deadline.remaining_poke())
-        if ended and self._error is not None:
-            raise self._error
+        with self._lock:
+            error = self._error
+        if error is not None:
+            raise error
         return ended
 
     def abort(self) -> None:
-        """Defer everything still queued and wait at most ``_ABORT_JOIN_SECONDS``, or until the poke cutoff."""
+        """Defer everything still queued and wait at most ``_ABORT_JOIN_SECONDS``, or the poke cutoff or floor."""
         self._abort.set()
         timeout = _ABORT_JOIN_SECONDS
         if self._deadline is not None:
@@ -235,8 +242,13 @@ class DispatchConsumer:
         self._join(timeout)
 
     def _join(self, timeout: float | None) -> bool:
+        """Wait for the thread at least ``_MIN_JOIN_SECONDS``; an interrupted wait aborts it before raising."""
         self._items.put(None)
-        self._thread.join(timeout)
+        try:
+            self._thread.join(None if timeout is None else max(timeout, _MIN_JOIN_SECONDS))
+        except BaseException:
+            self._abort.set()
+            raise
         if not self._thread.is_alive():
             return True
         with self._lock:
@@ -253,7 +265,8 @@ class DispatchConsumer:
                 self._handle(*item)
         except BaseException as exc:
             logger.error("the dispatch thread failed: %s", exc, exc_info=True)
-            self._error = exc
+            with self._lock:
+                self._error = exc
         finally:
             github_client.close_client(self._client)
 
@@ -266,23 +279,28 @@ class DispatchConsumer:
         if reason is not None:
             logger.info(DEFERRED, number, reason)
             return
-        dispatched = _dispatch_candidate(
-            self._client,
-            candidate,
-            repo=self._repo,
-            ref=self._ref,
-            shadow=shadow,
-            dispatch=self._dispatch,
-            emit_dispatched=self._emit_dispatched,
-            poke=self._poke,
-            cancel_event=self._cancel_event,
-            fenced=self._abort.is_set,
-        )
-        with self._lock:
-            owned = self._dispatching == number
-            self._dispatching = None
-            if not dispatched and owned:
-                self._failed.append(number)
+        dispatched: bool | None = None
+        try:
+            dispatched = _dispatch_candidate(
+                self._client,
+                candidate,
+                repo=self._repo,
+                ref=self._ref,
+                shadow=shadow,
+                dispatch=self._dispatch,
+                emit_dispatched=self._emit_dispatched,
+                poke=self._poke,
+                cancel_event=self._cancel_event,
+                fenced=self._abort.is_set,
+            )
+        finally:
+            with self._lock:
+                owned = self._dispatching == number
+                self._dispatching = None
+                if owned and dispatched is not None:
+                    self._sent.add(number)
+                    if not dispatched:
+                        self._failed.append(number)
 
     def _deferral(self) -> str | None:
         if self._abort.is_set():

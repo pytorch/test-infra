@@ -26,10 +26,10 @@ without any of them.
 ``run`` runs the safety work (both authz gates once the merge rules resolve, the listing, the state
 read, the revert guard, the recency filter and the ineligible revoke) and hands off to
 ``review_finish.finish`` for the optional work (fan-out, dispatch, label pass, refusals) and error
-aggregation. A capped listing scan checks only the PRs whose latest row is a LAND before revoking,
-until a ``ScanDeadline``'s dispatch cutoff (``scan_pipeline.check_land_tier``); its pipeline checks the
-rest. Dr. CI is poked only for a repo whose ``status_comment`` is ``drci``, each poke bounded by the
-deadline when there is one.
+aggregation. A capped listing scan, like a safety-only one, checks only the PRs whose latest row is a
+LAND, revoking each ineligible one right after its check, until a ``ScanDeadline``'s dispatch cutoff
+(``scan_pipeline.check_land_tier``); its pipeline checks the rest. Dr. CI is poked only for a repo whose
+``status_comment`` is ``drci``, each poke bounded by the deadline when there is one.
 
 Reverted PRs are excluded before any of that on the listing path, and on the ``--pr`` path once its
 gate admits the target or refuses one whose author GitHub can name (a refused target with no author
@@ -70,7 +70,7 @@ from greenlight import (
 from greenlight import dispatch as dispatch_module
 from greenlight.authority import Authority, Target
 from greenlight.authz_gates import admit_target, requester_allowed
-from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, EXCLUDED_LABELS, STATUS_LAND
+from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, EXCLUDED_LABELS
 from greenlight.ineligible_approvals import revoke_ineligible_approvals
 from greenlight.pr_listing import (
     candidate_numbers,
@@ -289,25 +289,9 @@ def run(
                 now=evaluated_at,
                 window=window,
             )
-            if optional and max_dispatches is not None:
-                land_checked = scan_pipeline.check_land_tier(recent, states, authority, deadline)
-                fingerprint_numbers = []
-                ineligible = [number for number in land_checked if authority.revocable(number)]
-            elif optional:
-                fingerprint_numbers = [number for number in recent if authority.eligible(number)]
-                ineligible = [number for number in recent if authority.revocable(number)]
-            else:
-                fingerprint_numbers = []
-                ineligible = [
-                    number
-                    for number in recent
-                    if (pr_state := states.get(number)) is not None
-                    and pr_state.status == STATUS_LAND
-                    and authority.revocable(number)
-                ]
-            revoke_ineligible_approvals(
+            revoke = functools.partial(
+                revoke_ineligible_approvals,
                 client,
-                ineligible,
                 repo=repo,
                 states=states,
                 bot_login=bot_login,
@@ -317,6 +301,16 @@ def run(
                 cancel_event=cancel_event,
                 assessed_head=authority.assessed_head,
             )
+            if optional and max_dispatches is None:
+                fingerprint_numbers = [number for number in recent if authority.eligible(number)]
+                ineligible = [number for number in recent if authority.revocable(number)]
+                revoke(ineligible)
+            else:
+                land_checked = scan_pipeline.check_land_tier(
+                    recent, states, authority, deadline, listed_at=listed_at, revoke=lambda number: revoke([number])
+                )
+                fingerprint_numbers = []
+                ineligible = [number for number in land_checked if authority.revocable(number)]
         else:
             fingerprint_numbers, recent, ineligible = pr_numbers, [], []
         prepared = PreparedScan(

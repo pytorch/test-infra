@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 _WATCHDOG_GRACE_SECONDS = 30.0
 _WATCHDOG_POLL_SECONDS = 1.0
 
+_AUTHORITY_RESERVE_SECONDS = 80.0
+_SCAN_RESERVE_SECONDS = 75.0
+_DISPATCH_RESERVE_SECONDS = 40.0
+_POKE_TAIL_RESERVE_SECONDS = 20.0
+
 
 class SingleInstanceError(RuntimeError): ...
 
@@ -60,33 +65,22 @@ class ScanDeadline:
         cls,
         remaining_seconds: float,
         *,
-        authority_reserve: float = 80.0,
-        scan_reserve: float = 75.0,
-        dispatch_reserve: float = 40.0,
-        poke_tail_reserve: float = 20.0,
         monotonic: Callable[[], float] = time.monotonic,
         start: float | None = None,
     ) -> Self:
         """Cutoffs for ``remaining_seconds`` from ``start`` (default ``monotonic()``).
 
         Each reserve is at least the next stage's and at most a fixed share of the budget (poke tail
-        15%, dispatch 25%, scan 40%, authority 55%), so a short budget keeps every stage in order. The
-        defaults put a 300 s budget's ``authority_at`` at +220 s, ``scan_at`` at +225 s, ``dispatch_at``
-        at +260 s and the poke cutoff at +280 s, leaving the last 20 s to save state.
+        15%, dispatch 25%, scan 40%, authority 55%), so a short budget keeps every stage in order. A
+        300 s budget puts ``authority_at`` at +220 s, ``scan_at`` at +225 s, ``dispatch_at`` at +260 s
+        and the poke cutoff at +280 s, leaving the last 20 s to save state.
         """
-        for name, value in (
-            ("remaining_seconds", remaining_seconds),
-            ("authority_reserve", authority_reserve),
-            ("scan_reserve", scan_reserve),
-            ("dispatch_reserve", dispatch_reserve),
-            ("poke_tail_reserve", poke_tail_reserve),
-        ):
-            _check_seconds(name, value)
+        _check_seconds("remaining_seconds", remaining_seconds)
         r = float(remaining_seconds)
-        poke_tail = min(poke_tail_reserve, r * 0.15)
-        dispatch_res = min(max(dispatch_reserve, poke_tail), r * 0.25)
-        scan_res = min(max(scan_reserve, dispatch_res), r * 0.40)
-        auth_res = min(max(authority_reserve, scan_res), r * 0.55)
+        poke_tail = min(_POKE_TAIL_RESERVE_SECONDS, r * 0.15)
+        dispatch_res = min(max(_DISPATCH_RESERVE_SECONDS, poke_tail), r * 0.25)
+        scan_res = min(max(_SCAN_RESERVE_SECONDS, dispatch_res), r * 0.40)
+        auth_res = min(max(_AUTHORITY_RESERVE_SECONDS, scan_res), r * 0.55)
         hard_at = (monotonic() if start is None else start) + r
         return cls(
             authority_at=hard_at - auth_res,
@@ -108,9 +102,6 @@ class ScanDeadline:
 
     def remaining_scan(self) -> float:
         return max(0.0, self.scan_at - self.monotonic())
-
-    def remaining_dispatch(self) -> float:
-        return max(0.0, self.dispatch_at - self.monotonic())
 
     def remaining_poke(self) -> float:
         return max(0.0, self.hard_at - self.poke_tail_reserve - self.monotonic())

@@ -25,9 +25,9 @@ A caller that cannot afford to wait on any of that pokes through ``poke_pool`` i
 manager that owns a thread pool and yields a seam (``poke_submitter``) that hands each poke to it and
 returns immediately. On exit it drains the pool, in full without a ``ScanDeadline`` -- ``POKE_WORKERS``
 then bounds the worst case -- and only until the deadline's poke cutoff with one, giving up on the pokes
-still unfinished; with a deadline each poke's request is also bounded by the time left, and one with
-less than ``_MIN_POKE_BUDGET_SECONDS`` left is skipped, as is one submitted from another thread once the
-drain has started.
+still unfinished; with a deadline each poke's request is also bounded by the time left when a worker
+starts it, and one with less than ``_MIN_POKE_BUDGET_SECONDS`` left, when submitted or when started, is
+skipped, as is one submitted from another thread once the drain has started.
 """
 
 from __future__ import annotations
@@ -71,8 +71,8 @@ _READ_TIMEOUT_SECONDS = 30.0
 _SUCCESS_STATUSES: frozenset[int] = frozenset(range(200, 300))
 
 # Width, not a rate limit, and it does not need to be one: the scan submits at most one poke per
-# dispatch and a dispatch costs 3-8s of serial main-thread work, so steady-state concurrency against
-# the shared Dr. CI endpoint is about one. All 8 slots fill only when the endpoint is already
+# dispatch and dispatches run one at a time, 3-8s each, so steady-state concurrency against the
+# shared Dr. CI endpoint is about one. All 8 slots fill only when the endpoint is already
 # answering slower than the scan dispatches -- exactly when width earns its keep, because the pool is
 # drained before the scan returns and its width is what bounds that drain: a hung endpoint holds the
 # scan open for ceil(queued / workers) rounds of the timeouts above.
@@ -210,9 +210,10 @@ def poke_pool(
     """Own the scan's poke pool for ``repo`` and yield its submit seam; drain the pool on exit.
 
     Without ``deadline`` the seam is ``poke_submitter``'s and the exit waits for every poke. With one,
-    each poke gets the time left before the deadline's poke cutoff as its ``max_seconds``, a poke with
-    less than ``_MIN_POKE_BUDGET_SECONDS`` left is skipped (Dr. CI's scheduled sweep rebuilds its
-    comment), and the exit waits only until that cutoff, then cancels and abandons the rest. The seam is
+    each poke gets the time left before the deadline's poke cutoff when a worker starts it as its
+    ``max_seconds``, a poke with less than ``_MIN_POKE_BUDGET_SECONDS`` left when submitted or started
+    is skipped (Dr. CI's scheduled sweep rebuilds its comment), and the exit waits only until that
+    cutoff, then cancels and abandons the rest. The seam is
     safe to call from another thread: a poke submitted once the exit's drain has started is skipped
     and logged.
     """
@@ -252,7 +253,7 @@ class _BoundedPokes:
         self._closed = False
         self._futures: list[Future[None]] = []
 
-    def submit(self, pr_number: int) -> None:
+    def _budget(self, pr_number: int) -> float | None:
         budget = self._deadline.remaining_poke()
         if budget < _MIN_POKE_BUDGET_SECONDS:
             logger.info(
@@ -261,8 +262,18 @@ class _BoundedPokes:
                 pr_number,
                 budget,
             )
+            return None
+        return budget
+
+    def _run(self, pr_number: int) -> None:
+        budget = self._budget(pr_number)
+        if budget is not None:
+            self._poke_drci(self._repo, pr_number, self._config, max_seconds=budget)
+
+    def submit(self, pr_number: int) -> None:
+        if self._budget(pr_number) is None:
             return
-        call = functools.partial(self._poke_drci, self._repo, pr_number, self._config, max_seconds=budget)
+        call = functools.partial(self._run, pr_number)
         with self._lock:
             if self._closed:
                 logger.warning(

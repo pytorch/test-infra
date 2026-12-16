@@ -2,19 +2,21 @@
 
 ``finish`` fingerprints each eligible PR (``scan_runner``), dispatches the candidates (``scan_dispatch``),
 relabels the listed PRs (``verdict_labels``) and, on ``--pr`` for non-shadow repos, posts the recheck
-refusals; then it raises one error naming every PR that failed, failed to dispatch or was abandoned to
-a rate limit, the safety work's failures included. A capped listing scan (``--max`` without ``--pr``)
-checks, fingerprints and dispatches PR by PR instead (``scan_pipeline``), its dispatches going out in
-decision order while the walk goes on. A fast tick reuses a PR's cached fingerprint result
-while its listed ``updated_at``, head and event count (``event_counts``, empty for a GitHub listing)
-and the approver set are unchanged, but fingerprints afresh any PR it would dispatch
+refusals (``post_refusals``); then it raises one error naming every PR that failed, failed to dispatch or
+was abandoned to a rate limit, the safety work's failures included. A capped listing scan (``--max``
+without ``--pr``) checks, fingerprints and dispatches PR by PR instead (``scan_pipeline``), its
+dispatches going out in decision order while the walk goes on. A fast tick reuses a PR's cached
+fingerprint result while its listed ``updated_at``, head and event count (``event_counts``, empty for a
+GitHub listing) and the approver set are unchanged, but fingerprints afresh any PR it would dispatch
 (``fingerprint_cache``); ``--pr`` and ``--force`` never touch the cache. Once the fingerprints are done
 the tick keeps its results, those of the PRs it never reached too when a rate limit or the soft deadline
 cut it short, and counts as the last full tick unless a rate limit, a fingerprint left running or an
-unevaluated unfinished review stops it; ``on_progress_checkpoint`` then saves the memory. Every
-listing tick that reaches its dispatch phase without a rate limit, a fingerprint left running, a
-dispatch thread it stopped waiting for or the soft deadline's dispatch cutoff relabels the PRs it
-listed that are reverted, kept by the recency filter or Stale-skipped. ``optional=False`` (a safety-only
+unevaluated unfinished review stops it; ``on_progress_checkpoint`` then saves the memory. A capped listing
+scan with an unfinished review queued but not yet dispatched decides that again once its dispatch thread
+is joined, and one the thread never sent keeps the tick from counting. Every listing tick that reaches
+its dispatch phase without a rate limit, a fingerprint left running, a dispatch thread it stopped waiting
+for or the soft deadline's dispatch cutoff relabels the PRs it listed that are reverted, kept by the
+recency filter or Stale-skipped. ``optional=False`` (a safety-only
 repo) skips all of the optional work and only raises the safety work's errors; a full tick whose safety
 work met no rate limit clears any kept fingerprints and still counts as the last full tick, so a
 safety-only repo is not listed in full on every tick and never reuses pre-outage fingerprints when served
@@ -29,13 +31,15 @@ import queue
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from greenlight import github_client, scan_dispatch, scan_pipeline, scan_runner, verdict_labels
+from greenlight import comment_format, github_client, scan_dispatch, scan_pipeline, scan_runner, verdict_labels
 from greenlight.fingerprint_cache import FingerprintCache
+from greenlight.guards import IterationTimeout
+from greenlight.review_gate import CHANGES_REQUESTED
 from greenlight.scan_pipeline import PipelineOutcome
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
     from datetime import datetime, timedelta
     from typing import Protocol
 
@@ -142,6 +146,11 @@ def _mark_full_tick(scan: PreparedScan) -> None:
         scan.memory.mark_full_tick(scan.listed_at)
 
 
+def _mark_if_covered(scan: PreparedScan, outcome: PipelineOutcome) -> None:
+    if not scan.cancel_event.is_set() and outcome.full_tick_eligible and not outcome.hung:
+        _mark_full_tick(scan)
+
+
 def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
     """Fan out, dispatch, label and post refusals; return the PRs whose dispatch failed."""
     repo = scan.entry.repo
@@ -169,6 +178,7 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
             pace=_FINGERPRINT_SECONDS_BETWEEN_REQUESTS,
             after_fingerprints=lambda walked: _after_fingerprints(scan, cache, walked),
         )
+        _mark_if_covered(scan, outcome)
         dispatch_failed = outcome.dispatch_failed
         if scan.cancel_event.is_set():
             logger.warning(
@@ -205,7 +215,6 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
                 emit_dispatched=scan.emit_dispatched,
                 poke=scan.poke,
                 shadow_for_pr=scan.authority.shadow,
-                deadline=scan.deadline,
             )
         relabel = True
     past_dispatch = scan.deadline is not None and scan.deadline.dispatch_expired()
@@ -231,7 +240,7 @@ def _optional_work(scan: PreparedScan, abandoned: list[int]) -> list[int]:
     # a refusal only when skip_on_approval is False (--pr), so this can never comment on a listing-scan
     # approval.
     if scan.pr is not None and scan.entry.mode != "shadow":
-        scan_runner.post_refusals(
+        post_refusals(
             scan.client, repo, skips, bot_login=scan.bot_login, get_pr=scan.get_pr, upsert_comment=scan.upsert_comment
         )
     return dispatch_failed
@@ -242,10 +251,9 @@ def _after_fingerprints(scan: PreparedScan, cache: FingerprintCache | None, walk
     rate_limited = scan.cancel_event.is_set()
     if cache is not None:
         cache.commit(preserve_unvisited=rate_limited or not walked.walk_complete)
-    if not rate_limited and walked.full_tick_eligible and not walked.hung:
-        # Marked before the per-PR failures below can raise: one failing PR must not hold every
-        # later tick to a full listing.
-        _mark_full_tick(scan)
+    # Marked before the per-PR failures below can raise: one failing PR must not hold every later tick
+    # to a full listing.
+    _mark_if_covered(scan, walked)
     if scan.on_progress_checkpoint is not None and scan.memory is not None and scan.pr is None:
         scan.on_progress_checkpoint(scan.memory)
 
@@ -304,3 +312,45 @@ def _fingerprint(
             cancel_event=scan.cancel_event,
             cache=cache,
         )
+
+
+def post_refusals(
+    client: Github,
+    repo: str,
+    skips: Sequence[tuple[int, ReviewSkip]],
+    *,
+    bot_login: str,
+    get_pr: Callable[[Github, str, int], VerdictPR],
+    upsert_comment: Callable[..., None],
+) -> None:
+    """Post one recheck-refusal comment per collected skip on the ``--pr`` path.
+
+    Runs on the main thread after the concurrent fingerprint loop (PyGithub clients are not
+    thread-safe). A refusal is a courtesy comment, not the scan's product, so a per-PR post
+    failure is logged and swallowed rather than failing the scan; ``IterationTimeout`` still
+    propagates so the per-iteration watchdog can abort. With no ``bot_login`` the write cannot be
+    author-scoped, so posting is skipped with an error rather than crashing the scan.
+    """
+    if not skips:
+        return
+    if not bot_login:
+        logger.error("cannot post %d recheck refusal comment(s): BOT_LOGIN is required to post", len(skips))
+        return
+    for pr_number, skip in skips:
+        if skip.reason != CHANGES_REQUESTED:
+            logger.warning("not posting refusal for PR #%d: unexpected skip reason %r", pr_number, skip.reason)
+            continue
+        try:
+            pr = get_pr(client, repo, pr_number)
+            upsert_comment(
+                pr,
+                marker=comment_format.RECHECK_REFUSAL_MARKER,
+                body=comment_format.recheck_changes_requested_body(skip.detail),
+                author_login=bot_login,
+            )
+        except IterationTimeout:
+            raise
+        except Exception as exc:
+            logger.error("failed to post recheck refusal for PR #%d: %s", pr_number, exc, exc_info=True)
+            continue
+        logger.info("posted recheck refusal for PR #%d (%s)", pr_number, skip.reason)

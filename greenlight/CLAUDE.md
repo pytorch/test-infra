@@ -69,9 +69,8 @@ PyTorch Green Light has one unit of work — the `review` phase:
   The listing alternates per process (`pr_listing`, `scan_memory`): a full tick lists every open
   PR, on every tick until one completes, and again 15 minutes (less 30 s of tolerance;
   `FULL_TICK_INTERVAL`, `FULL_TICK_TOLERANCE`) after the start of the last full tick that completed
-  (its listing and fingerprint fan-out finished without a rate-limit abort; a capped scan whose soft
-  deadline or `--max` cap stopped its walk early completes once every unfinished-review PR was
-  decided or held back by the cap, with no rate limit or hung fingerprint); the fast ticks between
+  (its listing and fingerprint fan-out finished without a rate-limit abort; README "Deployment" has
+  the capped scan's rule); the fast ticks between
   list the PRs updated inside the review window plus
   every open `Reverted`-labelled PR. A PR whose place in GitHub's updated order lags its
   `updated_at`, and an idle PR reverted only by its recorded row, wait for the next full tick; so
@@ -144,7 +143,7 @@ not in the `review` scan itself.
 
 The `GL/*` labels only display the ledger: never read one to decide anything. `verdict` sets
 `GL/approved` / `GL/human` for a non-shadow verdict; the scan's label pass (`verdict_labels`, on
-listing ticks that reach their dispatch phase without a rate limit, after `_dispatch_pending`, before the error
+listing ticks that reach their dispatch phase unstopped, after the dispatches, before the error
 aggregation) supersedes and restores them, mirroring pytorch's land-time gate (`STATUS_LABELS.md`).
 Label writes are best-effort and must never fail the scan or lose the verdict row; the label pass's
 ClickHouse read fails the scan like the scan's other reads.
@@ -189,15 +188,10 @@ minutes) and asynchronously invokes the function once per repo without a live le
 pytorch/pytorch included, takes the same worker path: take the repo's lease (`scan_store`), mint a
 token scoped to the repo and the dispatch repo, and run one scan on the one-shot path with no
 single-instance lock and both hang-guard layers off (`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`;
-the watchdog's `os._exit` is wrong under Lambda). A capped listing scan runs as a per-PR pipeline
-(`scan_pipeline`): eligibility checks feed the fingerprint pool as they go, and one dispatch thread
-dispatches each decided PR meanwhile. A soft deadline built from the invocation's remaining time
-(`guards.ScanDeadline`) stops the checks, the fingerprints and the dispatches in turn and bounds the
-Dr. CI pokes, leaving the end of the invocation to save state; the lease lasts that remaining time
-plus 30 s. Each
-repo's tick memory (kept fingerprints, a drain's progress), config ETag and eligibility snapshot
-live in the DynamoDB table `PYTORCH_GREENLIGHT_STATE_TABLE` between invocations, checkpointed
-during the tick too (`lambda_state`), and one rate limit seen
+the watchdog's `os._exit` is wrong under Lambda), under a soft deadline (`guards.ScanDeadline`)
+and a capped scan's per-PR pipeline (`scan_pipeline`) instead: README "Deployment". Each repo's
+tick memory (kept fingerprints, a drain's progress), config ETag and eligibility snapshot live in
+the DynamoDB table `PYTORCH_GREENLIGHT_STATE_TABLE` between invocations, and one rate limit seen
 by any worker latches every repo's GitHub requests until it resets (`quota`). A CLI one-shot keeps
 nothing between runs and always lists in full.
 

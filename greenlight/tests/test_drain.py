@@ -13,6 +13,7 @@ from greenlight.constants import DISPATCH_REPO, FINGERPRINT_QUIET, WORKFLOW_FILE
 from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.scan_memory import ScanMemory
 from greenlight.state import PRState
+from tests.test_guards import FakeClock, make_deadline
 
 _REPO = "pytorch/vision"
 _BOT = "greenlight-app[bot]"
@@ -451,21 +452,8 @@ def test_the_ledger_is_read_once_per_pass(make_config, monkeypatch):
     assert run.read == [2, 1]
 
 
-class _Clock:
-    def __init__(self, now: float = 0.0) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _deadline(clock: _Clock) -> ScanDeadline:
-    """The dispatch cutoff, where the drain stops reading, is monotonic 260 (300 s budget)."""
-    return ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
-
-
 def test_the_slice_stops_at_the_soft_deadline_and_the_pass_continues_next_tick(make_config, caplog):
-    clock = _Clock(100.0)
+    clock = FakeClock(100.0)
     run = _Drain([_Pull(1), _Pull(2), _Pull(3), _Pull(4)])
 
     def dismiss(pr: _Pull, *, bot_login: str, message: str) -> list[int]:
@@ -476,14 +464,14 @@ def test_the_slice_stops_at_the_soft_deadline_and_the_pass_continues_next_tick(m
     run._dismiss = dismiss  # type: ignore[method-assign]
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        first = run.tick(make_config, deadline=_deadline(clock))
+        first = run.tick(make_config, deadline=make_deadline(clock))
 
     assert run.read == [1, 2]
     assert (first.complete, first.reason, first.checked) == (False, "the pass continues next tick", 2)
     assert "pass 1, checked 2, dismissed 0, not complete: the pass continues next tick" in caplog.text
     assert run.memory.drain_pass() is not None
 
-    second = run.tick(make_config, deadline=_deadline(_Clock(0.0)))
+    second = run.tick(make_config, deadline=make_deadline(FakeClock(0.0)))
     assert run.read == [1, 2, 3, 4]
     assert (second.complete, second.checked) == (True, 4)
 
@@ -493,7 +481,7 @@ def test_a_deadline_already_past_reads_nothing_but_still_visits_clean_prs(make_c
     current = run.memory.start_drain_pass(None)
     current.clean[1] = _OLD
 
-    report = run.tick(make_config, deadline=_deadline(_Clock(260.0)))
+    report = run.tick(make_config, deadline=make_deadline(FakeClock(260.0)))
 
     # The clean skip costs no read, so it happens before the cutoff is consulted.
     assert run.read == []
@@ -502,7 +490,7 @@ def test_a_deadline_already_past_reads_nothing_but_still_visits_clean_prs(make_c
 
 
 def test_a_deadline_past_after_the_last_read_still_completes_the_pass(make_config):
-    clock = _Clock(0.0)
+    clock = FakeClock(0.0)
     run = _Drain([_Pull(1), _Pull(2)])
     current = run.memory.start_drain_pass(None)
     current.clean[2] = _OLD
@@ -513,7 +501,7 @@ def test_a_deadline_past_after_the_last_read_still_completes_the_pass(make_confi
 
     run._dismiss = dismiss  # type: ignore[method-assign]
 
-    report = run.tick(make_config, deadline=_deadline(clock))
+    report = run.tick(make_config, deadline=make_deadline(clock))
 
     assert run.read == [1]
     assert report.complete
@@ -522,7 +510,7 @@ def test_a_deadline_past_after_the_last_read_still_completes_the_pass(make_confi
 def test_a_deadline_not_yet_reached_drains_as_without_one(make_config):
     run = _Drain([_Pull(1), _Pull(2)], recorded=frozenset({2}))
 
-    report = run.tick(make_config, deadline=_deadline(_Clock(259.0)))
+    report = run.tick(make_config, deadline=make_deadline(FakeClock(259.0)))
 
     assert run.read == [2, 1]
     assert report == drain.DrainReport(1, 2, 0, True, "", ())

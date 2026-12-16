@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from github import RateLimitExceededException
 
-from greenlight import merge_authz, review_finish, scan_pipeline
+from greenlight import merge_authz, review_finish, scan_dispatch, scan_pipeline
 from greenlight.authority import Authority
 from greenlight.constants import STATUS_AI_REVIEW_STARTED, STATUS_FAILED, STATUS_LAND, STATUS_NO_LAND
 from greenlight.guards import IterationTimeout, ScanDeadline
@@ -18,6 +18,7 @@ from greenlight.repo_config import BUILTIN_PYTORCH
 from greenlight.review_finish import PreparedScan
 from greenlight.scan_memory import ScanMemory
 from greenlight.state import PRState
+from tests.test_guards import FakeClock, make_deadline
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -44,21 +45,6 @@ def _every_pipeline_thread_ends():
         if thread.name.startswith(_PIPELINE_THREADS):
             thread.join(timeout=5)
             assert not thread.is_alive(), f"{thread.name} still running"
-
-
-class _Clock:
-    def __init__(self, now: float = 100.0) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _deadline(clock: _Clock) -> ScanDeadline:
-    """Cutoffs at 220 (authority), 225 (scan), 260 (dispatch), 280 (pokes) and 300 (hard)."""
-    return ScanDeadline(
-        authority_at=220.0, scan_at=225.0, dispatch_at=260.0, hard_at=300.0, poke_tail_reserve=20.0, monotonic=clock
-    )
 
 
 def _row(number: int, status: str, version: datetime = _OLD, eval_hash: str = _HASH_A) -> PRState:
@@ -137,6 +123,7 @@ class _Tick:
     dispatched: list[int] = field(default_factory=list)
     emitted: list[int] = field(default_factory=list)
     poked: list[int] = field(default_factory=list)
+    revoked: list[int] = field(default_factory=list)
     clients: list[_Client] = field(default_factory=list)
     passes: list[LabelPass] = field(default_factory=list)
 
@@ -144,6 +131,10 @@ class _Tick:
         client = _Client(kwargs)
         self.clients.append(client)
         return client
+
+    def revoke(self, number: int) -> None:
+        self.events.append(f"revoke:{number}")
+        self.revoked.append(number)
 
     def fetch_pr(self, number: int) -> Any:
         self.events.append(f"check:{number}")
@@ -202,7 +193,9 @@ def _prepare(
         cancel_event=cancel_event,
         recorded=states.keys(),
     )
-    land_checked = scan_pipeline.check_land_tier(recent, states, authority, deadline)
+    land_checked = scan_pipeline.check_land_tier(
+        recent, states, authority, deadline, listed_at=_NOW, revoke=tick.revoke
+    )
     return PreparedScan(
         entry=BUILTIN_PYTORCH,
         client=tick.build("t"),
@@ -396,33 +389,81 @@ def _warm(memory: ScanMemory, results: dict[int, tuple[str, str] | ReviewSkip]) 
     assert not memory.full_tick_due(_NOW)
 
 
-def test_the_land_tier_stops_at_the_dispatch_cutoff(caplog):
-    clock = _Clock()
-    seen: list[int] = []
-    states = {n: _row(n, STATUS_LAND) for n in (1, 2, 3)}
+class _LandAuthority:
+    """Every PR in ``ineligible`` is ineligible and revocable; each check may move ``clock`` to ``at``."""
 
-    class _Authority:
-        def eligible(self, number: int) -> bool:
-            seen.append(number)
-            clock.now = 260.0
-            return True
+    def __init__(self, ineligible: frozenset[int] = frozenset(), clock: FakeClock | None = None, at: float = 0.0):
+        self.ineligible, self.clock, self.at = ineligible, clock, at
+        self.events: list[str] = []
+
+    def eligible(self, number: int) -> bool:
+        self.events.append(f"check:{number}")
+        if self.clock is not None:
+            self.clock.now = self.at
+        return number not in self.ineligible
+
+    def revocable(self, number: int) -> bool:
+        return number in self.ineligible
+
+
+def _land_tier(
+    recent: list[int], authority: _LandAuthority, deadline: ScanDeadline | None, listed_at: datetime = _NOW
+) -> list[int]:
+    states = {n: _row(n, STATUS_LAND) for n in recent if n != 4}
+
+    def revoke(number: int) -> None:
+        authority.events.append(f"revoke:{number}")
+
+    return scan_pipeline.check_land_tier(
+        recent,
+        states,
+        authority,  # type: ignore[arg-type]
+        deadline,
+        listed_at=listed_at,
+        revoke=revoke,
+    )
+
+
+def test_the_land_tier_stops_at_the_dispatch_cutoff_after_the_revocation_it_started(caplog):
+    clock = FakeClock(100.0)
+    authority = _LandAuthority(frozenset({1}), clock, at=260.0)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
-        checked = scan_pipeline.check_land_tier([1, 4, 2, 3], states, _Authority(), _deadline(clock))  # type: ignore[arg-type]
+        checked = _land_tier([1, 4, 2, 3], authority, make_deadline(clock))
 
+    # The cutoff is checked before each PR, never between a PR's check and its revocation.
     assert checked == [1]
-    assert seen == [1]
+    assert authority.events == ["check:1", "revoke:1"]
     assert "soft deadline reached: 2 LAND PR(s) left unchecked until the next tick" in caplog.text
-    assert scan_pipeline.check_land_tier([1, 4, 2], states, _Authority(), None) == [1, 2]  # type: ignore[arg-type]
+
+
+def test_without_a_deadline_every_land_pr_is_checked_and_each_revocable_one_revoked_right_after_it():
+    authority = _LandAuthority(frozenset({2, 3}))
+
+    # The PR with no LAND row (4) is not in the tier; an eligible PR is never revoked.
+    assert _land_tier([1, 4, 2, 3], authority, None) == [1, 2, 3]
+    assert authority.events == ["check:1", "check:2", "revoke:2", "check:3", "revoke:3"]
+
+
+@pytest.mark.parametrize(
+    ("listed_at", "order"),
+    [(_NOW, [1, 2, 3]), (_NOW + timedelta(minutes=1), [2, 3, 1]), (_NOW + timedelta(minutes=2), [3, 1, 2])],
+)
+def test_the_land_tier_starts_where_the_listing_minute_points_so_a_cut_tick_leaves_another_tail(listed_at, order):
+    authority = _LandAuthority()
+
+    assert _land_tier([1, 2, 3], authority, None, listed_at) == order
 
 
 def test_the_unfinished_reviews_stop_at_the_scan_cutoff_and_the_full_tick_is_not_marked(caplog):
-    clock = _Clock()
+    clock = FakeClock(100.0)
     tick = _Tick()
     tick.on_files = lambda number: setattr(clock, "now", 226.0) if number == 1 else None
     memory = ScanMemory()
     states = {1: _row(1, STATUS_FAILED), 2: _row(2, STATUS_FAILED)}
-    scan = _prepare(tick, {1: "carol", 2: "carol", 3: "carol"}, states=states, deadline=_deadline(clock), memory=memory)
+    scan = _prepare(
+        tick, {1: "carol", 2: "carol", 3: "carol"}, states=states, deadline=make_deadline(clock), memory=memory
+    )
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
         review_finish.finish(scan)
@@ -437,12 +478,12 @@ def test_the_unfinished_reviews_stop_at_the_scan_cutoff_and_the_full_tick_is_not
 
 
 def test_an_unfinished_review_the_scan_cutoff_left_unfingerprinted_keeps_the_tick_from_counting_as_full(inline, caplog):
-    clock = _Clock()
+    clock = FakeClock(100.0)
     tick = _Tick()
     tick.on_files = lambda number: setattr(clock, "now", 245.0) if number == 2 else None
     memory = ScanMemory()
     states = {1: _row(1, STATUS_FAILED), 2: _row(2, STATUS_FAILED)}
-    scan = _prepare(tick, {1: "carol", 2: "carol"}, states=states, deadline=_deadline(clock), memory=memory)
+    scan = _prepare(tick, {1: "carol", 2: "carol"}, states=states, deadline=make_deadline(clock), memory=memory)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
         review_finish.finish(scan)
@@ -458,7 +499,7 @@ def test_an_unfinished_review_the_scan_cutoff_left_unfingerprinted_keeps_the_tic
 def test_newer_prs_stop_at_the_authority_cutoff_and_keep_their_kept_results():
     memory = ScanMemory()
     _warm(memory, {3: ("h3", _HASH_A)})
-    clock = _Clock()
+    clock = FakeClock(100.0)
     tick = _Tick()
     tick.on_files = lambda number: setattr(clock, "now", 221.0) if number == 1 else None
     updated: dict[int, datetime | None] = {1: _QUIET, 2: _QUIET - timedelta(minutes=1), 3: _OLD}
@@ -466,7 +507,7 @@ def test_newer_prs_stop_at_the_authority_cutoff_and_keep_their_kept_results():
         tick,
         {1: "carol", 2: "carol", 3: "carol"},
         updated=updated,
-        deadline=_deadline(clock),
+        deadline=make_deadline(clock),
         memory=memory,
         full_tick=False,
     )
@@ -495,7 +536,7 @@ def test_a_full_tick_is_marked_once_every_unfinished_review_is_evaluated_or_left
 
 
 def test_periodic_checkpoints_carry_the_full_tick_mark_only_after_the_unfinished_reviews(inline):
-    clock = _Clock(0.0)
+    clock = FakeClock(0.0)
     deadline = ScanDeadline(
         authority_at=10_000.0,
         scan_at=10_000.0,
@@ -512,8 +553,10 @@ def test_periodic_checkpoints_carry_the_full_tick_mark_only_after_the_unfinished
     def advance(_number: int) -> None:
         clock.now += 31.0
 
-    tick = _Tick(on_fingerprint=advance)
-    states = {1: _row(1, STATUS_FAILED), 2: _row(2, STATUS_FAILED)}
+    # Both unfinished reviews are in flight at an unchanged hash, so neither is queued for dispatch and
+    # the mark depends on their evaluation alone.
+    tick = _Tick(results={1: ("h1", _HASH_A), 2: ("h2", _HASH_A)}, on_fingerprint=advance)
+    states = {n: _row(n, STATUS_AI_REVIEW_STARTED, version=_NOW) for n in (1, 2)}
     scan = _prepare(
         tick,
         {1: "alice", 2: "alice", 3: "alice"},
@@ -531,7 +574,7 @@ def test_periodic_checkpoints_carry_the_full_tick_mark_only_after_the_unfinished
 
 
 def test_twenty_kept_results_checkpoint_the_memory_and_none_after_the_scan_cutoff(inline):
-    clock = _Clock()
+    clock = FakeClock(100.0)
     saved: list[int] = []
 
     def checkpoint(memory: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
@@ -544,7 +587,7 @@ def test_twenty_kept_results_checkpoint_the_memory_and_none_after_the_scan_cutof
     tick = _Tick(on_fingerprint=at)
     authors = dict.fromkeys(range(1, 24), "alice")
     scan = _prepare(
-        tick, authors, deadline=_deadline(clock), memory=ScanMemory(), checkpoint=checkpoint, max_dispatches=30
+        tick, authors, deadline=make_deadline(clock), memory=ScanMemory(), checkpoint=checkpoint, max_dispatches=30
     )
 
     review_finish.finish(scan)
@@ -554,7 +597,7 @@ def test_twenty_kept_results_checkpoint_the_memory_and_none_after_the_scan_cutof
 
 
 def test_a_second_invocation_built_from_a_mid_tick_checkpoint_reuses_its_fingerprints(inline, caplog):
-    clock = _Clock(0.0)
+    clock = FakeClock(0.0)
     deadline = ScanDeadline(
         authority_at=10_000.0,
         scan_at=10_000.0,
@@ -616,7 +659,7 @@ def test_the_memory_is_saved_while_the_dispatch_thread_still_works():
 
 
 def test_queued_dispatches_left_at_the_dispatch_cutoff_are_deferred_and_the_label_pass_is_skipped(inline, caplog):
-    clock = _Clock()
+    clock = FakeClock(100.0)
     all_queued = threading.Event()
 
     def on_dispatch(number: int) -> None:
@@ -633,7 +676,7 @@ def test_queued_dispatches_left_at_the_dispatch_cutoff_are_deferred_and_the_labe
         tick,
         dict.fromkeys(updated, "alice"),
         updated=updated,
-        deadline=_deadline(clock),
+        deadline=make_deadline(clock),
         memory=ScanMemory(),
         checkpoint=checkpoint,
     )
@@ -698,14 +741,14 @@ def test_a_rate_limited_dispatch_stops_every_dispatch_after_it(one_worker, caplo
 
 
 def test_a_fingerprint_left_running_at_the_deadline_is_left_behind_closing_its_own_client(one_worker, caplog):
-    clock = _Clock()
+    clock = FakeClock(100.0)
     release = threading.Event()
     tick = _Tick()
     tick.on_fingerprint = _blocks(1, release)
     tick.on_files = lambda number: setattr(clock, "now", 250.0) if number == 2 else None
     memory = ScanMemory()
     scan = _prepare(
-        tick, {1: "alice", 2: "carol"}, updated={1: _QUIET, 2: _OLD}, deadline=_deadline(clock), memory=memory
+        tick, {1: "alice", 2: "carol"}, updated={1: _QUIET, 2: _OLD}, deadline=make_deadline(clock), memory=memory
     )
 
     try:
@@ -728,8 +771,9 @@ def test_a_fingerprint_left_running_at_the_deadline_is_left_behind_closing_its_o
     assert worker.closed == 1
 
 
-def test_a_hung_dispatch_is_failed_fenced_and_skips_the_label_pass(caplog):
-    clock = _Clock()
+def test_a_hung_dispatch_is_failed_fenced_and_skips_the_label_pass(monkeypatch, caplog):
+    monkeypatch.setattr(scan_dispatch, "_MIN_JOIN_SECONDS", 0.05)
+    clock = FakeClock(100.0)
     in_flight = threading.Event()
     release = threading.Event()
 
@@ -742,7 +786,7 @@ def test_a_hung_dispatch_is_failed_fenced_and_skips_the_label_pass(caplog):
         assert in_flight.wait(timeout=5)
 
     tick = _Tick(on_dispatch=on_dispatch)
-    scan = _prepare(tick, {1: "alice"}, deadline=_deadline(clock), memory=ScanMemory(), checkpoint=checkpoint)
+    scan = _prepare(tick, {1: "alice"}, deadline=make_deadline(clock), memory=ScanMemory(), checkpoint=checkpoint)
 
     try:
         with caplog.at_level(logging.WARNING, logger="greenlight"), pytest.raises(RuntimeError) as excinfo:
@@ -820,3 +864,161 @@ def test_worker_clients_are_paced_and_closed_once_the_pipeline_ends():
     ] * 2
     assert len(consumer) == 1
     assert all(client.closed == 1 for client in rest)
+
+
+def test_land_and_unfinished_reviews_take_the_workers_before_never_reviewed_active_prs(one_worker):
+    tick = _Tick()
+    walked = threading.Event()
+    tick.on_fingerprint = _blocks(1, walked)
+    tick.on_files = lambda number: walked.set() if number == 5 else None
+    states = {1: _row(1, STATUS_LAND), 2: _row(2, STATUS_LAND), 3: _row(3, STATUS_FAILED)}
+    updated: dict[int, datetime | None] = {1: _OLD, 2: _OLD, 3: _OLD, 4: _QUIET, 5: _QUIET - timedelta(minutes=1)}
+    scan = _prepare(tick, dict.fromkeys(updated, "carol"), states=states, updated=updated, max_dispatches=3)
+
+    review_finish.finish(scan)
+
+    # PR1 holds the one worker until the walk is over. The never-reviewed active PRs 4 and 5 would sort
+    # stalest, but the LAND PR2 and the unfinished review PR3 go first and fill the cap.
+    assert tick.fingerprinted == [1, 2, 3]
+    assert tick.dispatched == [1, 2, 3]
+
+
+def test_the_unfinished_reviews_stop_at_the_cap_and_the_tick_still_counts_as_full(inline, caplog):
+    memory = ScanMemory()
+    tick = _Tick()
+    states = {n: _row(n, STATUS_FAILED) for n in (1, 2, 3)}
+    scan = _prepare(tick, dict.fromkeys(states, "carol"), states=states, memory=memory, max_dispatches=1)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        review_finish.finish(scan)
+
+    # PR1 fills the cap, so the authority reads of PRs 2 and 3 are skipped: they could not be submitted.
+    assert [event for event in tick.events if event.startswith("check:")] == ["check:1"]
+    assert tick.dispatched == [1]
+    assert "--max cap reached: 2 PR(s) left unchecked until the next tick" in caplog.text
+    assert not memory.full_tick_due(_NOW)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["dispatched", "failed"])
+def test_an_unfinished_review_sent_after_the_fingerprints_marks_the_full_tick_once_the_thread_is_joined(fails):
+    memory = ScanMemory()
+    saved = threading.Event()
+    marked_when_saved: list[bool] = []
+
+    def checkpoint(target: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        marked_when_saved.append(not target.full_tick_due(_NOW))
+        saved.set()
+
+    def on_dispatch(_number: int) -> None:
+        assert saved.wait(timeout=5)
+        if fails:
+            raise RuntimeError("dispatch boom")
+
+    tick = _Tick(on_dispatch=on_dispatch)
+    scan = _prepare(tick, {1: "alice"}, states={1: _row(1, STATUS_FAILED)}, memory=memory, checkpoint=checkpoint)
+
+    if fails:
+        with pytest.raises(RuntimeError, match=r"failed to dispatch 1 PR\(s\): \[1\]"):
+            review_finish.finish(scan)
+    else:
+        review_finish.finish(scan)
+
+    # Not yet sent when the fingerprints were done, so not marked then; sent before the join ended, so
+    # marked after it. A dispatch that failed with an error still counts as sent.
+    assert marked_when_saved == [False]
+    assert not memory.full_tick_due(_NOW)
+
+
+@pytest.mark.parametrize("unfinished", [True, False], ids=["unfinished-review", "active"])
+def test_a_queued_unfinished_review_deferred_at_the_dispatch_cutoff_keeps_the_tick_from_counting(inline, unfinished):
+    clock = FakeClock(100.0)
+    memory = ScanMemory()
+    saved = threading.Event()
+
+    def on_dispatch(number: int) -> None:
+        if number == 1:
+            assert saved.wait(timeout=5)
+            clock.now = 260.0
+
+    def checkpoint(_memory: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        saved.set()
+
+    tick = _Tick(on_dispatch=on_dispatch)
+    states = {1: _row(1, STATUS_FAILED)}
+    if unfinished:
+        states[2] = _row(2, STATUS_FAILED)
+    scan = _prepare(
+        tick,
+        {1: "alice", 2: "alice"},
+        states=states,
+        deadline=make_deadline(clock),
+        memory=memory,
+        checkpoint=checkpoint,
+    )
+
+    review_finish.finish(scan)
+
+    # PR2 was decided but deferred at the cutoff. A fast tick never lists an idle unfinished review, so
+    # only a deferred active PR, which fast ticks still list, leaves the tick counting as full.
+    assert tick.dispatched == [1]
+    assert memory.full_tick_due(_NOW) is unfinished
+
+
+def test_a_failure_with_fingerprints_in_flight_leaves_them_running_instead_of_waiting():
+    release = threading.Event()
+    waited_out: list[bool] = []
+
+    def on_fingerprint(number: int) -> None:
+        if number == 1:
+            waited_out.append(not release.wait(timeout=5))
+        else:
+            raise IterationTimeout("iteration exceeded")
+
+    tick = _Tick(on_fingerprint=on_fingerprint)
+    scan = _prepare(tick, {1: "alice", 2: "alice"}, updated={1: _QUIET, 2: _OLD})
+
+    try:
+        with pytest.raises(IterationTimeout):
+            review_finish.finish(scan)
+        # The scan unwound while PR1's fingerprint still runs: it did not wait for it.
+        assert waited_out == []
+    finally:
+        release.set()
+    for thread in threading.enumerate():
+        if thread.name.startswith("greenlight-fingerprint"):
+            thread.join(timeout=5)
+
+    assert waited_out == [False]
+    assert all(client.closed == 1 for client in tick.clients[1:])
+
+
+def test_an_interrupted_dispatch_join_aborts_the_dispatch_thread(inline, monkeypatch, caplog):
+    consumers: list[scan_dispatch.DispatchConsumer] = []
+    in_flight = threading.Event()
+
+    class _Alarmed(scan_dispatch.DispatchConsumer):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            consumers.append(self)
+
+        def finish(self) -> bool:
+            assert in_flight.wait(timeout=5)
+            raise IterationTimeout("iteration exceeded")
+
+    def on_dispatch(number: int) -> None:
+        if number == 1:
+            in_flight.set()
+            assert consumers[0]._abort.wait(timeout=5)
+
+    monkeypatch.setattr(scan_pipeline, "DispatchConsumer", _Alarmed)
+    tick = _Tick(on_dispatch=on_dispatch)
+    scan = _prepare(tick, {1: "alice", 2: "alice"}, updated={1: _QUIET, 2: _OLD})
+
+    with caplog.at_level(logging.INFO, logger="greenlight"), pytest.raises(IterationTimeout):
+        review_finish.finish(scan)
+
+    # The join was interrupted, so the thread is aborted: PR1's POST is fenced and PR2 is not dispatched.
+    assert tick.dispatched == [1]
+    assert tick.emitted == []
+    assert "deferred PR #2 dispatch: the scan stopped waiting for its dispatches" in caplog.text
+    assert tick.passes == []

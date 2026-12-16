@@ -299,6 +299,7 @@ def _run_scan(
     feed_reverted: Sequence[OpenPR] = (),
     get_pr_errors: dict[int, Exception] | None = None,
     live_labels: dict[int, tuple[str, ...]] | None = None,
+    deadline: ScanDeadline | None = None,
 ) -> _Scan:
     states = states or {}
     repos_seen: set[str] = set()
@@ -480,6 +481,7 @@ def _run_scan(
             resolve_merge_rules=fake_resolve_merge_rules,
             now=clock or (lambda: now),
             memory=memory,
+            deadline=deadline,
         )
 
     # A pass that must fail is still observed: every fake has recorded into the lists by the time
@@ -4040,6 +4042,61 @@ def test_safety_only_skips_files_reads_for_non_land_prs_while_revoking_ineligibl
     assert [number for number, _bot, _message in scan.dismissals] == [3]
     assert scan.fingerprinted == []
     assert scan.dispatched == []
+
+
+@pytest.mark.parametrize(
+    ("max_dispatches", "fetches"),
+    [pytest.param(5, [1, 1, 2, 2], id="capped"), pytest.param(None, [1, 2, 1, 2], id="uncapped")],
+)
+def test_ineligible_land_prs_are_revoked_after_each_check_when_capped_else_after_every_check(
+    make_config, max_dispatches, fetches
+):
+    scan = _run_scan(
+        make_config,
+        max_dispatches=max_dispatches,
+        listed=[_open_pr(n, updated_at=_FRESH, author=_SCOPED_AUTHOR) for n in (1, 2)],
+        fingerprints={},
+        states={n: _state(n, STATUS_LAND, _HASH_A, _NEW) for n in (1, 2)},
+        files={1: (_TORCH_FILE,), 2: (_TORCH_FILE,)},
+        bot_login=_APP_BOT,
+    )
+
+    # Capped, a PR's files read is followed by its dismissal's read before the next PR is checked; the
+    # uncapped scan checks every PR first. Either way each PR is dismissed exactly once.
+    assert scan.pr_fetches == fetches
+    assert [number for number, _bot, _message in scan.dismissals] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("optional", "max_dispatches"),
+    [pytest.param(False, None, id="safety-only"), pytest.param(True, 5, id="capped")],
+)
+def test_land_prs_past_the_dispatch_cutoff_are_left_to_the_next_tick(make_config, caplog, optional, max_dispatches):
+    deadline = ScanDeadline(
+        authority_at=220.0,
+        scan_at=225.0,
+        dispatch_at=260.0,
+        hard_at=300.0,
+        poke_tail_reserve=20.0,
+        monotonic=lambda: 260.0,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            optional=optional,
+            max_dispatches=max_dispatches,
+            listed=[_open_pr(1, updated_at=_FRESH, author=_SCOPED_AUTHOR)],
+            fingerprints={},
+            states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+            files={1: (_TORCH_FILE,)},
+            bot_login=_APP_BOT,
+            deadline=deadline,
+        )
+
+    assert scan.files_fetched == []
+    assert scan.dismissals == []
+    assert "soft deadline reached: 1 LAND PR(s) left unchecked until the next tick" in caplog.text
 
 
 def test_the_review_refuses_a_repo_that_is_off(make_config):

@@ -11,7 +11,8 @@ import pytest
 
 from greenlight import drci_poke
 from greenlight.constants import DRCI_ENDPOINT
-from greenlight.guards import IterationTimeout, ScanDeadline
+from greenlight.guards import IterationTimeout
+from tests.test_guards import FakeClock, make_deadline
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -434,19 +435,6 @@ def test_poke_submitter_logs_a_failure_raised_inside_the_pool(poke_config, caplo
     assert "Dr. CI poke for PR #1 failed: drci unreachable for #1" in caplog.text
 
 
-class _Clock:
-    def __init__(self, now: float = 0.0) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _deadline(clock: _Clock) -> ScanDeadline:
-    """Pokes may run until monotonic 280 (300 s budget, 20 s poke tail)."""
-    return ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
-
-
 class _SpyPool(ThreadPoolExecutor):
     def __init__(self, built: list[_SpyPool], **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -510,16 +498,18 @@ def test_poke_pool_drains_on_an_exception_inside_its_block(poke_config, spy_pool
 
 
 def test_poke_pool_with_a_deadline_bounds_each_poke_by_the_time_left(poke_config, spy_pools, caplog):
-    clock = _Clock(100.0)
+    clock = FakeClock(100.0)
     poke = _RecordingPoke()
 
     with (
         caplog.at_level(logging.WARNING, logger="greenlight"),
-        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
+        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=make_deadline(clock)) as submit,
     ):
         submit(1)
+        assert poke.started.acquire(timeout=30)
         clock.now = 275.0
         submit(2)
+        assert poke.started.acquire(timeout=30)
 
     assert sorted(poke.calls) == [("o/r", 1, {"max_seconds": 180.0}), ("o/r", 2, {"max_seconds": 5.0})]
     assert spy_pools[0].shutdowns == [(True, False)]
@@ -527,16 +517,17 @@ def test_poke_pool_with_a_deadline_bounds_each_poke_by_the_time_left(poke_config
 
 
 def test_poke_pool_skips_a_poke_with_less_than_two_seconds_left(poke_config, spy_pools, caplog):
-    clock = _Clock(278.5)
+    clock = FakeClock(278.5)
     poke = _RecordingPoke()
 
     with (
         caplog.at_level(logging.INFO, logger="greenlight"),
-        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
+        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=make_deadline(clock)) as submit,
     ):
         submit(7)
         clock.now = 278.0
         submit(8)
+        assert poke.started.acquire(timeout=30)
         clock.now = 400.0
         submit(9)
 
@@ -546,14 +537,78 @@ def test_poke_pool_skips_a_poke_with_less_than_two_seconds_left(poke_config, spy
     assert spy_pools[0].shutdowns == [(True, False)]
 
 
-def test_poke_pool_gives_up_on_unfinished_pokes_at_the_deadline(poke_config, spy_pools, caplog):
-    clock = _Clock(0.0)
+@pytest.fixture
+def one_poke_worker(monkeypatch):
+    monkeypatch.setattr(drci_poke, "POKE_WORKERS", 1)
+    waited: list[float | None] = []
+    real_wait = concurrent.futures.wait
+
+    def wait_for_every_poke(futures: Any, timeout: float | None = None) -> Any:
+        waited.append(timeout)
+        return real_wait(futures, timeout=30)
+
+    monkeypatch.setattr(concurrent.futures, "wait", wait_for_every_poke)
+    return waited
+
+
+def test_poke_pool_skips_a_queued_poke_that_starts_too_close_to_the_cutoff(
+    poke_config, spy_pools, one_poke_worker, caplog
+):
+    clock = FakeClock(100.0)
     release = threading.Event()
     poke = _RecordingPoke(release)
     try:
         with (
             caplog.at_level(logging.INFO, logger="greenlight"),
-            drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
+            drci_poke.poke_pool("o/r", poke_config(), poke, deadline=make_deadline(clock)) as submit,
+        ):
+            submit(1)
+            assert poke.started.acquire(timeout=30)
+            submit(2)
+            clock.now = 279.0
+            release.set()
+    finally:
+        release.set()
+
+    assert poke.calls == [("o/r", 1, {"max_seconds": 180.0})]
+    assert "skipped Dr. CI poke for o/r#2: 1.0s left before the soft deadline" in caplog.text
+    assert one_poke_worker == [1.0]
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_bounds_a_queued_poke_by_the_time_left_when_it_starts(
+    poke_config, spy_pools, one_poke_worker, caplog
+):
+    clock = FakeClock(100.0)
+    release = threading.Event()
+    poke = _RecordingPoke(release)
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger="greenlight"),
+            drci_poke.poke_pool("o/r", poke_config(), poke, deadline=make_deadline(clock)) as submit,
+        ):
+            submit(1)
+            assert poke.started.acquire(timeout=30)
+            submit(2)
+            clock.now = 250.0
+            release.set()
+            assert poke.started.acquire(timeout=30)
+    finally:
+        release.set()
+
+    assert poke.calls == [("o/r", 1, {"max_seconds": 180.0}), ("o/r", 2, {"max_seconds": 30.0})]
+    assert "skipped" not in caplog.text
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+
+def test_poke_pool_gives_up_on_unfinished_pokes_at_the_deadline(poke_config, spy_pools, caplog):
+    clock = FakeClock(0.0)
+    release = threading.Event()
+    poke = _RecordingPoke(release)
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger="greenlight"),
+            drci_poke.poke_pool("o/r", poke_config(), poke, deadline=make_deadline(clock)) as submit,
         ):
             for number in range(drci_poke.POKE_WORKERS + 1):
                 submit(number)
@@ -573,7 +628,7 @@ def test_poke_pool_gives_up_on_unfinished_pokes_at_the_deadline(poke_config, spy
 
 
 def test_poke_pool_waits_for_unfinished_pokes_only_until_the_cutoff(poke_config, spy_pools, monkeypatch):
-    clock = _Clock(250.0)
+    clock = FakeClock(250.0)
     waited: list[float | None] = []
     real_wait = concurrent.futures.wait
 
@@ -583,7 +638,7 @@ def test_poke_pool_waits_for_unfinished_pokes_only_until_the_cutoff(poke_config,
 
     monkeypatch.setattr(concurrent.futures, "wait", recording_wait)
 
-    with drci_poke.poke_pool("o/r", poke_config(), _RecordingPoke(), deadline=_deadline(clock)) as submit:
+    with drci_poke.poke_pool("o/r", poke_config(), _RecordingPoke(), deadline=make_deadline(clock)) as submit:
         submit(1)
         clock.now = 260.0
 
@@ -599,7 +654,7 @@ def test_poke_pool_with_a_deadline_logs_a_refused_submit_and_joins(poke_config, 
 
     with (
         caplog.at_level(logging.ERROR, logger="greenlight"),
-        drci_poke.poke_pool("o/r", poke_config(), _boom_poke, deadline=_deadline(_Clock())) as submit,
+        drci_poke.poke_pool("o/r", poke_config(), _boom_poke, deadline=make_deadline(FakeClock())) as submit,
     ):
         submit(4)
 
@@ -615,7 +670,7 @@ def test_poke_pool_with_a_deadline_lets_the_iteration_timeout_through(poke_confi
 
     with (
         pytest.raises(IterationTimeout),
-        drci_poke.poke_pool("o/r", poke_config(), _boom_poke, deadline=_deadline(_Clock())) as submit,
+        drci_poke.poke_pool("o/r", poke_config(), _boom_poke, deadline=make_deadline(FakeClock())) as submit,
     ):
         submit(4)
 
@@ -628,7 +683,7 @@ def test_poke_pool_with_a_deadline_logs_a_failure_raised_inside_the_pool(poke_co
 
     with (
         caplog.at_level(logging.ERROR, logger="greenlight"),
-        drci_poke.poke_pool("o/r", poke_config(), exploding_poke, deadline=_deadline(_Clock())) as submit,
+        drci_poke.poke_pool("o/r", poke_config(), exploding_poke, deadline=make_deadline(FakeClock())) as submit,
     ):
         submit(5)
 
@@ -655,7 +710,7 @@ def test_poke_pool_with_a_deadline_skips_a_poke_submitted_from_another_thread_on
 
     with (
         caplog.at_level(logging.INFO, logger="greenlight"),
-        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(_Clock(100.0))) as submit,
+        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=make_deadline(FakeClock(100.0))) as submit,
     ):
         late_submit.append(submit)
         submit(1)

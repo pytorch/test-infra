@@ -19,8 +19,8 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   (`greenlight-pr-review.yml` on `pytorch/test-infra`) for new or changed eligible PRs. A full tick
   lists every open PR — on every tick until one completes, and again 15 minutes (less 30 s of
   tolerance) after the start of the last full tick that completed (a capped scan cut short by its
-  soft deadline or `--max` cap completes once every unfinished-review PR was decided or held back by
-  the cap) — and the fast ticks between list the PRs updated inside the review window plus the open `Reverted`-labelled PRs. A PR whose place in
+  soft deadline or `--max` cap completes once every unfinished-review PR was decided and sent, or held
+  back by the cap) — and the fast ticks between list the PRs updated inside the review window plus the open `Reverted`-labelled PRs. A PR whose place in
   GitHub's updated order lags its `updated_at`, and an idle PR reverted only by its recorded row, wait
   for the next full tick; so does a PR idle longer than the review window (24 h by default) whose
   review is unfinished: a failed, cancelled or stuck one is retried at the first full tick after its

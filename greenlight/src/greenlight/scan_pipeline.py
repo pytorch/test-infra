@@ -1,21 +1,22 @@
 """The capped listing scan as one per-PR pipeline: eligibility checks, fingerprints and dispatches overlap.
 
-``review.run`` first checks the PRs whose latest row is a LAND (``check_land_tier``). The producer, on the
+``review.run`` first checks the PRs whose latest row is a LAND (``check_land_tier``), from a start that
+moves every tick, revoking each ineligible one's approval right after its check. The producer, on the
 calling thread, then walks the recent PRs in tiers: those LAND PRs, then those whose latest row is an
 unfinished review (in flight or retryable) in listed order until the scan cutoff, then the rest, newest
-listed ``updated_at`` first, until the authority cutoff or, under a positive ``--max``, until that many
-candidates are queued; a zero ``--max`` walks on for the label pass. An eligible PR is settled from its
-kept fingerprint result or waits for one of the fingerprint workers, the stalest first. Between PRs and
-after the walk each finished fingerprint is judged, and each candidate is queued for the dispatch thread
-(``scan_dispatch.DispatchConsumer``) until ``--max`` are; dispatches go out in that order while the walk
-goes on. Fingerprint submission closes at the cap, at a rate limit or at the scan cutoff, deferring the
-PRs still waiting; the fingerprints in flight are then drained until ``_DRAIN_GRACE_SECONDS`` past the
-scan cutoff, never past the dispatch cutoff, and those still running are left behind, each closing its
-own client. Every ``_CHECKPOINT_RESULTS`` kept results, or ``_CHECKPOINT_SECONDS`` with at least one,
-the memory is checkpointed until the scan cutoff, marked as a full tick once every eligible unfinished
-review is evaluated or left to the cap. Only the producer touches the authority, the cache, the states
-and the main client. A zero ``--max`` or nothing to fingerprint or dispatch starts no worker, thread or
-extra client.
+listed ``updated_at`` first, until the authority cutoff. Under a positive ``--max`` the last two tiers
+also stop once that many candidates are queued; a zero ``--max`` walks on for the label pass. An eligible
+PR is settled from its kept fingerprint result or waits for one of the fingerprint workers, by tier, then
+the stalest first. Between PRs and after the walk each finished fingerprint is judged, and each candidate
+is queued for the dispatch thread (``scan_dispatch.DispatchConsumer``) until ``--max`` are; dispatches go
+out in that order while the walk goes on. Fingerprint submission closes at the cap, at a rate limit or at
+the scan cutoff, deferring the PRs still waiting; the fingerprints in flight are then drained until
+``_DRAIN_GRACE_SECONDS`` past the scan cutoff, never past the dispatch cutoff, and those still running
+are left behind, each closing its own client. Every ``_CHECKPOINT_RESULTS`` kept results, or
+``_CHECKPOINT_SECONDS`` with at least one, the memory is checkpointed until the scan cutoff, marked as a
+full tick once every eligible unfinished review is evaluated or left to the cap and each one queued was
+dispatched. Only the producer touches the authority, the cache, the states and the main client. A zero
+``--max`` or nothing to fingerprint or dispatch starts no worker, thread or extra client.
 """
 
 from __future__ import annotations
@@ -23,23 +24,19 @@ from __future__ import annotations
 import heapq
 import itertools
 import logging
-import queue
-import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from greenlight import github_client, scan_runner
+from greenlight import scan_runner
 from greenlight.constants import IN_FLIGHT_STATUSES, RETRY_STATUSES, STATUS_LAND
 from greenlight.scan_dispatch import CAP_REACHED, DEADLINE_REACHED, DEFERRED, RATE_LIMITED, DispatchConsumer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from concurrent.futures import Future
-
-    from github import Github
 
     from greenlight.authority import Authority
     from greenlight.fingerprint_cache import FingerprintCache
@@ -56,6 +53,7 @@ _CHECKPOINT_RESULTS = 20
 _CHECKPOINT_SECONDS = 30.0
 _UNFINISHED = IN_FLIGHT_STATUSES | RETRY_STATUSES
 _LAND = frozenset({STATUS_LAND})
+_LAND_TIER, _UNFINISHED_TIER, _ACTIVE_TIER = 0, 1, 2
 
 
 @dataclass(slots=True)
@@ -63,8 +61,9 @@ class PipelineOutcome:
     """How a scan's fingerprint phase ended, and what its dispatches left.
 
     ``walk_complete``: every recent PR was checked. ``full_tick_eligible``: every eligible unfinished
-    review was evaluated, or left only to the ``--max`` cap. ``hung``: the PRs whose fingerprints were
-    left running. ``join_timed_out``: the scan stopped waiting for the dispatch thread.
+    review was evaluated, or left only to the ``--max`` cap, and each one queued for dispatch was sent;
+    decided again once the dispatch thread is joined. ``hung``: the PRs whose fingerprints were left
+    running. ``join_timed_out``: the scan stopped waiting for the dispatch thread.
     """
 
     walk_complete: bool = True
@@ -79,52 +78,32 @@ def _with_status(recent: Sequence[int], states: Mapping[int, PRState], statuses:
 
 
 def check_land_tier(
-    recent: Sequence[int], states: Mapping[int, PRState], authority: Authority, deadline: ScanDeadline | None
+    recent: Sequence[int],
+    states: Mapping[int, PRState],
+    authority: Authority,
+    deadline: ScanDeadline | None,
+    *,
+    listed_at: datetime,
+    revoke: Callable[[int], None],
 ) -> list[int]:
-    """Check the eligibility of ``recent``'s PRs whose latest row is a LAND, in order; return those checked.
+    """Check ``recent``'s PRs whose latest row is a LAND, revoking each revocable one; return those checked.
 
-    With ``deadline`` the checks stop before the next PR once its dispatch cutoff passed: the PRs left
-    unchecked are inside the review window, so the next tick checks them.
+    The walk starts at the index ``listed_at``'s minute of the day picks, so a tick cut short leaves a
+    different tail each time. With ``deadline`` it stops before the next PR, and its revocation, once
+    the dispatch cutoff passed: the PRs left unchecked are inside the review window, so the next tick
+    checks them.
     """
     land = _with_status(recent, states, _LAND)
+    if land:
+        start = (listed_at.hour * 60 + listed_at.minute) % len(land)
+        land = land[start:] + land[:start]
     for index, number in enumerate(land):
         if deadline is not None and deadline.dispatch_expired():
-            logger.warning("soft deadline reached: %d LAND PR(s) left unchecked until the next tick", len(land) - index)
+            logger.warning("%s: %d LAND PR(s) left unchecked until the next tick", DEADLINE_REACHED, len(land) - index)
             return land[:index]
-        authority.eligible(number)
+        if not authority.eligible(number) and authority.revocable(number):
+            revoke(number)
     return land
-
-
-class WorkerClients:
-    """The fingerprint workers' clients; handing one back, and closing the idle ones, share one lock.
-
-    Once ``close_idle`` has run, a worker still running closes its own client when it is done.
-    """
-
-    def __init__(self, build: Callable[[], Github]) -> None:
-        self.pool: queue.Queue[Github] = queue.Queue()
-        self._build = build
-        self._lock = threading.Lock()
-        self._closing = False
-
-    def add(self) -> None:
-        self.pool.put(self._build())
-
-    def release(self, client: Github) -> None:
-        with self._lock:
-            if not self._closing:
-                self.pool.put(client)
-                return
-        github_client.close_client(client)
-
-    def close_idle(self) -> None:
-        idle: list[Github] = []
-        with self._lock:
-            self._closing = True
-            while not self.pool.empty():
-                idle.append(self.pool.get_nowait())
-        for client in idle:
-            github_client.close_client(client)
 
 
 class _Producer:
@@ -146,19 +125,21 @@ class _Producer:
         land = _with_status(scan.recent, scan.states, _LAND)
         self._land_cut = len(scan.land_checked) < len(land)
         self._unfinished = _with_status(scan.recent, scan.states, _UNFINISHED)
-        walked = set(land) | set(self._unfinished)
+        self._unfinished_numbers = frozenset(self._unfinished)
+        walked = set(land) | self._unfinished_numbers
         updated = scan.updated_at_by_number
         self._active = sorted(number for number in scan.recent if number not in walked)
         self._active.sort(key=lambda n: (updated.get(n) is None, updated.get(n) or datetime.min), reverse=True)
         self._workers = min(workers, len(scan.land_checked) + len(self._unfinished) + len(self._active))
         self._checked: set[int] = set()
-        self._ready: list[tuple[tuple[bool, datetime], int, int]] = []
+        self._ready: list[tuple[int, tuple[bool, datetime], int, int]] = []
         self._order = itertools.count()
         self._in_flight: dict[Future[FingerprintResult | _Cancelled], int] = {}
         self._executor: ThreadPoolExecutor | None = None
-        self._clients: WorkerClients | None = None
+        self._clients: scan_runner.WorkerClients | None = None
         self._consumer: DispatchConsumer | None = None
         self._queued = 0
+        self._unfinished_queued: set[int] = set()
         self._closed_by: str | None = CAP_REACHED if self._limit == 0 else None
         self._drain_until: float | None = None
         self._unevaluated: set[int] = set()
@@ -167,10 +148,11 @@ class _Producer:
 
     def walk(self) -> None:
         scan = self._scan
-        self._walk(scan.land_checked, lambda: None, unfinished=False)
-        self._unfinished_walked = self._walk(self._unfinished, self._unfinished_stop, unfinished=True)
-        active_walked = self._walk(self._active, self._active_stop, unfinished=False)
-        self.outcome.walk_complete = not self._land_cut and self._unfinished_walked and active_walked
+        self._walk(scan.land_checked, lambda: None, _LAND_TIER)
+        unfinished_stop = self._walk(self._unfinished, self._unfinished_stop, _UNFINISHED_TIER)
+        self._unfinished_walked = unfinished_stop in (None, CAP_REACHED)
+        active_stop = self._walk(self._active, self._active_stop, _ACTIVE_TIER)
+        self.outcome.walk_complete = not self._land_cut and unfinished_stop is None and active_stop is None
         authority = scan.authority
         scan.fingerprint_numbers = [n for n in scan.recent if n in self._checked and authority.eligible(n)]
         scan.ineligible = [n for n in scan.recent if n in self._checked and authority.revocable(n)]
@@ -180,16 +162,14 @@ class _Producer:
             self._pump(self._wait_seconds())
             if self._in_flight and self._drain_until is not None and self._wait_seconds() == 0.0:
                 hung = sorted(self._in_flight.values())
-                logger.warning("soft deadline reached: fingerprints of PR(s) %s still running; left behind", hung)
+                logger.warning("%s: fingerprints of PR(s) %s still running; left behind", DEADLINE_REACHED, hung)
                 self.outcome.hung = hung
                 self._in_flight.clear()
         self.outcome.full_tick_eligible = self._full_tick_eligible()
 
     def release_workers(self) -> None:
-        leaving = bool(self.outcome.hung)
+        leaving = bool(self.outcome.hung or self._in_flight)
         if self._executor is not None:
-            # Joined before the idle clients are drained, so a task that has not yet borrowed its client
-            # never finds the pool empty; left behind, each hung task closes its own client.
             self._executor.shutdown(wait=not leaving, cancel_futures=leaving)
         if self._clients is not None:
             self._clients.close_idle()
@@ -198,31 +178,35 @@ class _Producer:
         if self._consumer is not None:
             self.outcome.join_timed_out = not self._consumer.finish()
             self.outcome.dispatch_failed = self._consumer.failed
+            self.outcome.full_tick_eligible = self._full_tick_eligible()
 
     def abort_consumer(self) -> None:
         if self._consumer is not None:
             self._consumer.abort()
 
-    def _walk(self, numbers: Sequence[int], stop: Callable[[], str | None], *, unfinished: bool) -> bool:
+    def _walk(self, numbers: Sequence[int], stop: Callable[[], str | None], tier: int) -> str | None:
+        """Check ``numbers`` in order until ``stop`` names a reason; return it, or None once all are checked."""
         for index, number in enumerate(numbers):
             self._pump(0.0)
             reason = stop()
             if reason is not None:
                 level = logging.WARNING if reason == DEADLINE_REACHED else logging.INFO
                 logger.log(level, "%s: %d PR(s) left unchecked until the next tick", reason, len(numbers) - index)
-                return False
-            self._check(number, unfinished=unfinished)
-        return True
+                return reason
+            self._check(number, tier)
+        return None
 
     def _unfinished_stop(self) -> str | None:
-        return DEADLINE_REACHED if self._deadline is not None and self._deadline.scan_expired() else None
+        if self._deadline is not None and self._deadline.scan_expired():
+            return DEADLINE_REACHED
+        return CAP_REACHED if 0 < self._limit <= self._queued else None
 
     def _active_stop(self) -> str | None:
         if self._deadline is not None and self._deadline.authority_expired():
             return DEADLINE_REACHED
         return CAP_REACHED if 0 < self._limit <= self._queued else None
 
-    def _check(self, number: int, *, unfinished: bool) -> None:
+    def _check(self, number: int, tier: int) -> None:
         scan = self._scan
         self._checked.add(number)
         if not scan.authority.eligible(number):
@@ -232,11 +216,11 @@ class _Producer:
         )
         if settled:
             return
-        if unfinished:
+        if tier == _UNFINISHED_TIER:
             self._unevaluated.add(number)
         if self._closed_by is None and self._workers:
             key = scan_runner._staleness_key_for_state(scan.states.get(number))
-            heapq.heappush(self._ready, (key, next(self._order), number))
+            heapq.heappush(self._ready, (tier, key, next(self._order), number))
 
     def _pump(self, wait_seconds: float | None) -> None:
         self._top_up()
@@ -258,7 +242,7 @@ class _Producer:
             self._close_if_due()
             if self._closed_by is not None:
                 return
-            _key, _order, number = heapq.heappop(self._ready)
+            _tier, _key, _order, number = heapq.heappop(self._ready)
             self._submit(number)
         self._close_if_due()
 
@@ -272,7 +256,7 @@ class _Producer:
         elif self._deadline is not None and self._deadline.scan_expired():
             self._closed_by = DEADLINE_REACHED
             if self._ready:
-                logger.warning("soft deadline reached: %d PR(s) left unfingerprinted", len(self._ready))
+                logger.warning("%s: %d PR(s) left unfingerprinted", DEADLINE_REACHED, len(self._ready))
         else:
             return
         self._ready.clear()
@@ -282,7 +266,9 @@ class _Producer:
     def _submit(self, number: int) -> None:
         scan = self._scan
         if self._executor is None or self._clients is None:
-            self._clients = WorkerClients(lambda: scan.build_github(scan.token, seconds_between_requests=self._pace))
+            self._clients = scan_runner.WorkerClients(
+                lambda: scan.build_github(scan.token, seconds_between_requests=self._pace)
+            )
             for _ in range(self._workers):
                 self._clients.add()
             self._executor = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix="greenlight-fingerprint")
@@ -296,6 +282,7 @@ class _Producer:
             scan.skip_on_approval,
             scan.cancel_event,
             self._clients.release,
+            self._clients.borrow,
         )
         self._in_flight[future] = number
 
@@ -343,6 +330,8 @@ class _Producer:
             )
         self._consumer.put(candidate, scan.authority.shadow(number))
         self._queued += 1
+        if number in self._unfinished_numbers:
+            self._unfinished_queued.add(number)
 
     def _checkpoint_if_due(self) -> None:
         scan, cache = self._scan, self._cache
@@ -359,7 +348,9 @@ class _Producer:
         self._last_checkpoint = self._clock()
 
     def _full_tick_eligible(self) -> bool:
-        return self._unfinished_walked and (not self._unevaluated or self._closed_by == CAP_REACHED)
+        sent = frozenset() if self._consumer is None else self._consumer.sent
+        covered = not self._unevaluated or self._closed_by == CAP_REACHED
+        return self._unfinished_walked and covered and self._unfinished_queued <= sent
 
 
 def run(
@@ -377,7 +368,8 @@ def run(
     At most ``workers`` fingerprints run at once, each worker client paced ``pace`` seconds between
     requests. ``after_fingerprints`` runs once the fingerprints are drained, while the dispatch thread
     still works; the thread is then joined, without a deadline until it is done, else until the poke
-    cutoff. When anything raises before that, the dispatch thread is aborted and waited on briefly.
+    cutoff, and the outcome's ``full_tick_eligible`` is decided again on what it sent. When anything
+    raises before the join ends, the join included, the dispatch thread is aborted and waited on briefly.
     """
     producer = _Producer(scan, cache=cache, abandoned=abandoned, skips=skips, workers=workers, pace=pace)
     try:
@@ -387,8 +379,8 @@ def run(
         finally:
             producer.release_workers()
         after_fingerprints(producer.outcome)
+        producer.finish_consumer()
     except BaseException:
         producer.abort_consumer()
         raise
-    producer.finish_consumer()
     return producer.outcome

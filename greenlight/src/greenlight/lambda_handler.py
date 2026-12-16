@@ -54,10 +54,10 @@ logger = logging.getLogger(__name__)
 _TOKEN_PERMISSIONS = {"actions": "write", "pull_requests": "write", "contents": "read", "members": "read"}
 _DISCOVERY_PERMISSIONS = {"contents": "read"}
 
-# A dispatch costs 3-8s of serial main-thread work inside a tick bounded by the function timeout: an
-# uncapped scan against the full evaluation cohort would run out of clock mid-pass. Deferring is
-# free -- no state row is written for a deferred PR, so the next tick that lists it re-evaluates
-# and dispatches it -- while overrunning the timeout kills the scan after arbitrary partial work.
+# Dispatches run one at a time on the scan's dispatch thread. The cap bounds the burst of
+# workflow_dispatch POSTs on one token, which GitHub's secondary rate limit punishes; the soft
+# deadline, not the cap, keeps the tick inside the function timeout. Deferring is free: no state row
+# is written for a deferred PR, so the next tick that lists it re-evaluates and dispatches it.
 _DEFAULT_MAX_DISPATCHES_PER_SCAN = 30
 _MAX_DISPATCHES_ENV = "PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN"
 _STATE_TABLE_ENV = "PYTORCH_GREENLIGHT_STATE_TABLE"
