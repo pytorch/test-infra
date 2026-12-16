@@ -54,3 +54,15 @@ python3 migrate.py drop                            # list every table in the san
   other databases. Start each file with
   `-- noqa: disable=CP05,LT01`, or the repository's sqlfluff check rewrites
   ClickHouse's type names into forms ClickHouse does not accept.
+
+### Applying from GitHub Actions
+
+`.github/workflows/clickhouse-migrate.yml` runs `migrate.py` in the folder's own
+database (`ci` today):
+
+- PRs that touch `ci/` get a plan: `status` and a dry-run `apply` against
+  production, with HUD's `hud_user` credentials, which cannot change schemas.
+  An edited or missing file fails the check.
+- A manual dispatch from `main` runs the same plan, then `apply --execute` when
+  `execute` is ticked. The `clickhouse-migrate` environment holds the migration
+  user and only deploys from `main`.
