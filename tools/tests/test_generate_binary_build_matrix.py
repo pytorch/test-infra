@@ -221,26 +221,31 @@ class GenerateBuildMatrixTest(TestCase):
                 None,
                 "disable",
             )
-            commands |= {entry["installation"] for entry in out["include"]}
+            commands |= {
+                (entry["desired_cuda"], entry["installation"])
+                for entry in out["include"]
+            }
         return commands
 
     def test_getting_started_nightly_installs_torch_only(self):
         commands = self._install_commands("nightly", getting_started=True)
         self.assertTrue(commands)
-        for command in commands:
+        for _, command in commands:
             self.assertIn("pip3 install --pre torch --index-url", command)
             self.assertNotIn("torchvision", command)
 
     def test_getting_started_test_and_release_still_install_torchvision(self):
         for channel in ("test", "release"):
-            for command in self._install_commands(channel, getting_started=True):
+            for desired_cuda, command in self._install_commands(
+                channel, getting_started=True
+            ):
                 # TORCH_ONLY_DESIRED_CUDA accelerators install torch alone
-                if command.rsplit("/", 1)[-1] in TORCH_ONLY_DESIRED_CUDA[channel]:
+                if desired_cuda in TORCH_ONLY_DESIRED_CUDA[channel]:
                     continue
                 self.assertIn("torch torchvision", command)
 
     def test_nightly_validation_matrix_still_installs_torchvision(self):
-        for command in self._install_commands("nightly", getting_started=False):
+        for _, command in self._install_commands("nightly", getting_started=False):
             self.assertIn("torch torchvision", command)
 
     def test_python_3_15_excluded_on_windows_arm64(self):
@@ -469,11 +474,10 @@ class GenerateBuildMatrixTest(TestCase):
                     f"{operating_system}/{channel}",
                 )
 
-    def test_cuda_13_5_on_nightly_and_test_only(self):
-        # 13.5 is built and advertised on nightly and test (pytorch/pytorch#204391),
-        # but not yet on release.
+    def test_cuda_13_5_on_all_channels(self):
+        # 13.5 is built and advertised on every channel (pytorch/pytorch#204391).
         for operating_system in ("linux", "linux-aarch64", "windows"):
-            for channel in ("nightly", "test"):
+            for channel in ("nightly", "test", "release"):
                 for getting_started in ("true", "false"):
                     self.assertIn(
                         "cu135",
@@ -482,22 +486,16 @@ class GenerateBuildMatrixTest(TestCase):
                         ),
                         f"{operating_system}/{channel}/{getting_started}",
                     )
-            self.assertNotIn(
-                "cu135",
-                self._cuda_versions("wheel", operating_system, "release", "false"),
-                operating_system,
-            )
-        for channel in ("nightly", "test"):
+        for channel in ("nightly", "test", "release"):
             self.assertIn(
                 "cu135", self._cuda_versions("libtorch", "windows", channel, "true")
             )
 
     def test_release_channel_cuda_arches(self):
-        # 2.15 ships cu132 and cu134 on download.pytorch.org prod, and neither
-        # cu126 nor cu130.
+        # 2.16 ships cu132, cu134 and cu135 on download.pytorch.org prod.
         for operating_system in ("linux", "linux-aarch64"):
             self.assertEqual(
-                {"cu132", "cu134"},
+                {"cu132", "cu134", "cu135"},
                 {
                     v
                     for v in self._cuda_versions(

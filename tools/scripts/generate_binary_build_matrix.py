@@ -74,13 +74,13 @@ CUDA_ARCHES_DICT = {
     # (pytorch/pytorch#190385), and 13.2 covers the same GPU architectures.
     "nightly": ["13.2", "13.4", "13.5"],
     "test": ["13.2", "13.4", "13.5"],
-    "release": ["13.2", "13.4"],
+    "release": ["13.2", "13.4", "13.5"],
 }
 
 ROCM_ARCHES_DICT = {
     "nightly": ["10.1", "10.2"],
     "test": ["10.1", "10.2"],
-    "release": ["7.14", "10.0"],
+    "release": ["10.1", "10.2"],
 }
 
 # CUDA versions that can only produce the runtime docker image. The devel image
@@ -136,7 +136,7 @@ XPU = "xpu"
 
 CURRENT_NIGHTLY_VERSION = "2.16.0"
 CURRENT_CANDIDATE_VERSION = "2.16.0"
-CURRENT_STABLE_VERSION = "2.15.0"
+CURRENT_STABLE_VERSION = "2.16.0"
 CURRENT_VERSION = CURRENT_STABLE_VERSION
 
 # By default use Nightly for CUDA arches
