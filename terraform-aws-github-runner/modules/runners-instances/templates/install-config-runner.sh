@@ -214,6 +214,41 @@ get_labels_from_config() {
   echo $target | sed 's/,/\n/g'
 }
 
+hand_off_to_job_profile() {
+  local association_id
+  association_id=$(aws ec2 describe-iam-instance-profile-associations --region "$REGION" \
+    --filters "Name=instance-id,Values=$INSTANCE_ID" "Name=state,Values=associated" \
+    --query 'IamInstanceProfileAssociations[].AssociationId' --output text) || return 1
+  if [[ ! "$association_id" =~ ^iip-assoc-[0-9a-f]+$ ]]; then
+    echo "Expected exactly one associated instance profile, got '$association_id'"
+    return 1
+  fi
+  aws ec2 replace-iam-instance-profile-association --region "$REGION" \
+    --association-id "$association_id" --iam-instance-profile "Arn=${job_profile_arn}" || return 1
+}
+
+job_credentials_active() {
+  local imds_token roles bootstrap_status caller_arn
+  imds_token=$(curl -sf -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60") || return 1
+  roles=$(curl -sf -H "X-aws-ec2-metadata-token: $imds_token" "http://169.254.169.254/latest/meta-data/iam/security-credentials/") || return 1
+  [ "$roles" == "${job_role_name}" ] || return 1
+  bootstrap_status=$(curl -s -o /dev/null -w '%%{http_code}' -H "X-aws-ec2-metadata-token: $imds_token" "http://169.254.169.254/latest/meta-data/iam/security-credentials/${bootstrap_role_name}") || return 1
+  [ "$bootstrap_status" == "404" ] || return 1
+  caller_arn=$(aws sts get-caller-identity --region "$REGION" --query Arn --output text) || return 1
+  [[ "$caller_arn" == *":assumed-role/${job_role_name}/"* ]]
+}
+
+wait_for_job_credentials() {
+  local deadline=$((SECONDS + 60))
+  until job_credentials_active; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "Timed out waiting for the job instance profile credentials"
+      return 1
+    fi
+    sleep 2
+  done
+}
+
 cd /home/$USER_NAME
 mkdir actions-runner && cd actions-runner
 
@@ -224,6 +259,18 @@ rm -rf actions-runner.tar.gz
 install_hooks
 
 ${arm_patch}
+
+# Agents that hold AWS credentials stay stopped while the bootstrap profile is attached;
+# they are started again only once the instance runs with the job profile.
+SSM_AGENT_WAS_ACTIVE=false
+if systemctl is-active --quiet amazon-ssm-agent; then
+  SSM_AGENT_WAS_ACTIVE=true
+  systemctl stop amazon-ssm-agent
+  if systemctl is-active --quiet amazon-ssm-agent; then
+    echo "amazon-ssm-agent is still active after stopping it"
+    false
+  fi
+fi
 
 echo wait for configuration
 # The config carries the runner registration token: keep it out of the xtrace output in the boot logs.
@@ -271,6 +318,14 @@ set -x
 # Set tag as runner id for scale down later
 GH_RUNNER_ID=$(jq '.agentId' .runner)
 retry aws ec2 create-tags --region $REGION --resource $INSTANCE_ID --tags "Key=GithubRunnerID,Value=$GH_RUNNER_ID"
+
+hand_off_to_job_profile
+wait_for_job_credentials
+
+if [ "$SSM_AGENT_WAS_ACTIVE" == "true" ]; then
+  systemctl start amazon-ssm-agent
+  systemctl is-active --quiet amazon-ssm-agent
+fi
 
 chown -R $USER_NAME:$USER_NAME .
 OVERWRITE_SERVICE_USER=${run_as_root_user}

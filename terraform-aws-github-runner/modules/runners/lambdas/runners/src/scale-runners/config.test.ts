@@ -37,6 +37,9 @@ describe('Config', () => {
     process.env.MUST_HAVE_ISSUES_LABELS = 'label 1,label 2';
     process.env.RUNNER_EXTRA_LABELS = 'RUNNER_EXTRA_LABELS';
     process.env.RUNNER_GROUP_NAME = 'RUNNER_GROUP_NAME';
+    process.env.REUSE_FINALIZE_QUEUE_URL = 'REUSE_FINALIZE_QUEUE_URL';
+    process.env.RUNNER_BOOTSTRAP_PROFILE_ARN = 'RUNNER_BOOTSTRAP_PROFILE_ARN';
+    process.env.RUNNER_JOB_PROFILE_ARN = 'RUNNER_JOB_PROFILE_ARN';
     process.env.SCALE_CONFIG_REPO = 'SCALE_CONFIG_REPO';
     process.env.SCALE_CONFIG_REPO_PATH = '.gh/the.yaml';
     process.env.SECRETSMANAGER_SECRETS_ID = 'SECRETSMANAGER_SECRETS_ID';
@@ -75,6 +78,9 @@ describe('Config', () => {
     expect(Config.Instance.minimumRunningTimeInMinutes).toBe(33);
     expect(Config.Instance.mustHaveIssuesLabels).toEqual(['label 1', 'label 2']);
     expect(Config.Instance.runnerGroupName).toEqual('RUNNER_GROUP_NAME');
+    expect(Config.Instance.reuseFinalizeQueueUrl).toEqual('REUSE_FINALIZE_QUEUE_URL');
+    expect(Config.Instance.runnerBootstrapProfileArn).toEqual('RUNNER_BOOTSTRAP_PROFILE_ARN');
+    expect(Config.Instance.runnerJobProfileArn).toEqual('RUNNER_JOB_PROFILE_ARN');
     expect(Config.Instance.runnersExtraLabels).toBe('RUNNER_EXTRA_LABELS');
     expect(Config.Instance.scaleConfigRepo).toEqual('SCALE_CONFIG_REPO');
     expect(Config.Instance.scaleConfigRepoPath).toEqual('.gh/the.yaml');
@@ -166,6 +172,9 @@ describe('Config', () => {
     delete process.env.MINIMUM_RUNNING_TIME_IN_MINUTES;
     delete process.env.RUNNER_EXTRA_LABELS;
     delete process.env.RUNNER_GROUP_NAME;
+    delete process.env.REUSE_FINALIZE_QUEUE_URL;
+    delete process.env.RUNNER_BOOTSTRAP_PROFILE_ARN;
+    process.env.RUNNER_JOB_PROFILE_ARN = '';
     delete process.env.SCALE_CONFIG_REPO;
     delete process.env.SCALE_CONFIG_REPO_PATH;
     delete process.env.SECRETSMANAGER_SECRETS_ID;
@@ -195,6 +204,9 @@ describe('Config', () => {
     expect(Config.Instance.minimumRunningTimeInMinutes).toBe(60);
     expect(Config.Instance.mustHaveIssuesLabels).toEqual([]);
     expect(Config.Instance.runnerGroupName).toBeUndefined();
+    expect(Config.Instance.reuseFinalizeQueueUrl).toBeUndefined();
+    expect(Config.Instance.runnerBootstrapProfileArn).toBeUndefined();
+    expect(Config.Instance.runnerJobProfileArn).toBeUndefined();
     expect(Config.Instance.runnersExtraLabels).toBeUndefined();
     expect(Config.Instance.scaleConfigRepo).toEqual('');
     expect(Config.Instance.scaleConfigRepoPath).toEqual('.github/scale-config.yml');

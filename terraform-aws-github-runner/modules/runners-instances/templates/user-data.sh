@@ -78,7 +78,6 @@ fi
 
 %{ if enable_cloudwatch_agent ~}
 retry sudo dnf install amazon-cloudwatch-agent -y
-amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c ssm:${ssm_key_cloudwatch_agent_config}
 %{ endif ~}
 
 # Install docker
@@ -100,6 +99,10 @@ service docker start
 usermod -a -G docker $USER_NAME
 
 ${install_config_runner}
+
+%{ if enable_cloudwatch_agent ~}
+amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c ssm:${ssm_key_cloudwatch_agent_config}
+%{ endif ~}
 
 retry sudo dnf groupinstall -y 'Development Tools'
 retry sudo dnf install -y "kernel-devel-uname-r == $(uname -r)" || true

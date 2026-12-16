@@ -1,5 +1,5 @@
 import { ActionRequestMessage, RetryableScalingError, scaleUp as scaleUpR } from './scale-runners/scale-up';
-import { Context, SQSEvent, SQSRecord, ScheduledEvent } from 'aws-lambda';
+import { Context, SQSBatchResponse, SQSEvent, SQSRecord, ScheduledEvent } from 'aws-lambda';
 
 import { Config } from './scale-runners/config';
 import {
@@ -11,6 +11,7 @@ import {
 import { getDelayWithJitterRetryCount, stochaticRunOvershoot } from './scale-runners/utils';
 import { scaleDown as scaleDownR } from './scale-runners/scale-down';
 import { scaleUpChron as scaleUpChronR } from './scale-runners/scale-up-chron';
+import { ReuseFinalizeMetrics, reuseFinalize as reuseFinalizeR } from './scale-runners/reuse-finalize';
 import { sqsSendMessages, sqsDeleteMessageBatch } from './scale-runners/sqs';
 
 async function sendRetryEvents(evtFailed: Array<[SQSRecord, boolean, number]>, metrics: ScaleUpMetrics) {
@@ -201,4 +202,31 @@ export async function scaleUpChron(event: ScheduledEvent, context: Context, call
     console.error(callbackOutput);
   }
   callback(callbackOutput);
+}
+
+export async function reuseFinalize(event: SQSEvent, context: Context): Promise<SQSBatchResponse> {
+  // we mantain open connections to redis, so the event pool is only cleaned when the SIGTERM is sent
+  context.callbackWaitsForEmptyEventLoop = false;
+
+  const metrics = new ReuseFinalizeMetrics();
+  const sndMetricsTimout: sendMetricsTimeoutVars = {
+    metrics: metrics,
+  };
+  sndMetricsTimout.setTimeout = setTimeout(
+    sendMetricsAtTimeout(sndMetricsTimout),
+    (Config.Instance.lambdaTimeout - 10) * 1000,
+  );
+
+  try {
+    return { batchItemFailures: await reuseFinalizeR(event.Records, metrics) };
+  } finally {
+    try {
+      clearTimeout(sndMetricsTimout.setTimeout);
+      sndMetricsTimout.metrics = undefined;
+      sndMetricsTimout.setTimeout = undefined;
+      await metrics.sendMetrics();
+    } catch (e) {
+      console.error('Error sending metrics', e);
+    }
+  }
 }

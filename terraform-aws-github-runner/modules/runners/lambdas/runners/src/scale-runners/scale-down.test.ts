@@ -547,6 +547,48 @@ describe('scale-down', () => {
         expect(mockedRemoveGithubRunnerOrg).toBeCalledWith(ghR.id, theOrg, metrics);
       }
     });
+
+    it('keeps offline runners of instances still booting after a root volume replacement (org)', async () => {
+      const nowS = Math.floor(dateRef.clone().toDate().getTime() / 1000);
+      const reuseEc2Runner = (instanceId: string, fields: Partial<RunnerInfo>): RunnerInfo => ({
+        awsRegion: baseConfig.awsRegion,
+        runnerType: 'keep-all-4',
+        instanceId,
+        org: theOrg,
+        launchTime: dateRef
+          .clone()
+          .subtract(minimumRunningTimeInMinutes + 60, 'minutes')
+          .toDate(),
+        ...fields,
+      });
+      const booting = reuseEc2Runner('reuse-booting-01', { ebsVolumeReplacementRequestTimestamp: nowS - 60 });
+      const pastGrace = reuseEc2Runner('reuse-past-grace-01', {
+        ebsVolumeReplacementRequestTimestamp: nowS - (minimumRunningTimeInMinutes + 10) * 60,
+      });
+      const finished = reuseEc2Runner('reuse-finished-01', {
+        ebsVolumeReplacementRequestTimestamp: nowS - 120,
+        ephemeralRunnerFinished: nowS - 60,
+      });
+      const bootingGh = mockRunner({ id: '02XX', name: 'reuse-booting-01', busy: false, status: 'offline' });
+      const pastGraceGh = mockRunner({ id: '03XX', name: 'reuse-past-grace-01', busy: false, status: 'offline' });
+      const finishedGh = mockRunner({ id: '04XX', name: 'reuse-finished-01', busy: false, status: 'offline' });
+
+      mocked(listRunners).mockResolvedValueOnce([...listRunnersRet, booting, pastGrace, finished]);
+      mocked(listGithubRunnersOrg).mockResolvedValue([...ghRunners, bootingGh, pastGraceGh, finishedGh] as GhRunners);
+      mocked(getRunnerTypes).mockResolvedValue(runnerTypes);
+      const mockedRemove = mocked(removeGithubRunnerOrg);
+
+      await scaleDown();
+
+      expect(mockedRemove).not.toBeCalledWith(bootingGh.id, theOrg, metrics);
+      expect(mockedRemove).toBeCalledWith(pastGraceGh.id, theOrg, metrics);
+      expect(mockedRemove).toBeCalledWith(finishedGh.id, theOrg, metrics);
+      expect(mocked(terminateRunner)).not.toBeCalledWith(booting, metrics);
+      {
+        const { ghR } = getRunnerPair('remove-offline-01');
+        expect(mockedRemove).toBeCalledWith(ghR.id, theOrg, metrics);
+      }
+    });
   });
 
   describe('repo', () => {
@@ -933,6 +975,48 @@ describe('scale-down', () => {
       {
         const { ghR } = getRunnerPair('remove-offline-02');
         expect(mockedRemoveGithubRunnerRepo).toBeCalledWith(ghR.id, repo, metrics);
+      }
+    });
+
+    it('keeps offline runners of instances still booting after a root volume replacement (repo)', async () => {
+      const nowS = Math.floor(dateRef.clone().toDate().getTime() / 1000);
+      const reuseEc2Runner = (instanceId: string, fields: Partial<RunnerInfo>): RunnerInfo => ({
+        awsRegion: baseConfig.awsRegion,
+        runnerType: 'keep-all-4',
+        instanceId,
+        repo: theRepo,
+        launchTime: dateRef
+          .clone()
+          .subtract(minimumRunningTimeInMinutes + 60, 'minutes')
+          .toDate(),
+        ...fields,
+      });
+      const booting = reuseEc2Runner('reuse-booting-01', { ebsVolumeReplacementRequestTimestamp: nowS - 60 });
+      const pastGrace = reuseEc2Runner('reuse-past-grace-01', {
+        ebsVolumeReplacementRequestTimestamp: nowS - (minimumRunningTimeInMinutes + 10) * 60,
+      });
+      const finished = reuseEc2Runner('reuse-finished-01', {
+        ebsVolumeReplacementRequestTimestamp: nowS - 120,
+        ephemeralRunnerFinished: nowS - 60,
+      });
+      const bootingGh = mockRunner({ id: '02XX', name: 'reuse-booting-01', busy: false, status: 'offline' });
+      const pastGraceGh = mockRunner({ id: '03XX', name: 'reuse-past-grace-01', busy: false, status: 'offline' });
+      const finishedGh = mockRunner({ id: '04XX', name: 'reuse-finished-01', busy: false, status: 'offline' });
+
+      mocked(listRunners).mockResolvedValueOnce([...listRunnersRet, booting, pastGrace, finished]);
+      mocked(listGithubRunnersRepo).mockResolvedValue([...ghRunners, bootingGh, pastGraceGh, finishedGh] as GhRunners);
+      mocked(getRunnerTypes).mockResolvedValue(runnerTypes);
+      const mockedRemove = mocked(removeGithubRunnerRepo);
+
+      await scaleDown();
+
+      expect(mockedRemove).not.toBeCalledWith(bootingGh.id, repo, metrics);
+      expect(mockedRemove).toBeCalledWith(pastGraceGh.id, repo, metrics);
+      expect(mockedRemove).toBeCalledWith(finishedGh.id, repo, metrics);
+      expect(mocked(terminateRunner)).not.toBeCalledWith(booting, metrics);
+      {
+        const { ghR } = getRunnerPair('remove-offline-01');
+        expect(mockedRemove).toBeCalledWith(ghR.id, repo, metrics);
       }
     });
   });

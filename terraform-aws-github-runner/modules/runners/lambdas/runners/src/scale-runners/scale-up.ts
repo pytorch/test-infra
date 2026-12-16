@@ -124,7 +124,7 @@ export async function scaleUp(
 
         if (runnerType.is_ephemeral) {
           try {
-            await tryReuseRunner(createRunnerParams, metrics);
+            await tryReuseRunner(createRunnerParams, metrics, payload);
             continue; // Runner successfuly reused, no need to create a new one, continue to next runner
           } catch (e) {
             if (e instanceof NoRunnersAvailable) {
@@ -168,7 +168,7 @@ export async function scaleUp(
   }
 }
 
-async function createRunnerConfigArgument(
+export async function createRunnerConfigArgument(
   runnerType: RunnerType,
   repo: Repo,
   installationId: number | undefined,

@@ -1,4 +1,9 @@
-import { scaleDown as scaleDownL, scaleUp as scaleUpL, scaleUpChron as scaleUpChronL } from './lambda';
+import {
+  reuseFinalize as reuseFinalizeL,
+  scaleDown as scaleDownL,
+  scaleUp as scaleUpL,
+  scaleUpChron as scaleUpChronL,
+} from './lambda';
 
 import nock from 'nock';
 import { Config } from './scale-runners/config';
@@ -7,6 +12,7 @@ import { mocked } from 'jest-mock';
 import { scaleDown } from './scale-runners/scale-down';
 import { scaleUp, RetryableScalingError } from './scale-runners/scale-up';
 import { scaleUpChron } from './scale-runners/scale-up-chron';
+import { ReuseFinalizeMetrics, reuseFinalize } from './scale-runners/reuse-finalize';
 import { sqsSendMessages, sqsDeleteMessageBatch } from './scale-runners/sqs';
 import * as MetricsModule from './scale-runners/metrics';
 
@@ -21,6 +27,11 @@ jest.mock('./scale-runners/scale-down');
 jest.mock('./scale-runners/scale-up');
 jest.mock('./scale-runners/sqs');
 jest.mock('./scale-runners/scale-up-chron');
+const mockReuseFinalizeMetrics = { sendMetrics: jest.fn() };
+jest.mock('./scale-runners/reuse-finalize', () => ({
+  ReuseFinalizeMetrics: jest.fn().mockImplementation(() => mockReuseFinalizeMetrics),
+  reuseFinalize: jest.fn(),
+}));
 
 const mockScaleUpMetrics = new MetricsModule.ScaleUpMetrics();
 const mockScaleUpChronMetrics = new MetricsModule.ScaleUpChronMetrics();
@@ -255,5 +266,43 @@ describe('scaleUpChron', () => {
     expect(mockedScaleUpChron).toBeCalledTimes(1);
     expect(callback).toBeCalledTimes(1);
     expect(callback).toBeCalledWith('Failed to scale up chron: Error: error');
+  });
+});
+
+describe('reuseFinalize', () => {
+  const event = {
+    Records: [
+      { messageId: 'msg-1', body: '{}' },
+      { messageId: 'msg-2', body: '{}' },
+    ],
+  } as unknown as SQSEvent;
+
+  beforeEach(() => {
+    (ReuseFinalizeMetrics as unknown as jest.Mock).mockImplementation(() => mockReuseFinalizeMetrics);
+    mockReuseFinalizeMetrics.sendMetrics.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('returns the records that failed', async () => {
+    mocked(reuseFinalize).mockResolvedValue([{ itemIdentifier: 'msg-2' }]);
+    const context = {} as unknown as Context;
+
+    expect(await reuseFinalizeL(event, context)).toEqual({ batchItemFailures: [{ itemIdentifier: 'msg-2' }] });
+    expect(reuseFinalize).toBeCalledWith(event.Records, mockReuseFinalizeMetrics);
+    expect(context.callbackWaitsForEmptyEventLoop).toBe(false);
+    expect(mockReuseFinalizeMetrics.sendMetrics).toBeCalledTimes(1);
+  });
+
+  it('still returns when sending metrics fails', async () => {
+    mocked(reuseFinalize).mockResolvedValue([]);
+    mockReuseFinalizeMetrics.sendMetrics.mockRejectedValue(new Error('cloudwatch down'));
+
+    expect(await reuseFinalizeL(event, {} as unknown as Context)).toEqual({ batchItemFailures: [] });
+  });
+
+  it('fails the invocation when processing throws', async () => {
+    mocked(reuseFinalize).mockRejectedValue(new Error('boom'));
+
+    await expect(reuseFinalizeL(event, {} as unknown as Context)).rejects.toThrow('boom');
+    expect(mockReuseFinalizeMetrics.sendMetrics).toBeCalledTimes(1);
   });
 });

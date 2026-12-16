@@ -1,0 +1,27 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudWatchAgentConfig",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Resource": "${arn_ssm_cloudwatch_config_parameters}"
+    },
+    {
+      "Sid": "DenyParametersJobsDoNotRead",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory",
+        "ssm:GetParametersByPath",
+        "ssm:DeleteParameter"
+      ],
+      "NotResource": [
+        "${arn_ssm_cloudwatch_config_parameters}"
+      ]
+    }
+  ]
+}

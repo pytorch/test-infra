@@ -147,6 +147,10 @@ module "runners" {
   github_app_client_secret   = module.runners_instances.github_app_client_secret
   role_runner_arn            = module.runners_instances.role_runner_arn
 
+  role_runner_bootstrap_arn    = module.runners_instances.role_runner_bootstrap_arn
+  runner_job_profile_arn       = module.runners_instances.iam_profile_arn_runner
+  runner_bootstrap_profile_arn = module.runners_instances.iam_profile_arn_runner_bootstrap
+
   launch_template_name_linux           = module.runners_instances.launch_template_name_linux
   launch_template_name_linux_nvidia    = module.runners_instances.launch_template_name_linux_nvidia
   launch_template_name_linux_arm64     = module.runners_instances.launch_template_name_linux_arm64

@@ -1,4 +1,4 @@
-import { sqsSendMessages, sqsChangeMessageVisibilityBatch, sqsDeleteMessageBatch } from './sqs';
+import { sqsSendMessage, sqsSendMessages, sqsChangeMessageVisibilityBatch, sqsDeleteMessageBatch } from './sqs';
 import { ActionRequestMessage } from './scale-up';
 import * as MetricsModule from './metrics';
 import nock from 'nock';
@@ -94,6 +94,25 @@ describe('sqs', () => {
         },
       ],
     });
+  });
+
+  it('sqsSendMessage', async () => {
+    mockSQS.sendMessageBatch.mockResolvedValue({ Failed: [], Successful: [{ Id: '0' }] });
+    await sqsSendMessage(metrics, { instanceId: 'i-0113' }, 'queueURL', 30);
+    expect(mockSQS.sendMessageBatch).toBeCalledWith({
+      QueueUrl: 'queueURL',
+      Entries: [{ Id: '0', DelaySeconds: 30, MessageBody: '{"instanceId":"i-0113"}' }],
+    });
+  });
+
+  it('sqsSendMessage - entry failed', async () => {
+    mockSQS.sendMessageBatch.mockResolvedValue({
+      Failed: [{ Id: '0', Code: 'InternalError', Message: 'boom', SenderFault: false }],
+      Successful: [],
+    });
+    await expect(sqsSendMessage(metrics, { instanceId: 'i-0113' }, 'queueURL', 15)).rejects.toThrow(
+      'Failed to send message to queueURL: InternalError boom',
+    );
   });
 
   it('sqsChangeMessageVisibilityBatch', async () => {

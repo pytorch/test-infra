@@ -37,6 +37,23 @@ export async function sqsSendMessages(metrics: Metrics, bodyList: Array<ActionRe
   console.log(`Sent ${bodyList.length} messages to ${queueUrl}`);
 }
 
+export async function sqsSendMessage(metrics: Metrics, body: object, queueUrl: string, delaySeconds: number) {
+  const sqs: SQS = new SQS();
+
+  const response = await expBackOff(() => {
+    return metrics.trackRequest(metrics.sqsSendMessagesBatchSuccess, metrics.sqsSendMessagesBatchFailure, () => {
+      return sqs.sendMessageBatch({
+        QueueUrl: queueUrl,
+        Entries: [{ Id: '0', DelaySeconds: delaySeconds, MessageBody: JSON.stringify(body) }],
+      });
+    });
+  });
+  if ((response.Failed?.length ?? 0) > 0) {
+    const failed = response.Failed?.[0];
+    throw new Error(`Failed to send message to ${queueUrl}: ${failed?.Code} ${failed?.Message}`);
+  }
+}
+
 export async function sqsChangeMessageVisibilityBatch(
   metrics: Metrics,
   events: Array<SQSRecord>,
