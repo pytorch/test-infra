@@ -348,8 +348,9 @@ steps:
     owner: release-manager
     depends_on: ["2.1"]
     # The tutorials PR that pins the RC in the nightly tutorials build, like
-    # pytorch/tutorials#4008, labelled release-test; done once it is merged.
-    check: {type: release_test_pr, repo: pytorch/tutorials, label: release-test, title_regex: '(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
+    # pytorch/tutorials#4008, labelled release-test; done once every check on it
+    # passed (ready to land). 4.15 checks that it landed.
+    check: {type: release_test_pr, repo: pytorch/tutorials, label: release-test, title_regex: '(?<![\d.]){minor}(?:\.0)?(?!\.?\d)', done_when: green}
   - id: "2.14"
     phase: 2
     name: No reverts on main are missing from the release branch
@@ -604,6 +605,26 @@ steps:
     due: {anchor: ga, offset_days: 0}
     depends_on: ["4.11"]
     check: {type: github_release_exists, repo: pytorch/pytorch, tag: "v{version}", assets: ["pytorch-v{version}.tar.gz", "torch-{version}.tar.gz"]}
+  - id: "4.15"
+    phase: 4
+    name: Tutorials release-test PR landed
+    types: [minor]
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["2.13"]
+    check: {type: release_test_pr, repo: pytorch/tutorials, label: release-test, title_regex: '(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
+  - id: "4.16"
+    phase: 4
+    name: Tutorials moved to the stable binaries
+    types: [minor]
+    tier: M
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.2", "4.15"]
+    # Like pytorch/tutorials#3959 for 2.14; these PRs carry no label, so it is found
+    # by a title search for the release.
+    check: {type: release_test_pr, repo: pytorch/tutorials, title_regex: '(?i)stable binaries.*(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"
