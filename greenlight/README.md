@@ -530,9 +530,9 @@ Each worker's soft deadline (`guards.ScanDeadline`) follows the time its invocat
 ones until +240 s), dispatches at +260 s and pokes at +280 s, leaving 20 s to save state; what it
 leaves undone gets no state row, so a later tick picks it up. The worker saves its eligibility
 snapshot once refreshed and its tick memory every 20 kept results or 30 s and once the fingerprints
-are done, marked as the last full tick once the unfinished reviews are decided and sent (or held
-back by the cap) with no rate limit or hung fingerprint. A context without the remaining time gets a
-330 s lease, no deadline and a warning.
+are done, marked as the last full tick once the unfinished reviews are decided and dispatched,
+failures included (or held back by a cap its sent dispatches filled), with no rate limit or hung
+fingerprint. A context without the remaining time gets a 330 s lease, no deadline and a warning.
 
 The handler caps each pass at `--max 30` (`_DEFAULT_MAX_DISPATCHES_PER_SCAN`, changeable on the
 function through `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` without a redeploy), and
@@ -541,8 +541,7 @@ work, so an uncapped pass over the whole evaluation cohort would fire an unbound
 `workflow_dispatch` POSTs on one token — what GitHub's secondary rate limit punishes hardest. Deferring is free: no state row is written
 for a PR the cap never reaches, so the next scan that lists it re-evaluates and dispatches it.
 
-The soft deadline, not the cap, keeps a slow pass inside the function timeout; the files reads (one
-at a time, ~3 requests per path-scoped PR) bound a tick.
+The soft deadline, not the cap, keeps a slow pass inside the function timeout.
 
 The scan's Dr. CI poke needs `PYTORCH_GREENLIGHT_DRCI_TOKEN` (and optionally
 `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN`) wherever the scan runs: the Lambda reads both from its

@@ -27,9 +27,10 @@ without any of them.
 read, the revert guard, the recency filter and the ineligible revoke) and hands off to
 ``review_finish.finish`` for the optional work (fan-out, dispatch, label pass, refusals) and error
 aggregation. A capped listing scan, like a safety-only one, checks only the PRs whose latest row is a
-LAND, revoking each ineligible one right after its check, until a ``ScanDeadline``'s dispatch cutoff
-(``scan_pipeline.check_land_tier``); its pipeline checks the rest. Dr. CI is poked only for a repo whose
-``status_comment`` is ``drci``, each poke bounded by the deadline when there is one.
+LAND, revoking each ineligible one right after its check, until a ``ScanDeadline``'s dispatch cutoff, or
+its poke cutoff when safety-only (``scan_pipeline.check_land_tier``); its pipeline checks the rest. Dr. CI
+is poked only for a repo whose ``status_comment`` is ``drci``, each poke bounded by the deadline when there
+is one.
 
 Reverted PRs are excluded before any of that on the listing path, and on the ``--pr`` path once its
 gate admits the target or refuses one whose author GitHub can name (a refused target with no author
@@ -307,10 +308,14 @@ def run(
                 revoke(ineligible)
             else:
                 land_checked = scan_pipeline.check_land_tier(
-                    recent, states, authority, deadline, listed_at=listed_at, revoke=lambda number: revoke([number])
+                    recent,
+                    states,
+                    authority,
+                    stop=_land_tier_stop(deadline, optional=optional),
+                    listed_at=listed_at,
+                    revoke=lambda number: revoke([number]),
                 )
-                fingerprint_numbers = []
-                ineligible = [number for number in land_checked if authority.revocable(number)]
+                fingerprint_numbers, ineligible = [], []
         else:
             fingerprint_numbers, recent, ineligible = pr_numbers, [], []
         prepared = PreparedScan(
@@ -355,6 +360,15 @@ def run(
             land_checked=land_checked,
         )
         review_finish.finish(prepared, optional=optional)
+
+
+def _land_tier_stop(deadline: ScanDeadline | None, *, optional: bool) -> Callable[[], bool] | None:
+    """When the LAND tier stops: a capped scan at the dispatch cutoff, a safety-only one at the poke cutoff."""
+    if deadline is None:
+        return None
+    if optional:
+        return deadline.dispatch_expired
+    return lambda: deadline.remaining_poke() <= 0.0
 
 
 def _poke_submitter(

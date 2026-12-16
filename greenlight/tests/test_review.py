@@ -4068,17 +4068,23 @@ def test_ineligible_land_prs_are_revoked_after_each_check_when_capped_else_after
 
 
 @pytest.mark.parametrize(
-    ("optional", "max_dispatches"),
-    [pytest.param(False, None, id="safety-only"), pytest.param(True, 5, id="capped")],
+    ("optional", "max_dispatches", "now", "stopped"),
+    [
+        pytest.param(True, 5, 260.0, True, id="capped-at-the-dispatch-cutoff"),
+        pytest.param(False, None, 260.0, False, id="safety-only-at-the-dispatch-cutoff"),
+        pytest.param(False, None, 280.0, True, id="safety-only-at-the-poke-cutoff"),
+    ],
 )
-def test_land_prs_past_the_dispatch_cutoff_are_left_to_the_next_tick(make_config, caplog, optional, max_dispatches):
+def test_land_prs_past_their_cutoff_are_left_to_the_next_tick(
+    make_config, caplog, optional, max_dispatches, now, stopped
+):
     deadline = ScanDeadline(
         authority_at=220.0,
         scan_at=225.0,
         dispatch_at=260.0,
         hard_at=300.0,
         poke_tail_reserve=20.0,
-        monotonic=lambda: 260.0,
+        monotonic=lambda: now,
     )
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
@@ -4094,9 +4100,11 @@ def test_land_prs_past_the_dispatch_cutoff_are_left_to_the_next_tick(make_config
             deadline=deadline,
         )
 
-    assert scan.files_fetched == []
-    assert scan.dismissals == []
-    assert "soft deadline reached: 1 LAND PR(s) left unchecked until the next tick" in caplog.text
+    # A capped scan stops at the dispatch cutoff; a safety-only one has no dispatches, so it checks and
+    # revokes until the poke cutoff, still leaving the tail that persists the state.
+    assert scan.files_fetched == ([] if stopped else [1])
+    assert [number for number, _bot, _message in scan.dismissals] == ([] if stopped else [1])
+    assert ("soft deadline reached: 1 LAND PR(s) left unchecked until the next tick" in caplog.text) is stopped
 
 
 def test_the_review_refuses_a_repo_that_is_off(make_config):

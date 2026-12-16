@@ -46,9 +46,6 @@ RATE_LIMITED = "rate limit hit"
 _ABANDONED = "the scan stopped waiting for its dispatches"
 
 _ABORT_JOIN_SECONDS = 30.0
-# A join past the poke cutoff still gives an idle thread time to read its end-of-queue sentinel, so a
-# thread with nothing left to do is never reported as one the scan stopped waiting for.
-_MIN_JOIN_SECONDS = 1.0
 
 
 def _emit_dispatch_marker(
@@ -220,11 +217,11 @@ class DispatchConsumer:
         self._items.put((candidate, shadow))
 
     def finish(self) -> bool:
-        """Dispatch what is queued and wait: without a deadline until done, else until its poke cutoff or floor.
+        """Dispatch what is queued and wait: without a deadline until done, else until its poke cutoff.
 
-        True when the thread ended; it raises what ended the thread, once the thread recorded it. At the
-        timeout the thread is aborted and its PR in flight counted failed, since whether that dispatch went
-        out is unknown.
+        True when the thread ended or, at the timeout, had no dispatch in flight; it raises what ended the
+        thread, once the thread recorded it. At the timeout the thread is aborted, and a PR in flight is
+        counted failed, since whether that dispatch went out is unknown.
         """
         ended = self._join(None if self._deadline is None else self._deadline.remaining_poke())
         with self._lock:
@@ -234,7 +231,12 @@ class DispatchConsumer:
         return ended
 
     def abort(self) -> None:
-        """Defer everything still queued and wait at most ``_ABORT_JOIN_SECONDS``, or the poke cutoff or floor."""
+        """Defer everything still queued and wait at most ``_ABORT_JOIN_SECONDS``, or until the poke cutoff.
+
+        Once aborted, a join already ran out or was interrupted, so it returns without waiting again.
+        """
+        if self._abort.is_set():
+            return
         self._abort.set()
         timeout = _ABORT_JOIN_SECONDS
         if self._deadline is not None:
@@ -242,10 +244,14 @@ class DispatchConsumer:
         self._join(timeout)
 
     def _join(self, timeout: float | None) -> bool:
-        """Wait for the thread at least ``_MIN_JOIN_SECONDS``; an interrupted wait aborts it before raising."""
+        """Wait for the thread; an interrupted wait aborts it before raising, a timed-out one aborts it.
+
+        False only when the timed-out thread still had a dispatch in flight; an idle one defers whatever
+        it has not started and ends on the sentinel.
+        """
         self._items.put(None)
         try:
-            self._thread.join(None if timeout is None else max(timeout, _MIN_JOIN_SECONDS))
+            self._thread.join(timeout)
         except BaseException:
             self._abort.set()
             raise
@@ -254,8 +260,9 @@ class DispatchConsumer:
         with self._lock:
             self._abort.set()
             stuck, self._dispatching = self._dispatching, None
-            if stuck is not None:
-                self._failed.append(stuck)
+            if stuck is None:
+                return True
+            self._failed.append(stuck)
         logger.warning("stopped waiting for the dispatch thread; PR in flight: %s (outcome unknown)", stuck)
         return False
 
@@ -264,9 +271,9 @@ class DispatchConsumer:
             while (item := self._items.get()) is not None:
                 self._handle(*item)
         except BaseException as exc:
-            logger.error("the dispatch thread failed: %s", exc, exc_info=True)
             with self._lock:
                 self._error = exc
+            logger.error("the dispatch thread failed: %s", exc, exc_info=True)
         finally:
             github_client.close_client(self._client)
 

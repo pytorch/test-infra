@@ -14,13 +14,15 @@ the scan cutoff, deferring the PRs still waiting; the fingerprints in flight are
 ``_DRAIN_GRACE_SECONDS`` past the scan cutoff, never past the dispatch cutoff, and those still running
 are left behind, each closing its own client. Every ``_CHECKPOINT_RESULTS`` kept results, or
 ``_CHECKPOINT_SECONDS`` with at least one, the memory is checkpointed until the scan cutoff, marked as a
-full tick once every eligible unfinished review is evaluated or left to the cap and each one queued was
-dispatched. Only the producer touches the authority, the cache, the states and the main client. A zero
-``--max`` or nothing to fingerprint or dispatch starts no worker, thread or extra client.
+full tick once every eligible unfinished review is evaluated or left to a cap whose dispatches all went
+out, and each one queued was dispatched. Only the producer touches the authority, the cache, the states
+and the main client. A zero ``--max`` or nothing to fingerprint or dispatch starts no worker, thread or
+extra client.
 """
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import itertools
 import logging
@@ -40,7 +42,6 @@ if TYPE_CHECKING:
 
     from greenlight.authority import Authority
     from greenlight.fingerprint_cache import FingerprintCache
-    from greenlight.guards import ScanDeadline
     from greenlight.review_finish import PreparedScan
     from greenlight.review_gate import ReviewSkip
     from greenlight.scan_runner import FingerprintResult, _Cancelled, _Candidate
@@ -61,9 +62,10 @@ class PipelineOutcome:
     """How a scan's fingerprint phase ended, and what its dispatches left.
 
     ``walk_complete``: every recent PR was checked. ``full_tick_eligible``: every eligible unfinished
-    review was evaluated, or left only to the ``--max`` cap, and each one queued for dispatch was sent;
-    decided again once the dispatch thread is joined. ``hung``: the PRs whose fingerprints were left
-    running. ``join_timed_out``: the scan stopped waiting for the dispatch thread.
+    review was evaluated, or left only to a ``--max`` cap whose dispatches were all sent, and each one
+    queued for dispatch was sent; decided again once the dispatch thread is joined. ``hung``: the PRs
+    whose fingerprints were left running. ``join_timed_out``: the scan stopped waiting for the dispatch
+    thread.
     """
 
     walk_complete: bool = True
@@ -81,24 +83,24 @@ def check_land_tier(
     recent: Sequence[int],
     states: Mapping[int, PRState],
     authority: Authority,
-    deadline: ScanDeadline | None,
     *,
+    stop: Callable[[], bool] | None,
     listed_at: datetime,
     revoke: Callable[[int], None],
 ) -> list[int]:
     """Check ``recent``'s PRs whose latest row is a LAND, revoking each revocable one; return those checked.
 
-    The walk starts at the index ``listed_at``'s minute of the day picks, so a tick cut short leaves a
-    different tail each time. With ``deadline`` it stops before the next PR, and its revocation, once
-    the dispatch cutoff passed: the PRs left unchecked are inside the review window, so the next tick
-    checks them.
+    The walk starts at an index hashed from ``listed_at``, so a tick cut short leaves a different tail
+    each time whatever the tick cadence. Once ``stop`` answers True it stops before the next PR and its
+    revocation: the PRs left unchecked are inside the review window, so the next tick checks them.
     """
     land = _with_status(recent, states, _LAND)
     if land:
-        start = (listed_at.hour * 60 + listed_at.minute) % len(land)
+        digest = hashlib.blake2b(listed_at.isoformat().encode(), digest_size=4).digest()
+        start = int.from_bytes(digest, "big") % len(land)
         land = land[start:] + land[:start]
     for index, number in enumerate(land):
-        if deadline is not None and deadline.dispatch_expired():
+        if stop is not None and stop():
             logger.warning("%s: %d LAND PR(s) left unchecked until the next tick", DEADLINE_REACHED, len(land) - index)
             return land[:index]
         if not authority.eligible(number) and authority.revocable(number):
@@ -144,6 +146,7 @@ class _Producer:
         self._drain_until: float | None = None
         self._unevaluated: set[int] = set()
         self._unfinished_walked = False
+        self._unfinished_capped = False
         self._last_checkpoint = self._clock()
 
     def walk(self) -> None:
@@ -151,6 +154,7 @@ class _Producer:
         self._walk(scan.land_checked, lambda: None, _LAND_TIER)
         unfinished_stop = self._walk(self._unfinished, self._unfinished_stop, _UNFINISHED_TIER)
         self._unfinished_walked = unfinished_stop in (None, CAP_REACHED)
+        self._unfinished_capped = unfinished_stop == CAP_REACHED
         active_stop = self._walk(self._active, self._active_stop, _ACTIVE_TIER)
         self.outcome.walk_complete = not self._land_cut and unfinished_stop is None and active_stop is None
         authority = scan.authority
@@ -167,8 +171,8 @@ class _Producer:
                 self._in_flight.clear()
         self.outcome.full_tick_eligible = self._full_tick_eligible()
 
-    def release_workers(self) -> None:
-        leaving = bool(self.outcome.hung or self._in_flight)
+    def release_workers(self, *, aborting: bool) -> None:
+        leaving = aborting or bool(self.outcome.hung or self._in_flight)
         if self._executor is not None:
             self._executor.shutdown(wait=not leaving, cancel_futures=leaving)
         if self._clients is not None:
@@ -343,14 +347,15 @@ class _Producer:
         if kept < _CHECKPOINT_RESULTS and (kept == 0 or self._clock() - self._last_checkpoint < _CHECKPOINT_SECONDS):
             return
         cache.flush()
-        marked = scan.full_tick and not scan.cancel_event.is_set() and self._full_tick_eligible()
+        marked = scan.full_tick and self._full_tick_eligible() and not scan.cancel_event.is_set()
         scan.on_progress_checkpoint(scan.memory, mark_full_tick_at=scan.listed_at if marked else None)
         self._last_checkpoint = self._clock()
 
     def _full_tick_eligible(self) -> bool:
         sent = frozenset() if self._consumer is None else self._consumer.sent
         covered = not self._unevaluated or self._closed_by == CAP_REACHED
-        return self._unfinished_walked and covered and self._unfinished_queued <= sent
+        filled = not (self._unfinished_capped or self._unevaluated) or len(sent) >= self._limit
+        return self._unfinished_walked and covered and filled and self._unfinished_queued <= sent
 
 
 def run(
@@ -376,8 +381,10 @@ def run(
         try:
             producer.walk()
             producer.drain()
-        finally:
-            producer.release_workers()
+        except BaseException:
+            producer.release_workers(aborting=True)
+            raise
+        producer.release_workers(aborting=False)
         after_fingerprints(producer.outcome)
         producer.finish_consumer()
     except BaseException:

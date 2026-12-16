@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -194,7 +194,12 @@ def _prepare(
         recorded=states.keys(),
     )
     land_checked = scan_pipeline.check_land_tier(
-        recent, states, authority, deadline, listed_at=_NOW, revoke=tick.revoke
+        recent,
+        states,
+        authority,
+        stop=None if deadline is None else deadline.dispatch_expired,
+        listed_at=_NOW,
+        revoke=tick.revoke,
     )
     return PreparedScan(
         entry=BUILTIN_PYTORCH,
@@ -216,7 +221,7 @@ def _prepare(
         authorized_logins=frozenset({"alice", "carol"}),
         fingerprint_numbers=[],
         recent=recent,
-        ineligible=[n for n in land_checked if authority.revocable(n)],
+        ineligible=[],
         excluded=frozenset(),
         skip_on_approval=True,
         labels_by_number=dict.fromkeys(recent, ()),
@@ -418,41 +423,48 @@ def _land_tier(
         recent,
         states,
         authority,  # type: ignore[arg-type]
-        deadline,
+        stop=None if deadline is None else deadline.dispatch_expired,
         listed_at=listed_at,
         revoke=revoke,
     )
 
 
-def test_the_land_tier_stops_at_the_dispatch_cutoff_after_the_revocation_it_started(caplog):
+def test_the_land_tier_stops_at_its_cutoff_after_the_revocation_it_started(caplog):
     clock = FakeClock(100.0)
-    authority = _LandAuthority(frozenset({1}), clock, at=260.0)
+    authority = _LandAuthority(frozenset({1, 2, 3}), clock, at=260.0)
 
     with caplog.at_level(logging.WARNING, logger="greenlight"):
         checked = _land_tier([1, 4, 2, 3], authority, make_deadline(clock))
 
     # The cutoff is checked before each PR, never between a PR's check and its revocation.
-    assert checked == [1]
-    assert authority.events == ["check:1", "revoke:1"]
+    assert len(checked) == 1
+    assert authority.events == [f"check:{checked[0]}", f"revoke:{checked[0]}"]
     assert "soft deadline reached: 2 LAND PR(s) left unchecked until the next tick" in caplog.text
 
 
-def test_without_a_deadline_every_land_pr_is_checked_and_each_revocable_one_revoked_right_after_it():
+def test_without_a_stop_every_land_pr_is_checked_and_each_revocable_one_revoked_right_after_it():
     authority = _LandAuthority(frozenset({2, 3}))
 
+    checked = _land_tier([1, 4, 2, 3], authority, None)
+
     # The PR with no LAND row (4) is not in the tier; an eligible PR is never revoked.
-    assert _land_tier([1, 4, 2, 3], authority, None) == [1, 2, 3]
-    assert authority.events == ["check:1", "check:2", "revoke:2", "check:3", "revoke:3"]
+    assert sorted(checked) == [1, 2, 3]
+    expected: list[str] = []
+    for number in checked:
+        expected += [f"check:{number}", *([f"revoke:{number}"] if number in (2, 3) else [])]
+    assert authority.events == expected
 
 
-@pytest.mark.parametrize(
-    ("listed_at", "order"),
-    [(_NOW, [1, 2, 3]), (_NOW + timedelta(minutes=1), [2, 3, 1]), (_NOW + timedelta(minutes=2), [3, 1, 2])],
-)
-def test_the_land_tier_starts_where_the_listing_minute_points_so_a_cut_tick_leaves_another_tail(listed_at, order):
-    authority = _LandAuthority()
+def test_an_even_land_tier_on_an_even_tick_cadence_still_starts_with_each_pr():
+    ticks = [_NOW + timedelta(minutes=2 * k) for k in range(6)]
 
-    assert _land_tier([1, 2, 3], authority, None, listed_at) == order
+    orders = [_land_tier([1, 2], _LandAuthority(), None, listed_at) for listed_at in ticks]
+
+    # A start taken from the minute would pin a 2-PR tier on a 2-minute cadence to one PR forever; each
+    # tick's start is still fixed by its listing time.
+    assert {order[0] for order in orders} == {1, 2}
+    assert all(sorted(order) == [1, 2] for order in orders)
+    assert orders == [_land_tier([1, 2], _LandAuthority(), None, listed_at) for listed_at in ticks]
 
 
 def test_the_unfinished_reviews_stop_at_the_scan_cutoff_and_the_full_tick_is_not_marked(caplog):
@@ -771,8 +783,7 @@ def test_a_fingerprint_left_running_at_the_deadline_is_left_behind_closing_its_o
     assert worker.closed == 1
 
 
-def test_a_hung_dispatch_is_failed_fenced_and_skips_the_label_pass(monkeypatch, caplog):
-    monkeypatch.setattr(scan_dispatch, "_MIN_JOIN_SECONDS", 0.05)
+def test_a_hung_dispatch_is_failed_fenced_and_skips_the_label_pass(caplog):
     clock = FakeClock(100.0)
     in_flight = threading.Event()
     release = threading.Event()
@@ -869,18 +880,19 @@ def test_worker_clients_are_paced_and_closed_once_the_pipeline_ends():
 def test_land_and_unfinished_reviews_take_the_workers_before_never_reviewed_active_prs(one_worker):
     tick = _Tick()
     walked = threading.Event()
-    tick.on_fingerprint = _blocks(1, walked)
     tick.on_files = lambda number: walked.set() if number == 5 else None
     states = {1: _row(1, STATUS_LAND), 2: _row(2, STATUS_LAND), 3: _row(3, STATUS_FAILED)}
     updated: dict[int, datetime | None] = {1: _OLD, 2: _OLD, 3: _OLD, 4: _QUIET, 5: _QUIET - timedelta(minutes=1)}
     scan = _prepare(tick, dict.fromkeys(updated, "carol"), states=states, updated=updated, max_dispatches=3)
+    first, second = scan.land_checked
+    tick.on_fingerprint = _blocks(first, walked)
 
     review_finish.finish(scan)
 
-    # PR1 holds the one worker until the walk is over. The never-reviewed active PRs 4 and 5 would sort
-    # stalest, but the LAND PR2 and the unfinished review PR3 go first and fill the cap.
-    assert tick.fingerprinted == [1, 2, 3]
-    assert tick.dispatched == [1, 2, 3]
+    # The first LAND PR holds the one worker until the walk is over. The never-reviewed active PRs 4 and 5
+    # would sort stalest, but the other LAND PR and the unfinished review PR3 go first and fill the cap.
+    assert tick.fingerprinted == [first, second, 3]
+    assert tick.dispatched == [first, second, 3]
 
 
 def test_the_unfinished_reviews_stop_at_the_cap_and_the_tick_still_counts_as_full(inline, caplog):
@@ -1022,3 +1034,71 @@ def test_an_interrupted_dispatch_join_aborts_the_dispatch_thread(inline, monkeyp
     assert tick.emitted == []
     assert "deferred PR #2 dispatch: the scan stopped waiting for its dispatches" in caplog.text
     assert tick.passes == []
+
+
+@pytest.mark.parametrize("deferred", [True, False], ids=["cap-deferred", "cap-sent"])
+def test_unfinished_reviews_held_back_by_a_cap_count_only_once_the_cap_filling_dispatches_went_out(
+    inline, monkeypatch, deferred
+):
+    clock = FakeClock(100.0)
+    memory = ScanMemory()
+    saved = threading.Event()
+
+    class _AfterTheSave(scan_dispatch.DispatchConsumer):
+        def _handle(self, candidate: Any, shadow: bool) -> None:
+            assert saved.wait(timeout=5)
+            if deferred:
+                clock.now = 260.0
+            super()._handle(candidate, shadow)
+
+    def checkpoint(_memory: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        saved.set()
+
+    monkeypatch.setattr(scan_pipeline, "DispatchConsumer", _AfterTheSave)
+    tick = _Tick()
+    states = {1: _row(1, STATUS_LAND), 2: _row(2, STATUS_FAILED), 3: _row(3, STATUS_FAILED)}
+    scan = _prepare(
+        tick,
+        dict.fromkeys(states, "carol"),
+        states=states,
+        deadline=make_deadline(clock),
+        memory=memory,
+        checkpoint=checkpoint,
+        max_dispatches=1,
+    )
+
+    review_finish.finish(scan)
+
+    # The LAND PR1 fills the cap, so the unfinished reviews 2 and 3 are held back by it. Deferred at the
+    # dispatch cutoff, PR1 never went out, so the next tick must list those idle reviews again.
+    assert [event for event in tick.events if event.startswith("check:")] == ["check:1"]
+    assert tick.dispatched == ([] if deferred else [1])
+    assert memory.full_tick_due(_NOW) is deferred
+
+
+def test_a_failure_while_a_fingerprint_is_being_submitted_leaves_the_workers_without_waiting(monkeypatch):
+    release = threading.Event()
+    waited_out: list[bool] = []
+
+    class _AlarmAfterSubmit(ThreadPoolExecutor):
+        def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+            super().submit(fn, *args, **kwargs)
+            raise IterationTimeout("iteration exceeded")
+
+    monkeypatch.setattr(scan_pipeline, "ThreadPoolExecutor", _AlarmAfterSubmit)
+    tick = _Tick(on_fingerprint=lambda _number: waited_out.append(not release.wait(timeout=5)))
+    scan = _prepare(tick, {1: "alice"})
+
+    try:
+        with pytest.raises(IterationTimeout):
+            review_finish.finish(scan)
+        # The task started but was never registered as in flight; the scan still did not wait for it.
+        assert waited_out == []
+    finally:
+        release.set()
+    for thread in threading.enumerate():
+        if thread.name.startswith("greenlight-fingerprint"):
+            thread.join(timeout=5)
+
+    assert waited_out == [False]
+    assert all(client.closed == 1 for client in tick.clients[1:])

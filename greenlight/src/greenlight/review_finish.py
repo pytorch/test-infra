@@ -12,15 +12,15 @@ GitHub listing) and the approver set are unchanged, but fingerprints afresh any 
 the tick keeps its results, those of the PRs it never reached too when a rate limit or the soft deadline
 cut it short, and counts as the last full tick unless a rate limit, a fingerprint left running or an
 unevaluated unfinished review stops it; ``on_progress_checkpoint`` then saves the memory. A capped listing
-scan with an unfinished review queued but not yet dispatched decides that again once its dispatch thread
-is joined, and one the thread never sent keeps the tick from counting. Every listing tick that reaches
-its dispatch phase without a rate limit, a fingerprint left running, a dispatch thread it stopped waiting
-for or the soft deadline's dispatch cutoff relabels the PRs it listed that are reverted, kept by the
-recency filter or Stale-skipped. ``optional=False`` (a safety-only
-repo) skips all of the optional work and only raises the safety work's errors; a full tick whose safety
-work met no rate limit clears any kept fingerprints and still counts as the last full tick, so a
-safety-only repo is not listed in full on every tick and never reuses pre-outage fingerprints when served
-again.
+scan with an unfinished review queued, or held back by the cap, before its dispatches went out decides
+that again once its dispatch thread is joined: an unfinished review the thread never sent, or a cap it
+did not fill, keeps the tick from counting. Every listing tick that reaches its dispatch phase without a
+rate limit, a fingerprint left running, a dispatch thread it stopped waiting for or the soft deadline's
+dispatch cutoff relabels the PRs it listed that are reverted, kept by the recency filter or Stale-skipped.
+``optional=False`` (a safety-only repo) skips all of the optional work and only raises the safety work's
+errors; a full tick whose safety work met no rate limit clears any kept fingerprints and still counts as
+the last full tick, so a safety-only repo is not listed in full on every tick and never reuses pre-outage
+fingerprints when served again.
 """
 
 from __future__ import annotations
