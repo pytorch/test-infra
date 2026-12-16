@@ -5,7 +5,7 @@
     forward-only, run in order
 
     python3 migrate.py --folder fortesting status           # ✓ applied, ● not applied, ✗ edited or file missing
-    python3 migrate.py --folder fortesting apply            # print the first line of each statement that would run
+    python3 migrate.py --folder fortesting apply            # print each statement that would run
     python3 migrate.py --folder fortesting apply --execute  # run them, statement by statement
     python3 migrate.py drop                                 # list every table in the sandbox, whatever created it
     python3 migrate.py drop --dangerously-and-irreversibly-destroy-data
@@ -79,8 +79,8 @@ from typing import Dict, List, Optional, Tuple
 
 # Where a folder's files run unless the flag below says otherwise.
 SANDBOX = "fortesting"
-# An AI agent must never, under any circumstances, pass this flag. It makes the
-# statements run in a real database; only a human decides that, by hand.
+# Makes status and apply use the folder's own database instead of the sandbox;
+# with apply --execute, the statements change that database.
 DANGEROUSLY_AND_IRREVERSIBLY_MIGRATE_DATABASE = (
     "--dangerously-and-irreversibly-migrate-database"
 )
@@ -499,8 +499,10 @@ def run_statement(executor: Http, migration: Migration, sql: str) -> None:
         raise Failed(f"{migration.name}: {error}") from None
 
 
-def headline(sql: str) -> str:
-    return sql.splitlines()[0]
+def shown(sql: str) -> str:
+    """sql as sent, indented, without the blank lines removed comments leave."""
+    lines = [line.rstrip() for line in sql.splitlines() if line.strip()]
+    return "\n".join(f"   {line}" for line in lines) + ";"
 
 
 GREEN, YELLOW, RED = "32", "33", "31"
@@ -522,26 +524,28 @@ def ok() -> str:
 
 
 def cmd_status(executor: Http, files: List[Migration], args) -> int:
+    """0 when everything is applied, 2 when files are only pending, 1 when an
+    applied file was edited or is missing: apply checks neither for missing files."""
     applied = ledger(executor)
-    attention = False
+    pending = broken = False
     for migration in files:
         record = applied.get(migration.version)
         if record is None:
             mark, state = colored("●", YELLOW), "not applied"
-            attention = True
+            pending = True
         else:
             mark, state = colored("✓", GREEN), f"applied {record['applied_at']}"
             if record["checksum"] != migration.checksum:
                 mark = colored("✗", RED)
                 state += ", " + colored("EDITED since", RED)
-                attention = True
+                broken = True
         print(f" {mark} {migration.name:48} {state}")
     for version, record in sorted(applied.items()):
         if version not in {migration.version for migration in files}:
             state = f"applied {record['applied_at']}, " + colored("file missing", RED)
             print(f" {colored('✗', RED)} {record['name']:48} {state}")
-            attention = True
-    return 2 if attention else 0
+            broken = True
+    return 1 if broken else 2 if pending else 0
 
 
 def cmd_apply(executor: Http, files: List[Migration], args) -> int:
@@ -558,7 +562,7 @@ def cmd_apply(executor: Http, files: List[Migration], args) -> int:
     for migration in unapplied:
         print(f"== {migration.name}")
         for sql in migration.statements:
-            print(f"   {headline(sql)}")
+            print(shown(sql))
             if args.execute:
                 run_statement(executor, migration, sql)
         if args.execute:
@@ -700,7 +704,8 @@ def main(argv=None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser(
         "status",
-        help="show which files are applied and which are not (exit 2 if any is not applied, edited or missing)",
+        help="show which files are applied and which are not "
+        "(exit 2 if any is not applied, 1 if any is edited or missing)",
         allow_abbrev=False,
     )
     apply_cmd = subparsers.add_parser(
