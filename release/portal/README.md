@@ -107,7 +107,7 @@ done) or done (every step that is not informational is done, an `rc_scoped` one 
 RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
 `nightly_scan.py` and `triton_scan.py`) skip the in-flight checks, whether or not its milestone
 is still open. The nightly collector continues checking an unfinished release-channel
-validation (step 4.1) after the GA tag.
+validation (step 4.17) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
 cannot read the state, scans the release as before.
@@ -308,16 +308,22 @@ The step is in progress while that run is going, blocked when it failed, in prog
 green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`site`) of
 `docs_repo` (`pytorch/docs`), and done when both hold.
 
-After the release-day stable version update, dispatch Validate binaries on the test-infra
-release branch with `channel=release` and `os=all` for step 4.1. Leave `version` empty and
-`torchonly`, `include-torchaudio`, `use-only-dl-pytorch-org`, `use-wheel-variants`,
-and `use-extra-index-url` set to `false`.
+Step 4.1 is done when the promoted wheels and libtorch archives are listed on
+download.pytorch.org (an `index_listing` check, like step 2.4 for the test channel).
+Step 4.17 validates them: after the release-day stable version update, dispatch Validate
+binaries on the test-infra release branch with `channel=release` and `os=all`. Leave
+`version` empty and `torchonly`, `include-torchaudio`, `use-wheel-variants` and
+`use-extra-index-url` set to `false`. Set `use-only-dl-pytorch-org` to `true` before the
+PyPI upload (step 4.2): with `false`, the matrix installs the stable CUDA Linux, the CPU
+Windows and macOS, and the aarch64 wheels from PyPI. Either value counts, and the evidence
+says when only download.pytorch.org was checked.
 The collector uses the newest completed run whose title records those inputs and whose
 dispatch commit declares the expected `CURRENT_STABLE_VERSION`. On `release/2.16`, the
 matrix generator checks out the release branch when its job runs. A queued run or rerun
 can therefore use version settings changed after dispatch.
 
-PyTorch 2.15.0 keeps its original listing check. The 2.15.1 release was cancelled.
+PyTorch 2.15.0 keeps its original listing check and has no step 4.17. The 2.15.1 release
+was cancelled.
 [Release announcement](https://dev-discuss.pytorch.org/t/no-pytorch-2-15-1-release/3536)
 
 Steps 2.5 and 3.4 use `channel=test`,
@@ -402,7 +408,8 @@ wheels. It is `done` when every expected torch wheel is listed in
 `https://download.pytorch.org/whl/torch/` with a `#sha256=` fragment, which
 `release-post-promotion.yml` fills in after promotion. The event details list the wheels
 without one and the expected wheels that are not listed. The same scan records the
-release wheels and libtorch archives in `misc.release_artifact_observation`. The collector
+release wheels and libtorch archives in `misc.release_artifact_observation` once per run,
+for step 4.1, which lists the same files. The collector
 also records the number of missing wheels and archives in the 4.12 event. It keeps scanning
 while that snapshot is incomplete, even when every wheel has a checksum.
 

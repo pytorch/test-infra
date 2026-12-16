@@ -62,11 +62,21 @@ CHECK_TYPE = "nightly_binaries"
 VIABLE_STRICT_CHECK_TYPE = "viable_strict_lag"
 RC_CHECK_TYPE = "rc_binaries"
 WORKFLOW_RUN_CHECK_TYPE = "github_workflow_run"
-RELEASE_VALIDATION_TITLE = (
-    "Validate binaries (channel=release, os=all, version=default, "
-    "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false, "
-    "use-wheel-variants=false, use-extra-index-url=false)"
-)
+# The inputs a release-channel Validate binaries run must record in its title
+# (validate-binaries.yml run-name). use-only-dl-pytorch-org may be either: true checks
+# only download.pytorch.org, which is all there is to check before the PyPI upload
+# (step 4.2); false also installs the PyPI wheels.
+RELEASE_VALIDATION_INPUTS = {
+    "channel": ("release",),
+    "os": ("all",),
+    "version": ("default",),
+    "torchonly": ("false",),
+    "include-torchaudio": ("false",),
+    "use-only-dl-pytorch-org": ("false", "true"),
+    "use-wheel-variants": ("false",),
+    "use-extra-index-url": ("false",),
+}
+VALIDATION_TITLE = re.compile(r"^Validate binaries \((?P<inputs>[^()]*)\)$")
 DOCS_CHECK_TYPE = "docs_build"
 DOCKER_WORKFLOW = ".github/workflows/docker-release.yml"
 # The workflows that build the binaries, on the nightly branch and on a release candidate tag
@@ -469,6 +479,22 @@ def workflow_stable_version(repo: str, sha: str) -> Optional[str]:
     return match[1] if match else None
 
 
+def release_validation_inputs(title: str) -> Optional[Dict[str, str]]:
+    """The inputs of a qualifying release-channel validation run, from its title."""
+    match = VALIDATION_TITLE.match(title)
+    if not match:
+        return None
+    inputs = dict(
+        item.split("=", 1) for item in match["inputs"].split(", ") if "=" in item
+    )
+    if set(inputs) != set(RELEASE_VALIDATION_INPUTS) or any(
+        inputs[name] not in allowed
+        for name, allowed in RELEASE_VALIDATION_INPUTS.items()
+    ):
+        return None
+    return inputs
+
+
 def workflow_run_result(
     check: Dict[str, Any],
     runs: List[Dict[str, Any]],
@@ -497,13 +523,17 @@ def workflow_run_result(
         title = run.get("display_title") or ""
         if channel == "release":
             sha = run.get("head_sha")
+            inputs = release_validation_inputs(title)
             if (
-                title != RELEASE_VALIDATION_TITLE
+                inputs is None
                 or not sha
                 or workflow_stable_version(check["repo"], sha) != release
             ):
                 continue
             details["version"] = release
+            details["use_only_dl_pytorch_org"] = (
+                inputs["use-only-dl-pytorch-org"] == "true"
+            )
         elif channel:
             match = re.search(r"\bchannel=([\w-]+)", title)
             if (match[1] if match else "test") != channel:
@@ -515,8 +545,9 @@ def workflow_run_result(
                 "todo",
                 f"No release-channel {check['workflow']} run for {release} on {check['ref']}. "
                 "Dispatch Validate binaries on that branch with channel=release and os=all. "
-                "Leave version, torchonly, include-torchaudio, use-only-dl-pytorch-org, "
-                "use-wheel-variants, and use-extra-index-url at their defaults.",
+                "Leave version, torchonly, include-torchaudio, use-wheel-variants, and "
+                "use-extra-index-url at their defaults. Set use-only-dl-pytorch-org to "
+                "true before the PyPI upload.",
                 f"https://github.com/{check['repo']}/actions/workflows/{check['workflow']}",
                 details,
             )
@@ -537,7 +568,10 @@ def workflow_run_result(
     )
     evidence = f"{check['workflow']} run {run['id']} on {check['ref']} {conclusion}"
     if channel == "release":
-        evidence += f" (release channel, {release})"
+        source = (
+            ", download.pytorch.org only" if details["use_only_dl_pytorch_org"] else ""
+        )
+        evidence += f" (release channel, {release}{source})"
     return (
         "done" if conclusion in WORKFLOW_GREEN else "blocked",
         evidence,

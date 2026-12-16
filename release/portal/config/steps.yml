@@ -489,9 +489,8 @@ steps:
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
     depends_on: ["3.4", "3.5", "3.7"]
-    window: {opens: branch_cut}
     runbook: {script: release/promote.sh}
-    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release}
+    check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel, libtorch]}
   - id: "4.2"
     phase: 4
     name: Wheels promoted to PyPI
@@ -625,6 +624,18 @@ steps:
     # Like pytorch/tutorials#3959 for 2.14; these PRs carry no label, so it is found
     # by a title search for the release.
     check: {type: release_test_pr, repo: pytorch/tutorials, title_regex: '(?i)stable binaries.*(?<![\d.]){minor}(?:\.0)?(?!\.?\d)'}
+  - id: "4.17"
+    phase: 4
+    name: Validate Binaries workflow is green on the release channel
+    tier: A
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.1"]
+    window: {opens: branch_cut}
+    runbook: {url: "https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml"}
+    # A channel=release, os=all run on the test-infra release branch, dispatched after
+    # CURRENT_STABLE_VERSION is moved to the release (see the README).
+    check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

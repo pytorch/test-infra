@@ -866,7 +866,7 @@ class TestReleaseChannelValidation(TestCase):
             self.assertEqual(status, "todo")
             self.assertIn("Dispatch Validate binaries", evidence)
 
-    def test_step_4_1_requires_all_os_groups_and_default_coverage_options(self):
+    def test_step_4_17_requires_all_os_groups_and_default_coverage_options(self):
         check = {
             **TestWorkflowStepRows.config["steps"][0]["check"],
             "channel": "release",
@@ -879,7 +879,6 @@ class TestReleaseChannelValidation(TestCase):
             for option in (
                 "torchonly",
                 "include-torchaudio",
-                "use-only-dl-pytorch-org",
                 "use-wheel-variants",
                 "use-extra-index-url",
             )
@@ -901,6 +900,34 @@ class TestReleaseChannelValidation(TestCase):
                     self.assertEqual(status, "todo")
                     self.assertIn("os=all", evidence)
             version.assert_not_called()
+
+    def test_step_4_17_accepts_a_download_pytorch_org_only_run(self):
+        check = {
+            **TestWorkflowStepRows.config["steps"][0]["check"],
+            "channel": "release",
+        }
+        for value, evidence_note in (("true", True), ("false", False)):
+            with self.subTest(value=value):
+                run = workflow_run(
+                    1,
+                    "2026-11-17T07:00:00Z",
+                    "success",
+                    head_sha="a" * 40,
+                    display_title=self.title.replace(
+                        "use-only-dl-pytorch-org=false",
+                        f"use-only-dl-pytorch-org={value}",
+                    ),
+                )
+                with mock.patch(
+                    "analytics.nightly_scan.workflow_stable_version",
+                    return_value="2.16.0",
+                ):
+                    status, evidence, _, details = workflow_run_result(
+                        check, [run], "2.16.0"
+                    )
+                self.assertEqual((status, details["run_id"]), ("done", 1))
+                self.assertIs(details["use_only_dl_pytorch_org"], evidence_note)
+                self.assertEqual("download.pytorch.org only" in evidence, evidence_note)
 
     def test_tagged_only_scan_skips_archived_releases_before_network_requests(self):
         tags = mock.Mock(side_effect=OSError("GitHub unavailable"))
@@ -937,7 +964,7 @@ class TestReleaseChannelValidation(TestCase):
                     {},
                     {},
                     {
-                        ("4.1", ""): {
+                        ("4.17", ""): {
                             "status": "done",
                             "check_type": "github_workflow_run",
                         }
@@ -970,7 +997,7 @@ class TestReleaseChannelValidation(TestCase):
             )
         self.assertEqual(
             [(row["step_id"], row["rc"], row["status"]) for row in rows],
-            [("4.1", "", "done")],
+            [("4.17", "", "done")],
         )
 
     def test_explicit_ga_scan_preserves_2_15_and_replaces_legacy_green_for_2_16(self):
@@ -978,7 +1005,7 @@ class TestReleaseChannelValidation(TestCase):
         runs = mock.Mock(return_value=[])
         events = mock.Mock(
             return_value={
-                ("4.1", ""): {"status": "done", "check_type": "index_listing"}
+                ("4.17", ""): {"status": "done", "check_type": "index_listing"}
             }
         )
         with mock.patch.dict(
@@ -1016,7 +1043,7 @@ class TestReleaseChannelValidation(TestCase):
                 )
                 for row in rows
             ],
-            [("2.16.0", "4.1", "", "todo", "github_workflow_run")],
+            [("2.16.0", "4.17", "", "todo", "github_workflow_run")],
         )
 
 
@@ -1205,12 +1232,12 @@ class TestConfig(TestCase):
             ("2.5", "test"),
             ("2.6", None),
             ("3.4", "test"),
-            ("4.1", "release"),
+            ("4.17", "release"),
         ):
             with self.subTest(step_id=step_id):
                 self.assertEqual(steps[step_id]["check"]["ref"], "{branch}")
                 self.assertEqual(steps[step_id]["check"].get("channel"), channel)
-        self.assertFalse(steps["4.1"].get("rc_scoped"))
+        self.assertFalse(steps["4.17"].get("rc_scoped"))
 
     def test_step_2_3_checks_the_binaries_of_the_release_candidate(self):
         for release in ("2.16.0", "2.15.1"):
