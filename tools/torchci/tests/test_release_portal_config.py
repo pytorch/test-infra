@@ -81,7 +81,7 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 56)
+        self.assertEqual(len(resolved["steps"]), 58)
         self.assertEqual(resolved["branch"], "release/2.16")
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
@@ -604,13 +604,21 @@ class TestChecks(TestCase):
             "title_regex": r"(?<![\d.]){minor}(?:\.0)?(?!\.?\d)",
         }
         self.assertEqual(self.errors(good), [])
-        for bad in (
+        # without a label the PR is found by a title search; done_when picks merged or green
+        for fine in (
             {k: v for k, v in good.items() if k != "label"},
+            {**good, "done_when": "green"},
+            {**good, "done_when": "merged"},
+        ):
+            with self.subTest(check=fine):
+                self.assertEqual(self.errors(fine), [])
+        for bad in (
             {k: v for k, v in good.items() if k != "title_regex"},
             {**good, "repo": "tutorials"},
             {**good, "label": ""},
             {**good, "title_regex": "({minor}"},
             {**good, "branch": "main"},
+            {**good, "done_when": "approved"},
         ):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])

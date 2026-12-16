@@ -92,8 +92,8 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
         "optional": set(),
     },
     "release_test_pr": {
-        "required": {"repo", "label", "title_regex"},
-        "optional": set(),
+        "required": {"repo", "title_regex"},
+        "optional": {"label", "done_when"},
     },
     "github_ref_exists": {
         "required": {"repos", "ref", "kind"},
@@ -423,6 +423,10 @@ def _check_errors(where: str, check: Any) -> List[str]:
                 errors.append(
                     f"{where}: check release_test_pr `title_regex` is not a valid pattern: {err}"
                 )
+        if check.get("done_when", "merged") not in ("merged", "green"):
+            errors.append(
+                f"{where}: check release_test_pr `done_when` must be merged or green"
+            )
     elif ctype == "pypi_release":
         for key in ("package", "version"):
             if key in check and not (isinstance(check[key], str) and check[key]):

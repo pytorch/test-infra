@@ -125,7 +125,7 @@ cannot read the state, scans the release as before.
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
-| `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
+| `release_test_pr` | `repo`, `title_regex`, optional `label` and `done_when` (`merged` or `green`) | a pull request of `repo` (labelled `label`, when set) whose title matches `title_regex` is merged, or with `done_when: green`, is open with every check passed (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
 | `github_release_exists` | `repo`, `tag`, `assets` (optional) | a non-draft GitHub Release exists for the exact tag; with `assets`, it lists each named file as an uploaded asset, and the Source code (zip) and (tar.gz) archives |
 | `tag_workflow_run` | `repo`, `workflow`, `tag`, `events` (optional) | the newest run of `workflow` on the tag for each of `events` (default: every event that ran it) succeeded (below) |
@@ -243,15 +243,21 @@ merged, and in progress until then (the evidence says whether the PR is open, cl
 not there yet). `--release X.Y.Z --release-only-changes` runs the scan for one release, with
 `--write-to-clickhouse` to record it.
 
-`release_test_pr` (step 2.13, minor releases) is checked by the same scan, once the release
-branch is cut. It looks for the pull request that points another repo's CI at the release
-candidate: for tutorials, the PR that pins `torch==X.Y.0` from the test channel in the nightly
-tutorials build, like pytorch/tutorials#4008 for 2.16. It is found by its label (`release-test`)
-and its title (`title_regex`, where `{minor}` and `{version}` match literally; the step's
-pattern matches `2.16` and `2.16.0` but not `2.160` or `2.16.1`). The step is done once the PR is merged, as
-the nightly tutorials build then runs against the RC, and in progress until then; the evidence
-links the PR and says whether it is open, closed unmerged, or not there yet. It sits next to
-the docs build of the RC (2.12). `--release X.Y.Z --release-test-pr` runs it for one release.
+`release_test_pr` (steps 2.13, 4.15 and 4.16, minor releases) is checked by the same scan, once
+the release branch is cut. Step 2.13 looks for the pull request that points another repo's CI at
+the release candidate: for tutorials, the PR that pins `torch==X.Y.0` from the test channel in the
+nightly tutorials build, like pytorch/tutorials#4008 for 2.16. It is found by its label
+(`release-test`) and its title (`title_regex`, where `{minor}` and `{version}` match literally;
+the step's pattern matches `2.16` and `2.16.0` but not `2.160` or `2.16.1`). The step has
+`done_when: green`: it is done once the PR is open, not a draft, and every check run and commit
+status on its head commit passed (success, neutral or skipped), so the RC is tested and the PR is
+ready to land; it is blocked while a check fails, and in progress while one runs (a merged PR is
+done too). Step 4.15 checks the same PR without `done_when`, so it is done once the PR is merged.
+Step 4.16 checks that tutorials moved to the released binaries, like pytorch/tutorials#3959 for
+2.14; those PRs carry no label, so a check without `label` finds them with a GitHub title search
+for the release's minor version, filtered by `title_regex`. A move pushed to tutorials without a
+PR (as for 2.15) is not found. The evidence links the PR and says whether it is open, closed
+unmerged, or not there yet. `--release X.Y.Z --release-test-pr` runs the three for one release.
 
 `reverts_missing_from_branch` is only meaningful between the branch cut and the release, so
 its step has a `window` (below). It finds the reverts on main that are not on the release
