@@ -17,6 +17,9 @@ dates:
   final_rc: null
   ga: null
 
+# Predates the release-channel Validate binaries steps (4.17 and 4.18).
+remove: ["4.17", "4.18"]
+
 override:
   "4.1":
     # Keep the listing result from before release-channel workflow validation.

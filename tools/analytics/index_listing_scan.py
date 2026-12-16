@@ -629,6 +629,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output.write(
                     "\n".join(f"- {problem}" for problem in attribution_problems) + "\n"
                 )
+    # Steps 4.1 and 4.12 list the same release artifacts; record them once per run so
+    # the artifact page's newest snapshot does not count each file twice.
+    recorded: Set[Tuple[str, str, Tuple[str, ...]]] = set()
     for step in index_steps(config, target["rc"]):
         check = step["check"]
         if unattributed and needs_rc_evidence(step):
@@ -662,6 +665,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             if check.get("require_sha256"):
                 event = checksum_event(args.release, step, expected, observed)
+            listing = (
+                check["index"],
+                check["channel"],
+                tuple(sorted(check["package_types"])),
+            )
+            if listing in recorded:
+                rows = []
+            elif rows:
+                recorded.add(listing)
             print(
                 json.dumps({"table": "misc.release_artifact_observation", "rows": rows})
             )

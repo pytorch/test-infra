@@ -79,7 +79,7 @@ on:
         description: Set the python version used in the job
         required: false
         type: string
-        default: "3.9"
+        default: "3.11"
       default-packages:
         description: |
           Default packages to pre-install in the conda env. Forwarded to

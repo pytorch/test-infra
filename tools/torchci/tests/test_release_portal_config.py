@@ -81,8 +81,42 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 58)
+        self.assertEqual(len(resolved["steps"]), 60)
         self.assertEqual(resolved["branch"], "release/2.16")
+
+    def test_promotion_is_listed_and_validated_in_separate_steps(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(
+            steps["4.1"]["check"],
+            {
+                "type": "index_listing",
+                "index": "download.pytorch.org",
+                "channel": "release",
+                "package_types": ["wheel", "libtorch"],
+            },
+        )
+        self.assertEqual(steps["4.17"]["depends_on"], ["4.1"])
+        self.assertEqual(steps["4.18"]["depends_on"], ["4.1", "4.2"])
+        for step_id, dl_only in (("4.17", True), ("4.18", False)):
+            with self.subTest(step_id=step_id):
+                self.assertEqual(steps[step_id]["window"], {"opens": "branch_cut"})
+                self.assertEqual(
+                    steps[step_id]["check"],
+                    {
+                        "type": "github_workflow_run",
+                        "repo": "pytorch/test-infra",
+                        "workflow": "validate-binaries.yml",
+                        "ref": "{branch}",
+                        "channel": "release",
+                        "use_only_dl_pytorch_org": dl_only,
+                    },
+                )
+        for release in ("2.15.0", "2.15.1"):
+            with self.subTest(release=release):
+                resolved = {s["id"] for s in cfg.load_resolved(release)["steps"]}
+                self.assertIn("4.1", resolved)
+                self.assertNotIn("4.17", resolved)
+                self.assertNotIn("4.18", resolved)
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
@@ -371,6 +405,28 @@ class TestChecks(TestCase):
         self.assertTrue(
             any("unknown check type" in e for e in self.errors({"type": "magic"}))
         )
+
+    def test_use_only_dl_pytorch_org_is_a_release_channel_boolean(self):
+        check = {
+            "type": "github_workflow_run",
+            "repo": "pytorch/test-infra",
+            "workflow": "validate-binaries.yml",
+            "ref": "{branch}",
+        }
+        for extra in (
+            {"channel": "release", "use_only_dl_pytorch_org": "true"},
+            {"channel": "test", "use_only_dl_pytorch_org": True},
+            {"use_only_dl_pytorch_org": False},
+        ):
+            with self.subTest(extra=extra):
+                errors = self.errors({**check, **extra})
+                self.assertTrue(
+                    any("use_only_dl_pytorch_org" in e for e in errors), errors
+                )
+        errors = self.errors(
+            {**check, "channel": "release", "use_only_dl_pytorch_org": True}
+        )
+        self.assertFalse(any("use_only_dl_pytorch_org" in e for e in errors), errors)
 
     def test_missing_and_extra_parameters(self):
         errors = self.errors({"type": "url_exists", "link": "x"})
