@@ -302,3 +302,33 @@ def test_read_gate_rules_propagates_a_read_failure():
 
     with pytest.raises(RuntimeError, match="502"):
         read_gate_rules(_FakeClient(_Failing([], {})), _REPO)
+
+
+def _pull_request_rule(count: int) -> dict[str, Any]:
+    rule = copy.deepcopy(_PULL_REQUEST_RULE)
+    rule["parameters"]["required_approving_review_count"] = count
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("rules", "required"),
+    [
+        pytest.param([_pull_request_rule(1)], 1, id="one"),
+        pytest.param([_pull_request_rule(1), _pull_request_rule(2)], 2, id="the-most-any-rule-requires"),
+        pytest.param([_pull_request_rule(0)], 1, id="at-least-one"),
+        pytest.param([copy.deepcopy(_DELETION_RULE)], 1, id="no-pull-request-rule"),
+    ],
+)
+def test_read_required_approvals_is_the_most_any_pull_request_rule_requires_and_at_least_one(rules, required):
+    requester = _FakeRequester([rules], copy.deepcopy(_BRANCH))
+
+    assert gate_rules.read_required_approvals(_FakeClient(requester), _REPO) == required
+    assert requester.calls == [("GET", f"/repos/{_REPO}/rules/branches/main", {"per_page": 100, "page": 1})]
+
+
+def test_read_required_approvals_raises_on_a_pull_request_rule_without_a_count():
+    rule = copy.deepcopy(_PULL_REQUEST_RULE)
+    del rule["parameters"]["required_approving_review_count"]
+
+    with pytest.raises(ValueError, match="required_approving_review_count"):
+        gate_rules.read_required_approvals(_FakeClient(_FakeRequester([[rule]], copy.deepcopy(_BRANCH))), _REPO)

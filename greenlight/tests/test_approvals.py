@@ -17,6 +17,7 @@ from greenlight.approvals import (
     ReviewRecord,
     counted_review,
     gate_decision,
+    head_approvers,
     live_approvals,
     on_commit,
     payload_is,
@@ -581,3 +582,27 @@ def test_dismiss_review_propagates_failures():
 
     with pytest.raises(RuntimeError, match="422"):
         approvals.dismiss_review(requester, "pytorch/vision", 7, 99, "superseded")
+
+
+def test_head_approvers_are_the_other_reviewers_whose_latest_counted_review_approves_the_head():
+    reviews = [
+        _record(1, login="alice", type="User"),
+        _record(2, login="ALICE", type="User", state="COMMENTED"),
+        _record(3, login="bob", type="User"),
+        _record(4, login="bob", type="User", state="DISMISSED"),
+        _record(5, login="carol", type="User", commit_id=OLD),
+        _record(6, login="dave", type="User", state="CHANGES_REQUESTED"),
+        _record(7, login="dave", type="User"),
+        _record(8),
+        _record(9, login=None, type=None),
+        _record(10, login="", type="User"),
+        _record(11, login="erin", type="User", commit_id=HEAD.upper()),
+    ]
+
+    assert head_approvers(reviews, HEAD) == ["alice", "dave", "erin"]
+
+
+def test_head_approvers_never_counts_greenlight_in_any_case():
+    reviews = [_record(1, login=GREENLIGHT_LOGIN.upper(), type="Bot")]
+
+    assert head_approvers(reviews, HEAD) == []

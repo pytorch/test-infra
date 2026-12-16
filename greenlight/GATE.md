@@ -25,8 +25,20 @@ withdraw, and it still needs an approval under the repo's own rules.
 `APPROVED`, from `pytorchgreenlight[bot]` exactly, user type `Bot`) is on a commit other than the
 PR's head; otherwise it **passes**. It holds on any live approval on another commit, not only
 GreenLight's latest review, since GitHub documents that a dismissal turns a review into a comment and
-does not say how its count treats the approval before it. It reads only GitHub's reviews, never the
-ledger, so it runs with the run's `GITHUB_TOKEN` alone, fork PRs included.
+does not say how its count treats the approval before it. It also **passes** when reviewers with write
+access, other than GreenLight, approved the head itself (each one's latest non-comment review is an
+approval on the head, `approvals.head_approvers`) at least as many times as the branch's `pull_request`
+rules require (`gate_rules.read_required_approvals`, at least 1): GreenLight's older stamp then decides
+nothing, since those approvals alone satisfy the merge rule. It reads GitHub only (the reviews, the
+branch's rules and each such reviewer's permission, `writers.holds_write`), never the ledger, so it runs
+with the run's `GITHUB_TOKEN` alone, fork PRs included.
+
+| GreenLight stamp | Writers approved the head as often as required | Gate |
+| --- | --- | --- |
+| none | either | passes |
+| on the head | either | passes |
+| on an older commit | no | holds |
+| on an older commit | yes | passes |
 
 **How it runs** (`greenlight gate-check`, `gate_check.py`): it reads the PR and every page of its
 reviews with conditional requests (an unchanged page answers 304, which costs no rate-limit request)
@@ -35,7 +47,9 @@ holding. It passes as soon as no live GreenLight approval on another commit rema
 dismissed it, or approved the head). When the PR's head has stayed on another commit for 5 minutes, or
 the PR is closed on two reads 60 seconds apart, the run exits failing: its commit no longer decides a
 merge, and the run for the new head does. After `--timeout-minutes` (default 300, at most 340) it
-fails, naming the approval that still stands.
+fails, naming the approval that still stands. A ruleset workflow never runs on a review, so an approval
+given while the run polls counts at its next check, and one given after the run failed needs the run
+re-run by hand.
 
 **The workflow** (`.github/workflows/greenlight-gate.yml`): one job, `gate`, named `greenlight-gate`
 (`constants.GATE_CHECK_NAME`: the scan looks the gate up by that check-run name, below), with no `if`,
@@ -86,7 +100,8 @@ How a ruleset workflow behaves (GitHub docs):
 On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verdict`):
 
 1. The approval is pinned to the reviewed commit (`commit_id`).
-2. Right after approving, the record job reads the PR again. When its base is no longer accepted, it
+2. Right after approving, the record job reads the PR again, finding a native stack's trunk the same
+   way its eligibility check does (`stack_lookup`). When its base is no longer accepted, it
    dismisses the review it just created and every other live GreenLight approval. When its head moved,
    it dismisses the review it just created, then, on a `pytorchbot` repo, every live GreenLight approval
    not on the new head; on a gate repo the older approvals stay, for the new head's gate to hold on and
@@ -105,6 +120,10 @@ On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verd
    withdrawing an older approval. A `LAND` whose approval the re-read withdrew sets no `GL/*` label.
 4. A `NO_LAND`, or a `LAND` passed `--shadow`, dismisses every live GreenLight approval, those on older
    commits included.
+
+**When the gate fails for everyone** (a GitHub outage, a broken action pin), it blocks every PR that
+carries a GreenLight stamp on an older commit until a writer approves the head. A possible later
+improvement: GreenLight stops stamping new PRs on a repo while its gate runs keep failing.
 
 **Noise on a gate repo.** Every push that gets a new `LAND` costs a new approval and a dismissal of the
 old one: the gate holds on any GreenLight approval on an older commit, so the stamp must leave it. A
@@ -258,6 +277,8 @@ active, each recorded here when done:
    the gate passes, the PR then needing a human approval; a failed review leaves the gate holding.
 6. An org owner confirms the gate ruleset has no bypass actors beyond org admins, and that every bypass
    actor also bypasses every rule requiring an approval; otherwise a bypasser merges on a stale approval.
+7. A ruleset run's `GITHUB_TOKEN` reads the branch's rules and a reviewer's collaborator permission, so a
+   writer's approval of the head passes the gate over GreenLight's stale stamp.
 
 ## Onboarding a gate repo
 

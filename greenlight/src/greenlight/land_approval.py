@@ -29,7 +29,7 @@ the account the merge gate and the scan judge, on a repo whose branch rules enfo
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from greenlight import approvals, github_client, merge_authz
 from greenlight.gate_rules import read_gate_rules
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from greenlight.github_types import DismissibleReview, PostedReview, VerdictClient, VerdictPR, _VerdictReview
+    from greenlight.merge_authz import ResolveTrunk
+    from greenlight.stack_lookup import NativeStackResolver, StackClient
 
 logger = logging.getLogger(__name__)
 
@@ -86,13 +88,16 @@ def approve(
     bot_login: str,
     strict_base: bool,
     keep_standing: bool,
+    stack_resolver: NativeStackResolver | None = None,
 ) -> bool:
     """Approve ``pr`` at ``head_sha``, then confirm it; whether greenlight's approval stands.
 
     ``keep_standing`` (a ``pytorchbot`` repo) leaves greenlight's approval as it is when its counted review is an
     approval, on any commit. Without it (a ``gate`` repo) the approval is always posted, and only a confirmed
     approval dismisses the older ones. Nothing is dismissed before posting on either. ``strict_base`` is the
-    ``gate`` repo's base rule (``merge_authz.accepts_base_for``).
+    ``gate`` repo's base rule (``merge_authz.accepts_base_for``). ``stack_resolver`` finds a native stack's
+    trunk on each fresh read whose payload lacks it, as the eligibility check before posting does; without it
+    only the payload is read.
 
     Returns True when the approval was kept standing, or posted and confirmed; False when the fresh read found
     the PR moved and the approval just posted was withdrawn. Every failure raises.
@@ -113,6 +118,7 @@ def approve(
             bot_login=bot_login,
             strict=strict_base,
             keep_standing=keep_standing,
+            stack_resolver=stack_resolver,
         )
         raise
     logger.info("approved %s#%d at %s", repo, number, head_sha)
@@ -126,6 +132,7 @@ def approve(
         bot_login=bot_login,
         strict=strict_base,
         keep_standing=keep_standing,
+        stack_resolver=stack_resolver,
     )
 
 
@@ -151,12 +158,28 @@ def _off(sha: str | None) -> Callable[[_VerdictReview], bool]:
     return lambda review: sha is None or not approvals.on_commit(review, sha)
 
 
+def _resolve_trunk(
+    stack_resolver: NativeStackResolver | None, client: VerdictClient, repo: str, number: int
+) -> ResolveTrunk | None:
+    if stack_resolver is None:
+        return None
+    return stack_resolver.for_pr(cast("StackClient", client), repo, number)
+
+
 def _clear_after_failed_post(
-    client: VerdictClient, *, repo: str, number: int, bot_login: str, strict: bool, keep_standing: bool
+    client: VerdictClient,
+    *,
+    repo: str,
+    number: int,
+    bot_login: str,
+    strict: bool,
+    keep_standing: bool,
+    stack_resolver: NativeStackResolver | None,
 ) -> None:
     try:
         fresh = github_client.get_pr(client, repo, number)
-        accepted = merge_authz.accepts_base_for(fresh, strict=strict)
+        resolve = _resolve_trunk(stack_resolver, client, repo, number)
+        accepted = merge_authz.accepts_base_for(fresh, strict=strict, resolve_trunk=resolve)
         dismissed = 0
         if keep_standing or not accepted:
             doomed = _off(fresh.head.sha if accepted else None)
@@ -185,12 +208,14 @@ def _confirm(
     bot_login: str,
     strict: bool,
     keep_standing: bool,
+    stack_resolver: NativeStackResolver | None,
 ) -> bool:
     try:
         fresh = github_client.get_pr(client, repo, number)
         fresh_head = fresh.head.sha
         fresh_base = fresh.base.ref
-        accepted = merge_authz.accepts_base_for(fresh, strict=strict)
+        resolve = _resolve_trunk(stack_resolver, client, repo, number)
+        accepted = merge_authz.accepts_base_for(fresh, strict=strict, resolve_trunk=resolve)
     except Exception:
         _withdraw(review, repo=repo, number=number)
         raise

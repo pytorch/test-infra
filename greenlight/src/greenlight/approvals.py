@@ -125,6 +125,26 @@ def gate_decision(reviews: Iterable[GateReview], head_sha: str) -> GateDecision:
     return GateDecision(passes=True, reason="no live GreenLight approval")
 
 
+def head_approvers(reviews: Iterable[GateReview], head_sha: str) -> list[str]:
+    """The logins other than GreenLight's whose latest review that is not COMMENTED is an approval on ``head_sha``.
+
+    One login per reviewer, as GitHub counts approvals; logins are compared in any case and kept as first listed.
+    """
+    latest: dict[str, tuple[str, GateReview]] = {}
+    for review in reviews:
+        user = review.user
+        if user is None or not user.login or review.state == _UNCOUNTED_STATE:
+            continue
+        folded = user.login.lower()
+        if folded != GREENLIGHT_LOGIN.lower():
+            latest[folded] = (latest.get(folded, (user.login, review))[0], review)
+    return [
+        login
+        for login, review in latest.values()
+        if review.state == REVIEW_STATE_APPROVED and on_commit(review, head_sha)
+    ]
+
+
 @dataclass(frozen=True)
 class ReviewActor:
     login: str | None

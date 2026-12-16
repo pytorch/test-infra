@@ -342,3 +342,11 @@ def test_author_holds_role_raises_a_permission_read_failure(minimum_role):
 
     with pytest.raises(GithubException):
         writers.author_holds_role(client, "pytorch/vision", "Alice", "User", minimum_role=minimum_role)
+
+
+@pytest.mark.parametrize(("permission", "holds"), [("admin", True), ("write", True), ("read", False), ("none", False)])
+def test_holds_write_reads_one_permission(permission, holds):
+    client = _client(permission_data=permission_data(permission=permission))
+
+    assert writers.holds_write(client, "pytorch/vision", "Alice") is holds
+    assert client.requester.urls == ["/repos/pytorch/vision/collaborators/Alice/permission"]

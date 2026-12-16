@@ -129,13 +129,12 @@ def assess(rules: list[Any], branch: dict[str, Any]) -> GateRules:
     return GateRules(enforced=not problems, problems=problems)
 
 
-def read_gate_rules(client: _RequesterClient, repo: str) -> GateRules:
-    """Read ``repo``'s active rules on ``TARGET_BRANCH`` (every page) and the branch itself, and ``assess`` them."""
-    requester = client.requester
+def _read_rules(client: _RequesterClient, repo: str) -> list[Any]:
+    """``repo``'s active rules on ``TARGET_BRANCH``, every page."""
     rules: list[Any] = []
     page = 1
     while True:
-        _headers, data = requester.requestJsonAndCheck(
+        _headers, data = client.requester.requestJsonAndCheck(
             "GET",
             f"/repos/{repo}/rules/branches/{constants.TARGET_BRANCH}",
             parameters={"per_page": RULES_PER_PAGE, "page": page},
@@ -144,7 +143,22 @@ def read_gate_rules(client: _RequesterClient, repo: str) -> GateRules:
             raise ValueError(f"rules page {page} of {repo} is not a list: {type(data).__name__}")
         rules.extend(data)
         if len(data) < RULES_PER_PAGE:
-            break
+            return rules
         page += 1
-    _headers, branch = requester.requestJsonAndCheck("GET", f"/repos/{repo}/branches/{constants.TARGET_BRANCH}")
+
+
+def read_gate_rules(client: _RequesterClient, repo: str) -> GateRules:
+    """Read ``repo``'s active rules on ``TARGET_BRANCH`` (every page) and the branch itself, and ``assess`` them."""
+    rules = _read_rules(client, repo)
+    _headers, branch = client.requester.requestJsonAndCheck("GET", f"/repos/{repo}/branches/{constants.TARGET_BRANCH}")
     return assess(rules, payload_mapping(branch, f"branch {constants.TARGET_BRANCH} of {repo}"))
+
+
+def read_required_approvals(client: _RequesterClient, repo: str) -> int:
+    """The most approvals any active ``pull_request`` rule on ``TARGET_BRANCH`` requires, and at least 1."""
+    counts = [
+        payload_required(_parameters(rule), "required_approving_review_count", int, "pull_request rule parameters")
+        for rule in _read_rules(client, repo)
+        if payload_mapping(rule, "rule").get("type") == _RULE_PULL_REQUEST
+    ]
+    return max([1, *counts])

@@ -677,3 +677,62 @@ def test_gate_backs_no_land_by_another_account_and_reads_nothing(monkeypatch, ga
 
 def _refuse_client(token: str) -> NoReturn:
     raise AssertionError("a client was built")
+
+
+class _Resolver:
+    """A ``NativeStackResolver`` stand-in: every read's lookup finds the stack's trunk on ``trunk``."""
+
+    def __init__(self, trunk: str | None) -> None:
+        self.trunk = trunk
+        self.lookups: list[int] = []
+
+    def for_pr(self, client: object, repo: str, number: int) -> Any:
+        self.lookups.append(number)
+        return lambda pr: self.trunk
+
+
+@pytest.mark.parametrize(("resolver_trunk", "stands"), [("main", True), (None, False)])
+def test_a_native_stack_pr_whose_re_read_lacks_the_stack_stands_through_the_resolver(resolver_trunk, stands):
+    events: list[str] = []
+    pr = _PR(events, base="alice/part-1")
+    fresh = _PR(events, base="alice/part-1", reviews=pr.reviews)
+    resolver = _Resolver(resolver_trunk)
+
+    approved = land_approval.approve(
+        cast("VerdictClient", _Client(events, fresh=fresh)),
+        cast("VerdictPR", cast("Any", pr)),
+        repo=_REPO,
+        number=7,
+        head_sha=_HEAD,
+        bot_login=_BOT,
+        strict_base=False,
+        keep_standing=True,
+        stack_resolver=cast("Any", resolver),
+    )
+
+    assert approved is stands
+    assert resolver.lookups == [7]
+    assert pr.reviews[-1].state == ("APPROVED" if stands else "DISMISSED")
+
+
+def test_a_failed_post_on_a_native_stack_pr_keeps_what_its_trunk_on_main_keeps():
+    events: list[str] = []
+    applied = _Review(1, _BOT, "APPROVED", _HEAD, events)
+    fresh = _PR(events, base="alice/part-1", reviews=[applied])
+    resolver = _Resolver("main")
+
+    with pytest.raises(RuntimeError, match="approve 422"):
+        land_approval.approve(
+            cast("VerdictClient", _Client(events, fresh=fresh)),
+            cast("VerdictPR", cast("Any", _Refusing(events, base="alice/part-1"))),
+            repo=_REPO,
+            number=7,
+            head_sha=_HEAD,
+            bot_login=_BOT,
+            strict_base=False,
+            keep_standing=True,
+            stack_resolver=cast("Any", resolver),
+        )
+
+    assert applied.state == "APPROVED"
+    assert resolver.lookups == [7]

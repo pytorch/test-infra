@@ -417,3 +417,93 @@ def test_cli_dispatches_gate_check(monkeypatch):
 
     assert cli.main(["gate-check", *_valid()]) == 17
     assert (seen[0].repo, seen[0].pr, seen[0].head_sha) == (REPO, str(PR), HEAD)
+
+
+_RULES = f"/repos/{REPO}/rules/branches/main"
+
+
+def _human(login: str, commit: str = HEAD, state: str = "APPROVED", id: int = 2) -> dict[str, Any]:
+    return {"id": id, "user": {"login": login, "type": "User"}, "state": state, "commit_id": commit}
+
+
+def _rules(required: int) -> list[dict[str, Any]]:
+    return [{"type": "pull_request", "parameters": {"required_approving_review_count": required}}]
+
+
+def _permission(login: str) -> str:
+    return f"/repos/{REPO}/collaborators/{login}/permission"
+
+
+def _wait_with_client(requester: _ScriptedRequester, clock: _Clock, timeout_minutes: int = 1) -> int:
+    return gate_check.wait_for_gate(
+        ReviewReader(requester),
+        _target(timeout_minutes),
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        client=cast("Github", _Client(requester)),
+    )
+
+
+def test_a_writers_approval_of_the_head_passes_past_a_stale_greenlight_approval(caplog):
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), _human("alice")]])
+    requester._queues[_RULES] = [_rules(1)]
+    requester._queues[_permission("alice")] = [{"permission": "write"}]
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert _wait_with_client(requester, clock) == EXIT_OK
+
+    assert clock.sleeps == []
+    assert f"alice with write access approved the head {HEAD}, as 1 required" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("reviews", "required", "permissions"),
+    [
+        pytest.param([_human("alice")], 2, {"alice": "write"}, id="fewer-than-required"),
+        pytest.param([_human("alice")], 1, {"alice": "read"}, id="no-write-access"),
+        pytest.param([_human("alice", commit=OLD)], 1, {"alice": "write"}, id="approved-an-older-commit"),
+        pytest.param(
+            [_human("alice"), _human("alice", state="DISMISSED", id=3)], 1, {"alice": "write"}, id="dismissed"
+        ),
+    ],
+)
+def test_a_stale_greenlight_approval_still_holds_without_enough_writers_on_the_head(reviews, required, permissions):
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), *reviews]])
+    requester._queues[_RULES] = [_rules(required)]
+    for login, permission in permissions.items():
+        requester._queues[_permission(login)] = [{"permission": permission}]
+
+    assert _wait_with_client(requester, clock) == EXIT_FAILURE
+
+
+def test_two_writers_meet_two_required_approvals():
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), _human("alice"), _human("bob", id=3)]])
+    requester._queues[_RULES] = [_rules(2)]
+    requester._queues[_permission("alice")] = [{"permission": "admin"}]
+    requester._queues[_permission("bob")] = [{"permission": "write"}]
+
+    assert _wait_with_client(requester, clock) == EXIT_OK
+
+
+def test_a_failed_rules_read_holds_and_a_later_check_passes(caplog):
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), _human("alice")]])
+    requester._queues[_RULES] = [GithubException(502), _rules(1)]
+    requester._queues[_permission("alice")] = [{"permission": "write"}]
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert _wait_with_client(requester, clock, timeout_minutes=10) == EXIT_OK
+
+    assert clock.sleeps == [GATE_POLL_DELAYS[0]]
+    assert "failed; holding" in caplog.text
+
+
+def test_without_a_client_a_writers_approval_does_not_pass_the_gate():
+    clock = _Clock()
+    requester = _ScriptedRequester([_pull()], [[_approval(OLD), _human("alice")]])
+
+    assert _wait(requester, clock, timeout_minutes=1) == EXIT_FAILURE
+    assert _RULES not in requester.urls
