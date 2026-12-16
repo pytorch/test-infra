@@ -11,7 +11,7 @@ pip install "numpy<3"
 # Pin Poetry to a released version. Installing from @main has caused
 # recurring CI flakes whenever Poetry's dev branch regresses. Bump
 # POETRY_VERSION deliberately when you want to upgrade.
-POETRY_VERSION="${POETRY_VERSION:-2.4.1}"
+POETRY_VERSION="${POETRY_VERSION:-2.5.3}"
 curl -sSL https://install.python-poetry.org | python3 - --version "${POETRY_VERSION}"
 export PATH="/root/.local/bin:$PATH"
 
