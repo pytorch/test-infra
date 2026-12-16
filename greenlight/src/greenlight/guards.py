@@ -60,17 +60,19 @@ class ScanDeadline:
         cls,
         remaining_seconds: float,
         *,
-        authority_reserve: float = 135.0,
-        scan_reserve: float = 90.0,
+        authority_reserve: float = 80.0,
+        scan_reserve: float = 75.0,
         dispatch_reserve: float = 40.0,
-        poke_tail_reserve: float = 15.0,
+        poke_tail_reserve: float = 20.0,
         monotonic: Callable[[], float] = time.monotonic,
         start: float | None = None,
     ) -> Self:
         """Cutoffs for ``remaining_seconds`` from ``start`` (default ``monotonic()``).
 
         Each reserve is at least the next stage's and at most a fixed share of the budget (poke tail
-        15%, dispatch 25%, scan 40%, authority 55%), so a short budget keeps every stage in order.
+        15%, dispatch 25%, scan 40%, authority 55%), so a short budget keeps every stage in order. The
+        defaults put a 300 s budget's ``authority_at`` at +220 s, ``scan_at`` at +225 s, ``dispatch_at``
+        at +260 s and the poke cutoff at +280 s, leaving the last 20 s to save state.
         """
         for name, value in (
             ("remaining_seconds", remaining_seconds),

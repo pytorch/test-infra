@@ -329,8 +329,6 @@ def _scan(
             logger.warning("Failed to checkpoint the eligibility snapshot of %s", repo, exc_info=True)
 
     def on_progress_checkpoint(target: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
-        if deadline is not None and deadline.dispatch_expired():
-            return
         try:
             save_memory(target, mark_full_tick_at)
         except Exception:

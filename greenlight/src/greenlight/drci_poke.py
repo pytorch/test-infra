@@ -26,7 +26,8 @@ manager that owns a thread pool and yields a seam (``poke_submitter``) that hand
 returns immediately. On exit it drains the pool, in full without a ``ScanDeadline`` -- ``POKE_WORKERS``
 then bounds the worst case -- and only until the deadline's poke cutoff with one, giving up on the pokes
 still unfinished; with a deadline each poke's request is also bounded by the time left, and one with
-less than ``_MIN_POKE_BUDGET_SECONDS`` left is skipped.
+less than ``_MIN_POKE_BUDGET_SECONDS`` left is skipped, as is one submitted from another thread once the
+drain has started.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from __future__ import annotations
 import concurrent.futures
 import functools
 import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -210,58 +212,80 @@ def poke_pool(
     Without ``deadline`` the seam is ``poke_submitter``'s and the exit waits for every poke. With one,
     each poke gets the time left before the deadline's poke cutoff as its ``max_seconds``, a poke with
     less than ``_MIN_POKE_BUDGET_SECONDS`` left is skipped (Dr. CI's scheduled sweep rebuilds its
-    comment), and the exit waits only until that cutoff, then cancels and abandons the rest.
+    comment), and the exit waits only until that cutoff, then cancels and abandons the rest. The seam is
+    safe to call from another thread: a poke submitted once the exit's drain has started is skipped
+    and logged.
     """
     pool = ThreadPoolExecutor(max_workers=POKE_WORKERS, thread_name_prefix="greenlight-poke")
-    futures: list[Future[None]] = []
+    bounded = None if deadline is None else _BoundedPokes(pool, repo, poke_drci, config, deadline)
     try:
-        if deadline is None:
+        if bounded is None:
             yield poke_submitter(pool, repo, poke_drci, config)
         else:
-            yield _bounded_submitter(pool, repo, poke_drci, config, deadline, futures)
+            yield bounded.submit
     finally:
         # AWS Lambda freezes the execution environment the instant the handler returns, so an
         # unjoined poke thread would not finish in this invocation -- it would thaw and log its
         # outcome inside some later one. A deadline gives up on it anyway: past the deadline the
         # function timeout kills the whole invocation, saved state included.
-        _drain(pool, futures, deadline)
+        if bounded is None:
+            pool.shutdown(wait=True)
+        else:
+            bounded.drain()
 
 
-def _bounded_submitter(
-    pool: ThreadPoolExecutor,
-    repo: str,
-    poke_drci: Callable[..., None],
-    config: Config,
-    deadline: ScanDeadline,
-    futures: list[Future[None]],
-) -> Callable[[int], None]:
-    def submit(pr_number: int) -> None:
-        budget = deadline.remaining_poke()
+class _BoundedPokes:
+    def __init__(
+        self,
+        pool: ThreadPoolExecutor,
+        repo: str,
+        poke_drci: Callable[..., None],
+        config: Config,
+        deadline: ScanDeadline,
+    ) -> None:
+        self._pool = pool
+        self._repo = repo
+        self._poke_drci = poke_drci
+        self._config = config
+        self._deadline = deadline
+        self._lock = threading.Lock()
+        self._closed = False
+        self._futures: list[Future[None]] = []
+
+    def submit(self, pr_number: int) -> None:
+        budget = self._deadline.remaining_poke()
         if budget < _MIN_POKE_BUDGET_SECONDS:
             logger.info(
                 "skipped Dr. CI poke for %s#%d: %.1fs left before the soft deadline; its sweep backstops it",
-                repo,
+                self._repo,
                 pr_number,
                 budget,
             )
             return
-        future = _submit(pool, pr_number, functools.partial(poke_drci, repo, pr_number, config, max_seconds=budget))
-        if future is not None:
-            futures.append(future)
+        call = functools.partial(self._poke_drci, self._repo, pr_number, self._config, max_seconds=budget)
+        with self._lock:
+            if self._closed:
+                logger.warning(
+                    "skipped Dr. CI poke for %s#%d: submitted after the poke pool started draining; its sweep "
+                    "backstops it",
+                    self._repo,
+                    pr_number,
+                )
+                return
+            future = _submit(self._pool, pr_number, call)
+            if future is not None:
+                self._futures.append(future)
 
-    return submit
-
-
-def _drain(pool: ThreadPoolExecutor, futures: list[Future[None]], deadline: ScanDeadline | None) -> None:
-    if deadline is None:
-        pool.shutdown(wait=True)
-        return
-    _, unfinished = concurrent.futures.wait(futures, timeout=deadline.remaining_poke())
-    if unfinished:
-        logger.warning(
-            "abandoning %d unfinished Dr. CI poke(s) at the soft deadline; Dr. CI's sweep backstops them",
-            len(unfinished),
-        )
-        pool.shutdown(wait=False, cancel_futures=True)
-    else:
-        pool.shutdown(wait=True)
+    def drain(self) -> None:
+        with self._lock:
+            self._closed = True
+            futures = list(self._futures)
+        _, unfinished = concurrent.futures.wait(futures, timeout=self._deadline.remaining_poke())
+        if unfinished:
+            logger.warning(
+                "abandoning %d unfinished Dr. CI poke(s) at the soft deadline; Dr. CI's sweep backstops them",
+                len(unfinished),
+            )
+            self._pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            self._pool.shutdown(wait=True)

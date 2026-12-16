@@ -14,6 +14,8 @@ from greenlight.constants import DRCI_ENDPOINT
 from greenlight.guards import IterationTimeout, ScanDeadline
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from greenlight.config import Config
 
 
@@ -441,7 +443,7 @@ class _Clock:
 
 
 def _deadline(clock: _Clock) -> ScanDeadline:
-    """Pokes may run until monotonic 285 (300 s budget, 15 s poke tail)."""
+    """Pokes may run until monotonic 280 (300 s budget, 20 s poke tail)."""
     return ScanDeadline.from_remaining(300.0, monotonic=clock, start=0.0)
 
 
@@ -516,16 +518,16 @@ def test_poke_pool_with_a_deadline_bounds_each_poke_by_the_time_left(poke_config
         drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
     ):
         submit(1)
-        clock.now = 280.0
+        clock.now = 275.0
         submit(2)
 
-    assert sorted(poke.calls) == [("o/r", 1, {"max_seconds": 185.0}), ("o/r", 2, {"max_seconds": 5.0})]
+    assert sorted(poke.calls) == [("o/r", 1, {"max_seconds": 180.0}), ("o/r", 2, {"max_seconds": 5.0})]
     assert spy_pools[0].shutdowns == [(True, False)]
     assert caplog.text == ""
 
 
 def test_poke_pool_skips_a_poke_with_less_than_two_seconds_left(poke_config, spy_pools, caplog):
-    clock = _Clock(283.5)
+    clock = _Clock(278.5)
     poke = _RecordingPoke()
 
     with (
@@ -533,7 +535,7 @@ def test_poke_pool_skips_a_poke_with_less_than_two_seconds_left(poke_config, spy
         drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(clock)) as submit,
     ):
         submit(7)
-        clock.now = 283.0
+        clock.now = 278.0
         submit(8)
         clock.now = 400.0
         submit(9)
@@ -557,7 +559,7 @@ def test_poke_pool_gives_up_on_unfinished_pokes_at_the_deadline(poke_config, spy
                 submit(number)
             for _ in range(drci_poke.POKE_WORKERS):
                 assert poke.started.acquire(timeout=30)
-            clock.now = 285.0
+            clock.now = 280.0
     finally:
         release.set()
         spy_pools[0].shutdown(wait=True)
@@ -585,7 +587,7 @@ def test_poke_pool_waits_for_unfinished_pokes_only_until_the_cutoff(poke_config,
         submit(1)
         clock.now = 260.0
 
-    assert waited == [25.0]
+    assert waited == [20.0]
     assert spy_pools[0].shutdowns == [(True, False)]
 
 
@@ -631,3 +633,41 @@ def test_poke_pool_with_a_deadline_logs_a_failure_raised_inside_the_pool(poke_co
         submit(5)
 
     assert "Dr. CI poke for PR #5 failed: drci unreachable for #5" in caplog.text
+
+
+def test_poke_pool_with_a_deadline_skips_a_poke_submitted_from_another_thread_once_draining(
+    poke_config, spy_pools, monkeypatch, caplog
+):
+    poke = _RecordingPoke()
+    waited: list[list[Any]] = []
+    real_wait = concurrent.futures.wait
+    late_submit: list[Callable[[int], None]] = []
+
+    def wait_after_a_late_submit(futures: Any, timeout: float | None = None) -> Any:
+        waited.append(list(futures))
+        late = threading.Thread(target=late_submit[0], args=(2,), name="late-consumer")
+        late.start()
+        late.join(timeout=30)
+        assert not late.is_alive()
+        return real_wait(futures, timeout=timeout)
+
+    monkeypatch.setattr(concurrent.futures, "wait", wait_after_a_late_submit)
+
+    with (
+        caplog.at_level(logging.INFO, logger="greenlight"),
+        drci_poke.poke_pool("o/r", poke_config(), poke, deadline=_deadline(_Clock(100.0))) as submit,
+    ):
+        late_submit.append(submit)
+        submit(1)
+
+    assert poke.calls == [("o/r", 1, {"max_seconds": 180.0})]
+    assert [len(futures) for futures in waited] == [1]
+    (record,) = [r for r in caplog.records if "o/r#2" in r.message]
+    assert record.levelname == "WARNING"
+    assert record.message.startswith("skipped Dr. CI poke for o/r#2: submitted after the poke pool started draining")
+    assert "failed to schedule" not in caplog.text
+    assert spy_pools[0].shutdowns == [(True, False)]
+
+    submit(3)
+    assert len(poke.calls) == 1
+    assert "skipped Dr. CI poke for o/r#3: submitted after the poke pool started draining" in caplog.text

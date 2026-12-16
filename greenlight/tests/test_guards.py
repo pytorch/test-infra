@@ -236,9 +236,9 @@ class _Clock:
 @pytest.mark.parametrize(
     ("remaining", "authority", "scan", "dispatch", "poke_end"),
     [
-        (300.0, 165.0, 210.0, 260.0, 285.0),
-        (600.0, 465.0, 510.0, 560.0, 585.0),
-        (900.0, 765.0, 810.0, 860.0, 885.0),
+        (300.0, 220.0, 225.0, 260.0, 280.0),
+        (600.0, 520.0, 525.0, 560.0, 580.0),
+        (900.0, 820.0, 825.0, 860.0, 880.0),
         (0.0, 0.0, 0.0, 0.0, 0.0),
     ],
 )
@@ -265,6 +265,14 @@ def test_scan_deadline_short_budget_caps_each_reserve_at_its_share():
     assert d.dispatch_at == pytest.approx(75.0)
     assert d.scan_at == pytest.approx(60.0)
     assert d.authority_at == pytest.approx(45.0)
+
+
+def test_scan_deadline_mid_budget_caps_only_the_reserves_past_their_share():
+    d = ScanDeadline.from_remaining(150.0, start=0.0)
+    assert d.poke_tail_reserve == pytest.approx(20.0)
+    assert d.dispatch_at == pytest.approx(112.5)
+    assert d.scan_at == pytest.approx(90.0)
+    assert d.authority_at == pytest.approx(70.0)
 
 
 def test_scan_deadline_custom_reserves_are_raised_to_the_next_stage():
@@ -313,24 +321,27 @@ def test_scan_deadline_predicates_follow_the_clock():
     assert not d.authority_expired()
     assert not d.scan_expired()
     assert not d.dispatch_expired()
-    assert d.remaining_scan() == pytest.approx(210.0)
+    assert d.remaining_scan() == pytest.approx(225.0)
     assert d.remaining_dispatch() == pytest.approx(260.0)
-    assert d.remaining_poke() == pytest.approx(285.0)
+    assert d.remaining_poke() == pytest.approx(280.0)
 
-    clock.now = 165.0
+    clock.now = 219.9
+    assert not d.authority_expired()
+
+    clock.now = 220.0
     assert d.authority_expired()
     assert not d.scan_expired()
 
-    clock.now = 210.0
+    clock.now = 225.0
     assert d.scan_expired()
     assert not d.dispatch_expired()
     assert d.remaining_scan() == 0.0
-    assert d.remaining_dispatch() == pytest.approx(50.0)
+    assert d.remaining_dispatch() == pytest.approx(35.0)
 
     clock.now = 260.0
     assert d.dispatch_expired()
     assert d.remaining_dispatch() == 0.0
-    assert d.remaining_poke() == pytest.approx(25.0)
+    assert d.remaining_poke() == pytest.approx(20.0)
 
     clock.now = 1000.0
     assert d.remaining_scan() == d.remaining_dispatch() == d.remaining_poke() == 0.0

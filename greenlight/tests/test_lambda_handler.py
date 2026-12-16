@@ -592,7 +592,7 @@ def test_worker_samples_the_lease_and_the_deadline_after_a_slow_latch_read(fakes
     assert leases == [(1_035.0, 595.0)]
     deadline = fakes.scan.kwargs["deadline"]
     assert deadline == ScanDeadline.from_remaining(565.0, start=85.0)
-    assert (deadline.scan_at, deadline.dispatch_at, deadline.hard_at) == (85.0 + 475.0, 85.0 + 525.0, 85.0 + 565.0)
+    assert (deadline.scan_at, deadline.dispatch_at, deadline.hard_at) == (85.0 + 490.0, 85.0 + 525.0, 85.0 + 565.0)
 
 
 def test_worker_releases_the_lease_when_the_scan_fails(fakes):
@@ -750,19 +750,20 @@ def test_worker_progress_checkpoint_of_an_oversized_memory_keeps_the_ticks_finge
     lambda_handler.handler(_worker(), _Context(600_000))
 
 
-def test_worker_progress_checkpoint_is_skipped_past_the_dispatch_cutoff(fakes):
+def test_worker_progress_checkpoint_saves_past_the_dispatch_cutoff(fakes):
     saves = _MemorySaves(fakes.store)
 
     def hook(config: Config, kwargs: dict[str, Any]) -> None:
         assert kwargs["deadline"].dispatch_expired()
         kwargs["on_progress_checkpoint"](kwargs["memories"][_PRIMARY], mark_full_tick_at=_MARK)
-        assert saves.attempts == []
+        assert len(saves.attempts) == 1
+        assert saves.saved()._last_full_tick_started == _MARK
 
     fakes.scan.hook = hook
 
     lambda_handler.handler(_worker(), _Context(0))
 
-    assert len(saves.attempts) == 1
+    assert len(saves.attempts) == 2
     assert saves.saved()._last_full_tick_started is None
 
 
