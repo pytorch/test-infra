@@ -206,6 +206,13 @@
       "linux"
     ]
   ],
+  "test_compare_cpu__to_dtype_rounded_xpu_float32 (__main__.TestCommonXPU)": [
+    "209914",
+    "https://github.com/pytorch/pytorch/issues/209914",
+    [
+      "xpu"
+    ]
+  ],
   "test_compile_backward_bmm_cuda_float32 (__main__.TestNestedTensorOpInfoCUDA)": [
     "200403",
     "https://github.com/pytorch/pytorch/issues/200403",
@@ -541,6 +548,13 @@
       "rocm"
     ]
   ],
+  "test_dispatch_symbolic_meta_outplace_all_strides__to_dtype_rounded_xpu_float32 (__main__.TestMetaCudaRefXPU)": [
+    "209915",
+    "https://github.com/pytorch/pytorch/issues/209915",
+    [
+      "xpu"
+    ]
+  ],
   "test_dtensor_op_db_linalg_cond_cpu_float32 (__main__.TestMultiThreadedDTensorOpsCPU)": [
     "190141",
     "https://github.com/pytorch/pytorch/issues/190141",
@@ -602,6 +616,55 @@
     "https://github.com/pytorch/pytorch/issues/190141",
     [
       "linux"
+    ]
+  ],
+  "test_dual_index_dtype_inplace_kept_in_registers_persistent_version_int32_xpu (__main__.TestInductorDynamicXPU)": [
+    "209912",
+    "https://github.com/pytorch/pytorch/issues/209912",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dual_index_dtype_inplace_kept_in_registers_persistent_version_int64_xpu (__main__.TestInductorDynamicXPU)": [
+    "209916",
+    "https://github.com/pytorch/pytorch/issues/209916",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dual_index_dtype_rebuild_fallback_xpu (__main__.TestInductorDynamicXPU)": [
+    "209919",
+    "https://github.com/pytorch/pytorch/issues/209919",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dual_index_dtype_same_buffers_persistent_version_int32_xpu (__main__.TestInductorDynamicXPU)": [
+    "209920",
+    "https://github.com/pytorch/pytorch/issues/209920",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dual_index_dtype_same_buffers_persistent_version_int64_xpu (__main__.TestInductorDynamicXPU)": [
+    "209917",
+    "https://github.com/pytorch/pytorch/issues/209917",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dual_index_dtype_workspace_in_branch_cooperative_version_int32_xpu (__main__.TestInductorDynamicXPU)": [
+    "209918",
+    "https://github.com/pytorch/pytorch/issues/209918",
+    [
+      "xpu"
+    ]
+  ],
+  "test_dual_index_dtype_workspace_in_branch_cooperative_version_int64_xpu (__main__.TestInductorDynamicXPU)": [
+    "209913",
+    "https://github.com/pytorch/pytorch/issues/209913",
+    [
+      "xpu"
     ]
   ],
   "test_dynamic_shapes_persistent_reduction_no_x_dim_2 (__main__.ComboKernelDynamicShapesTests)": [
