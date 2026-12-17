@@ -447,7 +447,13 @@ def get_wheel_install_command(
         and (
             (gpu_arch_version == STABLE_CUDA_VERSIONS[channel] and os == LINUX)
             or (gpu_arch_type == CPU and os in [WINDOWS, MACOS_ARM64])
-            or (os == LINUX_AARCH64)
+            # PyPI's linux-aarch64 torch is the stable-CUDA build. As on x86,
+            # CPU (+cpu) and the other CUDA versions are only on
+            # download.pytorch.org.
+            or (
+                os == LINUX_AARCH64
+                and gpu_arch_version == f"{STABLE_CUDA_VERSIONS[channel]}-aarch64"
+            )
         )
     ):
         return f"{WHL_INSTALL_BASE} {PACKAGES_TO_INSTALL}"

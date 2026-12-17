@@ -267,29 +267,47 @@ def docker_expectations(release: str) -> List[ExpectedArtifact]:
     return expected
 
 
-def ghcr_docker_expectations(release: str) -> List[ExpectedArtifact]:
-    """Use the RC Docker matrix for the public pytorch-test GHCR package."""
-    candidate = install_matrix.CURRENT_CANDIDATE_VERSION
-    if release != candidate:
-        raise ValueError(f"GHCR RC Docker matrix is for {candidate}, not {release}")
+def ghcr_docker_expectations(
+    release: str, channel: str = "test"
+) -> List[ExpectedArtifact]:
+    """Use test-infra's Docker matrix for a public GHCR package.
+
+    The test channel is the RC images in pytorch-test, which docker-release.yml
+    pushes on each RC tag. The release channel is the GA images in pytorch,
+    which it pushes on the GA tag and release-docker.yml copies to Docker Hub.
+    """
+    if channel == "test":
+        version = install_matrix.CURRENT_CANDIDATE_VERSION
+        if release != version:
+            raise ValueError(f"GHCR RC Docker matrix is for {version}, not {release}")
+        package = "pytorch-test"
+    elif channel == "release":
+        version = install_matrix.CURRENT_STABLE_VERSION
+        if release.rsplit(".", 1)[0] != version.rsplit(".", 1)[0]:
+            raise ValueError(
+                f"GHCR release Docker matrix is for {version}, not {release}"
+            )
+        package = "pytorch"
+    else:
+        raise ValueError(f"no GHCR Docker matrix for channel {channel}")
     script = (
         Path(__file__).resolve().parents[1]
         / "scripts/generate_docker_release_matrix.py"
     )
     rows = json.loads(
         subprocess.check_output(
-            [sys.executable, str(script), "--channel", "test"], text=True
+            [sys.executable, str(script), "--channel", channel], text=True
         )
     )["include"]
     expected = []
-    prefix = f"ghcr.io/pytorch/pytorch-test:{candidate}-"
+    prefix = f"ghcr.io/pytorch/{package}:{version}-"
     architectures = {"amd64": "x86_64", "arm64": "aarch64"}
     package_url = (
-        "https://github.com/orgs/pytorch/packages/container/package/pytorch-test"
+        f"https://github.com/orgs/pytorch/packages/container/package/{package}"
     )
     for row in rows:
         if not row["docker"].startswith(prefix):
-            raise ValueError(f"unexpected GHCR RC Docker tag: {row['docker']}")
+            raise ValueError(f"unexpected GHCR {channel} Docker tag: {row['docker']}")
         os_name, architecture = row["platform"].split("/", 1)
         if os_name != "linux" or architecture not in architectures:
             raise ValueError(f"unsupported GHCR platform: {row['platform']}")
