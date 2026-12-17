@@ -219,9 +219,10 @@ def _ghcr_next_page(link: Optional[str], current: str) -> Optional[str]:
 def ghcr_docker_files(
     release: str,
     read: Callable[..., HttpResult] = read_url,
+    package: str = "pytorch-test",
 ) -> List[PublishedFile]:
-    """List exact-release candidate tags from the public GHCR package."""
-    package = "pytorch-test"
+    """List exact-release tags from a public GHCR package: pytorch-test for the
+    RC images, pytorch for the GA images."""
     repository = f"pytorch/{package}"
     token_url = "https://ghcr.io/token?" + urlencode(
         {"service": "ghcr.io", "scope": f"repository:{repository}:pull"}
