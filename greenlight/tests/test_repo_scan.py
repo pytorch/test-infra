@@ -16,7 +16,7 @@ from github.Requester import Requester
 
 from greenlight import drain, github_client, merge_authz, repo_scan, writers
 from greenlight.constants import REPO_CONFIG_PATH, TARGET_REPO
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.repo_scan import RepoIdentity
 from greenlight.scan_memory import ScanMemory
@@ -700,6 +700,62 @@ def test_a_failed_checkpoint_stops_the_scan_before_the_review(make_config):
 
     scan.review.assert_not_called()
     assert not memory.has_drain()
+
+
+@pytest.mark.parametrize("mode", ["shadow", "off"])
+def test_the_deadline_reaches_the_review_and_the_drain(make_config, mode):
+    deadline = ScanDeadline.from_remaining(600.0, start=0.0)
+    scan = _Scan(_file(mode=mode))
+
+    scan.run(make_config, "pytorch/vision", deadline=deadline)
+
+    called = scan.drain if mode == "off" else scan.review
+    assert called.call_args.kwargs["deadline"] is deadline
+
+
+@pytest.mark.parametrize("mode", ["shadow", "off"])
+def test_without_a_deadline_the_review_and_the_drain_get_none(make_config, mode):
+    scan = _Scan(_file(mode=mode))
+
+    scan.run(make_config, "pytorch/vision")
+
+    called = scan.drain if mode == "off" else scan.review
+    assert called.call_args.kwargs["deadline"] is None
+
+
+def test_the_eligibility_checkpoint_runs_right_after_the_snapshot_resolves(make_config, monkeypatch):
+    events: list[str] = []
+    scan = _Scan(_file())
+
+    scan.run(make_config, "pytorch/vision", on_eligibility_checkpoint=lambda: events.append("checkpoint"))
+
+    assert events == []
+    monkeypatch.setattr(github_client, "build_client", lambda _token: _Client())
+
+    def resolve(_client: object, _repo: str) -> merge_authz.MergeRulesSnapshot:
+        events.append("resolve")
+        return _SNAPSHOT
+
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", resolve)
+    assert _resolve_through(scan) is _SNAPSHOT
+    assert events == ["resolve", "checkpoint"]
+
+
+def test_no_eligibility_checkpoint_when_the_snapshot_fails_to_resolve(make_config, monkeypatch):
+    checkpoint = Mock()
+    scan = _Scan(_file())
+
+    scan.run(make_config, "pytorch/vision", on_eligibility_checkpoint=checkpoint)
+
+    monkeypatch.setattr(github_client, "build_client", lambda _token: _Client())
+
+    def unreadable(_client: object, _repo: str) -> NoReturn:
+        raise OSError("merge rules unreadable")
+
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", unreadable)
+    with pytest.raises(OSError, match="merge rules unreadable"):
+        _resolve_through(scan)
+    checkpoint.assert_not_called()
 
 
 _SEEDED = merge_authz.MergeRulesSnapshot(authorized=frozenset({"seeded"}), rules=())

@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from greenlight.config import Config
     from greenlight.github_types import IdentityClient
+    from greenlight.guards import ScanDeadline
     from greenlight.merge_authz import MergeRulesSnapshot
     from greenlight.repo_config import Eligibility, MinimumRole, RepoEntry, Settings
     from greenlight.review_finish import BuildClient
@@ -190,6 +191,8 @@ def scan_repo(
     run_drain: Callable[..., drain.DrainReport] = drain.drain,
     build_eligibility_github: Callable[[str], Github] | None = None,
     on_memory_checkpoint: Callable[[ScanMemory], None] | None = None,
+    deadline: ScanDeadline | None = None,
+    on_eligibility_checkpoint: Callable[[], None] | None = None,
     **review_kwargs: Any,
 ) -> None:
     """Scan ``repo`` once as its config says.
@@ -197,7 +200,9 @@ def scan_repo(
     ``memories`` is None for ``--pr``; ``review_kwargs`` go to ``review.run``. ``build_eligibility_github``,
     when given, builds every eligibility refresh's client from the token, the primary's included; without it
     ``eligibility_client`` picks. ``on_memory_checkpoint`` gets the memory once a drain it held is cleared,
-    before any review: what it raises stops the scan.
+    before any review: what it raises stops the scan. ``deadline`` is the scan's soft deadline, handed to the
+    review and the drain (None: no deadline). ``on_eligibility_checkpoint`` is called each time the review
+    has resolved its eligibility snapshot, so the caller can persist a refreshed one early.
     """
     validate_repo(repo)
     token = config.github_token
@@ -223,7 +228,9 @@ def scan_repo(
         if memory is None:
             logger.warning("%s is off: --pr reviews nothing", repo)
         else:
-            report = run_drain(config, repo=repo, memory=memory, bot_login=bot_login, build_github=build_github)
+            report = run_drain(
+                config, repo=repo, memory=memory, bot_login=bot_login, build_github=build_github, deadline=deadline
+            )
             if report.failed:
                 errors.append(f"the drain failed on {len(report.failed)} PR(s): {list(report.failed)}")
         _raise_any(repo, errors)
@@ -238,6 +245,13 @@ def scan_repo(
         build_eligibility_client = eligibility_client(entry, token)
     else:
         build_eligibility_client = functools.partial(build_eligibility_github, token)
+
+    def resolve_merge_rules() -> MergeRulesSnapshot:
+        snapshot = cache.snapshot(build_eligibility_client)
+        if on_eligibility_checkpoint is not None:
+            on_eligibility_checkpoint()
+        return snapshot
+
     run_review(
         config,
         entry=entry,
@@ -245,8 +259,9 @@ def scan_repo(
         pr=pr,
         bot_login=bot_login,
         build_github=build_github,
-        resolve_merge_rules=lambda: cache.snapshot(build_eligibility_client),
+        resolve_merge_rules=resolve_merge_rules,
         memory=memory,
+        deadline=deadline,
         **review_kwargs,
     )
     _raise_any(repo, errors)

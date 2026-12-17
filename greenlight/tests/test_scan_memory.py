@@ -257,6 +257,140 @@ def test_a_commit_logs_how_many_results_were_reused_and_fetched_fresh(caplog):
     assert "fingerprints: 1 reused from the cache, 1 fetched fresh" in caplog.text
 
 
+def _three(memory: ScanMemory, *, reuse: bool) -> FingerprintCache:
+    """A tick that listed PR1, PR2 and PR3 as quiet, with heads h1, h2 and h3."""
+    return FingerprintCache(
+        memory,
+        reuse=reuse,
+        authorized_logins=_LOGINS,
+        updated_at=dict.fromkeys((1, 2, 3), _UPDATED),
+        head_sha={1: "h1", 2: "h2", 3: "h3"},
+        now=_STARTED,
+    )
+
+
+def _seeded_three() -> ScanMemory:
+    memory = ScanMemory()
+    seed = _three(memory, reuse=False)
+    for number in (1, 2, 3):
+        seed.store(number, (f"h{number}", "a" * 64))
+    seed.commit()
+    return memory
+
+
+def test_a_flush_on_a_fast_tick_keeps_the_previous_results_of_prs_not_reached_yet():
+    memory = _seeded_three()
+    fast = _three(memory, reuse=True)
+
+    assert fast.lookup(1) == ("h1", "a" * 64)
+    fast.keep(1)
+    fast.store(2, ("h2", "b" * 64))
+    fast.flush()
+
+    assert dict(memory.fingerprints()) == {
+        1: FingerprintEntry(FingerprintKey(_UPDATED, "h1", fast._digest, 0), ("h1", "a" * 64)),
+        2: FingerprintEntry(FingerprintKey(_UPDATED, "h2", fast._digest, 0), ("h2", "b" * 64)),
+        3: FingerprintEntry(FingerprintKey(_UPDATED, "h3", fast._digest, 0), ("h3", "a" * 64)),
+    }
+
+
+def test_a_flush_drops_the_previous_result_of_a_pr_looked_up_but_not_kept():
+    memory = _seeded_three()
+    fast = _three(memory, reuse=True)
+
+    assert fast.lookup(2) == ("h2", "a" * 64)
+    fast.flush()
+
+    assert sorted(memory.fingerprints()) == [1, 3]
+
+
+def test_a_flush_drops_the_previous_result_of_a_pr_stored_but_not_kept():
+    memory = _seeded_three()
+    young = _STARTED - FINGERPRINT_QUIET + timedelta(seconds=1)
+    fast = FingerprintCache(
+        memory,
+        reuse=True,
+        authorized_logins=_LOGINS,
+        updated_at={1: _UPDATED, 2: young, 3: _UPDATED},
+        head_sha={1: "h1", 2: "h2", 3: "h3"},
+        now=_STARTED,
+    )
+
+    fast.store(2, ("h2", "b" * 64))
+    fast.flush()
+
+    assert fast.unflushed == 0
+    assert sorted(memory.fingerprints()) == [1, 3]
+
+
+def test_commit_without_preserve_keeps_todays_pruning_after_a_flush():
+    memory = _seeded_three()
+    fast = _three(memory, reuse=True)
+    fast.store(2, ("h2", "b" * 64))
+    fast.flush()
+
+    fast.commit()
+
+    assert sorted(memory.fingerprints()) == [2]
+
+
+def test_commit_with_preserve_unvisited_keeps_the_prs_the_tick_never_reached(caplog):
+    memory = _seeded_three()
+    fast = _three(memory, reuse=True)
+    fast.store(2, ("h2", "b" * 64))
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        fast.commit(preserve_unvisited=True)
+
+    assert sorted(memory.fingerprints()) == [1, 2, 3]
+    assert memory.fingerprints()[2].result == ("h2", "b" * 64)
+    assert "fingerprints: 0 reused from the cache, 1 fetched fresh" in caplog.text
+
+
+def test_a_full_tick_flush_holds_only_its_fresh_results():
+    memory = _seeded_three()
+    full = _three(memory, reuse=False)
+    full.store(1, ("h1", "c" * 64))
+    full.flush()
+
+    assert dict(memory.fingerprints()) == {
+        1: FingerprintEntry(FingerprintKey(_UPDATED, "h1", full._digest, 0), ("h1", "c" * 64)),
+    }
+
+
+def test_unflushed_counts_only_the_results_store_kept_since_the_last_flush(caplog):
+    memory = _seeded_three()
+    fast = _three(memory, reuse=True)
+    assert fast.unflushed == 0
+
+    fast.lookup(1)
+    fast.keep(1)
+    fast.store(2, ("h2", "b" * 64))
+    fast.store(3, ("other", "b" * 64))
+    assert fast.unflushed == 1
+
+    with caplog.at_level(logging.DEBUG, logger="greenlight"):
+        fast.flush()
+    assert fast.unflushed == 0
+    assert caplog.text == ""
+
+    fast.store(3, ("h3", "c" * 64))
+    assert fast.unflushed == 1
+
+
+def test_the_cache_reads_a_copy_of_the_memory_so_a_flush_cannot_change_what_it_reuses():
+    memory = _seeded_three()
+    fast = _three(memory, reuse=True)
+    fast.lookup(1)
+    fast.flush()
+
+    assert 1 not in memory.fingerprints()
+    assert fast.lookup(1) == ("h1", "a" * 64)
+    fast.keep(1)
+    fast.commit()
+    assert sorted(memory.fingerprints()) == [1]
+
+
 _BASE_KEY = ("headsha1", "stack-below", "stack-top")
 
 
@@ -520,6 +654,53 @@ def test_three_thousand_realistic_entries_fit_well_inside_one_dynamodb_item():
 
     assert len(encoded) < 240_000
     assert vars(ScanMemory.from_bytes(encoded)) == vars(memory)
+
+
+def test_to_bytes_without_fingerprints_stores_none_and_leaves_the_memory_alone():
+    memory = _full()
+    before = vars(memory).copy()
+    kept = dict(memory._fingerprints)
+
+    form = json.loads(gzip.decompress(memory.to_bytes(include_fingerprints=False)))
+
+    assert form["version"] == 2
+    assert form["fingerprints"] == []
+    assert form["digests"] == []
+    assert memory._fingerprints == kept
+    assert vars(memory) == before
+    decoded = ScanMemory.from_bytes(memory.to_bytes(include_fingerprints=False))
+    assert decoded._fingerprints == {}
+    assert {k: v for k, v in vars(decoded).items() if k != "_fingerprints"} == {
+        k: v for k, v in vars(memory).items() if k != "_fingerprints"
+    }
+
+
+def test_to_bytes_with_a_full_tick_mark_stores_it_without_marking_the_memory():
+    memory = _full()
+    mark = _MICRO + timedelta(minutes=20, microseconds=3)
+
+    decoded = ScanMemory.from_bytes(memory.to_bytes(mark_full_tick_at=mark))
+
+    assert decoded._last_full_tick_started == mark
+    assert memory._last_full_tick_started == _MICRO
+    assert decoded._fingerprints == memory._fingerprints
+
+
+def test_to_bytes_marks_a_cold_memory_without_warming_it():
+    memory = ScanMemory()
+
+    decoded = ScanMemory.from_bytes(memory.to_bytes(mark_full_tick_at=_STARTED))
+
+    assert decoded._last_full_tick_started == _STARTED
+    assert memory._last_full_tick_started is None
+    assert memory.full_tick_due(_STARTED)
+    assert not decoded.full_tick_due(_STARTED + timedelta(minutes=1))
+
+
+def test_to_bytes_defaults_are_byte_identical_to_the_plain_form():
+    memory = _full()
+
+    assert memory.to_bytes(include_fingerprints=True, mark_full_tick_at=None) == memory.to_bytes()
 
 
 def test_to_bytes_refuses_an_aware_datetime():

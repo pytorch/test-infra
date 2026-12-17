@@ -173,13 +173,19 @@ class ScanMemory:
         """Whether any drain state is held: the off switch seen, a pass under way, or a completed drain."""
         return self._off_since is not None or self._drain_pass is not None or self._drain_completed_by is not None
 
-    def to_bytes(self) -> bytes:
-        """Every field, as versioned gzip-compressed JSON; each distinct approvers digest is stored once."""
+    def to_bytes(self, *, include_fingerprints: bool = True, mark_full_tick_at: datetime | None = None) -> bytes:
+        """Every field, as versioned gzip-compressed JSON; each distinct approvers digest is stored once.
+
+        ``include_fingerprints=False`` stores no fingerprint result, and ``mark_full_tick_at`` stores that
+        full-tick start instead of the memory's; neither changes the memory itself.
+        """
         digests: dict[str, int] = {}
-        rows = [_row(number, entry, digests) for number, entry in self._fingerprints.items()]
+        fingerprints = self._fingerprints.items() if include_fingerprints else ()
+        rows = [_row(number, entry, digests) for number, entry in fingerprints]
+        started = self._last_full_tick_started if mark_full_tick_at is None else mark_full_tick_at
         form = {
             "version": MEMORY_FORMAT_VERSION,
-            "last_full_tick_started": _opt(self._last_full_tick_started, _us),
+            "last_full_tick_started": _opt(started, _us),
             "digests": list(digests),
             "fingerprints": rows,
             "bases": [[number, *key] for number, key in self._bases.items()],

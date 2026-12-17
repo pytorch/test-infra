@@ -7,7 +7,10 @@ takes the same worker path: take the repo's lease, mint an App installation toke
 and the reviewer workflow's repo, and run one scan as ``greenlight review --ref main --max N`` would,
 its scan memory and eligibility snapshot kept in the DynamoDB state table. Leases, not reserved
 concurrency, keep two workers off one repo; a rate limit one worker sees latches all (``quota``).
-The Lambda function timeout is the runtime backstop, so the in-process guards are disabled here
+A worker reads the invocation's remaining time from the Lambda context: its lease lasts that long
+plus a margin, and its scan runs under a cooperative soft deadline (``guards.ScanDeadline``) built
+from it, checkpointing its state along the way, so a slow tick still saves its progress and
+dispatches before the function timeout kills it. The in-process hang guards are disabled here
 (their hard watchdog force-exits via ``os._exit``, which is wrong under the Lambda runtime).
 """
 
@@ -23,19 +26,19 @@ import time
 import uuid
 from typing import TYPE_CHECKING, NamedTuple
 
-from greenlight import discovery, github_client, repo_scan, runner
+from greenlight import discovery, github_client, lambda_state, repo_scan, runner
 from greenlight.config import Config
 from greenlight.constants import BOT_LOGIN_SUFFIX, DEFAULT_TIMEOUT_MINUTES, DISPATCH_REPO, is_app_login, validate_repo
+from greenlight.guards import ScanDeadline
 from greenlight.log import configure_logging
 from greenlight.quota import QuotaGuard
-from greenlight.repo_config import ELIGIBILITIES, MINIMUM_ROLES
 from greenlight.scan_memory import ScanMemory
-from greenlight.scan_store import AWS_REGION, DynamoScanStore, EligibilityRecord
-from greenlight.snapshot_cache import deserialize_merge_rules, serialize_merge_rules
+from greenlight.scan_store import AWS_REGION, DynamoScanStore
 from greenlight.stack_lookup import NativeStackResolver
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
 
     from github import GithubIntegration
 
@@ -51,10 +54,10 @@ logger = logging.getLogger(__name__)
 _TOKEN_PERMISSIONS = {"actions": "write", "pull_requests": "write", "contents": "read", "members": "read"}
 _DISCOVERY_PERMISSIONS = {"contents": "read"}
 
-# A dispatch costs 3-8s of serial main-thread work, and the Lambda function times out at 300s: an
-# uncapped scan against the full evaluation cohort would run out of clock mid-pass. Deferring is
-# free -- no state row is written for a deferred PR, so the next tick that lists it re-evaluates
-# and dispatches it -- while overrunning the timeout kills the scan after arbitrary partial work.
+# Dispatches run one at a time on the scan's dispatch thread. The cap bounds the burst of
+# workflow_dispatch POSTs on one token, which GitHub's secondary rate limit punishes; the soft
+# deadline, not the cap, keeps the tick inside the function timeout. Deferring is free: no state row
+# is written for a deferred PR, so the next tick that lists it re-evaluates and dispatches it.
 _DEFAULT_MAX_DISPATCHES_PER_SCAN = 30
 _MAX_DISPATCHES_ENV = "PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN"
 _STATE_TABLE_ENV = "PYTORCH_GREENLIGHT_STATE_TABLE"
@@ -65,10 +68,10 @@ _DEFAULT_DISCOVERY_TTL = 600.0
 _WORKER_FLAG = "greenlight_worker"
 _DISPATCH_REF = "main"
 
-# Longer than the 300s function timeout, so a lease outlives the worker holding it.
+# A worker's lease lasts the invocation's remaining time plus this margin, so it outlives the worker
+# holding it; a context with no usable remaining time gets the fixed lease instead.
+_LEASE_MARGIN_SECONDS = 30.0
 _LEASE_SECONDS = 330.0
-# A DynamoDB item holds at most 400 KB; a memory encoding above this is saved without its fingerprints.
-_MAX_MEMORY_BYTES = 350_000
 
 _BOT_LOGINS: dict[str, str] = {}
 
@@ -277,59 +280,20 @@ def _run_planner(env: _Env) -> dict[str, object]:
     return {"status": "ok", "invoked": invoked}
 
 
-def _save_memory(store: ScanStore, repo: str, memory: ScanMemory) -> None:
-    data = memory.to_bytes()
-    if len(data) > _MAX_MEMORY_BYTES:
-        logger.warning("Scan memory of %s is %d bytes; saving it without its kept fingerprints", repo, len(data))
-        memory.clear_fingerprints()
-        data = memory.to_bytes()
-    store.save_memory(repo, data, now=time.time())
+def _remaining_seconds(context: object) -> float | None:
+    """The invocation's remaining time, in seconds, from the Lambda context; None when it gives no usable one."""
+    remaining = getattr(context, "get_remaining_time_in_millis", None)
+    if not callable(remaining):
+        return None
+    millis = remaining()
+    if isinstance(millis, bool) or not isinstance(millis, int | float) or not 0 <= millis < math.inf:
+        return None
+    return millis / 1000.0
 
 
-def _seed_eligibility(
-    store: ScanStore, caches: repo_scan.EligibilityCaches, repo: str, ttl_seconds: float, now: float
-) -> float:
-    """Seed ``caches`` from ``repo``'s stored eligibility snapshot when usable; return its fetch time, else -inf."""
-    record = store.load_eligibility(repo)
-    if record is None:
-        return -math.inf
-    if record.eligibility not in ELIGIBILITIES or record.minimum_role not in MINIMUM_ROLES:
-        logger.warning("Ignoring the stored eligibility snapshot of %s: unknown source %r", repo, record[:2])
-        return -math.inf
-    if not 0 <= now - record.fetched_at < repo_scan._ELIGIBILITY_MAX_STALE_TTLS * ttl_seconds:
-        logger.info("Ignoring the stored eligibility snapshot of %s: fetched %.0fs ago", repo, now - record.fetched_at)
-        return -math.inf
-    try:
-        snapshot = deserialize_merge_rules(record.data)
-    except ValueError:
-        logger.warning("Ignoring the stored eligibility snapshot of %s: unreadable", repo, exc_info=True)
-        return -math.inf
-    repo_scan.seed_eligibility(
-        caches,
-        repo=repo,
-        eligibility=record.eligibility,
-        minimum_role=record.minimum_role,
-        snapshot=snapshot,
-        fetched_at=record.fetched_at,
-        ttl_seconds=ttl_seconds,
-    )
-    return record.fetched_at
-
-
-def _save_eligibility(store: ScanStore, repo: str, caches: repo_scan.EligibilityCaches, seeded_at: float) -> None:
-    """Save ``repo``'s newest eligibility snapshot fetched after ``seeded_at``, if the scan fetched one."""
-    newest: EligibilityRecord | None = None
-    for (cached_repo, eligibility, minimum_role), cache in caches.items():
-        state = cache.state()
-        if cached_repo != repo or state is None or state[1] <= seeded_at:
-            continue
-        if newest is None or state[1] > newest.fetched_at:
-            newest = EligibilityRecord(eligibility, minimum_role, state[1], serialize_merge_rules(state[0]))
-    if newest is not None:
-        store.save_eligibility(repo, newest)
-
-
-def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: float) -> None:
+def _scan(
+    env: _Env, store: ScanStore, repo: str, repositories: list[str], now: float, deadline: ScanDeadline | None
+) -> None:
     source = f"secret {env.secret_store_name!r}"
     secret = _load_secret(env.secret_store_name)
     os.environ["CLICKHOUSE_PASSWORD"] = _require_key(secret, "CLICKHOUSE_PASSWORD", source)
@@ -337,14 +301,39 @@ def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: 
     token = _mint_installation_token(integration, env.installation_id, _TOKEN_PERMISSIONS, repositories)
     os.environ["PYTORCH_GREENLIGHT_GITHUB_TOKEN"] = token
     bot_login = os.environ["BOT_LOGIN"] = _bot_login(env.app_id, integration)
-    # The Lambda function timeout is the runtime backstop; a zero max-runtime disables both the
+    # The soft deadline and the function timeout bound the tick; a zero max-runtime disables both the
     # SIGALRM soft timeout and the hard watchdog (whose os._exit would abort the runtime uncleanly).
     os.environ["PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS"] = "0"
     config = Config.from_env()
     data = store.load_memory(repo, now=now)
     memory = ScanMemory() if data is None else ScanMemory.from_bytes(data)
     caches: repo_scan.EligibilityCaches = {}
-    seeded_at = _seed_eligibility(store, caches, repo, config.merge_rules_ttl_seconds, now)
+    saved_eligibility_at = lambda_state.seed_eligibility(store, caches, repo, config.merge_rules_ttl_seconds, now)
+    saved_memory: bytes | None = None
+
+    def save_memory(target: ScanMemory, mark_full_tick_at: datetime | None = None) -> None:
+        nonlocal saved_memory
+        data = lambda_state.serialize_memory(repo, target, mark_full_tick_at=mark_full_tick_at)
+        if data != saved_memory:
+            store.save_memory(repo, data, now=time.time())
+            saved_memory = data
+
+    def save_eligibility() -> None:
+        nonlocal saved_eligibility_at
+        saved_eligibility_at = lambda_state.save_eligibility(store, repo, caches, saved_eligibility_at)
+
+    def on_eligibility_checkpoint() -> None:
+        try:
+            save_eligibility()
+        except Exception:
+            logger.warning("Failed to checkpoint the eligibility snapshot of %s", repo, exc_info=True)
+
+    def on_progress_checkpoint(target: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        try:
+            save_memory(target, mark_full_tick_at)
+        except Exception:
+            logger.warning("Failed to checkpoint the scan memory of %s", repo, exc_info=True)
+
     guard = QuotaGuard(store)
     run = functools.partial(
         repo_scan.scan_repo,
@@ -361,40 +350,49 @@ def _scan(env: _Env, store: ScanStore, repo: str, repositories: list[str], now: 
         bot_login=bot_login,
         build_github=guard.build_client,
         build_eligibility_github=guard.build_client,
-        on_memory_checkpoint=functools.partial(_save_memory, store, repo),
+        on_memory_checkpoint=save_memory,
         stack_resolver=NativeStackResolver(store),
+        deadline=deadline,
+        on_eligibility_checkpoint=on_eligibility_checkpoint,
+        on_progress_checkpoint=on_progress_checkpoint,
     )
 
     def save_state() -> None:
-        _save_memory(store, repo, memory)
-        _save_eligibility(store, repo, caches, seeded_at)
+        save_memory(memory)
+        save_eligibility()
 
     _run_with_cleanup(lambda: runner.execute_once(config, run), save_state, f"save the scan state of {repo}")
 
 
-def _run_worker(env: _Env, repo: object) -> dict[str, object]:
+def _run_worker(env: _Env, repo: object, context: object) -> dict[str, object]:
     if not isinstance(repo, str):
         raise ValueError(f"a worker event needs a string repo, got {repo!r}")
     repositories = token_repositories(repo)
     store = DynamoScanStore(env.state_table)
-    now = time.time()
-    if _latched(store, now, f"the scan of {repo}"):
+    if _latched(store, time.time(), f"the scan of {repo}"):
         return {"status": "rate_limited", "repo": repo}
     owner = uuid.uuid4().hex
-    if not store.acquire_lease(repo, owner, now=now, duration=_LEASE_SECONDS):
+    now, mono_now, remaining = time.time(), time.monotonic(), _remaining_seconds(context)
+    if remaining is None:
+        fallback = "The Lambda context gives no usable remaining time: %s runs on a %.0fs lease with no soft deadline"
+        logger.warning(fallback, repo, _LEASE_SECONDS)
+        duration, deadline = _LEASE_SECONDS, None
+    else:
+        duration, deadline = remaining + _LEASE_MARGIN_SECONDS, ScanDeadline.from_remaining(remaining, start=mono_now)
+    if not store.acquire_lease(repo, owner, now=now, duration=duration):
         logger.info("%s is leased by another worker; skipping", repo)
         return {"status": "leased", "repo": repo}
     _run_with_cleanup(
-        lambda: _scan(env, store, repo, repositories, now),
+        lambda: _scan(env, store, repo, repositories, now, deadline),
         lambda: store.release_lease(repo, owner),
         f"release the lease on {repo}",
     )
     return {"status": "ok", "repo": repo}
 
 
-def handler(event: dict[str, object], context: object) -> dict[str, object]:  # noqa: ARG001
+def handler(event: dict[str, object], context: object) -> dict[str, object]:
     env = _env()
     configure_logging(Config.from_env().log_level)
     if event.get(_WORKER_FLAG) is True:
-        return _run_worker(env, event.get("repo"))
+        return _run_worker(env, event.get("repo"), context)
     return _run_planner(env)
