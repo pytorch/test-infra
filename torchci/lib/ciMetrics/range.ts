@@ -15,8 +15,6 @@ export interface MetricsRange {
   stop: number;
   days: number;
   granularity: QueryGranularity;
-  // Bucket label after "by"/"per" ("hour", "6 hours", "day", "week").
-  word: string;
   // Bucket length (s) and count; aligned to stop, so the first may be short.
   step: number;
   n: number;
@@ -43,15 +41,6 @@ export function bucketSeconds(days: number): number {
   if (days <= 30) return 12 * HOUR;
   if (days <= 90) return DAY;
   return 7 * DAY;
-}
-
-export function bucketWord(stepSeconds: number): string {
-  if (stepSeconds === HOUR) return "hour";
-  if (stepSeconds === DAY) return "day";
-  if (stepSeconds === 7 * DAY) return "week";
-  return stepSeconds % DAY === 0
-    ? `${stepSeconds / DAY} days`
-    : `${stepSeconds / HOUR} hours`;
 }
 
 // Smoothing span: evens out day/night swings (<=7d) and weekends (<=90d).
@@ -95,7 +84,6 @@ export function rangeBetween(
     stop,
     days,
     granularity,
-    word: bucketWord(step),
     step,
     n,
     fill: Math.max(0, Math.min(n, filling)),

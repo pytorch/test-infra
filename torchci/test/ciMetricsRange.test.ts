@@ -3,7 +3,6 @@ import {
   bucketSeconds,
   bucketSpan,
   bucketStarting,
-  bucketWord,
   DAY,
   HOUR,
   moveSpanEnd,
@@ -23,24 +22,19 @@ const NOON = Date.UTC(2026, 11, 11, 12) / 1000;
 
 describe("the /metrics page's ranges", () => {
   test("a bucket by the range's length", () => {
-    const expected: [number, number, string][] = [
-      [1, HOUR, "hour"],
-      [3, 3 * HOUR, "3 hours"],
-      [7, 6 * HOUR, "6 hours"],
-      [14, 12 * HOUR, "12 hours"],
-      [30, 12 * HOUR, "12 hours"],
-      [90, DAY, "day"],
-      [365, 7 * DAY, "week"],
+    const expected: [number, number][] = [
+      [1, HOUR],
+      [3, 3 * HOUR],
+      [7, 6 * HOUR],
+      [14, 12 * HOUR],
+      [30, 12 * HOUR],
+      [90, DAY],
+      [365, 7 * DAY],
     ];
-    for (const [days, step, word] of expected) {
+    for (const [days, step] of expected) {
       expect(bucketSeconds(days)).toBe(step);
-      const range = rangeOfLastDays(days, NOW);
-      expect(range.step).toBe(step);
-      expect(range.word).toBe(word);
-      expect(range.word).toBe(bucketWord(step));
+      expect(rangeOfLastDays(days, NOW).step).toBe(step);
     }
-    expect(bucketWord(2 * HOUR)).toBe("2 hours");
-    expect(bucketWord(2 * DAY)).toBe("2 days");
   });
 
   test("the last 7 days end with the hour in progress, in 6-hour buckets", () => {
@@ -48,7 +42,6 @@ describe("the /metrics page's ranges", () => {
     expect(range.stop).toBe(NOON + HOUR);
     expect(range.start).toBe(NOON + HOUR - 7 * DAY);
     expect(range.granularity).toBe("hour");
-    expect(range.word).toBe("6 hours");
     expect(range.step).toBe(6 * HOUR);
     expect(range.n).toBe(28);
     // The last bucket is not over. It and the one before hold hours of the
@@ -114,7 +107,6 @@ describe("the /metrics page's ranges", () => {
     expect(range.stop).toBe(Date.UTC(2026, 11, 12) / 1000);
     expect(range.days).toBe(345);
     expect(range.granularity).toBe("day");
-    expect(range.word).toBe("week");
     expect(rangeParams(range)).toEqual({
       startTime: "2026-01-01T00:00:00.000",
       stopTime: "2026-12-12T00:00:00.000",
@@ -134,7 +126,6 @@ describe("the /metrics page's ranges", () => {
     expect(range.start).toBe(Date.UTC(2027, 0, 1) / 1000);
     expect(range.stop).toBe(Date.UTC(2027, 0, 20, 9) / 1000);
     expect(range.granularity).toBe("hour");
-    expect(range.word).toBe("12 hours");
     expect(range.step).toBe(12 * HOUR);
     // From an hour's first second on, that hour is the one in progress.
     expect(rangeOfYearToDate(Date.UTC(2027, 0, 20, 8) / 1000)).toEqual(range);

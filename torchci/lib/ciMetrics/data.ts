@@ -1,7 +1,11 @@
 // Shapes /metrics query rows into bucketed series and range figures.
 // Queries bucket by the hour (UTC day past a month) or return events.
 
-import { QUEUE_MIN_SECONDS, QUEUE_WARN_SECONDS } from "lib/ciMetrics/metrics";
+import {
+  MIN_BUCKET_EVENTS,
+  QUEUE_MIN_SECONDS,
+  QUEUE_WARN_SECONDS,
+} from "lib/ciMetrics/metrics";
 import {
   bucketIndex,
   bucketSpan,
@@ -91,7 +95,8 @@ export interface StatSeries {
 }
 
 export interface RateSeries extends StatSeries {
-  // Matching events over the range (a share's k of n).
+  // Preserve the numerators alongside counts, including measured zeros.
+  hitsByBucket: number[];
   hits: number;
 }
 
@@ -102,6 +107,7 @@ function rateSeries(counts: number[], hits: number[]): RateSeries {
     figure: of ? (100 * k) / of : null,
     values: counts.map((count, i) => (count ? (100 * hits[i]) / count : null)),
     counts,
+    hitsByBucket: hits,
     of,
     hits: k,
   };
@@ -172,43 +178,68 @@ export function mergeRetry(
   return rateSeries(prs, retried);
 }
 
-/* ── PR landing time: the page's Percentile of the merges ── */
+/* ── Time statistics for PR landing and viable/strict lag ── */
 
-// Row of pr_landing_time_historical; whole_range = 1 is the whole range.
-export interface LandingTimeRow extends Record<Exclude<Stat, "avg">, number> {
+interface TimeRow extends Record<Exclude<Stat, "avg">, number> {
   whole_range: number;
   bucket: string;
-  prs: number;
   avg: number | null;
 }
 
-// Hours from first merge attempt to merge, in the merge's bucket.
-// Unrounded: rounding a mean of seconds to 0.01h would format as "0.0s".
-export function landingTime(
-  rows: LandingTimeRow[],
+export interface LandingTimeRow extends TimeRow {
+  prs: number;
+}
+
+export interface StrictLagRow extends TimeRow {
+  readings: number;
+}
+
+// Both queries return a separate whole-range statistic. A bucket's
+// percentile cannot be averaged to recover the full-range percentile.
+function hoursSeries<Row extends TimeRow>(
+  rows: Row[],
   range: MetricsRange,
-  stat: Stat
+  stat: Stat,
+  countOf: (_row: Row) => number,
+  unitsPerHour: number
 ): StatSeries {
   const values = nulls(range.n);
   const counts = zeros(range.n);
   let figure: number | null = null;
   let of = 0;
   for (const row of rows) {
-    const prs = Number(row.prs);
-    // A range with no pull request still has its row, of nothing.
-    if (!prs || row[stat] === null) continue;
-    const value = Number(row[stat]);
+    const count = Number(countOf(row));
+    if (!count || row[stat] === null) continue;
+    const value = Number(row[stat]) / unitsPerHour;
     if (Number(row.whole_range) === 1) {
       figure = value;
-      of = prs;
+      of = count;
       continue;
     }
     const i = bucketStarting(range, parseQueryTime(row.bucket));
     if (i < 0) continue;
     values[i] = value;
-    counts[i] = prs;
+    counts[i] = count;
   }
   return { figure, values, counts, of };
+}
+
+// Hours from first merge attempt to landing, in the landing's bucket.
+export function landingTime(
+  rows: LandingTimeRow[],
+  range: MetricsRange,
+  stat: Stat
+) {
+  return hoursSeries(rows, range, stat, (row) => row.prs, 1);
+}
+
+// Seconds behind main, sampled every 10 minutes and displayed in hours.
+export function strictLag(
+  rows: StrictLagRow[],
+  range: MetricsRange,
+  stat: Stat
+) {
+  return hoursSeries(rows, range, stat, (row) => row.readings, 3600);
 }
 
 interface LfRolloverRow {
@@ -302,53 +333,6 @@ export function mainPushes(
     totalPushes: sum(pushes),
     longestWait,
   };
-}
-
-/* ── viable/strict lag: the page's Percentile of the readings ── */
-
-// Row of strict_lag_sec_historical, in seconds; whole_range = 1 is the whole
-// range.
-export interface StrictLagRow extends Record<Exclude<Stat, "avg">, number> {
-  whole_range: number;
-  bucket: string;
-  readings: number;
-  avg: number | null;
-}
-
-interface StrictLag extends StatSeries {
-  // The longest lag of the range, in hours.
-  peak: number | null;
-}
-
-// Hours viable/strict trails main by, read every 10 minutes: the statistic
-// of each bucket's readings and of the range's.
-export function strictLag(
-  rows: StrictLagRow[],
-  range: MetricsRange,
-  stat: Stat
-): StrictLag {
-  const values = nulls(range.n);
-  const counts = zeros(range.n);
-  let figure: number | null = null;
-  let peak: number | null = null;
-  let of = 0;
-  for (const row of rows) {
-    const readings = Number(row.readings);
-    // A range with no reading still has its row, of nothing.
-    if (!readings || row[stat] === null) continue;
-    const value = Number(row[stat]) / 3600;
-    if (Number(row.whole_range) === 1) {
-      figure = value;
-      peak = Number(row.p100) / 3600;
-      of = readings;
-      continue;
-    }
-    const i = bucketStarting(range, parseQueryTime(row.bucket));
-    if (i < 0) continue;
-    values[i] = value;
-    counts[i] = readings;
-  }
-  return { figure, values, counts, of, peak };
 }
 
 /* ── # disabled tests ── */
@@ -484,13 +468,23 @@ interface TtrsEvent {
 
 export interface TtrsEvents {
   events: TtrsEvent[];
+  // Sorted minutes per bucket for the headline and chart readout.
+  byBucket: number[][];
   count: number;
   // Range figure, computed the way ttrs_percentiles computes the KPI's.
   figure: (_stat: Stat) => number | null;
 }
 
+// Match ttrs_percentiles rounding for both the latest bucket and the range.
+export function ttrsFigure(sorted: number[], stat: Stat): number | null {
+  const value =
+    stat === "avg" ? mean(sorted) : quantileExact(sorted, STAT_LEVEL[stat]);
+  return value === null ? null : roundHalfEven(value);
+}
+
 export function ttrsEvents(rows: TtrsRow[], range: MetricsRange): TtrsEvents {
   const events: TtrsEvent[] = [];
+  const byBucket: number[][] = Array.from({ length: range.n }, () => []);
   // Include every returned row in the figure, even if start_time is outside.
   const sorted: number[] = [];
   for (const row of rows) {
@@ -500,19 +494,17 @@ export function ttrsEvents(rows: TtrsRow[], range: MetricsRange): TtrsEvents {
     const bucket = bucketIndex(range, at);
     if (bucket >= 0) {
       events.push({ x: rangeFraction(range, at), bucket, minutes });
+      byBucket[bucket].push(minutes);
     }
   }
   sorted.sort((a, b) => a - b);
+  byBucket.forEach((list) => list.sort((a, b) => a - b));
   events.sort((a, b) => a.x - b.x);
   return {
     events,
+    byBucket,
     count: sorted.length,
-    figure: (stat) => {
-      const value =
-        stat === "avg" ? mean(sorted) : quantileExact(sorted, STAT_LEVEL[stat]);
-      // ttrs_percentiles rounds its percentile to the minute.
-      return value === null ? null : roundHalfEven(value);
-    },
+    figure: (stat) => ttrsFigure(sorted, stat),
   };
 }
 
@@ -525,12 +517,9 @@ export interface WorkflowDurationRow extends Record<Stat, number> {
   runs: number;
 }
 
-// A bucket's statistic read from fewer runs than this is not drawn.
-const MIN_RUNS = 3;
-
 // Workflow TTS in seconds, matching workflow_duration_percentile / _avg:
 // case-insensitive name match, max across distinct spellings, no min-runs
-// limit on the range figure. Buckets require MIN_RUNS; undrawn buckets still
+// limit on the range figure. Buckets require MIN_BUCKET_EVENTS; undrawn buckets still
 // record their run count for readouts.
 export function workflowTts(
   rows: WorkflowDurationRow[],
@@ -553,7 +542,7 @@ export function workflowTts(
     }
     const i = bucketStarting(range, parseQueryTime(row.bucket));
     if (i < 0) continue;
-    if (rowRuns < MIN_RUNS) {
+    if (rowRuns < MIN_BUCKET_EVENTS) {
       if (values[i] === null) counts[i] = Math.max(counts[i], rowRuns);
       continue;
     }

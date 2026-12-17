@@ -1,11 +1,5 @@
 import { lfRollover, queueGrid, QueueGridRow } from "lib/ciMetrics/data";
-import {
-  bucketText,
-  durationText,
-  figureParts,
-  int,
-  valueText,
-} from "lib/ciMetrics/format";
+import { bucketText, durationText, int, valueText } from "lib/ciMetrics/format";
 import {
   METRICS,
   QUEUE_BAD_SECONDS,
@@ -39,7 +33,6 @@ import {
   Card,
   CloseIcon,
   cx,
-  Figure,
   LegendKey,
   Part,
   rowsFit,
@@ -49,6 +42,7 @@ import {
 } from "../frame";
 import { Tipped, useHoverHere, useHoverIndex, usePlotPointer } from "../hover";
 import { fillingOf, LineChart } from "../MetricChart";
+import { intervalCaption, MetricFigure, sampleNote } from "../MetricFigure";
 import {
   bucketParams,
   Selection,
@@ -514,14 +508,41 @@ function LfPart({ sel }: { sel: Selection }) {
     lfRollover
   );
   const def = METRICS.lf;
+  const last = (shaped?.range ?? sel.range).n - 1;
+  const latest = shaped?.view.values[last] ?? null;
+  const filling = fillingOf(shaped?.range ?? sel.range, true).latest;
+  const latestNote =
+    shaped &&
+    sampleNote(
+      "jobs",
+      shaped.view.counts[last],
+      shaped.view.hitsByBucket[last],
+      filling
+    );
   return (
     <Part cols={3} rows={1} narrower={[4, 12]}>
       <Card
         title={def.title}
         tip={def.tip}
-        caption="of jobs that can run on either"
+        caption={shaped && intervalCaption(shaped.range, latestNote)}
         figure={
-          shaped && <Figure parts={figureParts(shaped.view.figure, "pct")} />
+          shaped && (
+            <MetricFigure
+              range={shaped.range}
+              title={def.title}
+              unit={def.unit}
+              latest={latest}
+              total={shaped.view.figure}
+              latestNote={latestNote}
+              totalNote={sampleNote(
+                "jobs",
+                shaped.view.of,
+                shaped.view.hits,
+                filling
+              )}
+              definition={filling}
+            />
+          )
         }
         status={status}
       >

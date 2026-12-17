@@ -49,6 +49,7 @@ interface Box {
 }
 
 type Shown =
+  | { kind: "comparison"; content: ReactNode; box: Box }
   | {
       kind: "readout";
       content: ReadoutContent;
@@ -136,6 +137,10 @@ export class HoverStore {
     beside: boolean
   ) {
     this.set(null, null, { kind: "words", title, words, box, beside }, owner);
+  }
+
+  compare(owner: unknown, content: ReactNode, box: Box) {
+    this.set(null, null, { kind: "comparison", content, box }, owner);
   }
 
   clear() {
@@ -251,6 +256,27 @@ export function useStillPointer(plot: string, readout: () => ReadoutContent) {
   };
 }
 
+// A new reading on refresh must not leave an older comparison open.
+export function useComparison(description: string, content: ReactNode) {
+  const { store } = useHover();
+  const owner = useMemo(() => ({ description }), [description]);
+  useRelease(store, owner);
+  const show = (event: { currentTarget: HTMLElement }) =>
+    store.compare(owner, content, boxOf(event.currentTarget));
+  const hide = () => store.release(owner);
+  return {
+    onPointerEnter: (event: PointerEvent<HTMLElement>) => {
+      if (event.pointerType !== "touch") show(event);
+    },
+    onPointerLeave: (event: PointerEvent<HTMLElement>) => {
+      if (event.pointerType !== "touch") hide();
+    },
+    onFocus: show,
+    onClick: show,
+    onBlur: hide,
+  };
+}
+
 export function useDefine(title: string, words: string, beside = false) {
   const { store } = useHover();
   const owner = useRef({}).current;
@@ -349,8 +375,17 @@ export function Readout() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") store.clear();
     };
+    const dismiss = () => {
+      if (store.shown?.kind === "comparison") store.clear();
+    };
+    page.addEventListener("pointerdown", dismiss);
+    page.defaultView?.addEventListener("resize", dismiss);
     page.addEventListener("keydown", onKey);
-    return () => page.removeEventListener("keydown", onKey);
+    return () => {
+      page.removeEventListener("pointerdown", dismiss);
+      page.defaultView?.removeEventListener("resize", dismiss);
+      page.removeEventListener("keydown", onKey);
+    };
   }, [store, root]);
   const tip = useRef<HTMLDivElement>(null);
   // Keep last content rendered while fading out.
@@ -375,6 +410,18 @@ export function Readout() {
       if (left < 8) left = x + 14;
       if (left + width > frame.offsetWidth - 8) left = x - 14 - width;
       top = Math.max(shown.box.top - origin.top - 4, y - height / 2);
+    } else if (shown.kind === "comparison") {
+      const box = shown.box;
+      const bottom = box.top + box.height;
+      const screen = frame.ownerDocument.documentElement.clientHeight;
+      left = Math.min(
+        box.left + (box.width - width) / 2 - origin.left,
+        frame.offsetWidth - width - 8
+      );
+      top =
+        (bottom + height + 18 > screen && box.top > screen - bottom
+          ? box.top - height - 10
+          : bottom + 10) - origin.top;
     } else {
       const box = shown.box;
       left = Math.min(
@@ -398,10 +445,13 @@ export function Readout() {
       ref={tip}
       className={`${s.tip} ${shown !== null ? s.tipOn : ""} ${
         drawn?.kind === "words" ? s.tipWords : ""
-      } ${drawn?.kind === "readout" && drawn.content.table ? s.tipWide : ""}`}
+      } ${drawn?.kind === "readout" && drawn.content.table ? s.tipWide : ""} ${
+        drawn?.kind === "comparison" ? s.comparison : ""
+      }`}
       role="status"
       aria-live="off"
     >
+      {drawn?.kind === "comparison" && drawn.content}
       {drawn?.kind === "words" && (
         <>
           {drawn.title && <b className={s.tipHead}>{drawn.title}</b>}

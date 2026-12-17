@@ -13,24 +13,17 @@ import {
   mergeRetry,
   newestDisabledCount,
   newestDisabledWindow,
-  RateSeries,
   strictLag,
   StrictLagRow,
 } from "lib/ciMetrics/data";
 import {
   durationFigure,
   durationText,
-  figureParts,
   int,
   momentText,
   valueText,
 } from "lib/ciMetrics/format";
-import {
-  FRESHNESS,
-  metricBounds,
-  MetricDef,
-  METRICS,
-} from "lib/ciMetrics/metrics";
+import { FRESHNESS, METRICS } from "lib/ciMetrics/metrics";
 import { DAY, MetricsRange, queryTime } from "lib/ciMetrics/range";
 import {
   Level,
@@ -46,11 +39,17 @@ import { Card, Figure, Part, Section } from "../frame";
 import { useStillPointer } from "../hover";
 import {
   CountChart,
+  fillingOf,
   LineChart,
   StackChart,
   Unit,
   ZonedCard,
 } from "../MetricChart";
+import {
+  CURRENT_CAPTION,
+  intervalCaption,
+  MetricFigure,
+} from "../MetricFigure";
 import {
   bucketParams,
   Selection,
@@ -97,11 +96,24 @@ function CommitsChartPart({ sel }: { sel: Selection }) {
   return (
     <Part cols={6} rows={1}>
       <Card
-        title={`${def.title}, by ${range.word}`}
+        title={def.title}
         tip={def.tip}
-        caption="Based on workflows which block viable/strict upgrade"
+        caption={intervalCaption(range, "Push heads")}
+        context="Based on workflows which block viable/strict upgrade"
         figure={
-          fates && <Figure parts={figureParts(fates.total.all, "count")} />
+          fates && (
+            <MetricFigure
+              range={range}
+              title={def.title}
+              unit="count"
+              definition={fillingOf(range, true).latest}
+              latest={FATES.reduce(
+                (n, fate) => n + fates.series[fate][range.n - 1],
+                0
+              )}
+              total={fates.total.all}
+            />
+          )
         }
         status={status}
       >
@@ -150,42 +162,38 @@ function PushCountPart({
   id: "commits" | "reverts";
 }) {
   const { shaped, ...status } = useMainPushes(sel);
-  const def: MetricDef = METRICS[id];
-  const pushes = shaped?.view;
-  const total = pushes
-    ? id === "commits"
-      ? pushes.totalCommits
-      : pushes.totalReverts
-    : null;
-  // Limit applies to the range total figure, not individual columns.
-  const { limit, warn } = metricBounds(
-    id,
-    shaped?.range ?? sel.range,
-    sel.stat
-  );
+  const def = METRICS[id];
   return (
     <Part cols={3} rows={1}>
       <Card
         title={def.title}
         tip={def.tip}
-        caption={
-          pushes &&
-          (id === "commits"
-            ? `in ${int(pushes.totalPushes)} pushes`
-            : "on main · limit 10 a week")
+        caption={shaped && intervalCaption(shaped.range)}
+        figure={
+          shaped && (
+            <MetricFigure
+              range={shaped.range}
+              title={def.title}
+              unit="count"
+              definition={fillingOf(shaped.range, false).latest}
+              latest={shaped.view[id][shaped.range.n - 1]}
+              total={
+                id === "commits"
+                  ? shaped.view.totalCommits
+                  : shaped.view.totalReverts
+              }
+              totalNote={
+                id === "commits"
+                  ? `in ${int(shaped.view.totalPushes)} pushes`
+                  : undefined
+              }
+            />
+          )
         }
-        figure={<Figure parts={figureParts(total, "count")} />}
-        level={levelAt(total, limit, warn)}
         status={status}
       >
         {shaped && (
-          <CountChart
-            id={id}
-            range={shaped.range}
-            values={
-              id === "commits" ? shaped.view.commits : shaped.view.reverts
-            }
-          />
+          <CountChart id={id} range={shaped.range} values={shaped.view[id]} />
         )}
       </Card>
     </Part>
@@ -193,9 +201,6 @@ function PushCountPart({
 }
 
 /* ── A rate or a time with a limit ── */
-
-const shareOf = (rate: RateSeries | null | undefined, noun: string) =>
-  rate && `${int(rate.hits)} of ${int(rate.of)} ${noun}`;
 
 function CommitRedPart({ sel, id }: { sel: Selection; id: "red" | "flaky" }) {
   const { shaped, ...status } = useRangeQuery(
@@ -211,7 +216,6 @@ function CommitRedPart({ sel, id }: { sel: Selection; id: "red" | "flaky" }) {
       sel={sel}
       range={shaped?.range}
       series={rate}
-      caption={shareOf(rate, "commits")}
       status={status}
     />
   );
@@ -231,7 +235,6 @@ function LandingPart({ sel }: { sel: Selection }) {
       sel={sel}
       range={shaped?.range}
       series={shaped?.view}
-      caption={shaped && `of ${int(shaped.view.of)} merges`}
       status={status}
     />
   );
@@ -257,7 +260,6 @@ function ForceMergePart({
       sel={sel}
       range={shaped?.range}
       series={rate}
-      caption={shareOf(rate, "merges")}
       status={status}
     />
   );
@@ -276,7 +278,6 @@ function RetryPart({ sel }: { sel: Selection }) {
       sel={sel}
       range={shaped?.range}
       series={shaped?.view}
-      caption={shareOf(shaped?.view, "merges")}
       status={status}
     />
   );
@@ -295,7 +296,6 @@ function LagPart({ sel }: { sel: Selection }) {
   );
   const rows = now.loaded?.rows;
   const lag = shaped?.view;
-  const peak = lag && `peak ${valueText(lag.peak, "h")}`;
   return (
     <ZonedCard
       id="lag"
@@ -303,14 +303,6 @@ function LagPart({ sel }: { sel: Selection }) {
       range={shaped?.range}
       series={lag}
       now={rows && rows.length ? Number(rows[0].strict_lag_sec) / 3600 : null}
-      caption={
-        // The corner holds the lag now: the range's statistic is said here,
-        // once where it is the peak itself.
-        lag &&
-        (sel.stat === "p100"
-          ? peak
-          : `${sel.stat} ${valueText(lag.figure, "h")} · ${peak}`)
-      }
       status={settled(now, history)}
     />
   );
@@ -391,11 +383,21 @@ function DisabledPart({ sel }: { sel: Selection }) {
       <Card
         title={def.title}
         tip={def.tip}
-        caption={
-          shaped &&
-          `+${int(shaped.view.added)} new, −${int(shaped.view.removed)} removed`
+        caption={CURRENT_CAPTION}
+        figure={
+          shaped && (
+            <MetricFigure
+              title={def.title}
+              range={shaped.range}
+              unit="count"
+              latest={count}
+              now
+              total={`+${int(shaped.view.added)} new · −${int(
+                shaped.view.removed
+              )} removed`}
+            />
+          )
         }
-        figure={<Figure parts={figureParts(count, "count")} word="now" />}
         status={settled(query, newest)}
       >
         {shaped && (
