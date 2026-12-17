@@ -18,8 +18,9 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   `misc.greenlight_pr_state`, and dispatch the reviewer workflow
   (`greenlight-pr-review.yml` on `pytorch/test-infra`) for new or changed eligible PRs. A full tick
   lists every open PR — on every tick until one completes, and again 15 minutes (less 30 s of
-  tolerance) after the start of the last full tick that completed — and the fast ticks between list
-  the PRs updated inside the review window plus the open `Reverted`-labelled PRs. A PR whose place in
+  tolerance) after the start of the last full tick that completed (a capped scan cut short by its
+  soft deadline or `--max` cap completes once every unfinished-review PR was decided and dispatched,
+  or held back by a filled cap) — and the fast ticks between list the PRs updated inside the review window plus the open `Reverted`-labelled PRs. A PR whose place in
   GitHub's updated order lags its `updated_at`, and an idle PR reverted only by its recorded row, wait
   for the next full tick; so does a PR idle longer than the review window (24 h by default) whose
   review is unfinished: a failed, cancelled or stuck one is retried at the first full tick after its
@@ -30,7 +31,7 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
   or has no rows for the repo, the tick lists from GitHub, in full once 15 minutes have passed since
   the last full tick. Once a listing tick's fan-out finishes, the
   process keeps only the fingerprint results that tick reused and those it fetched (a hash only when
-  read at the listed head) when the listed `updated_at` was at least two minutes old at the clock
+  read at the listed head), plus those of the listed PRs it left unchecked, when the listed `updated_at` was at least two minutes old at the clock
   read after the listing, before the fan-out, keyed on that `updated_at`, the listed head and the
   merge-authorized login set (on a feed tick also the PR's count of review and comment events); a fast tick decides a PR whose key is unchanged on its kept result and
   fingerprints afresh any PR that would dispatch, so a dispatch never carries a cached head or hash.
@@ -207,7 +208,7 @@ the scan flags `--repo`, `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 | `PYTORCH_GREENLIGHT_DRCI_POKE_DELAY_SECONDS` | `10` | `drci-poke` waits this long for state ingestion before the request (`0` = no wait); `review`'s own poke always waits zero |
 | `PYTORCH_GREENLIGHT_DRCI_TOKEN` | unset | Dr. CI endpoint key for `drci-poke` and `review`'s dispatch poke (`DRCI_BOT_KEY`); unset skips the poke |
 | `PYTORCH_GREENLIGHT_DRCI_INTERNAL_TOKEN` | unset | Optional `x-hud-internal-bot` header value for either poke (`HUD_API_TOKEN`); clears HUD's bot challenge, not an endpoint credential |
-| `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | `greenlight-scan` Lambda only: dispatch cap for the scheduled pass, passed through as `review --max` (`0` fingerprints nothing afresh and dispatches nothing; the scan still lists, still revokes on reverted or ineligible PRs, and still runs its `GL/*` label pass, which then supersedes a human-decided PR only on a fast tick, from its kept result). Non-negative integer, with no upper bound enforced — roughly 30-50 is what fits the 300 s timeout; elsewhere use `--max` |
+| `PYTORCH_GREENLIGHT_MAX_DISPATCHES_PER_SCAN` | `30` | `greenlight-scan` Lambda only: dispatch cap for the scheduled pass, passed through as `review --max` (`0` fingerprints nothing afresh and dispatches nothing; the scan still lists, still revokes on reverted or ineligible PRs, and still runs its `GL/*` label pass, which then supersedes a human-decided PR only on a fast tick, from its kept result). Non-negative integer, with no upper bound enforced; the soft deadline defers what does not fit to the next tick; elsewhere use `--max` |
 | `PYTORCH_GREENLIGHT_STATE_TABLE` | unset (required) | `greenlight-scan` Lambda only: DynamoDB table for leases, the rate-limit latch, discovery and per-repo scan state |
 | `PYTORCH_GREENLIGHT_MAX_WORKERS` | `8` | `greenlight-scan` Lambda only: repo workers running at once (reserved concurrency = this + 2) |
 | `PYTORCH_GREENLIGHT_DISCOVERY_TTL_SECONDS` | `600` | `greenlight-scan` Lambda only: how long the planner reuses its configured-repo list |
@@ -225,7 +226,11 @@ In production the scheduled scan runs as the `greenlight-scan` AWS Lambda
 (`pytorch-gha-infra-2`, `us-east-1`, EventBridge `rate(2 minutes)`), not via the CLI or a GHA
 workflow: each tick's planner invokes one worker per configured repo with no live lease (at most
 `PYTORCH_GREENLIGHT_MAX_WORKERS`), every repo through the same path, state in the DynamoDB table
-`PYTORCH_GREENLIGHT_STATE_TABLE` ([REPOS.md](REPOS.md) "Which repos the scheduled scan serves"). The zip ships in test-infra's shared lambda release: a push to `main` touching
+`PYTORCH_GREENLIGHT_STATE_TABLE` ([REPOS.md](REPOS.md) "Which repos the scheduled scan serves"),
+checkpointed during the tick. A capped scan runs as a per-PR pipeline (eligibility checks feeding
+fingerprints, one dispatch thread dispatching as decisions come), and each worker's lease and soft
+deadline follow the time its invocation has left, so a slow tick still dispatches and saves its
+state before the function timeout (README "Deployment"). The zip ships in test-infra's shared lambda release: a push to `main` touching
 `greenlight/**` cuts a `v<timestamp>` tag whose Release carries `greenlight-scan.zip` alongside
 the other lambda zips -> pin that tag in the `pytorch-gha-infra-2` `runners/common/Terrafile`
 -> `terraform apply` in `runners/regions/us-east-1`.

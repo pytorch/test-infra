@@ -16,3 +16,10 @@ When you change a query's SQL, you MUST also:
   fixed parameters that return rows. If they differ, keep the baseline and say so.
 - If you cannot run queries, make only the requested change and say it is unoptimised
   and unverified. Never claim a speedup or an equivalence you did not measure.
+
+## ClickHouse migrations
+
+Never pass `--dangerously-and-irreversibly-migrate-database` to
+`clickhouse_db_schema/migrate.py`: with it, `apply --execute` changes a real
+database, and a human decides when production is migrated. Without it,
+everything runs in the `fortesting` sandbox.

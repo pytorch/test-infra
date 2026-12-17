@@ -286,11 +286,14 @@ cohort keeps an approval already given until it is dismissed by hand.
   listings themselves; `change_feed.py`: the ClickHouse change feed.
 - `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke);
   `review_finish.py`: its optional work (fingerprint fan-out, dispatch, label pass, refusals) and
-  its error aggregation.
+  its error aggregation; `scan_pipeline.py`: a capped listing scan's per-PR pipeline (eligibility
+  checks feeding the fingerprint pool, one dispatch thread dispatching as decisions come).
 - `drain.py`: the `off` drain; `drain_pass.py`: one pass of it, its stored form and the stored-form
   helpers; `scan_memory.py` keeps its progress between ticks.
 - `snapshot_cache.py`: the TTL cache each repo's eligibility source is read through.
-- `lambda_handler.py`: the scheduled planner and the per-repo worker; `discovery.py` finds the
+- `lambda_handler.py`: the scheduled planner and the per-repo worker, its lease and soft deadline
+  sized from the invocation's remaining time; `lambda_state.py` saves and seeds its scan memory and
+  eligibility snapshot; `discovery.py` finds the
   configured repos; `scan_store.py` keeps the leases, the rate-limit latch, the native-stack lookup's
   sticky fallback, the discovery answer and each repo's scan memory and eligibility snapshot in
   DynamoDB; `quota.py` gates every GitHub request on the shared rate-limit latch.

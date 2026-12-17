@@ -163,17 +163,29 @@ class ScanMemory:
         """Whether any drain state is held: the off switch seen, a pass under way, or a completed drain."""
         return self._off_since is not None or self._drain_pass is not None or self._drain_completed_by is not None
 
-    def to_bytes(self) -> bytes:
+    def to_bytes(
+        self,
+        *,
+        include_fingerprints: bool = True,
+        include_bases: bool = True,
+        mark_full_tick_at: datetime | None = None,
+    ) -> bytes:
         """Every field, as versioned gzip-compressed JSON; each distinct approvers digest is stored once, and a
-        cold approval-backing memory is left out."""
+        cold approval-backing memory is left out.
+
+        ``include_fingerprints=False`` stores no fingerprint result, ``include_bases=False`` no accepted base, and
+        ``mark_full_tick_at`` stores that full-tick start instead of the memory's; none changes the memory itself.
+        """
         digests: dict[str, int] = {}
-        rows = [_row(number, entry, digests) for number, entry in self._fingerprints.items()]
+        fingerprints = self._fingerprints.items() if include_fingerprints else ()
+        rows = [_row(number, entry, digests) for number, entry in fingerprints]
+        started = self._last_full_tick_started if mark_full_tick_at is None else mark_full_tick_at
         form: dict[str, Any] = {
             "version": MEMORY_FORMAT_VERSION,
-            "last_full_tick_started": or_none(self._last_full_tick_started, to_us),
+            "last_full_tick_started": or_none(started, to_us),
             "digests": list(digests),
             "fingerprints": rows,
-            "bases": [[number, *key] for number, key in self._bases.items()],
+            "bases": [[number, *key] for number, key in self._bases.items()] if include_bases else [],
             "off_since": or_none(self._off_since, to_us),
             "drain_passes": self._drain_passes,
             "drain_pass": None if self._drain_pass is None else drain_pass_form(self._drain_pass),
@@ -188,19 +200,16 @@ class ScanMemory:
             form["backing"] = backing_form(self.backing)
         return gzip.compress(json.dumps(form, separators=(",", ":")).encode(), mtime=0)
 
-    def bounded_bytes(self, limit: int, *, name: str) -> bytes:
-        """``to_bytes`` within ``limit`` bytes where the caches allow: past it the kept fingerprint results go, then
-        the accepted bases, each logged against ``name``; what is left is returned whatever its size."""
-        data = self.to_bytes()
-        for what, drop in (
-            ("its kept fingerprints", self.clear_fingerprints),
-            ("its accepted bases", self.clear_bases),
-        ):
+    def bounded_bytes(self, limit: int, *, name: str, mark_full_tick_at: datetime | None = None) -> bytes:
+        """``to_bytes`` within ``limit`` bytes where the caches allow: past it without the kept fingerprint results,
+        then without the accepted bases too, each logged against ``name``; what is left is returned whatever its
+        size. The memory itself is never changed, so a running tick keeps its caches either way."""
+        data = self.to_bytes(mark_full_tick_at=mark_full_tick_at)
+        for what, bases in (("its kept fingerprints", True), ("its kept fingerprints and accepted bases", False)):
             if len(data) <= limit:
                 break
             logger.warning("Scan memory of %s is %d bytes; saving it without %s", name, len(data), what)
-            drop()
-            data = self.to_bytes()
+            data = self.to_bytes(include_fingerprints=False, include_bases=bases, mark_full_tick_at=mark_full_tick_at)
         return data
 
     @classmethod

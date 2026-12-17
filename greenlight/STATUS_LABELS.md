@@ -54,7 +54,8 @@ has moved off the reviewed one or that carries `Reverted` to the scan.
 
 At scan time, every listing tick that reaches its dispatch phase without a rate limit runs a label
 pass after its dispatches and before it raises for the PRs that failed: a paused tick (`--max 0`)
-too, a `--pr` run never. The pass judges the listed PRs that are reverted, labelled `Stale`, or kept
+too, a `--pr` run never, nor a Lambda tick past its soft deadline's dispatch cutoff or left with a
+fingerprint or a dispatch still running. The pass judges the listed PRs that are reverted, labelled `Stale`, or kept
 by the review window (updated inside it, or with an in-flight or retry-eligible review), reads their
 latest non-shadow rows in one ClickHouse query, and supersedes, restores or re-applies their labels.
 It restores a label someone removed on every PR it judges whose row above names labels. Any other
@@ -62,7 +63,8 @@ PR, closed or draft, by an author outside the evaluation cohort, or idle, keeps 
 and so does a listed PR the pass finds closed when it fetches it.
 
 A human decision comes to light only when a PR is fingerprinted. A paused tick fingerprints nothing,
-and a tick that reaches its `--max` cap stops fingerprinting there, so on those ticks the pass
+and a tick that reaches its `--max` cap or soft deadline stops fingerprinting (and checking
+eligibility) there, so on those ticks the pass
 supersedes an unfingerprinted PR as human-decided only on a skip taken from a kept fingerprint
 result (logged `cached`), which only fast ticks reuse.
 

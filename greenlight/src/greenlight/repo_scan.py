@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from greenlight.approval_backing import BackingReport
     from greenlight.config import Config
     from greenlight.github_types import IdentityClient
+    from greenlight.guards import ScanDeadline
     from greenlight.merge_authz import MergeRulesSnapshot
     from greenlight.repo_config import Eligibility, MinimumRole, RepoEntry, Settings
     from greenlight.review_finish import BuildClient
@@ -196,17 +197,18 @@ def _check_backing(
     errors: list[str],
     *,
     run_backing: Callable[..., BackingReport],
-    deadline: float | None,
-    monotonic: Callable[[], float],
+    deadline: ScanDeadline | None,
     **check_kwargs: Any,
 ) -> BackingReport | None:
     """Run ``entry``'s approval-backing check, its report's errors added to ``errors``; None when it raised.
 
-    It starts no read ``BACKING_DEADLINE`` from now, nor past ``deadline`` (None: no worker deadline).
+    It starts no read ``BACKING_DEADLINE`` from now, nor past ``deadline``'s eligibility cutoff (None: no soft
+    deadline), on that deadline's clock.
     """
+    monotonic = time.monotonic if deadline is None else deadline.monotonic
     limit = monotonic() + BACKING_DEADLINE.total_seconds()
     if deadline is not None:
-        limit = min(limit, deadline)
+        limit = min(limit, deadline.authority_at)
     try:
         report = run_backing(config, entry=entry, memory=memory, deadline=limit, monotonic=monotonic, **check_kwargs)
     except IterationTimeout:
@@ -252,8 +254,8 @@ def scan_repo(
     run_backing: Callable[..., BackingReport] = approval_backing.check,
     build_eligibility_github: Callable[[str], Github] | None = None,
     on_memory_checkpoint: Callable[[ScanMemory], None] | None = None,
-    deadline: float | None = None,
-    monotonic: Callable[[], float] = time.monotonic,
+    deadline: ScanDeadline | None = None,
+    on_eligibility_checkpoint: Callable[[], None] | None = None,
     **review_kwargs: Any,
 ) -> None:
     """Scan ``repo`` once as its config says.
@@ -262,8 +264,9 @@ def scan_repo(
     when given, builds every eligibility refresh's client from the token, the primary's included; without it
     ``eligibility_client`` picks. ``on_memory_checkpoint`` gets the memory once a drain it held is cleared,
     and after an approval-backing check, before any review: what it raises stops the scan. ``deadline`` is the
-    worker's, on ``monotonic``, or None; when given it bounds the backing check and, after one ran, goes to
-    ``review.run``: a scan with no backing check keeps its review unbounded.
+    scan's soft deadline, handed to the review and the drain and bounding the backing check (None: no deadline).
+    ``on_eligibility_checkpoint`` is called each time the review has resolved its eligibility snapshot, so the
+    caller can persist a refreshed one early.
     """
     validate_repo(repo)
     token = config.github_token
@@ -290,7 +293,9 @@ def scan_repo(
             logger.warning("%s is off: --pr reviews nothing", repo)
         else:
             memory.clear_backing()
-            report = run_drain(config, repo=repo, memory=memory, bot_login=bot_login, build_github=build_github)
+            report = run_drain(
+                config, repo=repo, memory=memory, bot_login=bot_login, build_github=build_github, deadline=deadline
+            )
             if report.failed:
                 errors.append(f"the drain failed on {len(report.failed)} PR(s): {list(report.failed)}")
         _raise_any(repo, errors)
@@ -309,7 +314,6 @@ def scan_repo(
             errors,
             run_backing=run_backing,
             deadline=deadline,
-            monotonic=monotonic,
             bot_login=bot_login,
             build_github=build_github,
         )
@@ -319,8 +323,6 @@ def scan_repo(
             logger.error("%s: %s", repo, refusal)
             errors.append(refusal)
             optional = False
-        if deadline is not None:
-            review_kwargs["deadline"] = deadline
     elif memory is not None:
         memory.clear_backing()
     cache = eligibility_cache(eligibility_caches, entry, config.merge_rules_ttl_seconds)
@@ -328,6 +330,13 @@ def scan_repo(
         build_eligibility_client = eligibility_client(entry, token)
     else:
         build_eligibility_client = functools.partial(build_eligibility_github, token)
+
+    def resolve_merge_rules() -> MergeRulesSnapshot:
+        snapshot = cache.snapshot(build_eligibility_client)
+        if on_eligibility_checkpoint is not None:
+            on_eligibility_checkpoint()
+        return snapshot
+
     run_review(
         config,
         entry=entry,
@@ -335,8 +344,9 @@ def scan_repo(
         pr=pr,
         bot_login=bot_login,
         build_github=build_github,
-        resolve_merge_rules=lambda: cache.snapshot(build_eligibility_client),
+        resolve_merge_rules=resolve_merge_rules,
         memory=memory,
+        deadline=deadline,
         **review_kwargs,
     )
     _raise_any(repo, errors)

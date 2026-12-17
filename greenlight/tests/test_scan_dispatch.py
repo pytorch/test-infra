@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import pytest
+from github import RateLimitExceededException
 
 from greenlight import scan_dispatch, scan_runner
 from greenlight.constants import TARGET_REPO
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.state import PRState
+from tests.test_guards import FakeClock, make_deadline
 
 if TYPE_CHECKING:
     from github import Github
@@ -355,61 +358,456 @@ def test_dispatch_pending_dispatches_and_records_on_the_scanned_repo():
     assert dispatched == emitted == ["pytorch/vision"]
 
 
+class _Client:
+    def __init__(self) -> None:
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+class _Consumed:
+    """Dispatch, emit and poke doubles for a ``DispatchConsumer``; records which thread each ran on."""
+
+    def __init__(self, *, fail: dict[int, Exception] | None = None) -> None:
+        self.fail = fail or {}
+        self.events: list[str] = []
+        self.threads: set[str] = set()
+
+    def dispatch(
+        self, _client: object, number: int, _head_sha: str, _eval_hash: str, _ref: str, *, shadow: bool, repo: str
+    ) -> None:
+        self.threads.add(threading.current_thread().name)
+        self.events.append(f"dispatch:{number}")
+        if number in self.fail:
+            raise self.fail[number]
+
+    def emit(self, *, pr_number, **_kwargs):
+        self.events.append(f"emit:{pr_number}")
+
+    def poke(self, pr_number: int) -> None:
+        self.events.append(f"poke:{pr_number}")
+
+
+def _consumer(
+    run: _Consumed,
+    *,
+    client: _Client | None = None,
+    cancel_event: threading.Event | None = None,
+    deadline: ScanDeadline | None = None,
+    dispatch: scan_dispatch.DispatchFn | None = None,
+    emit: Any = None,
+    poke: Any = None,
+) -> scan_dispatch.DispatchConsumer:
+    return scan_dispatch.DispatchConsumer(
+        cast("Github", client or _Client()),
+        repo=TARGET_REPO,
+        ref="main",
+        dispatch=dispatch or run.dispatch,
+        emit_dispatched=emit or run.emit,
+        poke=poke or run.poke,
+        cancel_event=cancel_event or threading.Event(),
+        deadline=deadline,
+    )
+
+
+def test_the_consumer_dispatches_in_queue_order_on_its_own_thread_and_closes_its_client():
+    run = _Consumed()
+    client = _Client()
+    consumer = _consumer(run, client=client)
+    consumer.put(_candidate(2, run_id=None), False)
+    consumer.put(_candidate(1, run_id=None), True)
+
+    assert consumer.finish() is True
+
+    # FIFO, not staleness order; the shadow PR gets its marker but no poke.
+    assert run.events == ["dispatch:2", "emit:2", "poke:2", "dispatch:1", "emit:1"]
+    assert run.threads == {"greenlight-dispatch"}
+    assert consumer.failed == []
+    assert client.closed == 1
+
+
+def test_a_failed_dispatch_is_counted_and_the_consumer_goes_on():
+    run = _Consumed(fail={1: RuntimeError("dispatch boom")})
+    cancel_event = threading.Event()
+    consumer = _consumer(run, cancel_event=cancel_event)
+    consumer.put(_candidate(1, run_id=None), False)
+    consumer.put(_candidate(2, run_id=None), False)
+
+    assert consumer.finish() is True
+
+    assert consumer.failed == [1]
+    assert consumer.sent == {1, 2}
+    assert run.events == ["dispatch:1", "dispatch:2", "emit:2", "poke:2"]
+    assert not cancel_event.is_set()
+
+
+def test_a_rate_limited_dispatch_sets_the_cancel_event_and_defers_everything_after_it(caplog):
+    run = _Consumed(fail={1: RateLimitExceededException(403)})
+    cancel_event = threading.Event()
+    consumer = _consumer(run, cancel_event=cancel_event)
+    consumer.put(_candidate(1, run_id=None), False)
+    consumer.put(_candidate(2, run_id=None), False)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert consumer.finish() is True
+
+    assert cancel_event.is_set()
+    assert consumer.failed == [1]
+    assert run.events == ["dispatch:1"]
+    assert "deferred PR #2 dispatch: rate limit hit" in caplog.text
+
+
+def test_the_consumer_defers_whatever_is_still_queued_at_the_dispatch_cutoff(caplog):
+    clock = FakeClock(100.0)
+    run = _Consumed()
+
+    def dispatch(client, number, head_sha, eval_hash, ref, *, shadow, repo):
+        run.dispatch(client, number, head_sha, eval_hash, ref, shadow=shadow, repo=repo)
+        clock.now = 260.0
+
+    consumer = _consumer(run, deadline=make_deadline(clock), dispatch=dispatch)
+    for number in (1, 2, 3):
+        consumer.put(_candidate(number, run_id=None), False)
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert consumer.finish() is True
+
+    # PR1's dispatch went out before the cutoff passed, so it is marked and poked; PRs 2 and 3 are left
+    # for the next tick: no marker, not failed.
+    assert run.events == ["dispatch:1", "emit:1", "poke:1"]
+    assert consumer.failed == []
+    assert consumer.sent == {1}
+    assert "deferred PR #2 dispatch: soft deadline reached" in caplog.text
+    assert "deferred PR #3 dispatch: soft deadline reached" in caplog.text
+
+
+def test_an_aborted_consumer_defers_everything_still_queued(caplog):
+    run = _Consumed()
+    client = _Client()
+    started = threading.Event()
+    release = threading.Event()
+
+    def dispatch(client_, number, head_sha, eval_hash, ref, *, shadow, repo):
+        started.set()
+        assert release.wait(timeout=5)
+        run.dispatch(client_, number, head_sha, eval_hash, ref, shadow=shadow, repo=repo)
+
+    consumer = _consumer(run, client=client, dispatch=dispatch)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        consumer.put(_candidate(2, run_id=None), False)
+        assert started.wait(timeout=5)
+        release.set()
+        with caplog.at_level(logging.INFO, logger="greenlight"):
+            consumer.abort()
+    finally:
+        release.set()
+
+    # PR1's POST was already out when the scan gave up, so it is fenced: no marker, no poke.
+    assert run.events == ["dispatch:1"]
+    assert "deferred PR #2 dispatch: the scan stopped waiting for its dispatches" in caplog.text
+    assert client.closed == 1
+
+
+def test_a_hung_dispatch_times_the_join_out_and_its_late_return_is_fenced(caplog):
+    clock = FakeClock(100.0)
+    run = _Consumed()
+    client = _Client()
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    def dispatch(client_, number, head_sha, eval_hash, ref, *, shadow, repo):
+        run.dispatch(client_, number, head_sha, eval_hash, ref, shadow=shadow, repo=repo)
+        clock.now = 290.0
+        in_flight.set()
+        assert release.wait(timeout=5)
+
+    consumer = _consumer(run, client=client, deadline=make_deadline(clock), dispatch=dispatch)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        consumer.put(_candidate(2, run_id=None), False)
+        assert in_flight.wait(timeout=5)
+        with caplog.at_level(logging.INFO, logger="greenlight"):
+            # Past the poke cutoff the join gives up at once: PR1's outcome is unknown, so it is failed.
+            assert consumer.finish() is False
+            assert consumer.failed == [1]
+            release.set()
+            consumer._thread.join(timeout=5)
+    finally:
+        release.set()
+
+    assert not consumer._thread.is_alive()
+    assert run.events == ["dispatch:1"]
+    assert consumer.failed == [1]
+    assert consumer.sent == frozenset()
+    assert "PR #1: dispatched after the scan stopped waiting for it" in caplog.text
+    assert "deferred PR #2 dispatch: the scan stopped waiting for its dispatches" in caplog.text
+    assert client.closed == 1
+
+
+def test_a_dispatch_failing_after_the_join_timed_out_is_counted_once():
+    clock = FakeClock(100.0)
+    run = _Consumed()
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    def dispatch(_client, _number, _head_sha, _eval_hash, _ref, *, shadow, repo):
+        clock.now = 290.0
+        in_flight.set()
+        assert release.wait(timeout=5)
+        raise RuntimeError("dispatch boom")
+
+    consumer = _consumer(run, deadline=make_deadline(clock), dispatch=dispatch)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        assert in_flight.wait(timeout=5)
+        assert consumer.finish() is False
+        release.set()
+        consumer._thread.join(timeout=5)
+    finally:
+        release.set()
+
+    assert consumer.failed == [1]
+
+
 @pytest.mark.parametrize(
-    ("deadline", "dispatched_prs"),
-    [
-        pytest.param(None, [1, 2, 3], id="no-deadline"),
-        pytest.param(2.0, [1, 2], id="reached-after-two"),
-        pytest.param(0.0, [], id="already-past"),
-    ],
+    "error", [IterationTimeout("iteration exceeded"), RuntimeError("poke boom")], ids=["timeout", "crash"]
 )
-def test_dispatch_pending_starts_no_dispatch_once_the_worker_deadline_is_reached(caplog, deadline, dispatched_prs):
-    dispatched: list[int] = []
-    emitted: list[int] = []
+def test_an_exception_escaping_an_item_ends_the_thread_and_finish_raises_it(error, caplog):
+    run = _Consumed()
+    client = _Client()
 
-    def dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
-        dispatched.append(number)
+    def poke(_pr_number: int) -> None:
+        raise error
 
-    pending = [_candidate(1, run_id=None), _candidate(2, run_id=None), _candidate(3, run_id=None)]
+    consumer = _consumer(run, client=client, poke=poke)
+    consumer.put(_candidate(1, run_id=None), False)
+    consumer.put(_candidate(2, run_id=None), False)
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"), pytest.raises(type(error)):
+        consumer.finish()
+
+    assert run.events == ["dispatch:1", "emit:1"]
+    assert "the dispatch thread failed" in caplog.text
+    assert client.closed == 1
+
+
+def test_an_aborted_consumer_logs_but_does_not_raise_what_ended_its_thread(caplog):
+    run = _Consumed()
+    crashing = threading.Event()
+
+    def poke(_pr_number: int) -> None:
+        crashing.set()
+        raise RuntimeError("poke boom")
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        consumer = _consumer(run, poke=poke)
+        consumer.put(_candidate(1, run_id=None), False)
+        assert crashing.wait(timeout=5)
+        consumer.abort()
+
+    assert not consumer._thread.is_alive()
+    assert "the dispatch thread failed: poke boom" in caplog.text
+
+
+def test_an_abort_with_a_deadline_waits_no_longer_than_the_poke_cutoff():
+    clock = FakeClock(100.0)
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    def dispatch(client_, number, head_sha, eval_hash, ref, *, shadow, repo):
+        clock.now = 300.0
+        in_flight.set()
+        assert release.wait(timeout=5)
+
+    consumer = _consumer(_Consumed(), deadline=make_deadline(clock), dispatch=dispatch)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        assert in_flight.wait(timeout=5)
+        # Past the poke cutoff the abort's join gives up at once instead of waiting out its 30 s.
+        consumer.abort()
+        assert consumer._thread.is_alive()
+        assert consumer.failed == [1]
+    finally:
+        release.set()
+    consumer._thread.join(timeout=5)
+    assert not consumer._thread.is_alive()
+
+
+def test_a_join_timing_out_with_nothing_in_flight_counts_as_ended_and_fails_no_pr(monkeypatch, caplog):
+    clock = FakeClock(290.0)
+    busy = threading.Event()
+    release = threading.Event()
+    consumer = _consumer(_Consumed(), deadline=make_deadline(clock))
+
+    def stuck_between_items(_candidate: object, _shadow: bool) -> None:
+        busy.set()
+        assert release.wait(timeout=5)
+
+    monkeypatch.setattr(consumer, "_handle", stuck_between_items)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        assert busy.wait(timeout=5)
+        with caplog.at_level(logging.WARNING, logger="greenlight"):
+            assert consumer.finish() is True
+    finally:
+        release.set()
+    consumer._thread.join(timeout=5)
+
+    # Nothing was in flight when the join gave up, so no PR fails and no dispatch is reported stuck.
+    assert consumer.failed == []
+    assert "stopped waiting for the dispatch thread" not in caplog.text
+
+
+def test_an_interrupted_join_aborts_the_consumer_and_defers_what_is_still_queued(monkeypatch, caplog):
+    run = _Consumed()
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    def dispatch(client_, number, head_sha, eval_hash, ref, *, shadow, repo):
+        in_flight.set()
+        assert release.wait(timeout=5)
+        run.dispatch(client_, number, head_sha, eval_hash, ref, shadow=shadow, repo=repo)
+
+    def alarm(_timeout: float | None = None) -> None:
+        raise IterationTimeout("iteration exceeded")
+
+    consumer = _consumer(run, dispatch=dispatch)
+    join = consumer._thread.join
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        consumer.put(_candidate(2, run_id=None), False)
+        assert in_flight.wait(timeout=5)
+        monkeypatch.setattr(consumer._thread, "join", alarm)
+        with pytest.raises(IterationTimeout):
+            consumer.finish()
+    finally:
+        release.set()
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        failed = scan_dispatch._dispatch_pending(
-            _CLIENT,
-            pending,
-            repo=TARGET_REPO,
-            ref="main",
-            max_dispatches=None,
-            dispatch=dispatch,
-            emit_dispatched=lambda **kwargs: emitted.append(kwargs["pr_number"]),
-            poke=_noop_poke,
-            shadow_for_pr=_never_shadow,
-            deadline=deadline,
-            monotonic=lambda: float(len(dispatched)),
-        )
+        join(timeout=5)
 
-    assert (failed, dispatched, emitted) == ([], dispatched_prs, dispatched_prs)
-    deferred = [number for number in (1, 2, 3) if number not in dispatched_prs]
-    for number in deferred:
-        assert f"deferred PR #{number} dispatch: the worker deadline has passed" in caplog.text
-    assert "--max cap reached" not in caplog.text
+    # The SIGALRM-style interruption left the join, so the thread must not keep dispatching for a scan
+    # that unwound: PR1's POST is fenced and the queued PR2 is deferred, not dispatched.
+    assert run.events == ["dispatch:1"]
+    assert "deferred PR #2 dispatch: the scan stopped waiting for its dispatches" in caplog.text
 
 
-def test_dispatch_pending_defers_past_the_cap_and_the_deadline_each_with_its_own_reason(caplog):
-    pending = [_candidate(number, run_id=None) for number in (1, 2, 3)]
-    with caplog.at_level(logging.INFO, logger="greenlight"):
-        scan_dispatch._dispatch_pending(
-            _CLIENT,
-            pending,
-            repo=TARGET_REPO,
-            ref="main",
-            max_dispatches=2,
-            dispatch=lambda *_args, **_kwargs: None,
-            emit_dispatched=lambda **_kwargs: None,
-            poke=_noop_poke,
-            shadow_for_pr=_never_shadow,
-            deadline=0.0,
-            monotonic=lambda: 0.0,
-        )
+def test_a_crash_the_join_timed_out_on_is_raised_and_fails_no_dispatched_pr():
+    clock = FakeClock(100.0)
+    run = _Consumed()
+    closing = threading.Event()
+    release = threading.Event()
 
-    assert "deferred PR #1 dispatch: the worker deadline has passed" in caplog.text
-    assert "deferred PR #2 dispatch: the worker deadline has passed" in caplog.text
-    assert "deferred PR #3 dispatch: --max cap reached" in caplog.text
+    class _SlowClose(_Client):
+        def close(self) -> None:
+            closing.set()
+            assert release.wait(timeout=5)
+            super().close()
+
+    def poke(_pr_number: int) -> None:
+        clock.now = 290.0
+        raise RuntimeError("poke boom")
+
+    consumer = _consumer(run, client=_SlowClose(), deadline=make_deadline(clock), poke=poke)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        assert closing.wait(timeout=5)
+        # The thread recorded its crash but is still closing its client when the join gives up: the
+        # crash is raised, and PR1, whose dispatch went out, is not reported as a failed dispatch.
+        with pytest.raises(RuntimeError, match="poke boom"):
+            consumer.finish()
+        assert consumer.failed == []
+    finally:
+        release.set()
+    consumer._thread.join(timeout=5)
+    assert not consumer._thread.is_alive()
+
+
+def test_an_idle_consumer_past_the_poke_cutoff_is_not_waited_for_and_counts_as_ended(monkeypatch, caplog):
+    consumer = _consumer(_Consumed(), deadline=make_deadline(FakeClock(290.0)))
+    join = consumer._thread.join
+    timeouts: list[float | None] = []
+
+    def returns_before_the_thread_ends(timeout: float | None = None) -> None:
+        timeouts.append(timeout)
+
+    monkeypatch.setattr(consumer._thread, "join", returns_before_the_thread_ends)
+
+    # No time is left, so the join waits nothing past the hard timeout; the thread had nothing in
+    # flight, so the scan counts it as ended and it leaves on its sentinel.
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert consumer.finish() is True
+    join(timeout=5)
+    assert timeouts == [0.0]
+    assert consumer.failed == []
+    assert "stopped waiting for the dispatch thread" not in caplog.text
+
+
+@pytest.mark.parametrize("how", ["interrupted", "timed-out"])
+def test_an_abort_after_the_finish_join_gave_up_does_not_join_again(monkeypatch, how):
+    clock = FakeClock(100.0)
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    def dispatch(client_, number, head_sha, eval_hash, ref, *, shadow, repo):
+        clock.now = 290.0
+        in_flight.set()
+        assert release.wait(timeout=5)
+
+    consumer = _consumer(_Consumed(), deadline=make_deadline(clock), dispatch=dispatch)
+    join = consumer._thread.join
+    joins: list[float | None] = []
+
+    def recording_join(timeout: float | None = None) -> None:
+        joins.append(timeout)
+        if how == "interrupted":
+            raise IterationTimeout("iteration exceeded")
+        join(timeout)
+
+    monkeypatch.setattr(consumer._thread, "join", recording_join)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        assert in_flight.wait(timeout=5)
+        if how == "interrupted":
+            with pytest.raises(IterationTimeout):
+                consumer.finish()
+        else:
+            assert consumer.finish() is False
+        # The scan's error path aborts the consumer after that; a second join of up to 30 s would eat
+        # into the CLI watchdog's grace period.
+        consumer.abort()
+    finally:
+        release.set()
+    join(timeout=5)
+
+    assert joins == [0.0]
+
+
+def test_a_crash_is_raised_even_when_the_join_gives_up_while_the_thread_still_logs_it(monkeypatch):
+    clock = FakeClock(100.0)
+    logging_it = threading.Event()
+    release = threading.Event()
+    log_error = scan_dispatch.logger.error
+
+    def stalled_error(message: str, *args: object, **kwargs: Any) -> None:
+        if message.startswith("the dispatch thread failed"):
+            logging_it.set()
+            assert release.wait(timeout=5)
+        log_error(message, *args, **kwargs)
+
+    def poke(_pr_number: int) -> None:
+        clock.now = 290.0
+        raise RuntimeError("poke boom")
+
+    monkeypatch.setattr(scan_dispatch.logger, "error", stalled_error)
+    consumer = _consumer(_Consumed(), deadline=make_deadline(clock), poke=poke)
+    try:
+        consumer.put(_candidate(1, run_id=None), False)
+        assert logging_it.wait(timeout=5)
+        with pytest.raises(RuntimeError, match="poke boom"):
+            consumer.finish()
+    finally:
+        release.set()
+    consumer._thread.join(timeout=5)
+    assert not consumer._thread.is_alive()

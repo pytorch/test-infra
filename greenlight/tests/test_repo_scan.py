@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from datetime import datetime
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 from unittest.mock import Mock
 
 import pytest
@@ -19,10 +19,13 @@ from greenlight import drain, github_client, merge_authz, repo_config, repo_scan
 from greenlight.approval_backing import BackingReport
 from greenlight.constants import REPO_CONFIG_PATH, TARGET_REPO
 from greenlight.gate_rules import GateRules
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.repo_scan import RepoIdentity
 from greenlight.scan_memory import ScanMemory
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _VISION = RepoEntry("pytorch/vision", "greenlight", "gate", "merge_rules", "shadow")
 _SNAPSHOT = merge_authz.MergeRulesSnapshot(authorized=frozenset({"alice"}), rules=())
@@ -715,6 +718,62 @@ def test_a_failed_checkpoint_stops_the_scan_before_the_review(make_config):
     assert not memory.has_drain()
 
 
+@pytest.mark.parametrize("mode", ["shadow", "off"])
+def test_the_deadline_reaches_the_review_and_the_drain(make_config, mode):
+    deadline = ScanDeadline.from_remaining(600.0, start=0.0)
+    scan = _Scan(_file(mode=mode))
+
+    scan.run(make_config, "pytorch/vision", deadline=deadline)
+
+    called = scan.drain if mode == "off" else scan.review
+    assert called.call_args.kwargs["deadline"] is deadline
+
+
+@pytest.mark.parametrize("mode", ["shadow", "off"])
+def test_without_a_deadline_the_review_and_the_drain_get_none(make_config, mode):
+    scan = _Scan(_file(mode=mode))
+
+    scan.run(make_config, "pytorch/vision")
+
+    called = scan.drain if mode == "off" else scan.review
+    assert called.call_args.kwargs["deadline"] is None
+
+
+def test_the_eligibility_checkpoint_runs_right_after_the_snapshot_resolves(make_config, monkeypatch):
+    events: list[str] = []
+    scan = _Scan(_file())
+
+    scan.run(make_config, "pytorch/vision", on_eligibility_checkpoint=lambda: events.append("checkpoint"))
+
+    assert events == []
+    monkeypatch.setattr(github_client, "build_client", lambda _token: _Client())
+
+    def resolve(_client: object, _repo: str) -> merge_authz.MergeRulesSnapshot:
+        events.append("resolve")
+        return _SNAPSHOT
+
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", resolve)
+    assert _resolve_through(scan) is _SNAPSHOT
+    assert events == ["resolve", "checkpoint"]
+
+
+def test_no_eligibility_checkpoint_when_the_snapshot_fails_to_resolve(make_config, monkeypatch):
+    checkpoint = Mock()
+    scan = _Scan(_file())
+
+    scan.run(make_config, "pytorch/vision", on_eligibility_checkpoint=checkpoint)
+
+    monkeypatch.setattr(github_client, "build_client", lambda _token: _Client())
+
+    def unreadable(_client: object, _repo: str) -> NoReturn:
+        raise OSError("merge rules unreadable")
+
+    monkeypatch.setattr(merge_authz, "resolve_merge_rules", unreadable)
+    with pytest.raises(OSError, match="merge rules unreadable"):
+        _resolve_through(scan)
+    checkpoint.assert_not_called()
+
+
 _SEEDED = merge_authz.MergeRulesSnapshot(authorized=frozenset({"seeded"}), rules=())
 
 
@@ -819,40 +878,49 @@ def test_a_gate_repo_runs_its_backing_check_and_checkpoints_before_the_review(ma
     assert (kwargs["entry"], kwargs["memory"], kwargs["bot_login"]) == (_VISION, memory, "bot[bot]")
     assert kwargs["build_github"] == scan._build
     assert scan.review.call_args.kwargs["optional"] is True
-    assert "deadline" not in scan.review.call_args.kwargs
+    assert scan.review.call_args.kwargs["deadline"] is None
+
+
+def _deadline_at(authority_at: float, clock: Callable[[], float]) -> ScanDeadline:
+    return ScanDeadline(
+        authority_at=authority_at,
+        scan_at=authority_at + 10,
+        dispatch_at=authority_at + 20,
+        hard_at=authority_at + 40,
+        poke_tail_reserve=5.0,
+        monotonic=clock,
+    )
 
 
 @pytest.mark.parametrize(
-    ("worker_deadline", "expected"),
+    ("authority_at", "expected"),
     [
-        pytest.param(None, 1120.0, id="no-worker-deadline"),
-        pytest.param(1060.0, 1060.0, id="worker-sooner"),
+        pytest.param(1060.0, 1060.0, id="eligibility-cutoff-sooner"),
         pytest.param(5000.0, 1120.0, id="backing-sooner"),
     ],
 )
-def test_the_backing_check_stops_at_its_own_deadline_or_the_workers_whichever_is_sooner(
-    make_config, worker_deadline, expected
+def test_the_backing_check_stops_at_its_own_deadline_or_the_scans_eligibility_cutoff(
+    make_config, authority_at, expected
 ):
     scan = _Scan(_file())
     clock = lambda: 1000.0  # noqa: E731
+    deadline = _deadline_at(authority_at, clock)
 
-    scan.run(make_config, "pytorch/vision", deadline=worker_deadline, monotonic=clock)
+    scan.run(make_config, "pytorch/vision", deadline=deadline)
 
     assert scan.backing.call_args.kwargs["deadline"] == expected
     assert scan.backing.call_args.kwargs["monotonic"] is clock
-    if worker_deadline is None:
-        assert "deadline" not in scan.review.call_args.kwargs
-    else:
-        assert scan.review.call_args.kwargs["deadline"] == worker_deadline
+    assert scan.review.call_args.kwargs["deadline"] is deadline
 
 
-def test_a_repo_without_a_backing_check_keeps_its_review_unbounded_by_the_worker_deadline(make_config):
-    scan = _Scan(_MISSING)
+def test_without_a_soft_deadline_the_backing_check_stops_at_its_own_on_the_process_clock(make_config, monkeypatch):
+    scan = _Scan(_file())
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
 
-    scan.run(make_config, TARGET_REPO, deadline=1060.0, monotonic=lambda: 1000.0)
+    scan.run(make_config, "pytorch/vision")
 
-    scan.backing.assert_not_called()
-    assert "deadline" not in scan.review.call_args.kwargs
+    assert scan.backing.call_args.kwargs["deadline"] == 1120.0
+    assert scan.backing.call_args.kwargs["monotonic"] is time.monotonic
 
 
 def test_the_backing_reports_errors_fail_the_scan_after_the_review(make_config):

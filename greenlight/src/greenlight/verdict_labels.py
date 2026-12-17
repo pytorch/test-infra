@@ -19,7 +19,6 @@ label on any whose rows imply labels.
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -88,8 +87,7 @@ class LabelPass:
     whose files read failed, was skipped or was inconclusive is in neither.
     ``skips`` holds the PRs a human decided, and ``labels`` and ``heads`` each listed PR's labels and
     head. An in-flight gate row counts as a review in progress for ``timeout``, and a PR is started
-    only while ``clock()`` reads less than ``LABEL_PASS_DEADLINE`` after ``listed_at`` and, when the worker
-    has a ``deadline``, ``monotonic()`` reads less than it.
+    only while ``clock()`` reads less than ``LABEL_PASS_DEADLINE`` after ``listed_at``.
     """
 
     repo: str
@@ -105,13 +103,6 @@ class LabelPass:
     listed_at: datetime
     clock: Callable[[], datetime]
     timeout: timedelta
-    deadline: float | None = None
-    monotonic: Callable[[], float] = time.monotonic
-
-    def expired(self, now: datetime) -> bool:
-        """Whether a PR may no longer be started at ``now`` (``clock()``): either deadline has passed."""
-        past_worker = self.deadline is not None and self.monotonic() >= self.deadline
-        return past_worker or now - self.listed_at >= LABEL_PASS_DEADLINE
 
 
 def desired_labels(
@@ -215,12 +206,11 @@ def label_listed_prs(
 
     The rows are read in one query that is not guarded: like the scan's other reads, its failure
     fails the scan. The PRs go in number order; one is fetched only when its listed labels differ
-    from the ones it must carry, none is started once the tick is ``LABEL_PASS_DEADLINE`` old or the
-    worker's deadline has passed (``LabelPass.expired``), and one found closed keeps its labels. A
-    failure on a PR is logged and, ``IterationTimeout`` aside, never fails the scan: a rate limit
-    stops the pass, and so does a run of ``LABEL_PASS_MAX_FAILURES`` other failures with no PR synced
-    between them; a failure short of that moves it on to the next PR. As the order is fixed, PRs that
-    keep failing stop the pass at the same place every tick.
+    from the ones it must carry, none is started once the tick is ``LABEL_PASS_DEADLINE`` old, and
+    one found closed keeps its labels. A failure on a PR is logged and, ``IterationTimeout`` aside,
+    never fails the scan: a rate limit stops the pass, and so does a run of ``LABEL_PASS_MAX_FAILURES``
+    other failures with no PR synced between them; a failure short of that moves it on to the next
+    PR. As the order is fixed, PRs that keep failing stop the pass at the same place every tick.
     Every PR the pass does not reach waits for the next tick.
     """
     reverted = frozenset(scan.reverted)
@@ -233,8 +223,8 @@ def label_listed_prs(
     if not candidates:
         return
     now = scan.clock()
-    if scan.expired(now):
-        logger.info("label pass skipped: the tick is past its %s deadline or the worker's", LABEL_PASS_DEADLINE)
+    if now - scan.listed_at >= LABEL_PASS_DEADLINE:
+        logger.info("label pass skipped: the tick is past its %s deadline", LABEL_PASS_DEADLINE)
         return
     gates, verdicts = read_gate_rows(scan.repo, candidates)
     failures = 0
@@ -253,7 +243,7 @@ def label_listed_prs(
             )
             if desired is None or _folded(_ours(scan.labels.get(number, ()))) == _folded(desired):
                 continue
-            if scan.expired(scan.clock()):
+            if scan.clock() - scan.listed_at >= LABEL_PASS_DEADLINE:
                 logger.info("label pass deadline reached at PR #%d; the rest wait for the next scan", number)
                 return
             pr = scan.fetch_pr(number)

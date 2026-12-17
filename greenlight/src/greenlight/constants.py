@@ -124,11 +124,9 @@ GATE_SUPERSEDED_RECHECK = 60
 GATE_SUPERSEDED_AFTER = 300
 LEDGER_MARGIN = timedelta(minutes=2)
 BACKING_WAIT_MAX = timedelta(minutes=30)
-# A gate repo's approval-backing check starts no read this long after its invocation started, so the run
-# reaches its memory save inside the 300 s function timeout.
+# A gate repo's approval-backing check starts no read this long after it started, nor past the scan's
+# eligibility cutoff (ScanDeadline.authority_at), so the review's safety work keeps its share of the tick.
 BACKING_DEADLINE = timedelta(seconds=120)
-# A scan worker's time budget per invocation, in seconds, inside the scan Lambda's 300 s function timeout.
-WORKER_DEADLINE_SECONDS = 240.0
 DRAIN_PRS_PER_TICK = 100
 
 # The scan Lambda's EventBridge schedule, rate(2 minutes): how often a repo's check runs, at most.

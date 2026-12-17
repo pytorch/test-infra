@@ -1,25 +1,38 @@
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import pytest
 from github import RateLimitExceededException
 
 from greenlight import merge_authz, review_finish
 from greenlight.authority import Authority
+from greenlight.comment_format import RECHECK_REFUSAL_MARKER
 from greenlight.fingerprint_cache import FingerprintCache
+from greenlight.guards import IterationTimeout
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_finish import PreparedScan
-from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
+from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
 from greenlight.scan_memory import ScanMemory
+
+if TYPE_CHECKING:
+    from github import Github
 
 _NOW = datetime(2026, 11, 16, 12, 0, 0)
 _HASH = "a" * 64
 _VISION = RepoEntry("pytorch/vision", "greenlight", "gate", "merge_rules", "active")
 _RULES = (merge_authz.compile_rule("all", ["*"], frozenset({"alice"})),)
+# post_refusals threads the client straight through to the get_pr seam and never inspects it.
+_CLIENT = cast("Github", object())
+_REPO = "pytorch/pytorch"
+
+
+def _skip(detail: str = "changes requested by bob") -> ReviewSkip:
+    return ReviewSkip(CHANGES_REQUESTED, detail)
 
 
 @dataclass(frozen=True)
@@ -380,65 +393,166 @@ def test_the_prepared_event_counts_reach_the_fingerprint_cache(monkeypatch):
     assert seen["reuse"] is True
 
 
-def test_a_scan_past_the_worker_deadline_defers_all_its_optional_work_and_is_no_full_tick(caplog):
+@pytest.mark.parametrize("rate_limited", [False, True], ids=["clean", "rate-limited"])
+def test_an_uncapped_fast_tick_keeps_unreached_results_only_after_a_rate_limit_and_saves_its_memory(rate_limited):
+    old = _NOW - timedelta(minutes=5)
     memory = ScanMemory()
-    prepared = _prepared(memory=memory, full_tick=True, deadline=100.0, monotonic=lambda: 100.0, failed=[])
+    seed = FingerprintCache(
+        memory,
+        reuse=False,
+        authorized_logins=frozenset({"alice"}),
+        updated_at={2: old},
+        head_sha={2: "h" * 40},
+        now=_NOW,
+    )
+    seed.store(2, ("h" * 40, _HASH))
+    seed.commit()
+    cancel_event = threading.Event()
+    if rate_limited:
+        cancel_event.set()
+    saved: list[tuple[ScanMemory, datetime | None]] = []
 
-    with caplog.at_level("WARNING", logger="greenlight"):
-        review_finish.finish(prepared)
+    def checkpoint(target: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        saved.append((target, mark_full_tick_at))
 
-    assert memory.full_tick_due(_NOW + timedelta(minutes=1))
-    assert "the worker deadline has passed; the fan-out, dispatch and labels of 1 PR(s) wait" in caplog.text
-
-
-def test_a_past_deadline_still_raises_the_safety_works_failures():
-    prepared = _prepared(deadline=100.0, monotonic=lambda: 101.0, failed=[4])
-
-    with pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[4\]"):
-        review_finish.finish(prepared)
-
-
-def test_a_scan_before_its_deadline_hands_the_deadline_to_the_dispatches_and_the_label_pass():
-    seen: dict[str, object] = {}
-    clock = lambda: 50.0  # noqa: E731
-
-    def dispatch(_client, number, _head, _hash, _ref, *, shadow, repo):
-        seen["dispatch"] = number
-
-    def label_prs(label_pass):
-        seen["labels"] = (label_pass.deadline, label_pass.monotonic)
-
-    memory = ScanMemory()
     prepared = _prepared(
         memory=memory,
+        full_tick=False,
+        fingerprint_numbers=[],
+        recent=[1],
+        updated_at_by_number={1: _NOW, 2: old},
+        head_sha_by_number={1: "h" * 40, 2: "h" * 40},
+        cancel_event=cancel_event,
         build_github=lambda _token, **_kwargs: object(),
-        fingerprint=lambda *_args: ("h" * 40, _HASH),
-        dispatch=dispatch,
-        emit_dispatched=lambda **_kwargs: None,
-        poke=lambda _number: None,
-        label_prs=label_prs,
-        deadline=100.0,
-        monotonic=clock,
+        dispatch=lambda *_args, **_kwargs: None,
+        label_prs=lambda _label_pass: None,
+        on_progress_checkpoint=checkpoint,
     )
-
     review_finish.finish(prepared)
 
-    assert seen == {"dispatch": 1, "labels": (100.0, clock)}
-    assert not memory.full_tick_due(_NOW + timedelta(minutes=1))
+    # PR2 was never looked up this tick: its kept result survives only when a rate limit cut the tick
+    # short. Either way the memory is saved once the fingerprints are done, carrying no mark of its own.
+    assert (2 in memory.fingerprints()) is rate_limited
+    assert saved == [(memory, None)]
 
 
-def test_the_dispatch_phase_reached_past_the_deadline_dispatches_nothing():
-    times = iter([50.0, 150.0])
-    seen: dict[str, object] = {}
-    prepared = _prepared(
-        build_github=lambda _token, **_kwargs: object(),
-        fingerprint=lambda *_args: ("h" * 40, _HASH),
-        dispatch=_unreachable,
-        label_prs=lambda label_pass: seen.setdefault("labels", label_pass.deadline),
-        deadline=100.0,
-        monotonic=lambda: next(times),
+def test_post_refusals_no_skips_is_noop():
+    calls: list[str] = []
+
+    def get_pr(_client, _repo, number):
+        calls.append("get_pr")
+        return number
+
+    def upsert(_pr, **_kwargs):
+        calls.append("upsert")
+
+    review_finish.post_refusals(_CLIENT, _REPO, [], bot_login="gl[bot]", get_pr=get_pr, upsert_comment=upsert)
+
+    assert calls == []
+
+
+def test_post_refusals_empty_bot_login_logs_and_skips_posting(caplog):
+    upserts: list[object] = []
+
+    def get_pr(_client, _repo, number):
+        return number
+
+    def upsert(pr, **_kwargs):
+        upserts.append(pr)
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        review_finish.post_refusals(_CLIENT, _REPO, [(5, _skip())], bot_login="", get_pr=get_pr, upsert_comment=upsert)
+
+    # No bot login -> the comment cannot be author-scoped, so posting is skipped with an error.
+    assert upserts == []
+    assert "BOT_LOGIN is required to post" in caplog.text
+
+
+def test_post_refusals_posts_one_comment_per_skip_without_run_id():
+    posted: list[tuple[object, dict[str, object]]] = []
+
+    def get_pr(_client, repo, number):
+        return (repo, number)
+
+    def upsert(pr, **kwargs):
+        posted.append((pr, kwargs))
+
+    review_finish.post_refusals(
+        _CLIENT,
+        _REPO,
+        [(5, _skip("changes requested by bob")), (7, _skip("changes requested by carol"))],
+        bot_login="gl[bot]",
+        get_pr=get_pr,
+        upsert_comment=upsert,
     )
 
-    review_finish.finish(prepared)
+    assert [pr for pr, _ in posted] == [(_REPO, 5), (_REPO, 7)]
+    for _pr, kwargs in posted:
+        assert kwargs["marker"] == RECHECK_REFUSAL_MARKER
+        assert kwargs["author_login"] == "gl[bot]"
+        # A refusal is standalone, not a run-owned status comment, so it passes no run_id.
+        assert "run_id" not in kwargs
+    assert "changes requested by bob" in str(posted[0][1]["body"])
+    assert "changes requested by carol" in str(posted[1][1]["body"])
 
-    assert seen == {"labels": 100.0}
+
+def test_post_refusals_swallows_per_pr_failure_and_continues(caplog):
+    posted: list[int] = []
+
+    def get_pr(_client, _repo, number):
+        if number == 5:
+            raise RuntimeError("fetch boom")
+        return number
+
+    def upsert(pr, **_kwargs):
+        posted.append(pr)
+
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        review_finish.post_refusals(
+            _CLIENT, _REPO, [(5, _skip()), (7, _skip())], bot_login="gl[bot]", get_pr=get_pr, upsert_comment=upsert
+        )
+
+    # PR5's post failure is isolated and logged; PR7 still gets its refusal, and nothing is raised.
+    assert posted == [7]
+    assert "failed to post recheck refusal for PR #5" in caplog.text
+    assert any(record.exc_info is not None for record in caplog.records)
+
+
+def test_post_refusals_iteration_timeout_propagates():
+    def get_pr(_client, _repo, number):
+        return number
+
+    def upsert(_pr, **_kwargs):
+        raise IterationTimeout("iteration exceeded")
+
+    # IterationTimeout is the per-iteration watchdog signal, not a post failure: it must propagate
+    # past the swallow arm rather than being logged and ignored.
+    with pytest.raises(IterationTimeout):
+        review_finish.post_refusals(
+            _CLIENT, _REPO, [(5, _skip())], bot_login="gl[bot]", get_pr=get_pr, upsert_comment=upsert
+        )
+
+
+def test_post_refusals_skips_non_changes_requested_reason(caplog):
+    posted: list[object] = []
+
+    def get_pr(_client, _repo, number):
+        return number
+
+    def upsert(pr, **_kwargs):
+        posted.append(pr)
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        review_finish.post_refusals(
+            _CLIENT,
+            _REPO,
+            [(5, ReviewSkip(HUMAN_APPROVED, "approved by bob"))],
+            bot_login="gl[bot]",
+            get_pr=get_pr,
+            upsert_comment=upsert,
+        )
+
+    # The "changes requested" body only fits a CHANGES_REQUESTED skip; any other reason must be
+    # dropped with a warning, never posted with a body that misdescribes the skip.
+    assert posted == []
+    assert "unexpected skip reason" in caplog.text

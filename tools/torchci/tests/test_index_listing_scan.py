@@ -1148,6 +1148,42 @@ class TestCommand(TestCase):
             ["4.1", "4.12"],
         )
 
+    def test_release_channel_is_listed_from_the_newest_rc_before_the_ga_tag(self):
+        release_step = {"id": "4.1", "check": {**STEP["check"], "channel": "release"}}
+        docker = {**release_step["check"], "index": "dockerhub", "package_types": []}
+        docker_step = {"id": "4.4", "check": docker}
+        listed = [ListedArtifact(KEY, URL, 100)]
+        collector = Mock(return_value=([ExpectedArtifact(KEY, URL)], listed, []))
+        for evidence, collected in ((EVIDENCE, ["2.4", "4.1"]), (None, ["4.1"])):
+            with self.subTest(rc_evidence=evidence is not None):
+                collector.reset_mock()
+                with patch.multiple(
+                    scan,
+                    release_target=Mock(return_value=TARGET),
+                    load_build_matrix=Mock(return_value=object()),
+                    load_resolved=Mock(
+                        return_value={"steps": [STEP, release_step, docker_step]}
+                    ),
+                    previous_release=Mock(return_value=None),
+                    rc_workflow_evidence=Mock(return_value=(evidence, [])),
+                    collect_step=collector,
+                    write_step_summary=Mock(),
+                ), patch.object(
+                    scan.subprocess, "check_output", return_value=TARGET["sha"]
+                ), redirect_stdout(io.StringIO()) as output:
+                    scan.main(["--release", RELEASE, "--pytorch-path", "/unused"])
+                self.assertEqual(
+                    [c.args[1]["id"] for c in collector.call_args_list], collected
+                )
+                events = [
+                    json.loads(line)["rows"][0]
+                    for line in output.getvalue().splitlines()
+                    if line.startswith('{"table": "misc.release_event"')
+                ]
+                self.assertEqual(events[-1]["step_id"], "4.1")
+                self.assertEqual(events[-1]["rc"], "")
+                self.assertEqual(events[-1]["status"], "done")
+
     @patch.dict(
         scan.os.environ,
         {"CLICKHOUSE_ENDPOINT": "https://example.test", "GITHUB_STEP_SUMMARY": ""},

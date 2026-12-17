@@ -211,10 +211,10 @@ reports the error. It logs, each scan, how many PRs it read and how long it took
 A listing scan from the CLI runs the check too, so it needs `BOT_LOGIN=pytorchgreenlight[bot]` for a
 gate repo: with another login the check fails the scan (after the review ran). `--pr` runs no check.
 
-**The scan's time budget**: a Lambda worker counts `WORKER_DEADLINE_SECONDS` (240 s) from its start,
-inside the 300 s function timeout. On a scan that ran the backing check, the check, the fingerprint
-fan-out, each dispatch and each `GL/*` label start nothing past it; what is left is deferred to the next
-scan, not an error. A scan with no backing check (every `pytorchbot` repo) keeps its review as it was.
+**The scan's time budget**: the backing check runs before the review, under the scan's soft deadline
+(`guards.ScanDeadline`, README "Deployment"). It starts no read `BACKING_DEADLINE` (120 s) after it
+started, nor past the deadline's eligibility cutoff, so the review's safety work keeps its share of the
+tick; what it leaves is read on the next scan, not an error. The memory is saved right after it.
 
 **Base rule**: in a gate repo the base must be `main` and the repo's default branch must be `main`,
 in the listing, the `--pr` gate, the record job and its re-read (`merge_authz.accepts_base_for`);
