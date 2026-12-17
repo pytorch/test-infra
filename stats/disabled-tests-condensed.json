@@ -950,6 +950,13 @@
       "linux"
     ]
   ],
+  "test_lazy_init_with_view (__main__.LazyFuncionalizationTest)": [
+    "179874",
+    "https://github.com/pytorch/pytorch/issues/179874",
+    [
+      "dynamo"
+    ]
+  ],
   "test_load_from_branch (__main__.TestHub)": [
     "201497",
     "https://github.com/pytorch/pytorch/issues/201497",
@@ -1330,6 +1337,13 @@
     "https://github.com/pytorch/pytorch/issues/207436",
     [
       "dynamo"
+    ]
+  ],
+  "test_side_stream_alloc_during_global_capture_use_cuda_host_register_False (__main__.TestHostMemPool)": [
+    "209992",
+    "https://github.com/pytorch/pytorch/issues/209992",
+    [
+      "rocm"
     ]
   ],
   "test_single_dim_strategy_linalg_cond_cpu_float32 (__main__.TestSingleDimStrategiesCPU)": [
