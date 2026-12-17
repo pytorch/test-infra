@@ -29,14 +29,19 @@ jobs:
       test-infra-repository: ${{ github.repository }}
       test-infra-ref: ${{ github.ref }}
       submodules: ${{ 'true' }}
-      job-name: "win-py3.11-cu118"
+      job-name: "win-py3.11-cu132"
       timeout: 60
       script: |
+        # Update the runner's NVIDIA driver, as the other Windows GPU jobs do
+        cmd //c .\\.github\\scripts\\driver_update.bat
+        nvidia-smi
         conda create --yes --quiet -n test python=3.11
         conda activate test
-        python -m pip install --index-url=https://download.pytorch.org/whl/nightly/cu118 --pre torch
+        python -m pip install --index-url=https://download.pytorch.org/whl/nightly/cu132 --pre torch
         # Can import pytorch, cuda is available
-        python -c 'import torch;assert(torch.cuda.is_available())'
+        python -c 'import torch;cuda_avail = torch.cuda.is_available();print("CUDA available: " + str(cuda_avail));assert(cuda_avail)'
+        python -c 'import torch;t = torch.ones([2,2], device="cuda:0");print(t);print("tensor device:" + str(t.device))'
+        python -c 'import torch;assert(torch.version.cuda == "13.2")'
   test-upload-artifact:
     uses: ./.github/workflows/windows_job.yml
     with:
