@@ -5,6 +5,11 @@ import { CachedConfigTracker, isPyTorchbotSupportedOrg } from "./utils";
 const SUCCESS_CONCLUSIONS = ["success"];
 const FAILURE_CONCLUSIONS = ["failure", "cancelled", "timed_out"];
 
+// The no-op job-kind declaration step of test-infra's reusable job workflows
+// ("torchci-job v1 kind=test", docs/job_kind.md). Its name can contain "test",
+// but if it fails the shell never started, so it is an infra failure.
+const JOB_KIND_STEP_PREFIX = "torchci-job ";
+
 // If these jobs fail, they will always be retried
 const ALWAYS_RETRY_JOBS = [
   // From @laithsakka, we want to retry this job in a different runner as it could
@@ -95,6 +100,7 @@ async function retryCurrentWorkflow(
         (step) =>
           step.conclusion !== null &&
           FAILURE_CONCLUSIONS.includes(step.conclusion) &&
+          !step.name?.startsWith(JOB_KIND_STEP_PREFIX) &&
           isCodeValiationStep(step)
       ).length > 0
     );
