@@ -482,7 +482,7 @@ def test_the_gate_child_reads_a_listed_pr_without_stack_as_in_no_stack() -> None
     assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) is None
 
 
-@pytest.mark.parametrize("stack", [{}, {"base": {}}, {"base": {"ref": 7}}, "main"])
+@pytest.mark.parametrize("stack", [{}, {"base": {}}, {"base": {"ref": 7}}, {"base": {"ref": ""}}, "main"])
 def test_the_gate_child_raises_on_a_listed_stack_without_a_trunk(stack: object) -> None:
     item = {**_listed(7, None), "stack": stack}
     client, _ = _client(graphql=GithubException(502), listing=[item])

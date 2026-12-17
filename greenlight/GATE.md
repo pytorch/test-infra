@@ -103,19 +103,19 @@ On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verd
 
 1. The approval is pinned to the reviewed commit (`commit_id`).
 2. On a gate repo, the record job gets the base the review diffed against (`verdict --base-ref`, from
-   the review job's diff step) and compares it with the live base, as it compares the head: a different
-   base means the review saw another diff, so it posts nothing, as a withdrawal does. No `--base-ref`
-   fails the job, so no row is uploaded and the PR is reviewed again. Right after approving, it reads
-   the PR again. When its base is no longer the reviewed base, its stack no longer ends on `main`
-   (`merge_authz.accepts_base_for`), or `main` is no longer the repo's default branch, it dismisses the
-   review it just created and, on a refused base, every other live GreenLight approval. When its head
-   moved, it dismisses the review it just created; the older approvals stay, for the new head's gate to
-   hold on and its own review to resolve. When that read fails, it dismisses the review it just created
-   and fails. When posting the approval fails, it reads the PR and, on a base the rule refuses,
-   dismisses every live GreenLight approval (otherwise none: an approval the failed post may have
-   applied is the backing check's to dismiss), then fails, so a failed record job leaves an older
-   approval standing and the gate holding. A `LAND` whose approval the re-read withdrew sets no `GL/*`
-   label.
+   the review job's diff step) and, for an authoritative `LAND`, reads the PR once more right before
+   recording: a missing `--base-ref`, or a live base different from it (the review saw another diff),
+   fails the job before any row or comment, so no row is uploaded and the scan reviews the PR again.
+   Right after approving, it reads the PR again. When its base is no longer the reviewed base, its
+   stack no longer ends on `main` (`merge_authz.accepts_base_for`), or `main` is no longer the repo's
+   default branch, it dismisses the review it just created and, on a refused base, every other live
+   GreenLight approval. When its head moved, it dismisses the review it just created; the older
+   approvals stay, for the new head's gate to hold on and its own review to resolve. When that read
+   fails, it dismisses the review it just created and fails. When posting the approval fails, it reads
+   the PR and, on a base the rule refuses, dismisses every live GreenLight approval (otherwise none: an
+   approval the failed post may have applied is the backing check's to dismiss), then fails, so a
+   failed record job leaves an older approval standing and the gate holding. A `LAND` whose approval
+   the re-read withdrew sets no `GL/*` label.
 3. On a `pytorchbot` repo it keeps an existing approval whenever GreenLight's latest review (the one
    pytorchbot's trymerge reads) is an approval, on whatever commit, and posts nothing: a `LAND` after a
    push leaves the old approval standing, as trymerge's land guard checks the ledger's head, not the
@@ -271,7 +271,9 @@ next scan:
   gate does not look at the base, and its earlier passed run stays passed on that commit, so the old
   stamp can merge until the backing check dismisses it, about a scan later; a change that keeps the
   base name (a force-push to the lower branch, or a retarget there and back between two scans) is not
-  seen at all (both accepted by Jean, 2026-12-17);
+  seen at all, and neither is a retarget before the backing check first saw the approval (it records the
+  base it first sees); the base in the fingerprint still has the scan review such a PR again, and its
+  `LAND` replaces the approval or its `NO_LAND` withdraws it (accepted by Jean, 2026-12-17);
 - a PR retargeted from `main` or a stack to a branch whose own rules accept one approval but do not
   require the gate, or a PR unstacked onto such a branch (GitHub keeps approvals on a retarget unless the
   branch dismisses stale ones); the backing check's rule 2 dismisses the stamp on its next read;

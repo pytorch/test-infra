@@ -306,6 +306,7 @@ def _run_full(
         )
     )
     if status == STATUS_LAND and entry.safety == "gate" and not shadow:
+        pr = github_client.get_pr(client, request.repo, request.pr_number)
         _require_reviewed_base(request, pr)
     key = _emit_payload(request, status, reason, message, shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s verdict payload for %s#%d -> %s", status, request.repo, request.pr_number, key)

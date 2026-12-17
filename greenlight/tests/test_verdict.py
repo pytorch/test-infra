@@ -3094,6 +3094,38 @@ def test_a_gate_land_off_the_reviewed_base_fails_before_recording_or_posting_any
     assert standing.dismissed_with is None
 
 
+class _MovingRepo(_FakeRepo):
+    """Serves ``first`` on the first PR read and ``later`` on every read after it."""
+
+    def __init__(self, first: _FakePR, later: _FakePR) -> None:
+        super().__init__(first)
+        self._later = later
+
+    def get_pull(self, number: int) -> _FakePR:
+        pr = super().get_pull(number)
+        return pr if len(self.get_pull_numbers) == 1 else self._later
+
+
+def test_a_gate_land_reads_the_base_again_right_before_recording(make_config, tmp_path):
+    rec = _Recorder()
+    first = _RecordingLabelPR("h", rec, ("GL/superseded",))
+    first.base = _FakeRef("alice/part-1")
+    later = _RecordingLabelPR("h", rec, ("GL/superseded",))
+    emit = _FakeEmit(rec)
+
+    with pytest.raises(RuntimeError, match=r"the base moved after the review, 'alice/part-1' -> 'main'"):
+        verdict.run(
+            dataclasses.replace(_land(tmp_path), base_ref="alice/part-1"),
+            make_config(github_token="tok"),
+            build_github=lambda t: _FakeGithub(_MovingRepo(first, later)),
+            emit=emit,
+            now=lambda: _FIXED,
+        )
+
+    assert emit.row_gzip is None
+    assert rec.events == []
+
+
 @pytest.mark.parametrize(
     ("status", "reason", "shadow", "author"),
     [

@@ -141,7 +141,7 @@ def head_list_trunk(
     if item is None and confirmed:
         raise ValueError(f"the pulls listing for head {head!r} does not list PR #{number}")
     trunk = None if item is None else extract_stack_trunk(item)
-    if trunk is None and confirmed and item is not None and item.get("stack") is not None:
+    if not trunk and confirmed and item is not None and item.get("stack") is not None:
         raise ValueError(f"the pulls listing for head {head!r} carries a stack without a trunk for PR #{number}")
     if trunk is None:
         logger.warning(

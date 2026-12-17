@@ -4089,7 +4089,7 @@ def test_a_gate_repos_listing_reads_each_unproven_base_live_whatever_the_author(
     # other base is read live before the author is judged: a ghstack (2) is refused, the issues-endpoint
     # PR on main (3) and the stack whose trunk only the live read shows on main (5) are accepted.
     assert sorted(set(scan.pr_fetches)) == [2, 3, 5]
-    assert scan.fingerprinted == [1, 3, 4, 5]
+    assert sorted(scan.fingerprinted) == [1, 3, 4, 5]
     assert sorted(scan.dispatch_shadow) == [(1, False), (3, False), (4, False), (5, False)]
 
 
