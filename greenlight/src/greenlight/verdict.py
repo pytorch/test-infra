@@ -13,9 +13,8 @@ uploads it to ``s3://gha-artifacts/``, where the clickhouse-replicator-s3 path i
 and NO_LAND upsert one canonical verdict comment -- edited in place across runs, found by a hidden
 marker and restricted to greenlight's own account (``bot_login``); a LAND that is not shadow
 additionally approves the PR through ``land_approval`` (pinned to the reviewed head, on a ``pytorchbot``
-repo left as it is when greenlight's counted review is already an approval, on a ``gate`` repo withheld when the
-PR's base is not the reviewed ``base_ref`` (``--base-ref``, which such a LAND requires) and withdrawn when a re-read
-finds the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
+repo left as it is when greenlight's counted review is already an approval, on a ``gate`` repo withdrawn when a
+re-read finds the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
 (both matched by ``bot_login``). A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's
 settings read from its own ``.github/greenlight/config.yml`` on its default branch (``repo_config``) are
 safety-only or not ``active``, on a ``gate`` repo a LAND that ``land_approval.gate_backs`` refuses (a
@@ -23,7 +22,9 @@ safety-only or not ``active``, on a ``gate`` repo a LAND that ``land_approval.ga
 rules that do not enforce the gate), or when ``author_eligibility.has_eligible_author`` finds that the
 entry's eligibility source (a valid merge rule covering every changed file, or write permission) does
 not qualify its author, or finds the PR off the reviewed head or on a base the entry's safety refuses;
-a failed check fails the command before the row is written, after a NO_LAND has already dismissed. A
+a failed check fails the command before the row is written, after a NO_LAND has already dismissed. An
+authoritative LAND on a ``gate`` repo fails there too, with nothing posted, when the record job names no reviewed
+base (``--base-ref``) or the PR's base is no longer it: with no row recorded, the scan reviews the PR again. A
 shadow verdict carries no authority, and that is absolute rather than forward-looking: no approving
 review is ever posted for one, any prior greenlight approval is dismissed on the LAND path as well as
 the NO_LAND one, and the row is stamped ``shadow`` so neither Dr. CI nor the merge gate reads it.
@@ -229,6 +230,17 @@ def _dismiss_prior_approvals(request: VerdictRequest, pr: VerdictPR) -> None:
     land_approval.dismiss_prior(pr, repo=request.repo, number=request.pr_number, bot_login=request.bot_login)
 
 
+def _require_reviewed_base(request: VerdictRequest, pr: VerdictPR) -> None:
+    """Raise unless ``pr`` is on the reviewed base: a recorded LAND matches its eval hash, so no review would rerun."""
+    where = f"{request.repo}#{request.pr_number}"
+    if not request.base_ref:
+        raise ValueError(f"{where}: a gate repo's LAND needs the reviewed base (--base-ref); no row is recorded")
+    if pr.base.ref != request.base_ref:
+        raise RuntimeError(
+            f"{where}: the base moved after the review, {request.base_ref!r} -> {pr.base.ref!r}; no row is recorded"
+        )
+
+
 def _run_full(
     request: VerdictRequest,
     config: Config,
@@ -293,6 +305,8 @@ def _run_full(
             strict_base=entry.strict_base,
         )
     )
+    if status == STATUS_LAND and entry.safety == "gate" and not shadow:
+        _require_reviewed_base(request, pr)
     key = _emit_payload(request, status, reason, message, shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s verdict payload for %s#%d -> %s", status, request.repo, request.pr_number, key)
     job_url = request.agent_job_url or request.eval_job_url

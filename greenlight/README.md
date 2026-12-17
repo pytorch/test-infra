@@ -740,8 +740,8 @@ deliberately omits both repo and PR number.
 
 The fingerprint covers the head SHA, the PR description (minus what tools rewrite: ghstack's stack
 list, `ghstack-source-id:` and `Differential Revision:` lines, pytorchbot's `cc @...` line, and the
-release oncall's `@diff-train-skip-merge` marker line), so an edited description is reviewed again (on a
-`safety: gate` repo also the PR's base branch, so a retarget is reviewed again), and only the comments authored by the scanned repo's
+release oncall's `@diff-train-skip-merge` marker line), so
+an edited description is reviewed again, and only the comments authored by the scanned repo's
 merge-authorized set — every `approved_by` login in `.github/merge_rules.yaml`, with team refs expanded to members
 (see `merge_authz`). `greenlight_preflight.py` mirrors that same flat, lowercased, all-rules union
 when it judges whether a human approval has already put the PR out of greenlight's reach, and it
@@ -777,9 +777,9 @@ src/greenlight/
   stack_lookup.py  # a live PR's native-stack trunk when GET /pulls/{n} lacks `stack`: GraphQL, then the head-branch listing, sticky for 3h
   quota.py         # the shared GitHub rate-limit guard every Lambda worker client goes through
   runner.py        # run_forever(): resilient daemon loop; execute_once(): one-shot phase run
-  review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke (review_support.py: its poke pool and LAND-tier stop); review_finish.py fingerprints, dispatches, labels and posts recheck refusals; raises on failure
+  review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke (+ review_support.py); review_finish.py fingerprints, dispatches, labels, posts recheck refusals; raises on failure
   repo_config.py, repo_scan.py, review_finish.py, drain.py, snapshot_cache.py # per-repo config, scan and drain: see REPOS.md's "Modules"
-  pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed; pr_bases.py judges each listed PR's base
+  pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed; pr_bases.py: their bases
   change_feed.py   # a change_source: clickhouse repo's fast-tick candidates from HUD's webhook tables, or None to fall back to GitHub
   scan_memory.py   # per-repo tick state: last full tick start, kept fingerprint results, resolved feed bases, last readable settings and their ETag, and `off` drain progress; serializable for the Lambda
   fingerprint_cache.py # one listing tick's view of the kept fingerprint results: lookup, keep, store, flush, commit

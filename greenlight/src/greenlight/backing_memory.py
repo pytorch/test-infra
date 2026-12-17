@@ -88,11 +88,12 @@ class BackingSweep:
 class BackingMemory:
     """A ``gate`` repo's approval-backing check, kept in its stored scan memory.
 
-    ``keys`` holds each open PR's key as of its last settled read; ``bases`` holds each open PR's base as of the check's
-    last read of it that did not fail, settled or not (a PR never read so has none); ``checked_at`` is when the check
-    last ran, or None. ``waiting`` holds the PRs read again next run: their approval may yet be backed by a LAND row not
-    ingested, it is held on an older commit until the head's gate check passes or the head's review resolves it, the
-    ledger, the rules or the gate's check run could not be read to judge it, or the run's deadline left them unread.
+    ``keys`` holds each open PR's key as of its last settled read; ``approval_bases`` maps each open PR to its live
+    GreenLight approvals' ids, each to the PR's base when the check first saw that approval live, never overwritten
+    while it stays live; ``checked_at`` is when the check last ran, or None. ``waiting`` holds the PRs read again next
+    run: their approval may yet be backed by a LAND row not ingested, it is held on an older commit until the head's
+    gate check passes or the head's review resolves it, the ledger, the rules or the gate's check run could not be read
+    to judge it, or the run's deadline left them unread.
     ``attempts`` records every read attempt of a run, which ``reading_order`` orders the changed and waiting PRs by.
     ``sweep`` is the sweep under way, or None, and ``sweep_started_at`` opens its window; ``sweeps`` is the last sweep
     number given. ``decode_error`` says why the stored form did not decode, so this memory started cold, until the next
@@ -100,7 +101,7 @@ class BackingMemory:
     """
 
     keys: dict[int, BackingKey] = field(default_factory=dict)
-    bases: dict[int, str] = field(default_factory=dict)
+    approval_bases: dict[int, dict[int, str]] = field(default_factory=dict)
     checked_at: datetime | None = None
     waiting: frozenset[int] = frozenset()
     attempts: Attempts = field(default_factory=Attempts)
@@ -180,16 +181,23 @@ def _key(value: object) -> tuple[int, BackingKey]:
     return as_int(number), key
 
 
-def _base(value: object) -> tuple[int, str]:
-    number, base = of_type(value, list)
-    return as_int(number), as_str(base)
+def _approval_bases(value: object) -> dict[int, dict[int, str]]:
+    approval_bases: dict[int, dict[int, str]] = {}
+    for row in of_type(value, list):
+        number, review_id, base = of_type(row, list)
+        approval_bases.setdefault(as_int(number), {})[as_int(review_id)] = as_str(base)
+    return approval_bases
 
 
 def backing_form(backing: BackingMemory) -> dict[str, Any]:
     return {
         "version": BACKING_VERSION,
         "keys": [_key_form(number, key) for number, key in sorted(backing.keys.items())],
-        "bases": [[number, base] for number, base in sorted(backing.bases.items())],
+        "approval_bases": [
+            [number, review_id, base]
+            for number, ids in sorted(backing.approval_bases.items())
+            for review_id, base in sorted(ids.items())
+        ],
         "checked_at": or_none(backing.checked_at, to_us),
         "waiting": sorted(backing.waiting),
         "attempts": _attempts_form(backing.attempts),
@@ -212,7 +220,7 @@ def backing_from_form(value: object) -> BackingMemory:
         raise ValueError("a stored sweep and its start must be stored together")
     return BackingMemory(
         keys=dict(_key(row) for row in of_type(form["keys"], list)),
-        bases=dict(_base(pair) for pair in of_type(form["bases"], list)),
+        approval_bases=_approval_bases(form["approval_bases"]),
         checked_at=or_none(form["checked_at"], from_us),
         waiting=frozenset(as_int(number) for number in of_type(form["waiting"], list)),
         attempts=_attempts(form["attempts"]),

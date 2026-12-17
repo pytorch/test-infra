@@ -3030,6 +3030,7 @@ def test_a_gate_land_hands_approve_the_reviewed_base_and_the_record_jobs_stack_r
 ):
     rec = _Recorder()
     pr = _FakePR("h", rec)
+    pr.base = _FakeRef("alice/part-1")
     handed: list[dict[str, Any]] = []
 
     def approve(*args: Any, **kwargs: Any) -> bool:
@@ -3049,55 +3050,91 @@ def test_a_gate_land_hands_approve_the_reviewed_base_and_the_record_jobs_stack_r
     [kwargs] = handed
     assert (kwargs["gate"], kwargs["reviewed_base"]) == (True, "alice/part-1")
     assert kwargs["stack_resolver"] is author_eligibility.STACK_RESOLVER
+    assert rec.events == ["emit", "comment"]
 
 
-def test_a_gate_land_without_a_base_ref_fails_before_approving(make_config, tmp_path):
-    rec = _Recorder()
-    pr = _RecordingLabelPR("h", rec)
-
-    with pytest.raises(ValueError, match=r"needs the reviewed base \(--base-ref\)"):
-        verdict.run(
-            dataclasses.replace(_land(tmp_path), base_ref=None),
-            make_config(github_token="tok"),
-            build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
-            emit=_FakeEmit(rec),
-            now=lambda: _FIXED,
-        )
-
-    assert (pr.review_commits, pr.label_names()) == ([], [])
-    assert rec.events == ["emit"]
-
-
-def test_a_gate_land_on_a_base_other_than_the_reviewed_one_approves_nothing_and_labels_nothing(
-    make_config, tmp_path, caplog
+@pytest.mark.parametrize(
+    ("base_ref", "error", "match"),
+    [
+        pytest.param(
+            None, ValueError, r"pytorch/vision#70: a gate repo's LAND needs the reviewed base \(--base-ref\)", id="none"
+        ),
+        pytest.param(
+            "", ValueError, r"pytorch/vision#70: a gate repo's LAND needs the reviewed base \(--base-ref\)", id="empty"
+        ),
+        pytest.param(
+            "alice/part-1",
+            RuntimeError,
+            r"pytorch/vision#70: the base moved after the review, 'alice/part-1' -> 'main'; no row is recorded",
+            id="moved",
+        ),
+    ],
+)
+def test_a_gate_land_off_the_reviewed_base_fails_before_recording_or_posting_anything(
+    make_config, tmp_path, base_ref, error, match
 ):
     rec = _Recorder()
-    pr = _RecordingLabelPR("h", rec)
+    standing = _FakeReview(1, _BOT, "APPROVED", rec, "h")
+    pr = _RecordingLabelPR("h", rec, ("GL/superseded",), reviews=[standing])
+    emit = _FakeEmit(rec)
 
-    with caplog.at_level(logging.WARNING, logger="greenlight"):
+    with pytest.raises(error, match=match):
         verdict.run(
-            dataclasses.replace(_land(tmp_path), base_ref="alice/part-1"),
+            dataclasses.replace(_land(tmp_path), base_ref=base_ref),
             make_config(github_token="tok"),
             build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
-            emit=_FakeEmit(rec),
+            emit=emit,
             now=lambda: _FIXED,
         )
 
-    assert (pr.review_commits, pr.label_names()) == ([], [])
-    assert rec.events == ["emit", "comment"]
-    assert "the base is 'main', not the reviewed 'alice/part-1'; posting no approval" in caplog.text
+    # No row is uploaded, so no LAND matches the eval hash and the scan reviews the PR again.
+    assert emit.row_gzip is None
+    assert rec.events == []
+    assert (pr.review_commits, pr.comments, pr.label_names()) == ([], [], ["GL/superseded"])
+    assert standing.dismissed_with is None
 
 
-def test_a_pytorchbot_land_needs_no_base_ref(make_config, tmp_path):
+@pytest.mark.parametrize(
+    ("status", "reason", "shadow", "author"),
+    [
+        pytest.param("NO_LAND", "unclear_intent", False, _TRUSTED_AUTHOR, id="no-land"),
+        pytest.param("LAND", "clean", True, _TRUSTED_AUTHOR, id="requested-shadow"),
+        pytest.param("LAND", "clean", False, _SHADOW_AUTHOR, id="ineligible-author"),
+    ],
+)
+@pytest.mark.parametrize("base_ref", [None, "alice/part-1"])
+def test_a_gate_verdict_that_approves_nothing_records_without_the_reviewed_base(
+    make_config, tmp_path, status, reason, shadow, author, base_ref
+):
     rec = _Recorder()
-    pr = _FakePR("h", rec)
+    pr = _FakePR("h", rec, author=author)
+    emit = _FakeEmit(rec)
 
     verdict.run(
-        dataclasses.replace(_land(tmp_path, repo=constants.TARGET_REPO), base_ref=None),
+        dataclasses.replace(_land(tmp_path, status=status, reason=reason), shadow=shadow, base_ref=base_ref),
         make_config(github_token="tok"),
         build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
-        emit=_FakeEmit(rec),
+        emit=emit,
         now=lambda: _FIXED,
     )
 
+    assert _decode(emit.row_gzip)["status"] == status
+    assert pr.created_reviews == []
+
+
+@pytest.mark.parametrize("base_ref", [None, "alice/part-1"])
+def test_a_pytorchbot_land_needs_no_base_ref(make_config, tmp_path, base_ref):
+    rec = _Recorder()
+    pr = _FakePR("h", rec)
+    emit = _FakeEmit(rec)
+
+    verdict.run(
+        dataclasses.replace(_land(tmp_path, repo=constants.TARGET_REPO), base_ref=base_ref),
+        make_config(github_token="tok"),
+        build_github=lambda t: _FakeGithub(_FakeRepo(pr)),
+        emit=emit,
+        now=lambda: _FIXED,
+    )
+
+    assert _decode(emit.row_gzip)["shadow"] is False
     assert pr.review_commits == ["h"]

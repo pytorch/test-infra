@@ -2,8 +2,8 @@
 
 ``judge`` applies the rules in order; ``read_newest_version`` reads the ledger's newest row version, which
 tells an approval whose LAND row may still be on its way from one the ledger has moved past. ``judge`` reads no
-GitHub event log: a base is compared by name with the one the check saw at its last read of the PR, so a rewritten
-lower branch, or a retarget there and back between two reads, goes unseen.
+GitHub event log: a base is compared by name with the one the check recorded when it first saw the approval, so a
+rewritten lower branch, or a retarget there and back between two reads, goes unseen.
 """
 
 from __future__ import annotations
@@ -83,8 +83,8 @@ def judge(
        rules unknown, or no answer: unknown. A passed check either never saw this approval or passed on writers'
        approvals of the head: unbacked. Otherwise held: the gate holds the merge on it until the head's own
        review approves again or revokes it.
-    4. ``previous_base``, the base the check saw at its last read of the PR (None: it has none), is not ``base``:
-       unbacked, since GreenLight reviewed the PR's diff against another base.
+    4. ``previous_base``, the PR's base when the check first saw this approval live (None: none recorded), is not
+       ``base``: unbacked, since GreenLight reviewed the PR's diff against another base.
     5. ``ledger_known`` is False (the ledger could not be read, so ``gate`` and ``ledger_newest`` say nothing):
        unknown.
     6. ``gate``, the PR's latest non-shadow row, is a LAND on ``head``: backed.

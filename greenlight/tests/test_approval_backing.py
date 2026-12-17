@@ -1421,7 +1421,7 @@ def test_an_approval_in_a_native_stack_on_main_is_backed_by_its_land_row_from_th
 
     assert (_dismissed(run), run.memory.backing.waiting) == ([], frozenset())
     assert run.memory.backing.keys[7].stack_trunk == "main"
-    assert run.memory.backing.bases == {7: "part-1"}
+    assert run.memory.backing.approval_bases == {7: {1: "part-1"}}
 
 
 def test_without_a_resolver_a_listed_pr_on_another_base_with_no_stack_is_dismissed(make_config):
@@ -1525,7 +1525,7 @@ def test_a_lookup_is_skipped_past_the_deadline_and_the_pr_waits(make_config):
 def test_a_base_change_after_the_approval_on_the_head_dismisses_it(make_config):
     run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
     run.tick(make_config)
-    assert run.memory.backing.bases == {7: "main"}
+    assert run.memory.backing.approval_bases == {7: {1: "main"}}
     run.pulls[0].base.ref = "part-1"
     run.pulls[0].trunk = "main"
     run.github.fresh[7] = (_HEAD, "part-1")
@@ -1535,22 +1535,22 @@ def test_a_base_change_after_the_approval_on_the_head_dismisses_it(make_config):
     run.tick(make_config)
 
     assert _dismissed(run) == [(7, 1, f"{_PREFIX}its base changed from main to part-1 after GreenLight approved it.")]
-    assert run.memory.backing.bases == {7: "part-1"}
+    assert run.memory.backing.approval_bases == {7: {1: "main"}}
     assert run.memory.backing.keys[7].base_ref == "part-1"
 
 
 @pytest.mark.parametrize("cold", [pytest.param(False, id="never-read"), pytest.param(True, id="memory-started-cold")])
-def test_a_pr_with_no_base_recorded_only_records_it(make_config, cold):
+def test_an_approval_first_seen_after_a_retarget_only_records_its_base(make_config, cold):
     run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
     if cold:
         run.memory.backing.keys[7] = BackingKey(None, _HEAD, "main", None, None, True)
 
     run.tick(make_config)
 
-    assert (_dismissed(run), run.memory.backing.bases) == ([], {7: "part-1"})
+    assert (_dismissed(run), run.memory.backing.approval_bases) == ([], {7: {1: "part-1"}})
 
 
-def test_a_retarget_with_a_held_approval_records_the_new_base_so_the_next_heads_approval_stands(make_config):
+def test_a_retarget_with_a_held_approval_keeps_its_base_and_the_next_heads_approval_records_its_own(make_config):
     run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
     run.tick(make_config)
     kept = run.memory.backing.keys[7]
@@ -1561,7 +1561,8 @@ def test_a_retarget_with_a_held_approval_records_the_new_base_so_the_next_heads_
     run.tick(make_config)
 
     backing = run.memory.backing
-    assert (_dismissed(run), backing.waiting, backing.keys[7], backing.bases) == ([], frozenset({7}), kept, {7: "main"})
+    assert (_dismissed(run), backing.waiting, backing.keys[7]) == ([], frozenset({7}), kept)
+    assert backing.approval_bases == {7: {1: "part-1"}}
     run.github.reviews[7] = [{**_review(1), "state": "DISMISSED"}, _review(2, commit=_OLD, given=_NOW)]
     run.rows[7] = _row(7, STATUS_LAND, head=_OLD, version=_NOW - timedelta(seconds=30))
     run.ledger = _NOW
@@ -1570,9 +1571,10 @@ def test_a_retarget_with_a_held_approval_records_the_new_base_so_the_next_heads_
     run.tick(make_config)
 
     assert (_dismissed(run), backing.waiting, backing.keys[7].base_ref) == ([], frozenset(), "main")
+    assert backing.approval_bases == {7: {2: "main"}}
 
 
-def test_a_failed_dismissal_records_no_base_so_the_next_read_still_sees_the_change(make_config):
+def test_a_failed_dismissal_leaves_the_recorded_base_so_the_next_read_still_sees_the_change(make_config):
     run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
     run.tick(make_config)
     run.pulls[0] = _pull(7, base="part-1", updated_at=_NOW, trunk="main")
@@ -1583,7 +1585,7 @@ def test_a_failed_dismissal_records_no_base_so_the_next_read_still_sees_the_chan
 
     report = run.tick(make_config)
 
-    assert (report.failed, run.memory.backing.bases) == ((7,), {7: "main"})
+    assert (report.failed, run.memory.backing.approval_bases) == ((7,), {7: {1: "main"}})
     del run.github.errors[("dismiss", 7)]
     run.clock += TICK_INTERVAL
 
@@ -1592,13 +1594,110 @@ def test_a_failed_dismissal_records_no_base_so_the_next_read_still_sees_the_chan
     assert _dismissed(run) == [(7, 1, f"{_PREFIX}its base changed from main to part-1 after GreenLight approved it.")]
 
 
-def test_the_recorded_bases_are_kept_for_the_open_prs_only(make_config):
+def test_the_recorded_bases_are_kept_for_the_open_prs_and_live_approvals_only(make_config):
     run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
-    run.memory.backing.bases = {7: "main", 9: "part-1"}
+    run.memory.backing.approval_bases = {7: {1: "main", 3: "part-1"}, 9: {2: "part-1"}}
 
     run.tick(make_config)
 
-    assert run.memory.backing.bases == {7: "main"}
+    assert run.memory.backing.approval_bases == {7: {1: "main"}}
+
+
+def test_a_failed_reviews_read_keeps_the_prs_recorded_bases(make_config):
+    run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.memory.backing.approval_bases = {7: {1: "main", 3: "part-1"}}
+    run.github.errors[("reviews", 7)] = RuntimeError("reviews read refused")
+
+    report = run.tick(make_config)
+
+    assert (report.failed, _dismissed(run)) == ((7,), [])
+    assert run.memory.backing.approval_bases == {7: {1: "main", 3: "part-1"}}
+
+
+def test_a_pr_left_with_no_live_approval_records_no_base(make_config):
+    run = _Run([_pull(7)], reviews={7: [{**_review(1), "state": "DISMISSED"}]})
+    run.memory.backing.approval_bases = {7: {1: "main"}}
+
+    run.tick(make_config)
+
+    assert run.memory.backing.approval_bases == {}
+
+
+@pytest.mark.parametrize(
+    "earlier", [pytest.param(False, id="no-earlier-approval"), pytest.param(True, id="earlier-dismissed")]
+)
+def test_a_fresh_approval_posted_on_the_new_base_after_a_retarget_stands(make_config, earlier):
+    run = _Run([_pull(7)], reviews={7: [_review(1)] if earlier else []}, rows={7: _row(7, STATUS_LAND)})
+    run.tick(make_config)
+    assert run.memory.backing.approval_bases == ({7: {1: "main"}} if earlier else {})
+    new = "c" * 40
+    run.pulls[0] = _pull(7, head=new, base="part-1", updated_at=_NOW, trunk="main")
+    run.github.fresh[7] = (new, "part-1")
+    run.github.fresh_trunks[7] = "main"
+    dismissed = [{**_review(1), "state": "DISMISSED"}] if earlier else []
+    run.github.reviews[7] = [*dismissed, _review(2, commit=new, given=_NOW)]
+    run.rows[7] = _row(7, STATUS_LAND, head=new, version=_NOW - timedelta(seconds=30))
+    run.ledger = _NOW
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    backing = run.memory.backing
+    assert (_dismissed(run), backing.waiting, backing.keys[7].base_ref) == ([], frozenset(), "part-1")
+    assert backing.approval_bases == {7: {2: "part-1"}}
+
+
+@pytest.mark.parametrize(
+    ("trunk", "reads"),
+    [
+        pytest.param(RuntimeError("graphql and head listing failed"), None, id="failed"),
+        pytest.param("main", 1, id="skipped"),
+    ],
+)
+def test_a_retarget_whose_stack_lookup_cannot_tell_keeps_the_base_so_the_next_read_dismisses(make_config, trunk, reads):
+    run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    lookups = run.resolver = _Lookups({7: trunk})
+    run.tick(make_config)
+    run.pulls[0] = _pull(7, base="part-1", updated_at=_NOW)
+    run.github.fresh[7] = (_HEAD, "part-1")
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config, reads=reads)
+
+    assert (_dismissed(run), run.memory.backing.waiting) == ([], frozenset({7}))
+    assert run.memory.backing.approval_bases == {7: {1: "main"}}
+    run.memory = _round_trip(run.memory)
+    lookups.trunks = {7: "main"}
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert _dismissed(run) == [(7, 1, f"{_PREFIX}its base changed from main to part-1 after GreenLight approved it.")]
+
+
+def test_a_retarget_seen_only_by_the_fresh_read_whose_lookup_fails_keeps_the_base(make_config):
+    run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)}, passed=(_HEAD,))
+    lookups = run.resolver = _Lookups({7: RuntimeError("graphql and head listing failed")})
+    run.tick(make_config)
+    run.pulls[0] = _pull(7, updated_at=_NOW)
+    run.github.reviews[7] = [_review(1), _review(2, commit=_OLD, given=_NOW)]
+    run.github.fresh[7] = (_HEAD, "part-1")
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert (_dismissed(run), run.memory.backing.waiting) == ([], frozenset({7}))
+    assert run.memory.backing.approval_bases == {7: {1: "main", 2: "main"}}
+    run.pulls[0] = _pull(7, base="part-1", updated_at=_NOW)
+    lookups.trunks = {7: "main"}
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert _dismissed(run) == [
+        (7, 1, f"{_PREFIX}its base changed from main to part-1 after GreenLight approved it."),
+        (7, 2, f"{_PREFIX}it was given on {_OLD}, not on the head {_HEAD}{_LATE}."),
+    ]
 
 
 def test_a_trunk_move_changes_the_key_so_the_pr_is_read_again(make_config):

@@ -13,10 +13,12 @@ An approval given on a commit other than the PR's head needs the head's ``GATE_C
 (``gate_check_passed``), read at most once per head a run and only for such an approval. A rate limit on any read
 sets ``cancel_event``; a check-run read that fails otherwise is logged and leaves the approval unknown.
 
-Each read compares the PR's base with the one in ``BackingMemory.bases``, the base its last read that did not fail
-saw, and then records the base it saw (the fresh read's, when it dismissed): a PR with no base recorded (never read,
-or its memory started cold) only records it, so a first read never dismisses for a changed base. A read whose
-reviews read or dismissals failed records nothing, so the next read compares with the same base.
+Each live approval's base is recorded at first sight in ``BackingMemory.approval_bases``: a read whose reviews read
+succeeded records the listed base for every live approval that has none and never overwrites one already recorded,
+so a failed dismissal or an unknown stack lookup leaves the change for the next read to see. Each judgement, the
+fresh read's included, compares the approval's recorded base with the base it judges: an approval first seen now
+(never read, its memory started cold, or posted after a retarget) only records its base, so it is never dismissed
+for a changed base. A read keeps the entries of its live approvals only; one whose reviews read failed changes none.
 
 A PR on a base other than ``TARGET_BRANCH`` is judged on whether its GitHub-native stack ends there: one lookup per
 read of the PR (the listed pull's own payload, ``_rawData``, and the fresh read's ``approvals.PullFacts.based``),
@@ -235,7 +237,6 @@ class TickReads:
 
     def read(self, number: int, *, until: float | None = None) -> None:
         self.tried.add(number)
-        previous_base = self.backing.bases.get(number)
         self.backing.attempts.record(number)
         if self.sweep is not None:
             self.sweep.attempts.record(number)
@@ -251,40 +252,51 @@ class TickReads:
             return
         pull = self.pulls[number]
         live = approvals.live_approvals(reviews, self.bot_login)
+        recorded = self._record_bases(number, live, pull.base.ref)
         dismissed_before = self.dismissed
         listed = self.stack_on_main(number, PullView(pull.head, pull.base, pull._rawData), until)
-        seen_base = pull.base.ref
         judged = {
             self.judge(
-                approval, number, pull.head.sha, seen_base, stack_on_main=listed, previous_base=previous_base
+                approval,
+                number,
+                pull.head.sha,
+                pull.base.ref,
+                stack_on_main=listed,
+                previous_base=recorded[approval.id],
             ).state
             for approval in live
         }
         if "unbacked" in judged:
-            fresh = self.dismiss(number, reviews, previous_base=previous_base, until=until)
-            if fresh is None:
+            if not self.dismiss(number, reviews, recorded=recorded, until=until):
                 return
-            seen_base = fresh.base_ref
         elif judged & _UNSETTLED:
             self.waiting.add(number)
         if self.rules is None and len(live) > self.dismissed - dismissed_before:
             self.waiting.add(number)
-        self.backing.bases[number] = seen_base
         if number not in self.waiting and self.rules is not None:
             self.backing.keys[number] = self.keys[number]
         self.checked.add(number)
         if self.sweep is not None:
             self.sweep.checked.add(number)
 
+    def _record_bases(self, number: int, live: list[ReviewRecord], base: str) -> dict[int, str]:
+        """Each of ``live``'s recorded bases, ``base`` recorded for those with none; the PR's entries of approvals no
+        longer live are dropped."""
+        earlier = self.backing.approval_bases.get(number, {})
+        recorded = {approval.id: earlier.get(approval.id, base) for approval in live}
+        if recorded:
+            self.backing.approval_bases[number] = recorded
+        else:
+            self.backing.approval_bases.pop(number, None)
+        return recorded
+
     def dismiss(
-        self, number: int, reviews: list[ReviewRecord], *, previous_base: str | None, until: float | None
-    ) -> PullFacts | None:
-        """Judge the live approvals again on a fresh read of the PR and dismiss the unbacked ones; the fresh read, or
-        None on failure."""
-        read: list[PullFacts] = []
+        self, number: int, reviews: list[ReviewRecord], *, recorded: dict[int, str], until: float | None
+    ) -> bool:
+        """Judge the live approvals again on a fresh read of the PR, each against its base in ``recorded``, and dismiss
+        the unbacked ones; whether the read and its dismissals succeeded."""
 
         def dismiss_unbacked(fresh: PullFacts, *, bot_login: str, message: str) -> list[int]:
-            read.append(fresh)
             on_main = self.stack_on_main(number, fresh.based(), until)
             dismissed: list[int] = []
             for approval in approvals.live_approvals(reviews, bot_login):
@@ -294,7 +306,7 @@ class TickReads:
                     fresh.head_sha,
                     fresh.base_ref,
                     stack_on_main=on_main,
-                    previous_base=previous_base,
+                    previous_base=recorded.get(approval.id),
                 )
                 if judgement.state in _UNSETTLED:
                     self.waiting.add(number)
@@ -318,4 +330,4 @@ class TickReads:
             failed=self.failed,
             cancel_event=self.cancel_event,
         )
-        return read[0] if number in outcome else None
+        return number in outcome

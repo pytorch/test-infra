@@ -14,17 +14,18 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
+from greenlight.approvals import PullView
 from greenlight.github_client import is_rate_limit_error
 from greenlight.guards import IterationTimeout
 from greenlight.merge_authz import accepts_base, is_target_branch
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
-    from greenlight.github_types import _BasedPR, _PRHead, _PRRef, _PullRequest
+    from greenlight.github_types import _BasedPR, _PullRequest
     from greenlight.pr_listing import OpenPR
     from greenlight.scan_memory import ScanMemory
     from greenlight.stack_lookup import ResolveTrunkForPR
@@ -32,16 +33,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class _ListedRefs(NamedTuple):
-    head: _PRHead
-    base: _PRRef
-    raw_data: Mapping[str, object]
-
-
 def listed_base_accepted(pr: _PullRequest) -> bool:
     """Whether ``merge_authz.accepts_base`` accepts a pulls-listing PR's base, read from the listing alone."""
     # PyGithub's raw_data completes a listed PR with one GET each; _rawData is the list payload as received.
-    return accepts_base(_ListedRefs(pr.head, pr.base, pr._rawData))
+    return accepts_base(PullView(pr.head, pr.base, pr._rawData))
 
 
 def base_proven(open_pr: OpenPR) -> bool:

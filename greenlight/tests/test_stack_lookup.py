@@ -482,6 +482,29 @@ def test_the_gate_child_reads_a_listed_pr_without_stack_as_in_no_stack() -> None
     assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) is None
 
 
+@pytest.mark.parametrize("stack", [{}, {"base": {}}, {"base": {"ref": 7}}, "main"])
+def test_the_gate_child_raises_on_a_listed_stack_without_a_trunk(stack: object) -> None:
+    item = {**_listed(7, None), "stack": stack}
+    client, _ = _client(graphql=GithubException(502), listing=[item])
+
+    with pytest.raises(ValueError, match="stack without a trunk for PR #7"):
+        _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr())
+
+
+def test_the_gate_child_reads_a_listed_pr_with_a_null_stack_as_in_no_stack() -> None:
+    item = {**_listed(7, None), "stack": None}
+    client, _ = _client(graphql=GithubException(502), listing=[item])
+
+    assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) is None
+
+
+def test_the_parent_reads_a_listed_stack_without_a_trunk_as_in_no_stack() -> None:
+    item = {**_listed(7, None), "stack": {"base": {}}}
+    client, _ = _client(graphql=GithubException(502), listing=[item])
+
+    assert _resolver(_Clock()).trunk(client, REPO, 7, _pr()) is None
+
+
 def test_the_gate_childs_latch_never_touches_the_parents_record_or_the_store() -> None:
     clock, store = _Clock(), MemoryScanStore()
     parent = _resolver(clock, store)

@@ -190,13 +190,13 @@ approval, in order:
    per scan; a gate repo is public, so its installation token needs no `checks` permission. A forged
    passing check run of that name only makes the scan dismiss, never keep. A failed read, or rules it
    could not read, leaves the approval waiting for the next scan.
-4. It is on the head and the PR's base differs from the base the check kept at its last read of the PR
-   (any read of its reviews that did not fail, settled or not, so a held approval's PR keeps its base
-   current): it is dismissed. The fingerprint covers the base, so the same scan reviews the PR again. A
-   PR with no kept base (its first read, or the first scan after the memory's format changed) only has
-   its base recorded; a failed read records nothing. The check
-   reads no event log: a rewritten lower branch, or a retarget there and back between two of its reads,
-   keeps the base name and goes unseen (accepted by Jean, 2026-12-17).
+4. It is on the head and the PR's base differs from the base the check recorded for that approval when it
+   first saw it live: it is dismissed. The fingerprint covers the base, so the same scan reviews the PR
+   again. A recorded base is never overwritten while its approval is live, so a scan whose stack lookup
+   fails leaves the change for the next one; an approval first seen after a retarget only has its base
+   recorded, as does a fresh approval posted on the new base. The check reads no event log: a rewritten
+   lower branch, or a retarget there and back between two of its reads, keeps the base name and goes
+   unseen (accepted by Jean, 2026-12-17).
 5. It is on the head: it stands only when the PR's latest non-shadow ledger row (the one pytorch's land
    guard would read) is a `LAND` for that head. One wait: an approval whose latest row is missing, an
    in-flight marker, a `LAND` for another head, or a `NO_LAND`, `CANCELLED` or `FAILED` older than the

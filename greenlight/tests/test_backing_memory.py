@@ -78,7 +78,7 @@ def _full() -> BackingMemory:
             5: BackingKey(None, "b" * 40, "release/2.9", "release/2.9", None, None),
             8: BackingKey(_STARTED, "c" * 40, "part-1", "main", ("AI_REVIEW_STARTED", 3, _ROW_TIME), False),
         },
-        bases={3: "main", 8: "part-1", 11: "part-2"},
+        approval_bases={3: {101: "main"}, 8: {104: "main", 102: "part-1"}, 11: {103: "part-2"}},
         checked_at=_STARTED,
         waiting=frozenset({8, 5}),
         sweeps=6,
@@ -103,7 +103,7 @@ def test_the_codec_round_trips_every_field_of_every_key_none_values_included():
     assert (restored.keys[5].updated_at, restored.keys[5].gate_row, restored.keys[5].rules_state) == (None, None, None)
     assert restored.keys[8].rules_state is False
     assert (restored.keys[3].stack_trunk, restored.keys[8].stack_trunk) == (None, "main")
-    assert restored.bases == {3: "main", 8: "part-1", 11: "part-2"}
+    assert restored.approval_bases == {3: {101: "main"}, 8: {102: "part-1", 104: "main"}, 11: {103: "part-2"}}
     assert restored.attempts == Attempts({3: 2, 8: 3}, 3)
     assert restored.sweep is not None
     assert (restored.sweep.number, restored.sweep.attempts, restored.sweep.checked) == (
@@ -126,7 +126,7 @@ def test_the_stored_form_is_versioned_plain_lists_and_microsecond_times():
         [5, None, "b" * 40, "release/2.9", "release/2.9", None, None],
         [8, to_us(_STARTED), "c" * 40, "part-1", "main", ["AI_REVIEW_STARTED", 3, to_us(_ROW_TIME)], False],
     ]
-    assert form["bases"] == [[3, "main"], [8, "part-1"], [11, "part-2"]]
+    assert form["approval_bases"] == [[3, 101, "main"], [8, 102, "part-1"], [8, 104, "main"], [11, 103, "part-2"]]
     assert (form["checked_at"], form["waiting"], form["sweeps"]) == (to_us(_STARTED), [5, 8], 7)
     assert form["attempts"] == {"last": [(3, 2), (8, 3)], "count": 3}
     assert form["sweep_started_at"] == to_us(_STARTED - timedelta(minutes=6))
@@ -155,9 +155,12 @@ def _changed(**changes: Any) -> dict[str, Any]:
         _changed(keys=[[3, None, "a", "main", None, None, 1]]),
         _changed(keys=[[3, "yesterday", "a", "main", None, None, None]]),
         _changed(keys=[[3, None, "a", "main", None, None]]),
-        _changed(bases=[["3", "main"]]),
-        _changed(bases=[[3, None]]),
-        _changed(bases=[[3]]),
+        _changed(approval_bases=[["3", 101, "main"]]),
+        _changed(approval_bases=[[3, "101", "main"]]),
+        _changed(approval_bases=[[3, 101, None]]),
+        _changed(approval_bases=[[3, 101]]),
+        _changed(approval_bases=[[3, 101, "main", "part-1"]]),
+        _changed(approval_bases={"3": {"101": "main"}}),
         _changed(sweep=None),
         _changed(sweeps=True),
         _changed(decode_error=["not", "text"]),
@@ -176,8 +179,11 @@ def _changed(**changes: Any) -> dict[str, Any]:
         "an-update-time-not-a-time",
         "a-key-short-of-a-field",
         "a-based-pr-not-a-number",
+        "an-approval-id-not-a-number",
         "a-kept-base-not-text",
         "a-kept-base-short-of-its-base",
+        "a-kept-base-row-too-long",
+        "approval-bases-not-a-list",
         "a-sweep-start-without-its-sweep",
         "a-sweep-count-not-a-number",
         "a-note-not-text",

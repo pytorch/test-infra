@@ -942,7 +942,7 @@ def _backed() -> ScanMemory:
     memory = _full()
     memory.backing = BackingMemory(
         keys={7: BackingKey(_MICRO, "headsha7", "main", None, ("LAND", 4, _MICRO), True)},
-        bases={7: "main"},
+        approval_bases={7: {41: "main"}},
         checked_at=_MICRO,
         waiting=frozenset({9}),
     )

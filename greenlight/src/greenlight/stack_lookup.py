@@ -128,7 +128,8 @@ def head_list_trunk(
 ) -> str | None:
     """The PR's stack trunk from the pulls listing filtered by its head branch; raises on a malformed answer.
 
-    ``confirmed`` raises when the listing does not list the PR; a listed item without ``stack`` is in no stack.
+    ``confirmed`` raises when the listing does not list the PR, or lists it with a ``stack`` that names no trunk; a
+    listed item without ``stack``, or with ``stack: null``, is in no stack.
     """
     head = _head_param(repo, pr.raw_data)
     _headers, items = client.requester.requestJsonAndCheck(
@@ -140,6 +141,8 @@ def head_list_trunk(
     if item is None and confirmed:
         raise ValueError(f"the pulls listing for head {head!r} does not list PR #{number}")
     trunk = None if item is None else extract_stack_trunk(item)
+    if trunk is None and confirmed and item is not None and item.get("stack") is not None:
+        raise ValueError(f"the pulls listing for head {head!r} carries a stack without a trunk for PR #{number}")
     if trunk is None:
         logger.warning(
             "PR #%d in %s: the pulls listing for head %r %s; read as in no stack",

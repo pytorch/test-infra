@@ -3,21 +3,21 @@
 A ``gate`` repo has no pytorchbot reading the ledger at land time. This check is the scan's safety work for every
 ``gate`` repo whose mode is not ``off``: it dismisses each live GreenLight approval the ledger does not back on the PR's
 current head, on ``TARGET_BRANCH`` or a GitHub-native stack whose trunk is (looked up through ``stack_resolver``'s
-``NativeStackResolver.gate``), and on the base the check saw at its last read of the PR. An approval given on an older
-commit is left to the gate, which holds the merge on it, until the head's own review approves again or revokes it; it is
-dismissed only once a ``GATE_CHECK_NAME`` check run on the head passed without seeing it (``backing_judge.judge``). It
-does not trust the ledger to find approvals, since one can exist with no row: it reads GreenLight's reviews through an
-``approvals.ReviewReader`` built for the run, and keeps its progress in the repo's stored scan memory
-(``backing_memory.BackingMemory``); what each PR was last read at keeps an unchanged PR from being read again, since
-each run's new token gets no 304 for an earlier token's ETag.
+``NativeStackResolver.gate``), and on the base the check recorded when it first saw the approval. An approval given on
+an older commit is left to the gate, which holds the merge on it, until the head's own review approves again or revokes
+it; it is dismissed only once a ``GATE_CHECK_NAME`` check run on the head passed without seeing it
+(``backing_judge.judge``). It does not trust the ledger to find approvals, since one can exist with no row: it reads
+GreenLight's reviews through an ``approvals.ReviewReader`` built for the run, and keeps its progress in the repo's
+stored scan memory (``backing_memory.BackingMemory``); what each PR was last read at keeps an unchanged PR from being
+read again, since each run's new token gets no 304 for an earlier token's ETag.
 
 Each run (``check``) lists every open PR, drafts and every author included, judges the repo's branch rules
 (``gate_rules``), whose answer it logs every run, and reads the latest non-shadow rows and verdicts in one ClickHouse
 query and the ledger's newest row version in another. A PR's key (``backing_memory.BackingKey``) is its listed
 ``updated_at``, head, base and native stack trunk, its latest non-shadow row and the rules' answer; the memory keeps
-each PR's key as of its last settled read, and each PR's base as of its last read that did not fail
-(``BackingMemory.bases``, kept for the open PRs only; a PR with none yet records its base without being judged on
-it). The check then reads the reviews of, each PR at most once a run:
+each PR's key as of its last settled read, and each live approval's base as recorded at first sight
+(``BackingMemory.approval_bases``, kept for the open PRs only; an approval with none yet records the PR's base
+without being judged on it). The check then reads the reviews of, each PR at most once a run:
 
 - every ledger PR, one with a non-shadow verdict or whose latest non-shadow row is in flight (its record job may approve
   before its row lands), whose key is not the one kept, a PR never read included;
@@ -263,7 +263,7 @@ def check(
         pulls = {pull.number: pull for pull in list_prs(client, repo)}
         at = now()
         kept = backing.keys = {number: key for number, key in backing.keys.items() if number in pulls}
-        backing.bases = {number: base for number, base in backing.bases.items() if number in pulls}
+        backing.approval_bases = {number: ids for number, ids in backing.approval_bases.items() if number in pulls}
         backing.attempts.keep(pulls.keys())
         rules = _attempt(lambda: read_rules(client, repo), "GreenLight's gate rules", repo, cancel_event, errors)
         if cancel_event.is_set():
