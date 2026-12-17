@@ -1346,6 +1346,13 @@
       "rocm"
     ]
   ],
+  "test_side_stream_alloc_during_global_capture_use_cuda_host_register_True (__main__.TestHostMemPool)": [
+    "210033",
+    "https://github.com/pytorch/pytorch/issues/210033",
+    [
+      "rocm"
+    ]
+  ],
   "test_single_dim_strategy_linalg_cond_cpu_float32 (__main__.TestSingleDimStrategiesCPU)": [
     "190141",
     "https://github.com/pytorch/pytorch/issues/190141",
