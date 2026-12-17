@@ -2171,15 +2171,18 @@ class FinishedReleases(TestCase):
     CONFIG = {
         "release": "2.15.1",
         "branch": "release/2.15",
+        "phases": [{"id": 1}, {"id": 2}, {"id": 4}, {"id": 5}],
         "steps": [
             {
                 "id": "1.15",
+                "phase": 1,
                 "cancels_release": True,
                 "informational": True,
                 "check": {"type": "dev_discuss_post"},
             },
             {
                 "id": "2.1",
+                "phase": 2,
                 "rc_scoped": True,
                 "check": {
                     "type": "github_ref_exists",
@@ -2187,16 +2190,28 @@ class FinishedReleases(TestCase):
                     "ref": "v{version}-{rc}",
                 },
             },
-            {"id": "2.10", "informational": True, "check": {"type": "manual_link"}},
+            {
+                "id": "2.10",
+                "phase": 2,
+                "informational": True,
+                "check": {"type": "manual_link"},
+            },
             {
                 "id": "4.5",
+                "phase": 4,
                 "check": {
                     "type": "github_ref_exists",
                     "kind": "tag",
                     "ref": "v{version}",
                 },
             },
-            {"id": "5.1", "check": {"type": "github_issue_state"}},
+            {
+                "id": "4.8",
+                "phase": 4,
+                "informational": True,
+                "check": {"type": "manual_link"},
+            },
+            {"id": "5.1", "phase": 5, "check": {"type": "github_issue_state"}},
         ],
     }
 
@@ -2211,8 +2226,27 @@ class FinishedReleases(TestCase):
         self.assertEqual(self.outcome({("1.15", ""): "done"}), "Cancelled")
         self.assertIsNone(self.outcome({("1.15", ""): "todo"}))
 
-    def test_the_done_release_tag_step_releases_it(self):
-        self.assertEqual(self.outcome({("4.5", ""): "done"}), "Released")
+    def test_the_tag_and_every_release_day_and_later_step_release_it(self):
+        # Steps before the tag's phase (2.1) and information steps (4.8) do not count.
+        self.assertEqual(
+            self.outcome({("4.5", ""): "done", ("5.1", ""): "done"}), "Released"
+        )
+
+    def test_a_release_day_or_later_step_left_keeps_it_in_flight(self):
+        self.assertIsNone(self.outcome({("4.5", ""): "done"}))
+        self.assertIsNone(self.outcome({("4.5", ""): "done", ("5.1", ""): "todo"}))
+
+    def test_a_step_whose_window_closes_at_ga_does_not_count(self):
+        config = {
+            **self.CONFIG,
+            "steps": [
+                {**s, "window": {"closes": "ga"}} if s["id"] == "5.1" else s
+                for s in self.CONFIG["steps"]
+            ],
+        }
+        self.assertEqual(
+            github_analyze.release_outcome(config, {("4.5", ""): "done"}), "Released"
+        )
 
     def test_every_counted_step_done_at_the_newest_rc_is_done(self):
         config = {
@@ -2241,7 +2275,12 @@ class FinishedReleases(TestCase):
             self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
 
     def test_finished_releases_are_not_scanned(self):
-        states = {"2.15.0": {("4.5", ""): "done"}, "2.15.1": {("1.15", ""): "done"}}
+        states = {
+            "2.15.0": {("4.5", ""): "done", ("5.1", ""): "done"},
+            "2.15.1": {("1.15", ""): "done"},
+            # tagged, but its tracker is still open: not over, so it is scanned
+            "2.16.0": {("4.5", ""): "done", ("5.1", ""): "todo"},
+        }
         with (
             patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
             patch.object(
@@ -2296,6 +2335,29 @@ class FinishedReleases(TestCase):
         ):
             self.assertEqual(dev_discuss_scan.releases_in_flight(), ["2.16.0"])
         finished.assert_called_once_with(["2.16.0", "2.15.1"])
+
+    def test_a_tagged_release_with_a_config_stays_in_flight_until_it_is_over(self):
+        import analytics.dev_discuss_scan as dev_discuss_scan
+
+        def github_get(path, allow_404=False):
+            if "milestones" in path:
+                return [{"title": "2.16.0"}, {"title": "2.15.0"}, {"title": "2.14.1"}]
+            return {"ref": path}  # every tag exists
+
+        version = MagicMock()
+        version.__enter__.return_value.read.return_value = b"2.17.0a0"
+        with (
+            patch.object(dev_discuss_scan, "urlopen", return_value=version),
+            patch.object(dev_discuss_scan, "github_get", github_get),
+            patch.object(
+                dev_discuss_scan,
+                "finished_releases",
+                return_value={"2.15.0": "Released"},
+            ) as finished,
+        ):
+            # 2.16.0 is tagged but not over; 2.14.1 has no release config
+            self.assertEqual(dev_discuss_scan.releases_in_flight(), ["2.16.0"])
+        finished.assert_called_once_with(["2.16.0", "2.15.0"])
 
 
 if __name__ == "__main__":

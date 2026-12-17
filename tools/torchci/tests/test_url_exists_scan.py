@@ -171,12 +171,12 @@ class TestRows(TestCase):
         self.assertEqual((rows, observed), ([], []))
 
     def test_ga_publication_gates_post_release_steps(self):
-        rows, observed = self.rows(["rc3"], True, date(2026, 12, 17))
+        rows, observed = self.rows(["rc3"], True, date(2026, 12, 17), ga_date=None)
         self.assertEqual((rows, observed), ([], []))
         rows, observed = self.rows(
             ["rc3"],
             True,
-            date(2026, 12, 18),
+            date(2026, 12, 17),
             states={("4.5", ""): "done"},
         )
         self.assertEqual(
@@ -194,9 +194,17 @@ class TestRows(TestCase):
             ],
         )
 
-    def test_late_actual_ga_delays_get_started(self):
+    def test_get_started_is_checked_on_the_publication_day(self):
+        # The page is updated on release day: 2.16.0 showed it the day it shipped.
         rows, observed = self.rows(
             [], True, date(2026, 12, 20), ga_date=date(2026, 12, 20)
+        )
+        self.assertEqual([row["step_id"] for row in rows], ["4.9"])
+        self.assertEqual(observed, [(START, RELEASE)])
+
+    def test_late_actual_ga_delays_get_started(self):
+        rows, observed = self.rows(
+            [], True, date(2026, 12, 19), ga_date=date(2026, 12, 20)
         )
         self.assertEqual((rows, observed), ([], []))
 
@@ -596,7 +604,8 @@ class TestRows(TestCase):
                     date(2026, 12, 16),
                     lambda url, _contains: (observed.append(url) or True, "HTTP 200"),
                 )
-                self.assertEqual((rows, observed), ([], []))
+                self.assertNotIn("4.6", [row["step_id"] for row in rows])
+                self.assertNotIn(STABLE_DOCS, observed)
 
     def test_patch_release_excludes_docs_publication_step(self):
         config = load_resolved("2.15.1")

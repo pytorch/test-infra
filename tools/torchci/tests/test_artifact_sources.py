@@ -292,6 +292,40 @@ class TestGhcrDockerTags(TestCase):
         self.assertEqual(calls[3][2]["Authorization"], "Bearer registry-token")
         self.assertEqual(calls[4][2]["Authorization"], "Bearer registry-token")
 
+    def test_lists_the_named_package(self):
+        tag = "2.16.0-cuda13.5-cudnn9-runtime"
+        calls = []
+
+        def read(url, method="GET", headers=None):
+            calls.append(url)
+            if url.startswith("https://ghcr.io/token?"):
+                return 200, {}, b'{"token": "registry-token"}'
+            if url == "https://ghcr.io/v2/pytorch/pytorch/tags/list?n=100":
+                return 200, {}, json.dumps({"tags": [tag]}).encode()
+            if url == f"https://ghcr.io/v2/pytorch/pytorch/manifests/{tag}":
+                body = {
+                    "manifests": [
+                        {"platform": {"os": "linux", "architecture": "amd64"}},
+                        {"platform": {"os": "unknown", "architecture": "unknown"}},
+                    ]
+                }
+                return 200, {}, json.dumps(body).encode()
+            raise AssertionError(url)
+
+        files = ghcr_docker_files("2.16.0", read, package="pytorch")
+
+        self.assertIn("repository%3Apytorch%2Fpytorch%3Apull", calls[0])
+        self.assertEqual(
+            [(file.filename, file.arch, file.url) for file in files],
+            [
+                (
+                    tag,
+                    "x86_64",
+                    "https://github.com/orgs/pytorch/packages/container/package/pytorch",
+                )
+            ],
+        )
+
     def test_rejects_a_foreign_pagination_url(self):
         def read(url, method="GET", headers=None):
             if url.startswith("https://ghcr.io/token?"):

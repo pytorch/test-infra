@@ -507,15 +507,24 @@ steps:
     tier: M
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
-    check: {type: manual_link, what_to_check: "The build matrix and the quick start are updated for the release", link: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#modify-release-matrix"}
+    runbook: {url: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#modify-release-matrix"}
+    # The go-live PR (#9820 for 2.16.0) moves test-infra main's stable version to the
+    # release, with the quick start and the build matrix.
+    check:
+      type: url_exists
+      url: "https://raw.githubusercontent.com/pytorch/test-infra/main/tools/scripts/generate_binary_build_matrix.py"
+      contains: 'CURRENT_STABLE_VERSION = "{version}"'
   - id: "4.4"
     phase: 4
-    name: Docker images published
+    name: Docker images published to GHCR
     tier: A
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
     depends_on: ["3.4", "3.5", "3.7"]
-    check: {type: index_listing, index: dockerhub, channel: release, package_types: [docker]}
+    runbook: {url: "https://github.com/pytorch/pytorch/actions/workflows/docker-release.yml"}
+    # docker-release.yml pushes ghcr.io/pytorch/pytorch on the GA tag push:
+    # https://github.com/orgs/pytorch/packages/container/package/pytorch
+    check: {type: index_listing, index: ghcr, channel: release, package_types: [docker]}
   - id: "4.5"
     phase: 4
     name: Release tag and GitHub release created
@@ -649,6 +658,17 @@ steps:
     # The same run with use-only-dl-pytorch-org=false, after the PyPI upload: the stable
     # CUDA Linux, CPU Windows and macOS, and aarch64 wheels are installed from PyPI.
     check: {type: github_workflow_run, repo: pytorch/test-infra, workflow: validate-binaries.yml, ref: "{branch}", channel: release, use_only_dl_pytorch_org: false}
+  - id: "4.19"
+    phase: 4
+    name: Docker images published to Docker Hub
+    tier: A
+    owner: release-manager
+    due: {anchor: ga, offset_days: 0}
+    depends_on: ["4.4"]
+    runbook: {url: "https://github.com/pytorch/test-infra/actions/workflows/release-docker.yml"}
+    # release-docker.yml copies the GHCR images of step 4.4, except the CPU one, to
+    # https://hub.docker.com/r/pytorch/pytorch
+    check: {type: index_listing, index: dockerhub, channel: release, package_types: [docker]}
 
   # ---------------------------------------------------------------- 5. Post-release
   - id: "5.1"

@@ -269,3 +269,38 @@ class TestGhcrDockerExpectations(TestCase):
         with patch.object(install_matrix, "CURRENT_CANDIDATE_VERSION", "2.16.0"):
             with self.assertRaisesRegex(ValueError, "for 2.16.0, not 2.16.1"):
                 ghcr_docker_expectations("2.16.1")
+
+    def test_release_channel_uses_the_production_package(self):
+        rows = [
+            {
+                "docker": "ghcr.io/pytorch/pytorch:2.16.0-cuda13.5-cudnn9-devel",
+                "platform": "linux/amd64",
+            },
+            {
+                "docker": "ghcr.io/pytorch/pytorch:2.16.0-runtime",
+                "platform": "linux/arm64",
+            },
+        ]
+        with patch.object(install_matrix, "CURRENT_STABLE_VERSION", "2.16.0"), patch(
+            "analytics.artifact_expectations.subprocess.check_output",
+            return_value=json.dumps({"include": rows}),
+        ) as matrix:
+            expected = ghcr_docker_expectations("2.16.1", "release")
+        self.assertEqual(matrix.call_args.args[0][-2:], ["--channel", "release"])
+        # The GA images keep the CPU one, which only Docker Hub skips.
+        self.assertEqual(
+            {
+                (artifact.key.accelerator, artifact.key.variant, artifact.key.arch)
+                for artifact in expected
+            },
+            {("cu135", "cudnn9-devel", "x86_64"), ("cpu", "runtime", "aarch64")},
+        )
+        self.assertEqual(
+            {artifact.url for artifact in expected},
+            {"https://github.com/orgs/pytorch/packages/container/package/pytorch"},
+        )
+
+    def test_release_channel_is_for_the_current_stable_line(self):
+        with patch.object(install_matrix, "CURRENT_STABLE_VERSION", "2.15.0"):
+            with self.assertRaisesRegex(ValueError, "for 2.15.0, not 2.16.0"):
+                ghcr_docker_expectations("2.16.0", "release")

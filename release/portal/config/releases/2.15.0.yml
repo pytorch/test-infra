@@ -30,11 +30,21 @@ dates:
   final_rc: 2026-10-19
   ga: 2026-10-28
 
-# Predates the release-channel Validate binaries steps (4.17 and 4.18).
-remove: ["4.17", "4.18"]
+# Predates the release-day checks added after 2.15.0 shipped on 2026-10-28: the
+# validation issue (4.10), GitHub release notes (4.11), SHA256 checksums (4.12),
+# create_release.yml (4.13), source distributions (4.14), the tutorials PRs (4.15 and
+# 4.16), the release-channel Validate binaries steps (4.17 and 4.18) and the separate
+# Docker Hub step (4.19). A release is Released only once its release-day and
+# post-release steps are done, so checks it never had must not hold it back.
+remove: ["4.10", "4.11", "4.12", "4.13", "4.14", "4.15", "4.16", "4.17", "4.18", "4.19"]
 
 override:
   "4.1":
     # Keep the listing result from before release-channel workflow validation.
     window: {closes: ga}
     check: {type: index_listing, index: download.pytorch.org, channel: release, package_types: [wheel, libtorch]}
+  "4.4":
+    # Keep the Docker Hub check from before step 4.4 moved to GHCR.
+    name: Docker images published
+    runbook: null
+    check: {type: index_listing, index: dockerhub, channel: release, package_types: [docker]}

@@ -101,12 +101,22 @@ open items of the milestone (step 3.1) and the open cherry-picks of the tracker 
 the final RC this way. A step its collector has not recorded, like a `manual_link` step, is not
 flagged, so it does not stay red for good.
 
+**A release is Released once its release day and post-release are over**: the step that
+checks the `v{version}` tag is done, and so is every step of the tag step's phase and the
+phases after it (release day and post-release), except informational steps and steps whose
+window closes at GA, which nothing checks after GA. The tag alone does not release it: until
+then the board shows it in the release-day or post-release phase, and the collectors keep
+checking those steps (the docs, the announcement, the get-started page, Docker Hub, the
+tracker issue). Steps of the earlier phases left open do not hold it back. 2.15.0 shipped
+before steps 4.10 to 4.16 existed and removes them.
+
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
-(its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
-done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
-RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
-`nightly_scan.py` and `triton_scan.py`) skip the in-flight checks, whether or not its milestone
-is still open. The nightly collector continues checking an unfinished release-channel
+(its `cancels_release` step is done), Released (above) or done (every step that is not
+informational is done, an `rc_scoped` one at the newest RC), the daily collectors
+(`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py` and
+`triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
+`dev_discuss_scan.py` keeps a release that has a config file in flight after its tag, for the
+GA announcement (4.7). The nightly collector continues checking an unfinished release-channel
 validation (steps 4.17 and 4.18) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
@@ -371,8 +381,10 @@ while the branch exists without it.
 `url_exists` is checked by `tools/analytics/url_exists_scan.py` in the daily workflow for
 every configured release, including releases after GA. It follows redirects and checks for
 HTTP 200; `contains` also requires the rendered text in the response body. The get-started
-step starts one calendar day after the GitHub release is published, and stops being checked
-when a newer configured release ships. A previously completed step is not rechecked. A
+step (4.9) starts on the day the GitHub release is published, and stops being checked when a
+newer configured release ships. Step 4.3 is done once test-infra main declares the release as
+`CURRENT_STABLE_VERSION` in `tools/scripts/generate_binary_build_matrix.py`, which the
+go-live PR sets (pytorch/test-infra#9820 for 2.16.0). A previously completed step is not rechecked. A
 timeout or server error writes no row, preserving the prior state. Informational checks
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
@@ -392,7 +404,8 @@ proposed rows without ClickHouse credentials.
 Daily for configured releases with open milestones, including those that have shipped.
 Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
 or at the GA tag once it exists. This collector covers torch wheels, libtorch archives,
-RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Docker images.
+RC and GA Docker images in GitHub Container Registry, and the pytorch/pytorch Docker Hub
+images.
 It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
@@ -402,10 +415,15 @@ installation-selector URLs and planned extraction builds. The selector generator
 test URLs for the current candidate. Release-channel exclusions come from
 `release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
-default for the current candidate/stable release). RC Docker expectations use the test
-rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
-Container Registry package. Docker Hub expectations use the release rows and the promotion
-workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
+default for the current candidate/stable release). RC Docker expectations (step 2.17) use the
+test rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
+Container Registry package. GA Docker expectations (step 4.4) use the release rows and
+inspect the public `pytorch/pytorch` package, which `docker-release.yml` pushes on the GA
+tag. Docker Hub expectations (step 4.19) use the same release rows without the CPU image,
+which `release-docker.yml` does not copy from GitHub Container Registry to Docker Hub,
+independently of libtorch. The GA images are built from the GA tag, so steps 4.4 and 4.19
+are not collected against an RC before the tag exists. 2.15.0 and 2.15.1 predate the split:
+their step 4.4 keeps the Docker Hub check and they have no step 4.19. Each matrix must target the release's
 configured candidate or stable version; otherwise the check leaves prior observations
 unchanged until the publishing policy is updated.
 
@@ -463,8 +481,8 @@ disappear from both rows and counts, including when a manual collection reuses a
 
 Scheduled collection stops when the milestone closes, the release is cancelled, or all
 applicable release-channel `index_listing` checks have recorded `done` after GA. A GA tag
-alone does not stop collection: download.pytorch.org, PyPI and Docker Hub publication must
-still be checked. Target discovery and explicit writing commands enforce this rule using
+alone does not stop collection: download.pytorch.org, PyPI, GitHub Container Registry and
+Docker Hub publication must still be checked. Target discovery and explicit writing commands enforce this rule using
 the existing release-state reader. If completion state cannot be read, a writing run stops
 without collecting or writing data. Collected history is retained; no new configuration
 snapshot mechanism is introduced. Explicit dry runs remain available for historical releases.
