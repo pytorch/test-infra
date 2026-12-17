@@ -51,8 +51,6 @@ resource "aws_lambda_function" "reuse_finalize" {
 
   environment {
     variables = {
-      AUTH_GH_ORG                           = var.auth_gh_org
-      AUTH_GH_REPO                          = var.auth_gh_repo
       DATETIME_DEPLOY                       = local.datetime_deploy
       ENABLE_ORGANIZATION_RUNNERS           = var.enable_organization_runners
       ENVIRONMENT                           = var.environment
@@ -70,19 +68,8 @@ resource "aws_lambda_function" "reuse_finalize" {
       REUSE_FINALIZE_QUEUE_URL              = aws_sqs_queue.reuse_finalize.url
       RUNNER_BOOTSTRAP_PROFILE_ARN          = var.runner_bootstrap_profile_arn
       RUNNER_EXTRA_LABELS                   = var.runner_extra_labels
-      RUNNER_JOB_PROFILE_ARN                = var.runner_job_profile_arn
-      SCALE_CONFIG_ORG                      = var.scale_config_org
       SCALE_CONFIG_REPO                     = var.scale_config_repo
-      SCALE_CONFIG_REPO_PATH                = var.scale_config_repo_path
       SECRETSMANAGER_SECRETS_ID             = var.secretsmanager_secrets_id
-
-      AWS_REGIONS_TO_VPC_IDS = join(
-        ",",
-        sort(distinct([
-          for region_vpc in var.vpc_ids :
-          format("%s|%s", region_vpc.region, region_vpc.vpc)
-        ]))
-      )
     }
   }
 
@@ -97,6 +84,9 @@ resource "aws_lambda_function" "reuse_finalize" {
   depends_on = [
     aws_iam_role_policy.reuse_finalize,
     aws_iam_role_policy.reuse_finalize_redis_secret,
+    aws_iam_role_policy.reuse_finalize_secretsmanager_access,
+    aws_iam_role_policy_attachment.reuse_finalize_vpc_execution_role,
+    aws_kms_grant.reuse_finalize,
   ]
 }
 

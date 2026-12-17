@@ -638,6 +638,26 @@ export async function tryReuseRunner(
           }
           const ec2 = ec2M.get(runner.awsRegion) as EC2;
 
+          const current = await expBackOff(() => {
+            return metrics.trackRequestRegion(
+              runner.awsRegion,
+              metrics.ec2DescribeInstancesAWSCallSuccess,
+              metrics.ec2DescribeInstancesAWSCallFailure,
+              () => {
+                return ec2.describeInstances({ InstanceIds: [runner.instanceId] });
+              },
+            );
+          });
+          const currentTags =
+            current.Reservations?.flatMap((r) => r.Instances ?? []).find((i) => i.InstanceId === runner.instanceId)
+              ?.Tags ?? [];
+          if (
+            currentTags.some((t) => t.Key === REUSE_TASK_ID_TAG) ||
+            !currentTags.some((t) => t.Key === 'EphemeralRunnerFinished')
+          ) {
+            throw new Error(`Runner ${runner.instanceId} is no longer available for reuse`);
+          }
+
           const associations = await getAssociatedInstanceProfiles(ec2, runner.instanceId);
           const jobAssociationId = associations[0]?.AssociationId;
           if (

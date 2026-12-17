@@ -1022,14 +1022,11 @@ describe('tryReuseRunner', () => {
       },
     };
 
-    beforeEach(() => {
-      mockSSM.putParameter.mockClear().mockResolvedValue({});
-      mockEC2.createTags.mockClear().mockResolvedValue({});
-      mockEC2.deleteTags.mockClear().mockResolvedValue({});
-      const ephemeralRunnerFinished = Math.floor(
-        moment(new Date()).subtract(10, 'minutes').utc().toDate().getTime() / 1000,
-      );
-      mockEC2.describeInstances.mockClear().mockResolvedValue({
+    const ephemeralRunnerFinished = () =>
+      Math.floor(moment(new Date()).subtract(10, 'minutes').utc().toDate().getTime() / 1000).toString();
+
+    function instanceWithTags(tags: Array<{ Key: string; Value: string }>) {
+      return {
         Reservations: [
           {
             Instances: [
@@ -1037,18 +1034,29 @@ describe('tryReuseRunner', () => {
                 LaunchTime: moment(new Date()).subtract(5, 'minutes').utc().toDate(),
                 InstanceId: 'i-0113',
                 Placement: { AvailabilityZone: 'us-east-1a' },
-                Tags: [
-                  { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
-                  { Key: 'Application', Value: 'github-action-runner' },
-                  { Key: 'GithubRunnerID', Value: '1234' },
-                  { Key: 'EphemeralRunnerFinished', Value: ephemeralRunnerFinished.toString() },
-                ],
+                Tags: tags,
               },
             ],
           },
         ],
         $metadata: {},
-      });
+      };
+    }
+
+    function candidateTags() {
+      return [
+        { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
+        { Key: 'Application', Value: 'github-action-runner' },
+        { Key: 'GithubRunnerID', Value: '1234' },
+        { Key: 'EphemeralRunnerFinished', Value: ephemeralRunnerFinished() },
+      ];
+    }
+
+    beforeEach(() => {
+      mockSSM.putParameter.mockClear().mockResolvedValue({});
+      mockEC2.createTags.mockClear().mockResolvedValue({});
+      mockEC2.deleteTags.mockClear().mockResolvedValue({});
+      mockEC2.describeInstances.mockClear().mockResolvedValue(instanceWithTags(candidateTags()));
     });
 
     function expectInstanceUntouched() {
@@ -1091,6 +1099,42 @@ describe('tryReuseRunner', () => {
       await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeIamInstanceProfileAssociations).toBeCalledTimes(1);
+      expectInstanceUntouched();
+    });
+
+    it('re-reads the candidate inside the lock before changing it', async () => {
+      expect((await tryReuseRunner(runnerParameters, metrics, actionRequest)).instanceId).toEqual('i-0113');
+
+      expect(mockEC2.describeInstances).toBeCalledWith({ InstanceIds: ['i-0113'] });
+      const reReadOrder = mockEC2.describeInstances.mock.invocationCallOrder[1];
+      expect(reReadOrder).toBeLessThan(mockEC2.describeIamInstanceProfileAssociations.mock.invocationCallOrder[0]);
+      expect(reReadOrder).toBeLessThan(mockEC2.createTags.mock.invocationCallOrder[0]);
+      expectReuseFinalizeStarted(runnerParameters);
+    });
+
+    it.each([
+      [
+        'already carries a ReuseTaskId tag',
+        instanceWithTags([...candidateTags(), { Key: 'ReuseTaskId', Value: 'replacevol-other' }]),
+      ],
+      [
+        'no longer carries the EphemeralRunnerFinished tag',
+        instanceWithTags([
+          { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
+          { Key: 'Application', Value: 'github-action-runner' },
+        ]),
+      ],
+      ['is no longer returned by EC2', { Reservations: [], $metadata: {} }],
+    ])('skips a candidate that %s when re-read', async (_name, reRead) => {
+      const listing = instanceWithTags(candidateTags());
+      mockEC2.describeInstances.mockImplementation(async (params: { InstanceIds?: string[] }) => {
+        return params.InstanceIds === undefined ? listing : reRead;
+      });
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.describeInstances).toBeCalledWith({ InstanceIds: ['i-0113'] });
+      expect(mockEC2.describeIamInstanceProfileAssociations).not.toBeCalled();
       expectInstanceUntouched();
     });
 

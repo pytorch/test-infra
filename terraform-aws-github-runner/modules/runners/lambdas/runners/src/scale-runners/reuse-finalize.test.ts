@@ -11,7 +11,7 @@ import {
   sendReuseFinalizeMessage,
 } from './reuse-finalize';
 import { createRunnerConfigArgument } from './scale-up';
-import { sqsSendMessage, sqsSendMessages } from './sqs';
+import { sqsSendMessage } from './sqs';
 
 const mockEC2 = {
   createTags: jest.fn(),
@@ -33,7 +33,6 @@ jest.mock('@aws-sdk/client-ssm', () => ({
 }));
 jest.mock('./sqs', () => ({
   sqsSendMessage: jest.fn(),
-  sqsSendMessages: jest.fn(),
 }));
 jest.mock('./scale-up', () => ({
   /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
@@ -150,10 +149,13 @@ function expectNoDelivery() {
 
 function expectTerminalFailure() {
   expectNoDelivery();
+  expect(sqsSendMessage).toBeCalledTimes(1);
+  expect(sqsSendMessage).toBeCalledWith(metrics, expectedFallback, RETRY_QUEUE_URL, 0);
+  expect(mockEC2.deleteTags).toBeCalledTimes(1);
   expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
-  expect(sqsSendMessages).toBeCalledTimes(1);
-  expect(sqsSendMessages).toBeCalledWith(metrics, [expectedFallback], RETRY_QUEUE_URL);
-  expect(sqsSendMessage).not.toBeCalled();
+  expect((sqsSendMessage as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+    mockEC2.deleteTags.mock.invocationCallOrder[0],
+  );
 }
 
 beforeEach(() => {
@@ -169,7 +171,6 @@ beforeEach(() => {
   (redisLocked as jest.Mock).mockImplementation(async (ns: string, key: string, cb: () => Promise<unknown>) => cb());
   (createRunnerConfigArgument as jest.Mock).mockResolvedValue('--url https://github.com/pytorch/pytorch --token X');
   (sqsSendMessage as jest.Mock).mockResolvedValue(undefined);
-  (sqsSendMessages as jest.Mock).mockResolvedValue(undefined);
   mockEC2.createTags.mockResolvedValue({});
   mockEC2.deleteTags.mockResolvedValue({});
   mockEC2.describeInstances.mockResolvedValue(instance());
@@ -243,7 +244,6 @@ describe('reuseFinalize', () => {
     );
     expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
     expect(sqsSendMessage).not.toBeCalled();
-    expect(sqsSendMessages).not.toBeCalled();
   });
 
   it('re-enqueues the message while the replacement is pending', async () => {
@@ -251,10 +251,10 @@ describe('reuseFinalize', () => {
 
     expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
 
+    expect(sqsSendMessage).toBeCalledTimes(1);
     expect(sqsSendMessage).toBeCalledWith(metrics, baseMessage, QUEUE_URL, 15);
     expectNoDelivery();
     expect(mockEC2.deleteTags).not.toBeCalled();
-    expect(sqsSendMessages).not.toBeCalled();
   });
 
   it.each([
@@ -313,24 +313,54 @@ describe('reuseFinalize', () => {
   it('cannot requeue the request when the retry queue is not configured', async () => {
     setConfig({ retryScaleUpRecordQueueUrl: undefined });
     mockEC2.describeReplaceRootVolumeTasks.mockResolvedValue(taskInState('failed'));
+    const consoleError = jest.spyOn(console, 'error');
 
     expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
 
     expectNoDelivery();
     expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
-    expect(sqsSendMessages).not.toBeCalled();
+    expect(sqsSendMessage).not.toBeCalled();
+    const notSetCall = consoleError.mock.calls.findIndex((args) =>
+      String(args[0]).includes('RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL is not set'),
+    );
+    expect(notSetCall).toBeGreaterThanOrEqual(0);
+    expect(consoleError.mock.invocationCallOrder[notSetCall]).toBeLessThan(
+      mockEC2.deleteTags.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('reports the record for retry and keeps the reuse tag when the fallback request cannot be sent', async () => {
+    mockEC2.describeReplaceRootVolumeTasks.mockResolvedValue(taskInState('failed'));
+    (sqsSendMessage as jest.Mock).mockRejectedValue(new Error('Failed to send message to retry queue'));
+
+    expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([{ itemIdentifier: 'msg-1' }]);
+
+    expect(sqsSendMessage).toBeCalledWith(metrics, expectedFallback, RETRY_QUEUE_URL, 0);
+    expect(mockEC2.deleteTags).not.toBeCalled();
+    expectNoDelivery();
   });
 
   it.each([
-    ['RUNNER_BOOTSTRAP_PROFILE_ARN', { runnerBootstrapProfileArn: undefined }],
-    ['RUNNER_JOB_PROFILE_ARN', { runnerJobProfileArn: '' }],
-  ])('fails closed when %s is not set', async (_name, override) => {
+    ['is not set', { runnerBootstrapProfileArn: undefined }],
+    ['is empty', { runnerBootstrapProfileArn: '' }],
+  ])('fails closed when RUNNER_BOOTSTRAP_PROFILE_ARN %s', async (_name, override) => {
     setConfig(override);
 
     expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
 
     expect(mockEC2.describeReplaceRootVolumeTasks).not.toBeCalled();
     expectTerminalFailure();
+  });
+
+  it('does not require RUNNER_JOB_PROFILE_ARN', async () => {
+    setConfig({ runnerJobProfileArn: undefined });
+
+    expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
+
+    expect(mockEC2.replaceIamInstanceProfileAssociation).toBeCalledWith({
+      AssociationId: 'iip-assoc-job',
+      IamInstanceProfile: { Arn: BOOTSTRAP_PROFILE },
+    });
   });
 
   it.each([
@@ -351,7 +381,6 @@ describe('reuseFinalize', () => {
     expect(mockEC2.deleteTags).not.toBeCalled();
     expectNoDelivery();
     expect(sqsSendMessage).not.toBeCalled();
-    expect(sqsSendMessages).not.toBeCalled();
   });
 
   it('does nothing when the instance id is unknown to EC2', async () => {
@@ -375,7 +404,18 @@ describe('reuseFinalize', () => {
     expectNoDelivery();
     expect(mockEC2.createTags).not.toBeCalled();
     expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
-    expect(sqsSendMessages).not.toBeCalled();
+    expect(sqsSendMessage).not.toBeCalled();
+  });
+
+  it('reports the record for retry when the instance has no associated profile', async () => {
+    mockEC2.describeIamInstanceProfileAssociations.mockResolvedValue({ IamInstanceProfileAssociations: [] });
+
+    expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([{ itemIdentifier: 'msg-1' }]);
+
+    expectNoDelivery();
+    expect(mockEC2.createTags).not.toBeCalled();
+    expect(mockEC2.deleteTags).not.toBeCalled();
+    expect(sqsSendMessage).not.toBeCalled();
   });
 
   it('keeps an already written runner config and still swaps the profile', async () => {
@@ -390,18 +430,24 @@ describe('reuseFinalize', () => {
     expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
   });
 
-  it.each(['InvalidAssociationID.NotFound', 'IncorrectState'])(
-    'returns cleanly when the profile swap is rejected with %s',
-    async (errorName) => {
-      mockEC2.replaceIamInstanceProfileAssociation.mockRejectedValue(awsError(errorName));
+  it('returns cleanly when the profile swap is rejected with InvalidAssociationID.NotFound', async () => {
+    mockEC2.replaceIamInstanceProfileAssociation.mockRejectedValue(awsError('InvalidAssociationID.NotFound'));
 
-      expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
+    expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
 
-      expect(mockEC2.replaceIamInstanceProfileAssociation).toBeCalledTimes(1);
-      expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
-      expect(sqsSendMessages).not.toBeCalled();
-    },
-  );
+    expect(mockEC2.replaceIamInstanceProfileAssociation).toBeCalledTimes(1);
+    expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
+    expect(sqsSendMessage).not.toBeCalled();
+  });
+
+  it('reports the record for retry when the profile swap is rejected with IncorrectState', async () => {
+    mockEC2.replaceIamInstanceProfileAssociation.mockRejectedValue(awsError('IncorrectState'));
+
+    expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([{ itemIdentifier: 'msg-1' }]);
+
+    expect(mockEC2.replaceIamInstanceProfileAssociation).toBeCalledTimes(1);
+    expect(mockEC2.deleteTags).not.toBeCalled();
+  });
 
   it('reports the record for retry when the profile swap fails unexpectedly', async () => {
     mockEC2.replaceIamInstanceProfileAssociation.mockRejectedValue(awsError('UnauthorizedOperation'));

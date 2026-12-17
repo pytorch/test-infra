@@ -7,7 +7,7 @@ import { Config } from './config';
 import { Metrics } from './metrics';
 import { RunnerInputParameters, RunnerType, addSSMParameterRunnerConfig } from './runners';
 import { ActionRequestMessage, createRunnerConfigArgument } from './scale-up';
-import { sqsSendMessage, sqsSendMessages } from './sqs';
+import { sqsSendMessage } from './sqs';
 import { expBackOff, Repo } from './utils';
 
 export const REUSE_TASK_ID_TAG = 'ReuseTaskId';
@@ -16,7 +16,6 @@ const REUSE_FINALIZE_PENDING_DELAY_S = 15;
 const LOCK_TIMEOUT_S = 60;
 const LOCK_ACQUIRE_TIMEOUT_S = 20;
 const PENDING_TASK_STATES = new Set(['pending', 'in-progress']);
-const ALREADY_REPLACED_ASSOCIATION_ERRORS = new Set(['InvalidAssociationID.NotFound', 'IncorrectState']);
 
 export type ReuseActionRequest = Pick<
   ActionRequestMessage,
@@ -207,23 +206,23 @@ async function terminalFailure(ec2: EC2, msg: ReuseFinalizeMessage, metrics: Reu
     `[reuseFinalize] Root volume replacement ${msg.replaceRootVolumeTaskId} of ${msg.instanceId} will not be ` +
       `finalized: ${reason}`,
   );
+  const retryQueueUrl = Config.Instance.retryScaleUpRecordQueueUrl;
+  if (retryQueueUrl) {
+    const fallback: ActionRequestMessage = {
+      id: msg.actionRequest.id,
+      eventType: msg.actionRequest.eventType,
+      repositoryOwner: msg.actionRequest.repositoryOwner,
+      repositoryName: msg.actionRequest.repositoryName,
+      installationId: msg.actionRequest.installationId,
+      runnerLabels: [msg.runnerType.runnerTypeName],
+    };
+    await sqsSendMessage(metrics, fallback, retryQueueUrl, 0);
+  } else {
+    console.error(`[reuseFinalize] RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL is not set, cannot requeue the request`);
+  }
+
   await deleteReuseTaskTag(ec2, msg, metrics);
   metrics.outcome('failure');
-
-  const retryQueueUrl = Config.Instance.retryScaleUpRecordQueueUrl;
-  if (!retryQueueUrl) {
-    console.error(`[reuseFinalize] RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL is not set, cannot requeue the request`);
-    return;
-  }
-  const fallback: ActionRequestMessage = {
-    id: msg.actionRequest.id,
-    eventType: msg.actionRequest.eventType,
-    repositoryOwner: msg.actionRequest.repositoryOwner,
-    repositoryName: msg.actionRequest.repositoryName,
-    installationId: msg.actionRequest.installationId,
-    runnerLabels: [msg.runnerType.runnerTypeName],
-  };
-  await sqsSendMessages(metrics, [fallback], retryQueueUrl);
 }
 
 async function writeRunnerConfig(msg: ReuseFinalizeMessage, metrics: ReuseFinalizeMetrics) {
@@ -258,6 +257,9 @@ async function deliverRunnerConfig(ec2: EC2, msg: ReuseFinalizeMessage, metrics:
     metrics.ec2DescribeIamInstanceProfileAssociationsFailure,
     () => getAssociatedInstanceProfiles(ec2, msg.instanceId),
   );
+  if (associations.length === 0) {
+    throw new Error(`${msg.instanceId} has no associated instance profile`);
+  }
   if (!associations.some((a) => a.AssociationId === msg.jobAssociationId)) {
     console.info(`[reuseFinalize] ${msg.instanceId} no longer has association ${msg.jobAssociationId}`);
     await deleteReuseTaskTag(ec2, msg, metrics);
@@ -296,7 +298,7 @@ async function deliverRunnerConfig(ec2: EC2, msg: ReuseFinalizeMessage, metrics:
       );
     });
   } catch (e) {
-    if (!ALREADY_REPLACED_ASSOCIATION_ERRORS.has(awsErrorName(e) ?? '')) throw e;
+    if (awsErrorName(e) !== 'InvalidAssociationID.NotFound') throw e;
     console.info(`[reuseFinalize] Association ${msg.jobAssociationId} of ${msg.instanceId} was already replaced: ${e}`);
     await deleteReuseTaskTag(ec2, msg, metrics);
     metrics.outcome('alreadyFinalized');
@@ -318,8 +320,8 @@ async function finalizeInstance(msg: ReuseFinalizeMessage, metrics: ReuseFinaliz
     return;
   }
 
-  if (!Config.Instance.runnerBootstrapProfileArn || !Config.Instance.runnerJobProfileArn) {
-    return terminalFailure(ec2, msg, metrics, 'RUNNER_BOOTSTRAP_PROFILE_ARN or RUNNER_JOB_PROFILE_ARN is not set');
+  if (!Config.Instance.runnerBootstrapProfileArn) {
+    return terminalFailure(ec2, msg, metrics, 'RUNNER_BOOTSTRAP_PROFILE_ARN is not set');
   }
 
   const taskState = (await describeReplaceTask(ec2, msg, metrics))?.TaskState;

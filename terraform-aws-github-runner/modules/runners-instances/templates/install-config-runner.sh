@@ -249,6 +249,49 @@ wait_for_job_credentials() {
   done
 }
 
+SSM_AGENT_UNITS="amazon-ssm-agent snap.amazon-ssm-agent.amazon-ssm-agent"
+STOPPED_SSM_AGENT_UNITS=""
+
+ssm_agent_unit_state() {
+  local state
+  state=$(systemctl show -p ActiveState "$1") || return 1
+  echo "$${state#ActiveState=}"
+}
+
+ssm_agent_state_running() {
+  [[ "$1" =~ ^(active|activating|reloading)$ ]]
+}
+
+stop_ssm_agents() {
+  local unit state
+  for unit in $SSM_AGENT_UNITS; do
+    state=$(ssm_agent_unit_state "$unit") || return 1
+    if ssm_agent_state_running "$state"; then
+      STOPPED_SSM_AGENT_UNITS="$STOPPED_SSM_AGENT_UNITS $unit"
+      systemctl stop "$unit" || return 1
+      state=$(ssm_agent_unit_state "$unit") || return 1
+      if ssm_agent_state_running "$state"; then
+        echo "$unit is still $state after stopping it"
+        return 1
+      fi
+    fi
+  done
+}
+
+restart_ssm_agents() {
+  local unit state
+  for unit in $SSM_AGENT_UNITS; do
+    state=$(ssm_agent_unit_state "$unit") || return 1
+    if [[ " $STOPPED_SSM_AGENT_UNITS " == *" $unit "* ]] || ssm_agent_state_running "$state"; then
+      systemctl restart "$unit" || return 1
+      if ! systemctl is-active --quiet "$unit"; then
+        echo "$unit is not active after restarting it"
+        return 1
+      fi
+    fi
+  done
+}
+
 cd /home/$USER_NAME
 mkdir actions-runner && cd actions-runner
 
@@ -261,16 +304,8 @@ install_hooks
 ${arm_patch}
 
 # Agents that hold AWS credentials stay stopped while the bootstrap profile is attached;
-# they are started again only once the instance runs with the job profile.
-SSM_AGENT_WAS_ACTIVE=false
-if systemctl is-active --quiet amazon-ssm-agent; then
-  SSM_AGENT_WAS_ACTIVE=true
-  systemctl stop amazon-ssm-agent
-  if systemctl is-active --quiet amazon-ssm-agent; then
-    echo "amazon-ssm-agent is still active after stopping it"
-    false
-  fi
-fi
+# any agent stopped here or started meanwhile is restarted once the instance runs with the job profile.
+stop_ssm_agents
 
 echo wait for configuration
 # The config carries the runner registration token: keep it out of the xtrace output in the boot logs.
@@ -320,12 +355,11 @@ GH_RUNNER_ID=$(jq '.agentId' .runner)
 retry aws ec2 create-tags --region $REGION --resource $INSTANCE_ID --tags "Key=GithubRunnerID,Value=$GH_RUNNER_ID"
 
 hand_off_to_job_profile
+# The credential checks send the IMDSv2 session token: keep it out of the xtrace output in the boot logs.
+set +x
 wait_for_job_credentials
-
-if [ "$SSM_AGENT_WAS_ACTIVE" == "true" ]; then
-  systemctl start amazon-ssm-agent
-  systemctl is-active --quiet amazon-ssm-agent
-fi
+set -x
+restart_ssm_agents
 
 chown -R $USER_NAME:$USER_NAME .
 OVERWRITE_SERVICE_USER=${run_as_root_user}

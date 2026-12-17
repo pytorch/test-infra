@@ -41,7 +41,7 @@ function Test-JobCredentials {
 }
 
 # Agents that hold AWS credentials stay stopped while the bootstrap profile is attached;
-# they are started again only once the instance runs with the job profile.
+# an agent stopped here or started meanwhile is restarted once the instance runs with the job profile.
 $ssmAgentWasActive = $false
 $ssmAgent = Get-Service -Name AmazonSSMAgent -ErrorAction SilentlyContinue
 if ($ssmAgent -and ($ssmAgent.Status -ne 'Stopped')) {
@@ -148,11 +148,26 @@ if (-not $jobCredentialsActive) {
     exit 1
 }
 
-if ($ssmAgentWasActive) {
+$ssmAgent = Get-Service -Name AmazonSSMAgent -ErrorAction SilentlyContinue
+if ($ssmAgent -and ($ssmAgentWasActive -or ($ssmAgent.Status -ne 'Stopped'))) {
+    try {
+        Stop-Service -Name AmazonSSMAgent -Force -ErrorAction Stop
+    } catch {
+        Write-Error "Failed to stop AmazonSSMAgent: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
+        exit 1
+    }
+    if ((Get-Service -Name AmazonSSMAgent).Status -ne 'Stopped') {
+        Write-Error "AmazonSSMAgent is still running after stopping it"
+        exit 1
+    }
     try {
         Start-Service -Name AmazonSSMAgent -ErrorAction Stop
     } catch {
         Write-Error "Failed to start AmazonSSMAgent: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
+        exit 1
+    }
+    if ((Get-Service -Name AmazonSSMAgent).Status -ne 'Running') {
+        Write-Error "AmazonSSMAgent is not running after starting it"
         exit 1
     }
 }

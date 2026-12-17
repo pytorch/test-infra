@@ -16,12 +16,24 @@
         "ssm:GetParameter",
         "ssm:GetParameters",
         "ssm:GetParameterHistory",
-        "ssm:GetParametersByPath",
-        "ssm:DeleteParameter"
+        "ssm:GetParametersByPath"
       ],
       "NotResource": [
         "${arn_ssm_cloudwatch_config_parameters}"
       ]
+    },
+    {
+      "Sid": "DenyRunnerConfigWrites",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource",
+        "ssm:LabelParameterVersion"
+      ],
+      "Resource": "${arn_ssm_runner_config_parameters}"
     }
   ]
 }

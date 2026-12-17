@@ -83,6 +83,7 @@ resource "aws_iam_role_policy" "ssm_parameters" {
   role = aws_iam_role.runner.name
   policy = templatefile("${path.module}/policies/instance-job-ssm-parameters-policy.json",
     {
+      arn_ssm_runner_config_parameters     = local.arn_ssm_runner_config_parameters
       arn_ssm_cloudwatch_config_parameters = local.arn_ssm_cloudwatch_config_parameters
     }
   )

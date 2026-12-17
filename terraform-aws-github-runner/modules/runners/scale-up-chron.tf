@@ -59,7 +59,6 @@ resource "aws_lambda_function" "scale_up_chron" {
       RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL      = var.sqs_build_queue_retry.url
       RETRY_SCALE_UP_RECORD_DELAY_S        = "60"
       RETRY_SCALE_UP_RECORD_JITTER_PCT     = "0.5"
-      RUNNER_BOOTSTRAP_PROFILE_ARN         = var.runner_bootstrap_profile_arn
       RUNNER_EXTRA_LABELS                  = var.runner_extra_labels
       RUNNER_JOB_PROFILE_ARN               = var.runner_job_profile_arn
       SCALE_CONFIG_ORG                     = var.scale_config_org
