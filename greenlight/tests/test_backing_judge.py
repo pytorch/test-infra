@@ -53,6 +53,10 @@ def _passed(answer: bool | None) -> Any:
     return lambda: answer
 
 
+def _unlooked() -> NoReturn:
+    raise AssertionError("the native stack was looked up")
+
+
 def _judge(approval: ReviewRecord | None = None, **overrides: Any) -> Judgement:
     kwargs: dict[str, Any] = {
         "repo": _REPO,
@@ -61,6 +65,8 @@ def _judge(approval: ReviewRecord | None = None, **overrides: Any) -> Judgement:
         "gate": None,
         "rules": _ENFORCED,
         "gate_passed": _unread,
+        "stack_on_main": _unlooked,
+        "previous_base": None,
         "ledger_newest": _SUBMITTED,
         "now": _NOW,
     }
@@ -114,12 +120,54 @@ def test_an_approval_on_another_commit_is_unknown_under_unknown_rules_without_re
     assert _judge(_approval(_OLD), rules=None) == GATE_UNKNOWN
 
 
-def test_an_approval_on_a_base_other_than_main_is_unbacked():
-    assert _judge(gate=_row(STATUS_LAND), base="release/2.9") == _unbacked("the base is release/2.9, not main")
+def test_an_approval_on_a_base_whose_stack_does_not_end_on_main_is_unbacked():
+    assert _judge(gate=_row(STATUS_LAND), base="release/2.9", stack_on_main=_passed(False)) == _unbacked(
+        "the base is release/2.9, whose stack does not end on main"
+    )
 
 
 def test_a_retargeted_pr_clears_an_approval_on_another_commit_without_reading_the_check_runs():
-    assert _judge(_approval(_OLD), base="release/2.9") == _unbacked("the base is release/2.9, not main")
+    assert _judge(_approval(_OLD), base="release/2.9", stack_on_main=_passed(False)) == _unbacked(
+        "the base is release/2.9, whose stack does not end on main"
+    )
+
+
+def test_an_approval_on_a_base_whose_stack_lookup_could_not_tell_is_unknown():
+    assert _judge(gate=_row(STATUS_LAND), base="part-1", stack_on_main=_passed(None)) == Judgement(
+        "unknown", "the native stack of base part-1 could not be looked up"
+    )
+
+
+def test_an_approval_in_a_native_stack_on_main_is_judged_like_one_on_main():
+    assert _judge(gate=_row(STATUS_LAND), base="part-1", stack_on_main=_passed(True), previous_base="part-1") == BACKED
+
+
+def test_unenforced_rules_come_before_the_stack_lookup():
+    rules = GateRules(enforced=False, problems=("p",))
+
+    assert _judge(base="part-1", rules=rules) == _unbacked("GreenLight's gate is not enforced on pytorch/vision: p")
+
+
+def test_an_approval_on_another_commit_stays_held_after_a_base_change():
+    held = _judge(
+        _approval(_OLD), base="part-1", stack_on_main=_passed(True), previous_base="main", gate_passed=_passed(False)
+    )
+
+    assert held == HELD
+
+
+def test_an_approval_on_the_head_is_unbacked_once_its_base_changed_whatever_the_ledger_says():
+    changed = _judge(gate=_row(STATUS_LAND), base="part-1", stack_on_main=_passed(True), previous_base="main")
+
+    assert changed == _unbacked("its base changed from main to part-1 after GreenLight approved it")
+    assert _judge(previous_base="part-1", ledger_known=False) == _unbacked(
+        "its base changed from part-1 to main after GreenLight approved it"
+    )
+
+
+@pytest.mark.parametrize("previous_base", [None, "main"])
+def test_an_approval_on_the_head_on_the_base_last_seen_or_with_none_seen_goes_on_to_the_ledger(previous_base):
+    assert _judge(gate=_row(STATUS_LAND), previous_base=previous_base) == BACKED
 
 
 def test_unenforced_rules_unback_an_approval_on_another_commit_without_reading_the_check_runs():
@@ -232,7 +280,16 @@ def test_an_unknown_ledger_leaves_an_approval_on_the_head_unknown(gate):
             f"it was given on {_HEAD}, not on the head {_OLD}, whose {GATE_CHECK_NAME} check passed",
             id="commit",
         ),
-        pytest.param({"base": "release/2.9"}, "the base is release/2.9, not main", id="base"),
+        pytest.param(
+            {"base": "release/2.9", "stack_on_main": _passed(False)},
+            "the base is release/2.9, whose stack does not end on main",
+            id="base",
+        ),
+        pytest.param(
+            {"previous_base": "part-1"},
+            "its base changed from part-1 to main after GreenLight approved it",
+            id="base-changed",
+        ),
     ],
 )
 def test_an_unknown_ledger_still_unbacks_by_the_rules_the_commit_and_the_base(overrides, reason):

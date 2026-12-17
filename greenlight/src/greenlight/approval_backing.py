@@ -2,18 +2,22 @@
 
 A ``gate`` repo has no pytorchbot reading the ledger at land time. This check is the scan's safety work for every
 ``gate`` repo whose mode is not ``off``: it dismisses each live GreenLight approval the ledger does not back on the PR's
-current head and on ``TARGET_BRANCH``. An approval given on an older commit is left to the gate, which holds the merge
-on it, until the head's own review approves again or revokes it; it is dismissed only once a ``GATE_CHECK_NAME`` check
-run on the head passed without seeing it (``backing_judge.judge``). It does not trust the ledger to find approvals,
-since one can exist with no row: it reads GreenLight's reviews through an ``approvals.ReviewReader`` built for the run,
-and keeps its progress in the repo's stored scan memory (``backing_memory.BackingMemory``); what each PR was last read
-at keeps an unchanged PR from being read again, since each run's new token gets no 304 for an earlier token's ETag.
+current head, on ``TARGET_BRANCH`` or a GitHub-native stack whose trunk is (looked up through ``stack_resolver``'s
+``NativeStackResolver.gate``), and on the base the check saw at its last read of the PR. An approval given on an older
+commit is left to the gate, which holds the merge on it, until the head's own review approves again or revokes it; it is
+dismissed only once a ``GATE_CHECK_NAME`` check run on the head passed without seeing it (``backing_judge.judge``). It
+does not trust the ledger to find approvals, since one can exist with no row: it reads GreenLight's reviews through an
+``approvals.ReviewReader`` built for the run, and keeps its progress in the repo's stored scan memory
+(``backing_memory.BackingMemory``); what each PR was last read at keeps an unchanged PR from being read again, since
+each run's new token gets no 304 for an earlier token's ETag.
 
 Each run (``check``) lists every open PR, drafts and every author included, judges the repo's branch rules
 (``gate_rules``), whose answer it logs every run, and reads the latest non-shadow rows and verdicts in one ClickHouse
 query and the ledger's newest row version in another. A PR's key (``backing_memory.BackingKey``) is its listed
-``updated_at``, head and base, its latest non-shadow row and the rules' answer; the memory keeps each PR's key as of its
-last settled read. The check then reads the reviews of, each PR at most once a run:
+``updated_at``, head, base and native stack trunk, its latest non-shadow row and the rules' answer; the memory keeps
+each PR's key as of its last settled read, and each PR's base as of its last read that did not fail
+(``BackingMemory.bases``, kept for the open PRs only; a PR with none yet records its base without being judged on
+it). The check then reads the reviews of, each PR at most once a run:
 
 - every ledger PR, one with a non-shadow verdict or whose latest non-shadow row is in flight (its record job may approve
   before its row lands), whose key is not the one kept, a PR never read included;
@@ -69,6 +73,7 @@ from greenlight.backing_memory import BackingKey
 from greenlight.backing_reads import Ledger, TickReads, gate_check_passed
 from greenlight.constants import FULL_TICK_INTERVAL, TICK_INTERVAL
 from greenlight.guards import IterationTimeout
+from greenlight.merge_authz import extract_stack_trunk
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
@@ -81,6 +86,7 @@ if TYPE_CHECKING:
     from greenlight.gate_rules import GateRules
     from greenlight.repo_config import RepoEntry
     from greenlight.scan_memory import ScanMemory
+    from greenlight.stack_lookup import NativeStackResolver
     from greenlight.state import PRState
 
 logger = logging.getLogger(__name__)
@@ -178,6 +184,7 @@ def _key(pull: PullRequest, ledger: Ledger | None, kept: BackingKey | None, rule
         updated_at=None if updated_at is None else state.naive_utc(updated_at),
         head_sha=pull.head.sha,
         base_ref=pull.base.ref,
+        stack_trunk=extract_stack_trunk(pull._rawData),
         gate_row=gate_row,
         rules_state=kept_rules if rules is None else rules.enforced,
     )
@@ -227,13 +234,15 @@ def check(
     read_gate_check: Callable[[Github, str, str], bool] = gate_check_passed,
     deadline: float | None = None,
     monotonic: Callable[[], float] = time.monotonic,
+    stack_resolver: NativeStackResolver | None = None,
 ) -> BackingReport:
     """Run ``entry``'s approval-backing check once. Listing failures raise; a ClickHouse failure is an error.
 
     A rate limit sets ``cancel_event`` (a fresh event by default) and ends the check, as does an event already
     set. No review read starts once ``monotonic`` reaches ``deadline`` (None: no deadline). A ``bot_login`` other
     than ``approvals.GREENLIGHT_LOGIN`` would judge another account's approvals than the merge gate does, so it
-    raises before any read.
+    raises before any read. ``stack_resolver``'s ``gate`` child looks up native stacks; without one, the PR's
+    payload alone answers.
     """
     repo = entry.repo
     if cancel_event is None:
@@ -254,6 +263,7 @@ def check(
         pulls = {pull.number: pull for pull in list_prs(client, repo)}
         at = now()
         kept = backing.keys = {number: key for number, key in backing.keys.items() if number in pulls}
+        backing.bases = {number: base for number, base in backing.bases.items() if number in pulls}
         backing.attempts.keep(pulls.keys())
         rules = _attempt(lambda: read_rules(client, repo), "GreenLight's gate rules", repo, cancel_event, errors)
         if cancel_event.is_set():
@@ -284,6 +294,7 @@ def check(
             cancel_event=cancel_event,
             monotonic=monotonic,
             read_gate_check=read_gate_check,
+            resolver=None if stack_resolver is None else stack_resolver.gate,
         )
         driven, rest = _changed(keys, kept, ledger, others=window is not None)
         waiting = sorted(number for number in backing.waiting if number in pulls)

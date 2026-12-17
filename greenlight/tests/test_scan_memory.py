@@ -941,7 +941,8 @@ _FORM_KEYS = {
 def _backed() -> ScanMemory:
     memory = _full()
     memory.backing = BackingMemory(
-        keys={7: BackingKey(_MICRO, "headsha7", "main", ("LAND", 4, _MICRO), True)},
+        keys={7: BackingKey(_MICRO, "headsha7", "main", None, ("LAND", 4, _MICRO), True)},
+        bases={7: "main"},
         checked_at=_MICRO,
         waiting=frozenset({9}),
     )
@@ -993,7 +994,7 @@ def test_a_backing_memory_that_does_not_decode_starts_cold_alone_and_is_noted(ca
 
 def test_a_backing_memory_of_another_version_starts_cold_alone_with_a_warning(caplog):
     form = json.loads(gzip.decompress(_backed().to_bytes()))
-    form["backing"]["version"] = 2
+    form["backing"]["version"] = 1
 
     with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
         decoded = ScanMemory.from_bytes(_blob(form))
@@ -1001,7 +1002,7 @@ def test_a_backing_memory_of_another_version_starts_cold_alone_with_a_warning(ca
     assert vars(decoded) == vars(_full())
     (record,) = [r for r in caplog.records if r.name == "greenlight.scan_memory"]
     assert record.levelno == logging.WARNING
-    assert "stored approval-backing memory has version 2, not 1; starting it cold" in record.getMessage()
+    assert "stored approval-backing memory has version 1, not 2; starting it cold" in record.getMessage()
 
 
 def test_a_noted_cold_backing_memory_is_stored_so_the_next_run_reports_it():

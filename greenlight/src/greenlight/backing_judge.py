@@ -1,7 +1,9 @@
 """Whether GreenLight's ledger backs a live GreenLight approval on a ``gate`` repo (``approval_backing``).
 
 ``judge`` applies the rules in order; ``read_newest_version`` reads the ledger's newest row version, which
-tells an approval whose LAND row may still be on its way from one the ledger has moved past.
+tells an approval whose LAND row may still be on its way from one the ledger has moved past. ``judge`` reads no
+GitHub event log: a base is compared by name with the one the check saw at its last read of the PR, so a rewritten
+lower branch, or a retarget there and back between two reads, goes unseen.
 """
 
 from __future__ import annotations
@@ -63,6 +65,8 @@ def judge(
     gate: PRState | None,
     rules: GateRules | None,
     gate_passed: Callable[[], bool | None],
+    stack_on_main: Callable[[], bool | None],
+    previous_base: str | None,
     ledger_newest: datetime | None,
     now: datetime,
     ledger_known: bool = True,
@@ -71,26 +75,34 @@ def judge(
     applies decides.
 
     1. ``rules`` say GreenLight's gate is not enforced (None, unknown, skips this rule): unbacked.
-    2. The base is not ``TARGET_BRANCH``: unbacked.
+    2. The base is not ``TARGET_BRANCH``: ``stack_on_main()``, called only here, says whether the PR's
+       GitHub-native stack ends on ``TARGET_BRANCH`` (None: the lookup could not tell). False: unbacked; None:
+       unknown.
     3. It was not given on ``head`` (``approvals.on_commit``). ``gate_passed()``, called only here, says whether a
        ``GATE_CHECK_NAME`` check run on ``head`` completed with success (None: it could not be read). With the
        rules unknown, or no answer: unknown. A passed check either never saw this approval or passed on writers'
        approvals of the head: unbacked. Otherwise held: the gate holds the merge on it until the head's own
        review approves again or revokes it.
-    4. ``ledger_known`` is False (the ledger could not be read, so ``gate`` and ``ledger_newest`` say nothing):
+    4. ``previous_base``, the base the check saw at its last read of the PR (None: it has none), is not ``base``:
+       unbacked, since GreenLight reviewed the PR's diff against another base.
+    5. ``ledger_known`` is False (the ledger could not be read, so ``gate`` and ``ledger_newest`` say nothing):
        unknown.
-    5. ``gate``, the PR's latest non-shadow row, is a LAND on ``head``: backed.
-    6. ``gate`` is a REVERTED row: unbacked, since a reverted PR is never reviewed again.
-    7. ``gate`` is newer than the approval: unbacked.
-    8. ``gate`` is absent, in flight, a LAND on another head, or a NO_LAND, CANCELLED or FAILED row no newer than
+    6. ``gate``, the PR's latest non-shadow row, is a LAND on ``head``: backed.
+    7. ``gate`` is a REVERTED row: unbacked, since a reverted PR is never reviewed again.
+    8. ``gate`` is newer than the approval: unbacked.
+    9. ``gate`` is absent, in flight, a LAND on another head, or a NO_LAND, CANCELLED or FAILED row no newer than
        the approval, the ledger's newest row (naive UTC, as ``now``) is not ``LEDGER_MARGIN`` past the approval,
        and the approval is younger than ``BACKING_WAIT_MAX``: waiting, since its LAND row may not be ingested yet.
-    9. Otherwise: unbacked.
+    10. Otherwise: unbacked.
     """
     if rules is not None and not rules.enforced:
         return Judgement("unbacked", f"GreenLight's gate is not enforced on {repo}: {'; '.join(rules.problems)}")
     if not merge_authz.is_target_branch(base):
-        return Judgement("unbacked", f"the base is {base}, not {TARGET_BRANCH}")
+        on_main = stack_on_main()
+        if on_main is None:
+            return Judgement("unknown", f"the native stack of base {base} could not be looked up")
+        if not on_main:
+            return Judgement("unbacked", f"the base is {base}, whose stack does not end on {TARGET_BRANCH}")
     if not approvals.on_commit(approval, head):
         passed = None if rules is None else gate_passed()
         if passed is None:
@@ -101,6 +113,8 @@ def judge(
         return Judgement(
             "unbacked", f"it was given on {given}, not on the head {head}, whose {GATE_CHECK_NAME} check passed"
         )
+    if previous_base is not None and previous_base != base:
+        return Judgement("unbacked", f"its base changed from {previous_base} to {base} after GreenLight approved it")
     if not ledger_known:
         return UNKNOWN
     if gate is not None and gate.status == STATUS_LAND and approvals.same_sha(gate.head_sha, head):

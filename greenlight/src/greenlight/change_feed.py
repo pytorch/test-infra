@@ -15,6 +15,10 @@ It returns None, so the caller lists from GitHub, when any webhook table's newes
 ``CHANGE_FEED_*_MAX_LAG``, when ``default.pull_request`` has no row for the repo, or when any read
 fails; only ``IterationTimeout`` propagates.
 
+Each PR carries its ``stack.base.ref`` as ``stack_trunk`` (an empty one reads as none), which proves a
+``safety: gate`` repo's base (``pr_bases.base_proven``); ``base_accepted`` is set only where trymerge's rule
+accepts the base by branch names, and left unknown otherwise.
+
 Known limits, left to the next full GitHub sweep: a deleted issue comment whose payload keeps its
 old ``updated_at`` (torchci's webhookToDynamo keys issue comments by comment id and drops the
 action); a PR whose close ClickHouse never received keeps reading as open; a PR with no
@@ -234,4 +238,5 @@ def _to_open_pr(row: dict[str, Any], repo: str, secondary_ts: datetime | None) -
         labels=tuple(row["label_names"]),
         base_ref=row["base_ref"],
         head_ref=row["head_ref"],
+        stack_trunk=row["stack_base_ref"] or None,
     )

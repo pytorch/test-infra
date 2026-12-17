@@ -13,8 +13,9 @@ uploads it to ``s3://gha-artifacts/``, where the clickhouse-replicator-s3 path i
 and NO_LAND upsert one canonical verdict comment -- edited in place across runs, found by a hidden
 marker and restricted to greenlight's own account (``bot_login``); a LAND that is not shadow
 additionally approves the PR through ``land_approval`` (pinned to the reviewed head, on a ``pytorchbot``
-repo left as it is when greenlight's counted review is already an approval, on a ``gate`` repo withdrawn when
-a re-read finds the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
+repo left as it is when greenlight's counted review is already an approval, on a ``gate`` repo withheld when the
+PR's base is not the reviewed ``base_ref`` (``--base-ref``, which such a LAND requires) and withdrawn when a re-read
+finds the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
 (both matched by ``bot_login``). A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's
 settings read from its own ``.github/greenlight/config.yml`` on its default branch (``repo_config``) are
 safety-only or not ``active``, on a ``gate`` repo a LAND that ``land_approval.gate_backs`` refuses (a
@@ -65,6 +66,7 @@ from greenlight import (
     verdict_input,
     verdict_labels,
 )
+from greenlight.author_eligibility import STACK_RESOLVER
 from greenlight.author_eligibility import has_eligible_author as has_eligible_author
 from greenlight.constants import ALLOWED_REASONS, STATUS_LAND, STATUS_NO_LAND, TERMINAL_STATUSES, VERDICT_STATUSES
 
@@ -100,6 +102,7 @@ class VerdictRequest:
     run_id: int | None = None
     shadow: bool = False
     dry_run: bool = False
+    base_ref: str | None = None
 
 
 def _utcnow() -> datetime:
@@ -324,6 +327,8 @@ def _run_full(
             head_sha=request.head_sha,
             bot_login=request.bot_login,
             gate=entry.safety == "gate",
+            reviewed_base=request.base_ref,
+            stack_resolver=STACK_RESOLVER,
         ):
             labelled = False
             logger.warning(

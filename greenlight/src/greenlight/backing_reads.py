@@ -12,6 +12,18 @@ be read, and one without keeps its earlier key, or none.
 An approval given on a commit other than the PR's head needs the head's ``GATE_CHECK_NAME`` check runs
 (``gate_check_passed``), read at most once per head a run and only for such an approval. A rate limit on any read
 sets ``cancel_event``; a check-run read that fails otherwise is logged and leaves the approval unknown.
+
+Each read compares the PR's base with the one in ``BackingMemory.bases``, the base its last read that did not fail
+saw, and then records the base it saw (the fresh read's, when it dismissed): a PR with no base recorded (never read,
+or its memory started cold) only records it, so a first read never dismisses for a changed base. A read whose
+reviews read or dismissals failed records nothing, so the next read compares with the same base.
+
+A PR on a base other than ``TARGET_BRANCH`` is judged on whether its GitHub-native stack ends there: one lookup per
+read of the PR (the listed pull's own payload, ``_rawData``, and the fresh read's ``approvals.PullFacts.based``),
+through ``resolver`` (``NativeStackResolver.gate``) or, without one, from that payload alone, where a missing stack
+reads as not on ``TARGET_BRANCH``. A lookup is skipped once ``cancel_event`` is set or ``until`` has passed; a
+skipped or failed lookup (a rate limit also sets ``cancel_event``) leaves the approval unknown, so the PR waits and
+keeps its earlier key.
 """
 
 from __future__ import annotations
@@ -20,9 +32,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from greenlight import approvals, backing_judge, github_client
-from greenlight.approvals import payload_mapping
-from greenlight.constants import GATE_CHECK_NAME, IN_FLIGHT_STATUSES
+from greenlight import approvals, backing_judge, github_client, merge_authz
+from greenlight.approvals import PullView, payload_mapping
+from greenlight.constants import GATE_CHECK_NAME, IN_FLIGHT_STATUSES, TARGET_BRANCH
 from greenlight.guards import IterationTimeout
 from greenlight.ineligible_approvals import dismiss_each
 
@@ -38,6 +50,8 @@ if TYPE_CHECKING:
     from greenlight.backing_judge import Judgement
     from greenlight.backing_memory import BackingKey, BackingMemory, BackingSweep
     from greenlight.gate_rules import GateRules
+    from greenlight.github_types import _BasedPR
+    from greenlight.stack_lookup import NativeStackResolver
     from greenlight.state import PRState
 
 logger = logging.getLogger(__name__)
@@ -96,6 +110,7 @@ class TickReads:
     read, ``rules`` when they could not. ``keys`` holds each open PR's key this run; ``backing`` is the memory a
     settled read stores its PR's key in and every read its attempt. ``monotonic`` is the clock ``read_all``'s
     ``until`` is on. ``gate_checks`` holds each head's ``read_gate_check`` answer this run (None: it failed).
+    ``resolver`` looks up a native stack's trunk (None: the PR's payload alone answers).
     """
 
     repo: str
@@ -112,6 +127,7 @@ class TickReads:
     cancel_event: threading.Event
     monotonic: Callable[[], float]
     read_gate_check: Callable[[Github, str, str], bool] = gate_check_passed
+    resolver: NativeStackResolver | None = None
     gate_checks: dict[str, bool | None] = field(default_factory=dict)
     tried: set[int] = field(default_factory=set)
     checked: set[int] = field(default_factory=set)
@@ -119,7 +135,16 @@ class TickReads:
     failed: list[int] = field(default_factory=list)
     dismissed: int = 0
 
-    def judge(self, approval: ReviewRecord, number: int, head: str, base: str) -> Judgement:
+    def judge(
+        self,
+        approval: ReviewRecord,
+        number: int,
+        head: str,
+        base: str,
+        *,
+        stack_on_main: Callable[[], bool | None],
+        previous_base: str | None,
+    ) -> Judgement:
         ledger = self.ledger
         return backing_judge.judge(
             approval,
@@ -129,6 +154,8 @@ class TickReads:
             gate=None if ledger is None else ledger.gates.get(number),
             rules=self.rules,
             gate_passed=lambda: self.gate_passed(head),
+            stack_on_main=stack_on_main,
+            previous_base=previous_base,
             ledger_newest=None if ledger is None else ledger.newest,
             now=self.now,
             ledger_known=ledger is not None,
@@ -152,6 +179,47 @@ class TickReads:
         self.gate_checks[head] = passed
         return passed
 
+    def stack_on_main(self, number: int, pr: _BasedPR, until: float | None) -> Callable[[], bool | None]:
+        """Whether ``pr``'s native stack ends on ``TARGET_BRANCH``, looked up once on the first call; None when the
+        lookup failed or was skipped."""
+        found: list[bool | None] = []
+
+        def answer() -> bool | None:
+            if not found:
+                found.append(self._look_up_stack(number, pr, until))
+            return found[0]
+
+        return answer
+
+    def _look_up_stack(self, number: int, pr: _BasedPR, until: float | None) -> bool | None:
+        if self.cancel_event.is_set() or (until is not None and self.monotonic() >= until):
+            logger.warning(
+                "%s: PR #%d's native stack lookup skipped past the deadline or a rate limit", self.repo, number
+            )
+            return None
+        try:
+            if self.resolver is None:
+                trunk = merge_authz.native_stack_trunk(pr)
+            else:
+                trunk = self.resolver.trunk(self.client, self.repo, number, pr)
+        except IterationTimeout:
+            raise
+        except Exception as exc:
+            if github_client.is_rate_limit_error(exc):
+                self.cancel_event.set()
+            logger.error(
+                "%s: cannot look up PR #%d's native stack on base %s: %s",
+                self.repo,
+                number,
+                pr.base.ref,
+                exc,
+                exc_info=True,
+            )
+            return None
+        if not merge_authz.is_target_branch(trunk):
+            logger.info("%s: PR #%d's native stack trunk is %r, not %s", self.repo, number, trunk, TARGET_BRANCH)
+        return merge_authz.is_target_branch(trunk)
+
     def read_all(self, numbers: Iterable[int], *, until: float | None = None) -> list[int]:
         """Check each PR in ``numbers`` not tried yet this run, until a rate limit, or until ``monotonic`` reaches
         ``until`` (None: no limit) before a read; the PRs it tried, in order."""
@@ -161,12 +229,13 @@ class TickReads:
                 break
             if number in self.tried:
                 continue
-            self.read(number)
+            self.read(number, until=until)
             tried.append(number)
         return tried
 
-    def read(self, number: int) -> None:
+    def read(self, number: int, *, until: float | None = None) -> None:
         self.tried.add(number)
+        previous_base = self.backing.bases.get(number)
         self.backing.attempts.record(number)
         if self.sweep is not None:
             self.sweep.attempts.record(number)
@@ -183,27 +252,50 @@ class TickReads:
         pull = self.pulls[number]
         live = approvals.live_approvals(reviews, self.bot_login)
         dismissed_before = self.dismissed
-        judged = {self.judge(approval, number, pull.head.sha, pull.base.ref).state for approval in live}
+        listed = self.stack_on_main(number, PullView(pull.head, pull.base, pull._rawData), until)
+        seen_base = pull.base.ref
+        judged = {
+            self.judge(
+                approval, number, pull.head.sha, seen_base, stack_on_main=listed, previous_base=previous_base
+            ).state
+            for approval in live
+        }
         if "unbacked" in judged:
-            if not self.dismiss(number, reviews):
+            fresh = self.dismiss(number, reviews, previous_base=previous_base, until=until)
+            if fresh is None:
                 return
+            seen_base = fresh.base_ref
         elif judged & _UNSETTLED:
             self.waiting.add(number)
         if self.rules is None and len(live) > self.dismissed - dismissed_before:
             self.waiting.add(number)
+        self.backing.bases[number] = seen_base
         if number not in self.waiting and self.rules is not None:
             self.backing.keys[number] = self.keys[number]
         self.checked.add(number)
         if self.sweep is not None:
             self.sweep.checked.add(number)
 
-    def dismiss(self, number: int, reviews: list[ReviewRecord]) -> bool:
-        """Judge the live approvals again on a fresh read of the PR and dismiss the unbacked ones; False on failure."""
+    def dismiss(
+        self, number: int, reviews: list[ReviewRecord], *, previous_base: str | None, until: float | None
+    ) -> PullFacts | None:
+        """Judge the live approvals again on a fresh read of the PR and dismiss the unbacked ones; the fresh read, or
+        None on failure."""
+        read: list[PullFacts] = []
 
         def dismiss_unbacked(fresh: PullFacts, *, bot_login: str, message: str) -> list[int]:
+            read.append(fresh)
+            on_main = self.stack_on_main(number, fresh.based(), until)
             dismissed: list[int] = []
             for approval in approvals.live_approvals(reviews, bot_login):
-                judgement = self.judge(approval, number, fresh.head_sha, fresh.base_ref)
+                judgement = self.judge(
+                    approval,
+                    number,
+                    fresh.head_sha,
+                    fresh.base_ref,
+                    stack_on_main=on_main,
+                    previous_base=previous_base,
+                )
                 if judgement.state in _UNSETTLED:
                     self.waiting.add(number)
                 elif judgement.state == "unbacked":
@@ -226,4 +318,4 @@ class TickReads:
             failed=self.failed,
             cancel_event=self.cancel_event,
         )
-        return number in outcome
+        return read[0] if number in outcome else None

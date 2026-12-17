@@ -239,6 +239,40 @@ def test_compute_pr_hash_golden_scheme_v7():
     assert compute_pr_hash(fp) == "9a5f2c6bd451d8187a293d652a631ba6140b95be95c5a75372adc60608d53959"
 
 
+def _golden_v7_fingerprint(base_ref: str | None) -> PRFingerprint:
+    return PRFingerprint(
+        head_sha="def456",
+        human_events=(
+            HumanEvent(id=2, body="lgtm"),
+            HumanEvent(id=1, body="hi"),
+        ),
+        scheme_version=7,
+        body="Fix the thing.",
+        base_ref=base_ref,
+    )
+
+
+@pytest.mark.parametrize(
+    ("base_ref", "expected"),
+    [
+        (None, "9a5f2c6bd451d8187a293d652a631ba6140b95be95c5a75372adc60608d53959"),
+        ("main", "fed82cb90b74af016e7b4a88760345eaf115ff21b0d4bc071d5841b3807cb57b"),
+        ("feature-1", "9d09429350d3d0811939ad706b1a189eea90b40cde508fbe1968018459ea95c2"),
+    ],
+)
+def test_compute_pr_hash_golden_base_ref(base_ref: str | None, expected: str) -> None:
+    """Golden digests for the optional base branch.
+
+    ``None`` leaves ``base_ref`` out of the payload, so it pins the plain scheme-7 digest of
+    ``test_compute_pr_hash_golden_scheme_v7``; a set ``base_ref`` adds it and pins its own digest.
+    """
+    assert compute_pr_hash(_golden_v7_fingerprint(base_ref)) == expected
+
+
+def test_compute_pr_hash_empty_base_ref_differs_from_unset():
+    assert compute_pr_hash(_golden_v7_fingerprint("")) != compute_pr_hash(_golden_v7_fingerprint(None))
+
+
 def test_compute_pr_hash_changes_with_body_at_scheme_v7():
     fp = _fingerprint(scheme_version=7)
 
@@ -269,6 +303,7 @@ def test_pr_fingerprint_scheme_version_defaults_to_current_scheme():
 
     assert fp.scheme_version == HASH_SCHEME_VERSION
     assert fp.body == ""
+    assert fp.base_ref is None
 
 
 _GHSTACK_HEADER = "Stack from [ghstack](https://github.com/ezyang/ghstack/tree/0.15.0) (oldest at bottom):"

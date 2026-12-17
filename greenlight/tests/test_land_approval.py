@@ -95,7 +95,15 @@ class _Client:
         return self.fresh
 
 
-def _approve(client: _Client, pr: _PR, *, gate: bool = True, bot_login: str = _BOT) -> bool:
+def _approve(
+    client: _Client,
+    pr: _PR,
+    *,
+    gate: bool = True,
+    bot_login: str = _BOT,
+    reviewed_base: str | None = "main",
+    stack_resolver: Any = None,
+) -> bool:
     return land_approval.approve(
         cast("VerdictClient", client),
         cast("VerdictPR", cast("Any", pr)),
@@ -104,6 +112,8 @@ def _approve(client: _Client, pr: _PR, *, gate: bool = True, bot_login: str = _B
         head_sha=_HEAD,
         bot_login=bot_login,
         gate=gate,
+        reviewed_base=reviewed_base,
+        stack_resolver=stack_resolver,
     )
 
 
@@ -386,20 +396,34 @@ def test_a_failed_listing_after_the_re_read_withdraws_the_approval_just_posted_t
 
 
 @pytest.mark.parametrize(
-    ("fresh", "dismissed"),
+    ("reviewed", "fresh", "dismissed"),
     [
-        pytest.param({"base": "release/2.9"}, True, id="retarget-off-main"),
-        pytest.param({"base": "alice/part-1", "trunk": "main"}, True, id="native-stack-on-main"),
-        pytest.param({"base": "main"}, False, id="still-on-main"),
-        pytest.param({"base": "main", "default_branch": "trunk"}, True, id="main-no-longer-the-default"),
+        pytest.param({"base": "main"}, {"base": "release/2.9"}, True, id="retarget-off-main"),
+        pytest.param({"base": "main"}, {"base": "alice/part-1", "trunk": "main"}, True, id="retarget-onto-a-stack"),
+        pytest.param(
+            {"base": "alice/part-1", "trunk": "main"},
+            {"base": "alice/part-1", "trunk": "main"},
+            False,
+            id="native-stack-on-main",
+        ),
+        pytest.param(
+            {"base": "alice/part-1", "trunk": "main"},
+            {"base": "alice/part-1", "trunk": "release/2.9"},
+            True,
+            id="native-stack-off-main",
+        ),
+        pytest.param({"base": "main"}, {"base": "main"}, False, id="still-on-main"),
+        pytest.param(
+            {"base": "main"}, {"base": "main", "default_branch": "trunk"}, True, id="main-no-longer-the-default"
+        ),
     ],
 )
-def test_a_base_the_gate_rule_refuses_by_the_re_read_dismisses_greenlights_approvals(fresh, dismissed):
+def test_a_base_the_gate_rule_refuses_by_the_re_read_dismisses_greenlights_approvals(reviewed, fresh, dismissed):
     events: list[str] = []
-    pr = _PR(events)
+    pr = _PR(events, **reviewed)
     re_read = _PR(events, reviews=pr.reviews, **fresh)
 
-    assert _approve(_Client(events, fresh=re_read), pr) is not dismissed
+    assert _approve(_Client(events, fresh=re_read), pr, reviewed_base=reviewed["base"]) is not dismissed
 
     assert events == [f"approve:{_HEAD}", "reread:7", *(["dismiss:101"] if dismissed else [])]
 
@@ -649,3 +673,114 @@ def test_gate_backs_no_land_by_another_account_and_reads_nothing(monkeypatch, ga
 
 def _refuse_client(token: str) -> NoReturn:
     raise AssertionError("a client was built")
+
+
+class _Lookup:
+    """A ``NativeStackResolver`` whose ``gate`` child answers ``trunk`` for every PR, recording each ``for_pr``."""
+
+    def __init__(self, trunk: str | None) -> None:
+        self._trunk = trunk
+        self.asked: list[tuple[Any, str, int]] = []
+        self.looked_up: list[str] = []
+
+    @property
+    def gate(self) -> _Lookup:
+        return self
+
+    def for_pr(self, client: Any, repo: str, number: int) -> Any:
+        self.asked.append((client, repo, number))
+
+        def resolve(pr: Any) -> str | None:
+            self.looked_up.append(pr.base.ref)
+            return self._trunk
+
+        return resolve
+
+
+def test_a_gate_repo_without_the_reviewed_base_raises_before_posting():
+    events: list[str] = []
+
+    with pytest.raises(
+        ValueError, match=r"pytorch/vision#7: a gate repo's LAND needs the reviewed base \(--base-ref\)"
+    ):
+        _approve(_Client(events), _PR(events), reviewed_base=None)
+
+    assert events == []
+
+
+def test_a_gate_repo_whose_base_is_not_the_reviewed_one_posts_nothing(caplog):
+    events: list[str] = []
+    older = _Review(1, _BOT, "APPROVED", _OLD, events)
+    pr = _PR(events, base="alice/part-1", trunk="main", reviews=[older])
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert _approve(_Client(events), pr, reviewed_base="main") is False
+
+    assert (events, pr.pinned, older.state) == ([], [], "APPROVED")
+    assert f"{_REPO}#7: the base is 'alice/part-1', not the reviewed 'main'; posting no approval" in caplog.text
+
+
+def test_a_base_moved_onto_an_accepted_base_by_the_re_read_dismisses_only_the_approval_just_posted(caplog):
+    events: list[str] = []
+    older = _Review(1, _BOT, "APPROVED", _OLD, events)
+    pr = _PR(events, reviews=[older])
+    re_read = _PR(events, base="alice/part-1", trunk="main", reviews=pr.reviews)
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert _approve(_Client(events, fresh=re_read), pr) is False
+
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
+    assert (older.state, pr.reviews[1].dismissed_with) == ("APPROVED", land_approval.MOVED_MESSAGE)
+    assert "base 'main' -> 'alice/part-1' (accepted)" in caplog.text
+
+
+@pytest.mark.parametrize(("trunk", "stands"), [("main", True), ("release/2.9", False)])
+def test_the_re_read_asks_the_gate_stack_lookup_for_a_trunk_its_payload_lacks(trunk, stands):
+    events: list[str] = []
+    pr = _PR(events, base="alice/part-1")
+    client = _Client(events, fresh=_PR(events, base="alice/part-1", reviews=pr.reviews))
+    lookup = _Lookup(trunk)
+
+    assert _approve(client, pr, reviewed_base="alice/part-1", stack_resolver=lookup) is stands
+
+    assert (lookup.asked, lookup.looked_up) == ([(client, _REPO, 7)], ["alice/part-1"])
+    assert events == [f"approve:{_HEAD}", "reread:7", *([] if stands else ["dismiss:101"])]
+
+
+def test_without_a_resolver_the_re_read_reads_the_trunk_from_its_payload_and_fails_closed():
+    events: list[str] = []
+    pr = _PR(events, base="alice/part-1")
+
+    assert (
+        _approve(
+            _Client(events, fresh=_PR(events, base="alice/part-1", reviews=pr.reviews)),
+            pr,
+            reviewed_base="alice/part-1",
+        )
+        is False
+    )
+
+    assert events == [f"approve:{_HEAD}", "reread:7", "dismiss:101"]
+
+
+def test_a_failed_approval_asks_the_gate_stack_lookup_before_clearing():
+    events: list[str] = []
+    older = _Review(2, _BOT, "APPROVED", _OLD, events)
+    client = _Client(events, fresh=_PR(events, base="alice/part-1", reviews=[older]))
+    lookup = _Lookup("release/2.9")
+
+    with pytest.raises(RuntimeError, match="approve 422"):
+        _approve(client, _Refusing(events, base="alice/part-1"), reviewed_base="alice/part-1", stack_resolver=lookup)
+
+    assert (lookup.asked, lookup.looked_up) == ([(client, _REPO, 7)], ["alice/part-1"])
+    assert events == ["reread:7", "dismiss:2"]
+
+
+def test_a_pytorchbot_repo_checks_no_base_and_asks_no_lookup():
+    events: list[str] = []
+    pr = _PR(events, base="release/2.9")
+    lookup = _Lookup("main")
+
+    assert _approve(_Client(events), pr, gate=False, reviewed_base=None, stack_resolver=lookup) is True
+
+    assert (events, lookup.asked) == ([f"approve:{_HEAD}"], [])

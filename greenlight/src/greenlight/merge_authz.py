@@ -10,6 +10,9 @@ The same fetch keeps every rule as a ``MergeRule``: its approvers in exact case 
 patterns compiled with trymerge's own semantics, so a rule can be asked whether it covers all of
 a PR's files (``changed_files``) the way trymerge asks at land time.
 
+``accepts_base_for`` is each repo's base rule: trymerge's (``accepts_base``) on a ``pytorchbot`` repo, and on a
+``safety: gate`` repo ``main`` or a GitHub-native stack whose trunk is ``main``.
+
 The scan reads them through a ``snapshot_cache.SnapshotCache`` (``repo_scan``).
 """
 
@@ -272,17 +275,24 @@ def is_target_branch(ref: str | None) -> bool:
 
 def accepts_base_for(pr: RepoBasedPR, *, strict: bool, resolve_trunk: ResolveTrunk | None = None) -> bool:
     """The repo's base rule: ``accepts_base`` (with ``resolve_trunk``), or when ``strict`` (a ``safety: gate`` repo)
-    a base that is ``TARGET_BRANCH`` in a repo whose default branch, as the same PR payload reports it, is
-    ``TARGET_BRANCH`` too.
+    a repo whose default branch, as the same PR payload reports it, is ``TARGET_BRANCH``, and a base that is
+    ``TARGET_BRANCH`` or a GitHub-native stack whose trunk is.
 
-    A ``gate`` repo has no trymerge to land a ghstack or GitHub-native stack, so only a PR on ``main`` qualifies.
+    A ``gate`` repo merges through GitHub, which lands a native stack onto its trunk; nothing there lands a
+    ghstack, so a ghstack head never counts. The trunk comes from ``resolve_trunk`` when given (a ``gate``
+    repo's is ``stack_lookup.NativeStackResolver.gate``'s), else from the PR's payload, and is asked only for a
+    PR on another base.
     """
     if strict:
-        return is_target_branch(pr.base.ref) and is_target_branch(pr.base.repo.default_branch)
+        return is_target_branch(pr.base.repo.default_branch) and (
+            is_target_branch(pr.base.ref) or is_target_branch(_trunk(pr, resolve_trunk))
+        )
     return accepts_base(pr, resolve_trunk)
 
 
-def changed_files(pr: _FilesPR, resolve_trunk: ResolveTrunk | None = None) -> tuple[str, ...] | None:
+def changed_files(
+    pr: _FilesPR, resolve_trunk: ResolveTrunk | None = None, *, strict: bool = False
+) -> tuple[str, ...] | None:
     """Return the paths the PR changes, or None when its listing cannot be checked.
 
     None for a PR trymerge refuses on its base, for more than ``MAX_DIFF_FILES`` listed entries (a cap
@@ -293,9 +303,17 @@ def changed_files(pr: _FilesPR, resolve_trunk: ResolveTrunk | None = None) -> tu
     GitHub-native stack against that PR's own file list; this mirrors it. That list does not bound what
     trymerge lands from a stack (greenlight/TRUSTED_AUTHORS.md, "Accepted risks"). An entry contributes
     its path and, when GitHub reports one (a rename or copy), its previous path, which a rename deletes.
-    ``resolve_trunk`` is ``accepts_base``'s.
+    The base rule is ``accepts_base_for``'s, ``strict`` on a ``gate`` repo; ``resolve_trunk`` is its too.
     """
-    if not accepts_base(pr, resolve_trunk):
+    if not accepts_base_for(pr, strict=strict, resolve_trunk=resolve_trunk):
+        if strict:
+            logger.warning(
+                "PR base %r on default branch %r is neither %r nor a native stack on it; its files are not listed",
+                pr.base.ref,
+                pr.base.repo.default_branch,
+                constants.TARGET_BRANCH,
+            )
+            return None
         logger.warning(
             "PR base %r is not %r, head %r is not a ghstack head and its native stack trunk is %r; "
             "its files are not listed",

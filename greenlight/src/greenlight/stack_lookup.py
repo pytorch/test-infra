@@ -15,6 +15,11 @@ a PR in none, so such a PR never moves the mode. With a store (the scan Lambda's
 window is shared by every planner and worker, re-read at most every ``recheck_seconds``; without one
 it lives in the process. GraphQL failing for any reason falls through to ``head_list``; ``head_list``
 failing raises, so every caller keeps treating the PR as undetermined, never as refused.
+
+A ``safety: gate`` repo asks ``NativeStackResolver.gate``, a child with no store whose window lives in
+its own memory alone, and whose answers are **confirmed**: "in no stack" counts only when GraphQL's
+``stack`` is an explicit null or the head listing lists the PR without a ``stack``; a GraphQL answer
+missing ``stack`` and a head listing that does not list the PR raise instead.
 """
 
 from __future__ import annotations
@@ -83,12 +88,17 @@ def _mapping(value: object, what: str) -> dict[str, Any]:
     return value
 
 
-def graphql_trunk(client: StackClient, repo: str, number: int) -> str | None:
-    """The PR's stack trunk from GraphQL, or None when GraphQL says it is in no stack; raises on anything else."""
+def graphql_trunk(client: StackClient, repo: str, number: int, *, confirmed: bool = False) -> str | None:
+    """The PR's stack trunk from GraphQL, or None when GraphQL says it is in no stack; raises on anything else.
+
+    ``confirmed`` takes only an explicit ``stack: null`` as "in no stack": an answer without ``stack`` raises.
+    """
     owner, _, name = repo.partition("/")
     _headers, response = client.requester.graphql_query(_STACK_QUERY, {"owner": owner, "name": name, "number": number})
     data = _mapping(_mapping(response, "response").get("data"), "data")
     pull = _mapping(_mapping(data.get("repository"), "repository").get("pullRequest"), "pullRequest")
+    if confirmed and "stack" not in pull:
+        raise ValueError("GraphQL pullRequest carries no stack field")
     stack = pull.get("stack")
     if stack is None:
         return None
@@ -113,8 +123,13 @@ def _head_param(repo: str, raw: object) -> str:
     return f"{owner}:{ref}"
 
 
-def head_list_trunk(client: StackClient, repo: str, number: int, pr: _BasedPR) -> str | None:
-    """The PR's stack trunk from the pulls listing filtered by its head branch; raises on a malformed answer."""
+def head_list_trunk(
+    client: StackClient, repo: str, number: int, pr: _BasedPR, *, confirmed: bool = False
+) -> str | None:
+    """The PR's stack trunk from the pulls listing filtered by its head branch; raises on a malformed answer.
+
+    ``confirmed`` raises when the listing does not list the PR; a listed item without ``stack`` is in no stack.
+    """
     head = _head_param(repo, pr.raw_data)
     _headers, items = client.requester.requestJsonAndCheck(
         "GET", f"/repos/{repo}/pulls", parameters={"head": head, "state": "all", "per_page": 100}
@@ -122,6 +137,8 @@ def head_list_trunk(client: StackClient, repo: str, number: int, pr: _BasedPR) -
     if not isinstance(items, list):
         raise ValueError(f"the pulls listing for head {head!r} is {type(items).__name__}, not a list")
     item = next((i for i in items if isinstance(i, dict) and i.get("number") == number), None)
+    if item is None and confirmed:
+        raise ValueError(f"the pulls listing for head {head!r} does not list PR #{number}")
     trunk = None if item is None else extract_stack_trunk(item)
     if trunk is None:
         logger.warning(
@@ -135,7 +152,11 @@ def head_list_trunk(client: StackClient, repo: str, number: int, pr: _BasedPR) -
 
 
 class NativeStackResolver:
-    """The three-method lookup with its sticky window; safe to share between threads."""
+    """The three-method lookup with its sticky window; safe to share between threads.
+
+    ``confirmed`` makes every "in no stack" answer a confirmed one (the module docstring); ``gate`` builds
+    such a child for the ``safety: gate`` repos.
+    """
 
     def __init__(
         self,
@@ -144,15 +165,28 @@ class NativeStackResolver:
         clock: Callable[[], float] = time.time,
         window_seconds: float = STICKY_WINDOW_SECONDS,
         recheck_seconds: float = _RECHECK_SECONDS,
+        confirmed: bool = False,
     ) -> None:
         self._store = store
         self._clock = clock
         self._window = window_seconds
         self._recheck = recheck_seconds
+        self._confirmed = confirmed
         self._lock = threading.Lock()
         self._record: StackFallbackRecord | None = None
         self._read_at = -math.inf
         self._recovered_from = -math.inf
+        self._gate: NativeStackResolver | None = None
+
+    @property
+    def gate(self) -> NativeStackResolver:
+        """The confirmed-answer child for ``safety: gate`` repos, created once: no store, its own window."""
+        with self._lock:
+            if self._gate is None:
+                self._gate = NativeStackResolver(
+                    clock=self._clock, window_seconds=self._window, recheck_seconds=self._recheck, confirmed=True
+                )
+            return self._gate
 
     def for_pr(self, client: StackClient, repo: str, number: int) -> Callable[[_BasedPR], str | None]:
         """A ``merge_authz`` ``resolve_trunk`` for one read of PR ``number``: it looks up once, then repeats it."""
@@ -185,7 +219,7 @@ class NativeStackResolver:
     ) -> str | None:
         if sticky != "head_list":
             try:
-                trunk = graphql_trunk(client, repo, number)
+                trunk = graphql_trunk(client, repo, number, confirmed=self._confirmed)
             except (IterationTimeout, RateLimitActiveError):
                 raise
             except Exception as exc:
@@ -202,7 +236,7 @@ class NativeStackResolver:
                     self._latch("graphql")
                 return trunk
         try:
-            trunk = head_list_trunk(client, repo, number, pr)
+            trunk = head_list_trunk(client, repo, number, pr, confirmed=self._confirmed)
         except (IterationTimeout, RateLimitActiveError):
             raise
         except Exception as exc:

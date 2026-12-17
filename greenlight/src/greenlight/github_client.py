@@ -216,6 +216,7 @@ def build_pr_fingerprint(
     reviews: Iterable[_PRReview],
     self_login: str | None = None,
     authorized_logins: frozenset[str] | None = None,
+    include_base: bool = False,
 ) -> PRFingerprint:
     """Build the deterministic fingerprint for a PR.
 
@@ -231,11 +232,16 @@ def build_pr_fingerprint(
     (see ``merge_authz``); ``None`` keeps every non-bot, non-self human. The writer and
     the verifier MUST pass the identically-resolved set or their digests diverge.
 
+    ``include_base`` adds the PR's base branch name (``pr.base.ref``), so a retarget changes
+    the digest; ``safety: gate`` repos set it. Left False, the digest is byte-identical to one
+    computed without the base.
+
     Coverage: the fingerprint covers ``head_sha``, the PR body after ``normalize_pr_body``,
-    and the ``id`` and ``body`` of non-bot, non-self human events (issue comments, review
-    comments, and reviews), EXCLUDING any whose body is a bot command (contains a bot-command
-    @-mention such as ``@pytorchbot merge``; see ``is_bot_command``). It also deliberately
-    EXCLUDES the changed files, event kind/author/state/timestamp, and the PR title.
+    the base branch name when ``include_base`` is set, and the ``id`` and ``body`` of non-bot,
+    non-self human events (issue comments, review comments, and reviews), EXCLUDING any whose
+    body is a bot command (contains a bot-command @-mention such as ``@pytorchbot merge``; see
+    ``is_bot_command``). It also deliberately EXCLUDES the changed files, event
+    kind/author/state/timestamp, the PR title, and, unless ``include_base`` is set, the base.
     """
     human_events: list[HumanEvent] = []
     human_events.extend(_fingerprint_events(pr.get_issue_comments(), self_login, authorized_logins))
@@ -246,6 +252,7 @@ def build_pr_fingerprint(
         head_sha=pr.head.sha,
         human_events=tuple(human_events),
         body=normalize_pr_body(pr.body),
+        base_ref=pr.base.ref if include_base else None,
     )
 
 
@@ -257,6 +264,7 @@ def fingerprint_pr(
     authorized_logins: frozenset[str] | None = None,
     allow_skip: bool = False,
     skip_on_approval: bool = False,
+    include_base: bool = False,
 ) -> tuple[str, str] | ReviewSkip:
     """Return the PR's ``(head_sha, eval_hash)``, or a ``ReviewSkip`` when it is human-decided.
 
@@ -265,7 +273,8 @@ def fingerprint_pr(
     reading ``head_sha`` or fetching comments -- so a skip costs only the one reviews call.
     Otherwise the full fingerprint is built (issue comments, review comments, and the same
     reviews list), costing ~3 paginated calls. ``authorized_logins`` is the merge-authorized
-    filter threaded into both the skip check and ``build_pr_fingerprint``.
+    filter threaded into both the skip check and ``build_pr_fingerprint``. ``include_base``
+    is passed through to ``build_pr_fingerprint``.
     """
     pr = client.get_repo(repo).get_pull(pr_number)
     reviews = list(pr.get_reviews())
@@ -274,7 +283,9 @@ def fingerprint_pr(
         if skip is not None:
             return skip
     head_sha = pr.head.sha
-    eval_hash = compute_pr_hash(build_pr_fingerprint(pr, reviews=reviews, authorized_logins=authorized_logins))
+    eval_hash = compute_pr_hash(
+        build_pr_fingerprint(pr, reviews=reviews, authorized_logins=authorized_logins, include_base=include_base)
+    )
     constants.validate_eval_hash(eval_hash)
     return head_sha, eval_hash
 

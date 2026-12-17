@@ -398,6 +398,34 @@ def test_verdict_parser_defaults():
     assert args.shadow is False
     assert args.log_level is None
     assert args.dry_run is False
+    assert args.base_ref == ""
+
+
+@pytest.mark.parametrize("base_ref", ["main", "alice/part-1", "release/2.10", "gh-stack_x.y-z", ""])
+def test_verdict_parser_takes_a_plain_base_ref_or_an_empty_one(base_ref):
+    args = cli.build_parser().parse_args(["verdict", "--pr", "5", "--head-sha", "abc", "--base-ref", base_ref])
+
+    assert args.base_ref == base_ref
+
+
+@pytest.mark.parametrize("base_ref", ["-main", ".hidden", "a..b", "a b", "a\nb", "a;b", "a$b", "mäin", "/main"])
+def test_verdict_parser_refuses_a_base_ref_that_is_not_a_plain_ref_name(base_ref, capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["verdict", "--pr", "5", "--head-sha", "abc", f"--base-ref={base_ref}"])
+
+    assert "not a plain ref name" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("argv_tail", "expected"), [(["--base-ref", "alice/part-1"], "alice/part-1"), ([], None)])
+def test_main_verdict_hands_the_base_ref_to_the_request_with_an_empty_one_as_none(monkeypatch, argv_tail, expected):
+    captured: list[verdict.VerdictRequest] = []
+    monkeypatch.setattr(verdict, "run", lambda request, config: captured.append(request))
+    monkeypatch.setattr(cli, "configure_logging", Mock())
+
+    rc = cli.main(["verdict", "--pr", "7", "--head-sha", "abc123", "--status", "CANCELLED", *argv_tail])
+
+    assert rc == EXIT_OK
+    assert captured[0].base_ref == expected
 
 
 def test_verdict_parser_requires_pr():
@@ -576,7 +604,9 @@ def test_review_help_names_the_gate_repo_base_rule(capsys):
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["review", "--help"])
 
-    assert "on a safety: gate repo, main alone" in " ".join(capsys.readouterr().out.split())
+    assert "on a safety: gate repo, main or a GitHub-native stack whose trunk is main, never ghstack" in " ".join(
+        capsys.readouterr().out.split()
+    )
 
 
 def test_main_drci_poke_dispatches_with_repo_and_pr(monkeypatch):

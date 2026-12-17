@@ -154,7 +154,7 @@ Before any work on the scan, and before recording a `LAND` or `NO_LAND` in `verd
 `NO_LAND` has already dismissed prior approvals), GreenLight checks what GitHub reports for the repo
 (`GET /repos/{repo}`): the name must match the canonical `full_name` exactly, the repo must be
 public, and its default branch must be `main`, the base every repo's rule judges PRs against
-(`merge_authz.accepts_base_for`: on a `gate` repo, `main` alone). A repo failing one gets no work on that scan and no row from `verdict`, and the command
+(`merge_authz.accepts_base_for`: on a `gate` repo, `main` or a GitHub-native stack on it). A repo failing one gets no work on that scan and no row from `verdict`, and the command
 fails.
 
 ## Where the config is read
@@ -283,8 +283,10 @@ cohort keeps an approval already given until it is dismissed by hand.
 - `repo_scan.py`: one repo's scan: its settings, the live checks, its eligibility cache, a gate
   repo's approval-backing check, then a review or a drain.
 - `pr_listing.py`: which listing a tick runs (full, fast from GitHub, or the change feed) and the
-  listings themselves; `change_feed.py`: the ClickHouse change feed.
-- `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke);
+  listings themselves; `pr_bases.py`: each listed PR's base (accepted, proven on a gate repo, or read
+  live); `change_feed.py`: the ClickHouse change feed.
+- `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke), with
+  `review_support.py` (its Dr. CI poke pool and LAND-tier stop);
   `review_finish.py`: its optional work (fingerprint fan-out, dispatch, label pass, refusals) and
   its error aggregation; `scan_pipeline.py`: a capped listing scan's per-PR pipeline (eligibility
   checks feeding the fingerprint pool, one dispatch thread dispatching as decisions come).

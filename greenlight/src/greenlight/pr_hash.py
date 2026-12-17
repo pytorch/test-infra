@@ -3,12 +3,15 @@
 SHA-256 over a canonical JSON payload: a collision-resistant content fingerprint,
 not a secrecy mechanism. This module is the single source of truth for the
 fingerprint; greenlight's scan and decision compare it to tell whether a PR changed
-since its last review. The payload covers ``head_sha``, the filtered human events and,
-from scheme 7, the PR body after ``normalize_pr_body``. pytorchbot's land guard keys on
-the ledger row's ``head_sha``, not on this digest. ``scheme_version`` is part of the
-hashed payload, so any change to the payload, its canonicalization, or the hash
-algorithm MUST bump ``HASH_SCHEME_VERSION`` and add a new golden test that pins the
-new digest.
+since its last review. The payload covers ``head_sha``, the filtered human events,
+from scheme 7, the PR body after ``normalize_pr_body`` and, when ``base_ref`` is set
+(``safety: gate`` repos), the PR's base branch, so a retarget changes the digest.
+pytorchbot's land guard keys on the ledger row's ``head_sha``, not on this digest.
+``scheme_version`` is part of the hashed payload, so any change to the payload, its
+canonicalization, or the hash algorithm MUST bump ``HASH_SCHEME_VERSION`` and add a new
+golden test that pins the new digest. The one exception is an optional key that is left out
+of the payload when unset: every digest computed without it stays byte-identical, and one
+computed with it cannot equal one without it, so it needs only its own golden test.
 
 Which comments feed the hash is part of the contract: only events authored by
 pytorch/pytorch's merge-authorized set count (see ``merge_authz`` and
@@ -135,6 +138,7 @@ class PRFingerprint:
     human_events: tuple[HumanEvent, ...]
     scheme_version: int = HASH_SCHEME_VERSION
     body: str = ""
+    base_ref: str | None = None
 
 
 def _canonical(item: dict[str, Any]) -> str:
@@ -149,5 +153,7 @@ def compute_pr_hash(fingerprint: PRFingerprint) -> str:
     }
     if fingerprint.scheme_version >= _BODY_SCHEME_VERSION:
         payload["body"] = fingerprint.body
+    if fingerprint.base_ref is not None:
+        payload["base_ref"] = fingerprint.base_ref
     data = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(data).hexdigest()

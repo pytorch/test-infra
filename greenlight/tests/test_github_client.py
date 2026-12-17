@@ -53,8 +53,10 @@ class _FakePR:
         reviews: list[_FakeReview],
         head_sha: str = "head-sha",
         body: str | None = None,
+        base_ref: str = "main",
     ) -> None:
         self._head_sha = head_sha
+        self._base_ref = base_ref
         self.body = body
         self._issue_comments = issue_comments
         self._review_comments = review_comments
@@ -65,6 +67,11 @@ class _FakePR:
     def head(self) -> _FakeBase:
         self.calls.append("head")
         return _FakeBase(self._head_sha)
+
+    @property
+    def base(self) -> _FakePRPart:
+        self.calls.append("base")
+        return _FakePRPart(self._base_ref, "base-sha")
 
     def get_issue_comments(self) -> list[_FakeComment]:
         self.calls.append("get_issue_comments")
@@ -330,10 +337,15 @@ def _build_fp(
     *,
     self_login: str | None = None,
     authorized_logins: frozenset[str] | None = None,
+    include_base: bool = False,
 ) -> PRFingerprint:
     """Build a fingerprint from ``pr``, materializing its reviews as ``fingerprint_pr`` does."""
     return github_client.build_pr_fingerprint(
-        pr, reviews=pr.get_reviews(), self_login=self_login, authorized_logins=authorized_logins
+        pr,
+        reviews=pr.get_reviews(),
+        self_login=self_login,
+        authorized_logins=authorized_logins,
+        include_base=include_base,
     )
 
 
@@ -582,7 +594,7 @@ _GOLDEN_BODY = (
 )
 
 
-def _golden_pr() -> _FakePR:
+def _golden_pr(base_ref: str = "main") -> _FakePR:
     """Fixture for the end-to-end golden.
 
     Mixes a human, a BOT_LOGINS bot, the self account, a ``[bot]``-suffixed actor, a
@@ -604,6 +616,7 @@ def _golden_pr() -> _FakePR:
             _FakeReview(6, _FakeActor("carol", "User"), "lgtm"),
         ],
         body=_GOLDEN_BODY,
+        base_ref=base_ref,
     )
 
 
@@ -839,6 +852,52 @@ def test_fingerprint_pr_golden_hash_scheme_v7():
         compute_pr_hash(replace(_build_fp(pr), scheme_version=6))
         == "fed90fac1ad308b7149a622b6d81da3f309ab933d12c85f427d300534f700408"
     )
+
+
+def test_build_pr_fingerprint_without_include_base_leaves_base_out():
+    pr = _golden_pr()
+
+    fingerprint = _build_fp(pr, self_login="greenlight")
+
+    assert fingerprint.base_ref is None
+    assert "base" not in pr.calls
+    assert compute_pr_hash(fingerprint) == "8062855e85d92c2b1f2b64d6eb8ffba6776867c0a28eba2b4673a74cc441d96a"
+
+
+def test_build_pr_fingerprint_include_base_records_base_ref():
+    pr = _FakePR(issue_comments=[], review_comments=[], reviews=[], base_ref="feature-1")
+
+    assert _build_fp(pr, include_base=True).base_ref == "feature-1"
+
+
+@pytest.mark.parametrize(
+    ("base_ref", "expected"),
+    [
+        ("main", "f679a26cf4800947b27669e0d59024d594671ba7d34230e89210856caee79a52"),
+        ("feature-1", "0ac211de14dcbe9f47dc64b5e1bd6dd866bfffed326e40e48f826b996f9d0fd2"),
+    ],
+)
+def test_build_pr_fingerprint_golden_hash_with_base(base_ref: str, expected: str) -> None:
+    pr = _golden_pr(base_ref=base_ref)
+
+    assert compute_pr_hash(_build_fp(pr, self_login="greenlight", include_base=True)) == expected
+
+
+def test_fingerprint_pr_include_base_threads_through_and_retarget_changes_hash():
+    def _hash(pr: _FakePR, *, include_base: bool) -> str:
+        result = github_client.fingerprint_pr(
+            _FakeScanClient(_FakeScanRepo(pr)), "pytorch/pytorch", 5, include_base=include_base
+        )
+        assert not isinstance(result, ReviewSkip)
+        return result[1]
+
+    on_main = _golden_pr(base_ref="main")
+    retargeted = _golden_pr(base_ref="feature-1")
+
+    assert _hash(on_main, include_base=True) == compute_pr_hash(_build_fp(on_main, include_base=True))
+    assert _hash(on_main, include_base=True) != _hash(retargeted, include_base=True)
+    assert _hash(on_main, include_base=False) == _hash(retargeted, include_base=False)
+    assert _hash(on_main, include_base=False) == compute_pr_hash(_build_fp(on_main))
 
 
 class _FakeVerdictReview:

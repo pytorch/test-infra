@@ -115,10 +115,11 @@ One valid merge rule must name the author and cover every file the PR changes (o
 `minimum_role: maintain`, modelled as one catch-all rule so it covers every file with no files read),
 and the PR must be on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a
 GitHub-native stack's whose trunk is `main`, matched by branch names; on a `safety: gate` repo, `main`
-alone (`merge_authz.accepts_base_for`, GATE.md). The `--pr` gate and the verdict
+or a GitHub-native stack on it, never ghstack (`merge_authz.accepts_base_for`, GATE.md). The `--pr` gate and the verdict
 (`author_eligibility.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
 scan checks the same rule before it dispatches (`authority.Authority`): the base from the listing
-(`pr_listing`) and, for an author no catch-all rule names, one files read per PR per pass. A review it
+(`pr_listing`, `pr_bases`; on a gate repo a base the listing cannot prove gets one live read first) and,
+for an author no catch-all rule names, one files read per PR per pass. A review it
 dispatches is still recorded shadow after a retarget, a push past that head or a `--pr` race. A failed
 read leaves the PR undetermined and an inconclusive listing (empty, or a count mismatch) decides
 nothing: neither is dispatched or dismissed. Over 200 files is ineligible. A dismissal also needs the PR
@@ -159,7 +160,7 @@ back over HTTP through `https://hud.pytorch.org/api/greenlight/pr_state` and gat
 comments and reviews, and from scheme 7 the PR description normalized by `pr_hash.normalize_pr_body`
 (ghstack's stack list, `ghstack-source-id:` and `Differential Revision:` lines, pytorchbot's
 `cc @...` line and the `@diff-train-skip-merge` marker line removed), so an edited description is
-reviewed again.
+reviewed again; on a `safety: gate` repo it also covers the PR's base branch, so a retarget is.
 A repo without pytorchbot (`safety: gate`) is guarded instead by a required workflow pinned by an org
 ruleset (`greenlight-gate.yml`, `gate_check.py`) and the scan's approval-backing check, which runs before
 `review.run()` (`approval_backing.py`, GATE.md).

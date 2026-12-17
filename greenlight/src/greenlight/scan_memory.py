@@ -59,7 +59,7 @@ class ScanMemory:
     repo's approval-backing check (``backing``), which ``clear_drain`` never touches.
 
     The results are the fingerprint results (``fingerprint_cache``) and the change feed's accepted bases
-    (``pr_listing.resolve_unknown_bases``), each kept under the PR as it was listed; a refused base is
+    (``pr_bases.resolve_unknown_bases``), each kept under the PR as it was listed; a refused base is
     never kept.
 
     ``last_settings`` is the repo's config as last read when that read was not unreadable, which an

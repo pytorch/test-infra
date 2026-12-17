@@ -397,18 +397,98 @@ def test_is_target_branch_is_exactly_main(ref: str | None, default: bool) -> Non
             False,
             id="ghstack",
         ),
-        pytest.param(_stacked_pr(_stack(constants.TARGET_BRANCH)), True, False, id="native-stack-on-main"),
+        pytest.param(_stacked_pr(_stack(constants.TARGET_BRANCH)), True, True, id="native-stack-on-main"),
         pytest.param(_stacked_pr(_stack(constants.TARGET_BRANCH), base_ref="main"), True, True, id="stack-bottom"),
+        pytest.param(_stacked_pr(_stack("release/2.9")), False, False, id="native-stack-on-another-trunk"),
+        pytest.param(
+            _stacked_pr(_stack(constants.TARGET_BRANCH), head_ref="gh/jeanschmidt/12/head"),
+            True,
+            True,
+            id="ghstack-head-in-a-native-stack-on-main",
+        ),
         pytest.param(_files_pr(base_ref="release/2.9"), False, False, id="in-no-stack-on-another-base"),
         pytest.param(_files_pr(default_branch="trunk"), True, False, id="main-is-not-the-default-branch"),
         pytest.param(_files_pr(default_branch=None), True, False, id="no-default-branch"),
     ],
 )
-def test_accepts_base_for_a_gate_repo_takes_only_main_as_the_default_branch(
+def test_accepts_base_for_a_gate_repo_takes_main_or_a_native_stack_on_main_as_the_default_branch(
     pr: _FakeFilesPR, lenient: bool, strict: bool
 ) -> None:
     assert merge_authz.accepts_base_for(pr, strict=False) is lenient
     assert merge_authz.accepts_base_for(pr, strict=True) is strict
+
+
+def test_a_gate_repo_refuses_a_native_stack_on_main_when_main_is_not_the_default_branch() -> None:
+    pr = _files_pr(base_ref="part-1", default_branch="trunk")
+    pr.raw_data["stack"] = _stack(constants.TARGET_BRANCH)
+
+    assert merge_authz.accepts_base_for(pr, strict=False) is True
+    assert merge_authz.accepts_base_for(pr, strict=True) is False
+    assert merge_authz.accepts_base_for(pr, strict=True, resolve_trunk=lambda _pr: constants.TARGET_BRANCH) is False
+
+
+@pytest.mark.parametrize(
+    ("trunk", "accepted"), [(constants.TARGET_BRANCH, True), ("release/2.9", False), (None, False)]
+)
+def test_a_gate_repo_asks_resolve_trunk_instead_of_the_payload_for_a_pr_off_main(
+    trunk: str | None, accepted: bool
+) -> None:
+    pr = _stacked_pr(_stack("ignored"))
+    asked: list[object] = []
+
+    def resolve(seen: object) -> str | None:
+        asked.append(seen)
+        return trunk
+
+    assert merge_authz.accepts_base_for(pr, strict=True, resolve_trunk=resolve) is accepted
+    assert asked == [pr]
+
+
+def test_a_gate_repo_never_asks_resolve_trunk_for_a_pr_on_main() -> None:
+    def resolve(_pr: object) -> str | None:
+        raise AssertionError("resolver asked")
+
+    assert merge_authz.accepts_base_for(_files_pr(), strict=True, resolve_trunk=resolve) is True
+
+
+def test_a_ghstack_pr_is_accepted_only_off_a_gate_repo() -> None:
+    def resolve(_pr: object) -> str | None:
+        return None
+
+    pr = _files_pr(head_ref="gh/jeanschmidt/12/head", base_ref="gh/jeanschmidt/12/base")
+
+    assert merge_authz.accepts_base_for(pr, strict=False, resolve_trunk=resolve) is True
+    assert merge_authz.accepts_base_for(pr, strict=True, resolve_trunk=resolve) is False
+
+
+def test_strict_changed_files_lists_a_pr_in_a_native_stack_on_main() -> None:
+    pr = _stacked_pr(_stack(constants.TARGET_BRANCH), "a.py", base_ref="part-1")
+
+    assert merge_authz.changed_files(pr, strict=True) == ("a.py",)
+
+
+def test_strict_changed_files_lists_a_pr_whose_resolved_trunk_is_main() -> None:
+    pr = _files_pr("a.py", base_ref="part-1")
+
+    assert merge_authz.changed_files(pr, lambda _pr: constants.TARGET_BRANCH, strict=True) == ("a.py",)
+
+
+@pytest.mark.parametrize(
+    "pr",
+    [
+        pytest.param(_files_pr("a.py", head_ref="gh/jeanschmidt/12/head", base_ref="gh/jeanschmidt/12/base"), id="gh"),
+        pytest.param(_stacked_pr(_stack("release/2.9"), "a.py"), id="native-stack-on-another-trunk"),
+        pytest.param(_files_pr("a.py", default_branch="trunk"), id="main-is-not-the-default-branch"),
+    ],
+)
+def test_strict_changed_files_of_a_refused_base_is_none_without_listing(
+    pr: _FakeFilesPR, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        assert merge_authz.changed_files(pr, strict=True) is None
+
+    assert pr.get_files_calls == 0
+    assert f"PR base {pr.base.ref!r} on default branch {pr.base.repo.default_branch!r}" in caplog.text
 
 
 @pytest.mark.parametrize("base_ref", ["gh/jeanschmidt/12/base", constants.TARGET_BRANCH])

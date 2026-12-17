@@ -23,6 +23,7 @@ from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.repo_scan import RepoIdentity
 from greenlight.scan_memory import ScanMemory
+from greenlight.stack_lookup import NativeStackResolver
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1032,3 +1033,14 @@ def test_only_an_active_gate_entry_is_ever_refused():
     assert repo_scan.dispatch_refusal(_ACTIVE_GATE, None) == (
         "only the safety work runs this scan: GreenLight's gate rules could not be read"
     )
+
+
+@pytest.mark.parametrize("given", [pytest.param(True, id="resolver"), pytest.param(False, id="none")])
+def test_the_stack_resolver_goes_to_both_the_backing_check_and_the_review(make_config, given):
+    scan = _Scan(_file())
+    resolver = NativeStackResolver() if given else None
+
+    scan.run(make_config, "pytorch/vision", stack_resolver=resolver)
+
+    assert scan.backing.call_args.kwargs["stack_resolver"] is resolver
+    assert scan.review.call_args.kwargs["stack_resolver"] is resolver

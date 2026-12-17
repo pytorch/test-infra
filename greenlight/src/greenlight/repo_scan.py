@@ -10,7 +10,8 @@ reports for the repo
 ``main``, so a repo on another default branch would get no reviews), and then drains it when its mode
 is ``off`` or runs ``review.run`` on it otherwise: whole when served, only its safety work when
 safety-only. With a ``ScanMemory``, a ``gate`` entry that is not off first runs the approval-backing check
-(``backs_approvals``, ``approval_backing``), its errors the scan's, and checkpoints the memory after it; an
+(``backs_approvals``, ``approval_backing``, with the scan's ``stack_resolver``, which the review gets too), its errors
+the scan's, and checkpoints the memory after it; an
 ``active`` one whose check could not read its branch rules, or found GreenLight's gate not enforced, gets only
 its safety work (``dispatch_refusal``), the refusal an error. Every other entry forgets the check's memory
 (``ScanMemory.clear_backing``). A repo whose settings give no entry (no file, a refused file, an unreadable one), or one
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from greenlight.merge_authz import MergeRulesSnapshot
     from greenlight.repo_config import Eligibility, MinimumRole, RepoEntry, Settings
     from greenlight.review_finish import BuildClient
+    from greenlight.stack_lookup import NativeStackResolver
 
     EligibilityKey = tuple[str, Eligibility, MinimumRole]
     EligibilityCaches = dict[EligibilityKey, SnapshotCache[Github, MergeRulesSnapshot]]
@@ -256,6 +258,7 @@ def scan_repo(
     on_memory_checkpoint: Callable[[ScanMemory], None] | None = None,
     deadline: ScanDeadline | None = None,
     on_eligibility_checkpoint: Callable[[], None] | None = None,
+    stack_resolver: NativeStackResolver | None = None,
     **review_kwargs: Any,
 ) -> None:
     """Scan ``repo`` once as its config says.
@@ -266,7 +269,8 @@ def scan_repo(
     and after an approval-backing check, before any review: what it raises stops the scan. ``deadline`` is the
     scan's soft deadline, handed to the review and the drain and bounding the backing check (None: no deadline).
     ``on_eligibility_checkpoint`` is called each time the review has resolved its eligibility snapshot, so the
-    caller can persist a refreshed one early.
+    caller can persist a refreshed one early. ``stack_resolver`` looks up native stacks for both the backing
+    check and the review.
     """
     validate_repo(repo)
     token = config.github_token
@@ -316,6 +320,7 @@ def scan_repo(
             deadline=deadline,
             bot_login=bot_login,
             build_github=build_github,
+            stack_resolver=stack_resolver,
         )
         if on_memory_checkpoint is not None:
             on_memory_checkpoint(memory)
@@ -347,6 +352,7 @@ def scan_repo(
         resolve_merge_rules=resolve_merge_rules,
         memory=memory,
         deadline=deadline,
+        stack_resolver=stack_resolver,
         **review_kwargs,
     )
     _raise_any(repo, errors)

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from github import RateLimitExceededException
 
-from greenlight import approval_backing
+from greenlight import approval_backing, merge_authz
 from greenlight.approvals import GREENLIGHT_LOGIN
 from greenlight.backing_memory import Attempts, BackingKey, BackingMemory, BackingSweep
 from greenlight.constants import (
@@ -71,10 +71,28 @@ class _Pull:
     head: _Ref
     base: _Ref
     updated_at: datetime | None
+    trunk: str | None = None
+
+    @property
+    def _rawData(self) -> dict[str, Any]:
+        return _raw(self.head.ref, self.trunk)
 
 
-def _pull(number: int, head: str = _HEAD, base: str = "main", updated_at: datetime | None = _GIVEN) -> _Pull:
-    return _Pull(number, _Ref(sha=head), _Ref(ref=base), updated_at)
+def _raw(head_ref: str, trunk: str | None) -> dict[str, Any]:
+    raw: dict[str, Any] = {"head": {"ref": head_ref, "label": f"pytorch:{head_ref}"}}
+    if trunk is not None:
+        raw["stack"] = {"base": {"ref": trunk}}
+    return raw
+
+
+def _pull(
+    number: int,
+    head: str = _HEAD,
+    base: str = "main",
+    updated_at: datetime | None = _GIVEN,
+    trunk: str | None = None,
+) -> _Pull:
+    return _Pull(number, _Ref(sha=head, ref=f"branch-{number}"), _Ref(ref=base), updated_at, trunk)
 
 
 def _review(review_id: int, *, commit: str = _HEAD, given: datetime = _GIVEN, login: str = _BOT) -> dict[str, Any]:
@@ -103,6 +121,7 @@ class _GitHub:
         self.requester = self
         self.reviews: dict[int, list[dict[str, Any]]] = {}
         self.fresh: dict[int, tuple[str, str]] = {}
+        self.fresh_trunks: dict[int, str | None] = {}
         self.errors: dict[tuple[str, int], BaseException] = {}
         self.slow: dict[tuple[str, int], float] = {}
         self.stalled = 0.0
@@ -163,7 +182,14 @@ class _GitHub:
         if match := _PULL_URL.match(url):
             number = int(match[1])
             head, base = self.fresh[number]
-            body = {"number": number, "state": "open", "head": {"sha": head}, "base": {"ref": base}}
+            raw = _raw(f"branch-{number}", self.fresh_trunks.get(number))
+            body = {
+                **raw,
+                "number": number,
+                "state": "open",
+                "head": {**raw["head"], "sha": head},
+                "base": {"ref": base},
+            }
             return self._answer("pull", number, body, headers)
         raise AssertionError(f"unexpected {verb} {url}")
 
@@ -205,6 +231,7 @@ class _Run:
         self.rule_reads = 0
         self.gates_error: BaseException | None = None
         self.ledger_error: BaseException | None = None
+        self.resolver: Any = None
 
     def _gates(self, repo: str, numbers: list[int]) -> tuple[dict[int, PRState], dict[int, PRState]]:
         assert repo == _REPO
@@ -237,6 +264,7 @@ class _Run:
         """One run; ``reads`` sets its deadline that many reads after it starts (None: no deadline)."""
         for pull in self.pulls:
             self.github.fresh.setdefault(pull.number, (pull.head.sha, pull.base.ref))
+            self.github.fresh_trunks.setdefault(pull.number, pull.trunk)
         return approval_backing.check(
             make_config(github_token="t"),
             entry=self.entry,
@@ -251,6 +279,7 @@ class _Run:
             read_rules=self._rules,
             deadline=None if reads is None else self.monotonic() + reads,
             monotonic=self.monotonic,
+            stack_resolver=self.resolver,
         )
 
     def _ledger(self) -> datetime | None:
@@ -314,7 +343,7 @@ def test_unenforced_rules_dismiss_every_live_approval(make_config):
             _pull(7, base="release/2.9"),
             _review(1),
             _row(7, STATUS_LAND),
-            "the base is release/2.9, not main",
+            "the base is release/2.9, whose stack does not end on main",
             id="base",
         ),
         pytest.param(
@@ -596,7 +625,7 @@ def test_a_clickhouse_failure_keeps_each_kept_row_so_an_unchanged_pr_is_not_read
     )
     _sweep_checked(run, 7, 8)
     run.tick(make_config)
-    assert run.memory.backing.keys[7] == BackingKey(_GIVEN, _HEAD, "main", (STATUS_LAND, 9, _ROW_TIME), True)
+    assert run.memory.backing.keys[7] == BackingKey(_GIVEN, _HEAD, "main", None, (STATUS_LAND, 9, _ROW_TIME), True)
     del run.memory.backing.keys[8]
     run.gates_error = RuntimeError("clickhouse down")
     run.clock += TICK_INTERVAL
@@ -921,7 +950,7 @@ def test_a_shadow_repo_reads_only_its_ledger_and_waiting_prs_and_runs_no_sweep(m
 
 def test_a_shadow_repo_never_rereads_a_pr_outside_the_ledger(make_config):
     run = _Run([_pull(n) for n in range(1, 4)], entry=_SHADOW)
-    run.memory.backing.keys[2] = BackingKey(None, _HEAD, "main", None, True)
+    run.memory.backing.keys[2] = BackingKey(None, _HEAD, "main", None, None, True)
 
     run.tick(make_config)
 
@@ -1102,7 +1131,7 @@ def test_a_decode_note_outlives_a_run_that_raises_and_is_carried_by_a_run_the_la
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ("base", "the base is release/2.9, not main"),
+        ("base", "the base is release/2.9, whose stack does not end on main"),
         ("rules", "GreenLight's gate is not enforced on pytorch/vision: a merge_queue rule applies"),
         ("head", f"it was given on {_HEAD}, not on the head {_OLD}{_LATE}"),
         ("updated_at", None),
@@ -1346,7 +1375,7 @@ def test_a_retargeted_pr_drops_an_approval_on_an_older_commit_without_reading_th
 
     run.tick(make_config)
 
-    assert _dismissed(run) == [(7, 1, f"{_PREFIX}the base is release/2.9, not main.")]
+    assert _dismissed(run) == [(7, 1, f"{_PREFIX}the base is release/2.9, whose stack does not end on main.")]
     assert run.github.check_reads == []
 
 
@@ -1357,3 +1386,229 @@ def test_an_iteration_timeout_reading_the_check_runs_propagates(make_config):
     with pytest.raises(IterationTimeout):
         run.tick(make_config)
     assert run.github.closed == 1
+
+
+class _Lookups:
+    """A ``NativeStackResolver`` whose ``gate`` child answers each PR's trunk from ``trunks`` (an exception raises;
+    None: the trunk the PR's payload names) and records what each lookup was given: the PR's number, base, head SHA
+    and raw payload."""
+
+    def __init__(self, trunks: dict[int, str | BaseException | None] | None) -> None:
+        self.trunks = trunks
+        self.calls: list[tuple[int, str, str, dict[str, Any]]] = []
+        self.clients: list[Any] = []
+
+    @property
+    def gate(self) -> _Lookups:
+        return self
+
+    def trunk(self, client: Any, repo: str, number: int, pr: Any) -> str | None:
+        assert repo == _REPO
+        self.clients.append(client)
+        self.calls.append((number, pr.base.ref, pr.head.sha, dict(pr.raw_data)))
+        if self.trunks is None:
+            return merge_authz.native_stack_trunk(pr)
+        answer = self.trunks[number]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def test_an_approval_in_a_native_stack_on_main_is_backed_by_its_land_row_from_the_listed_payload(make_config):
+    run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+
+    run.tick(make_config)
+
+    assert (_dismissed(run), run.memory.backing.waiting) == ([], frozenset())
+    assert run.memory.backing.keys[7].stack_trunk == "main"
+    assert run.memory.backing.bases == {7: "part-1"}
+
+
+def test_without_a_resolver_a_listed_pr_on_another_base_with_no_stack_is_dismissed(make_config):
+    run = _Run([_pull(7, base="part-1")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+
+    run.tick(make_config)
+
+    assert _dismissed(run) == [(7, 1, f"{_PREFIX}the base is part-1, whose stack does not end on main.")]
+
+
+def test_the_gate_lookup_reads_the_listed_payload_then_the_fresh_read_once_each(make_config):
+    run = _Run(
+        [_pull(7, base="part-1", trunk="release/2.9")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)}
+    )
+    run.github.fresh_trunks[7] = "main"
+    lookups = run.resolver = _Lookups(None)
+
+    run.tick(make_config)
+
+    assert _dismissed(run) == []
+    raw_listed = _raw("branch-7", "release/2.9")
+    assert lookups.calls == [
+        (7, "part-1", _HEAD, raw_listed),
+        (
+            7,
+            "part-1",
+            _HEAD,
+            {"head": {"ref": "branch-7", "label": "pytorch:branch-7"}, "stack": {"base": {"ref": "main"}}},
+        ),
+    ]
+    assert run.memory.backing.keys[7].stack_trunk == "release/2.9"
+
+
+def test_one_lookup_answers_every_approval_of_a_read(make_config):
+    run = _Run([_pull(7, base="part-1")], reviews={7: [_review(1), _review(2)]}, rows={7: _row(7, STATUS_LAND)})
+    lookups = run.resolver = _Lookups({7: "main"})
+
+    run.tick(make_config)
+
+    assert (_dismissed(run), [call[0] for call in lookups.calls]) == ([], [7])
+    assert lookups.clients == [run.github]
+
+
+def test_a_pr_on_main_is_never_looked_up(make_config):
+    run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    lookups = run.resolver = _Lookups({})
+
+    run.tick(make_config)
+
+    assert (_dismissed(run), lookups.calls) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [pytest.param(ValueError("the pulls listing does not list PR #7"), id="error"), pytest.param(None, id="unknown")],
+)
+def test_a_lookup_that_cannot_tell_leaves_the_pr_waiting_with_its_earlier_key(make_config, error, caplog):
+    run = _Run([_pull(7, base="part-1")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.resolver = _Lookups({7: error if error is not None else RuntimeError("graphql and head listing failed")})
+    run.memory.backing.keys[7] = kept = BackingKey(None, _HEAD, "part-1", None, None, True)
+
+    with caplog.at_level(logging.ERROR, logger="greenlight.backing_reads"):
+        report = run.tick(make_config)
+
+    assert (_dismissed(run), report.waiting, run.memory.backing.keys[7]) == ([], 1, kept)
+    assert run.memory.backing.waiting == frozenset({7})
+    assert "cannot look up PR #7's native stack on base part-1" in caplog.text
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_a_rate_limited_lookup_sets_the_latch_and_leaves_the_pr_waiting(make_config):
+    run = _Run([_pull(7, base="part-1"), _pull(8, base="part-1")], reviews={7: [_review(1)], 8: [_review(2)]})
+    run.resolver = _Lookups({7: RateLimitExceededException(403, {}, {}), 8: "main"})
+    latch = threading.Event()
+
+    run.tick(make_config, cancel_event=latch)
+
+    assert latch.is_set()
+    assert (_dismissed(run), run.memory.backing.waiting) == ([], frozenset({7}))
+    assert run.github.read_numbers() == [7]
+
+
+def test_an_iteration_timeout_in_a_lookup_propagates(make_config):
+    run = _Run([_pull(7, base="part-1")], reviews={7: [_review(1)]})
+    run.resolver = _Lookups({7: IterationTimeout("late")})
+
+    with pytest.raises(IterationTimeout):
+        run.tick(make_config)
+    assert run.github.closed == 1
+
+
+def test_a_lookup_is_skipped_past_the_deadline_and_the_pr_waits(make_config):
+    run = _Run([_pull(7, base="part-1")], reviews={7: [_review(1)]})
+    lookups = run.resolver = _Lookups({7: "main"})
+
+    run.tick(make_config, reads=1)
+
+    assert (lookups.calls, _dismissed(run), run.memory.backing.waiting) == ([], [], frozenset({7}))
+
+
+def test_a_base_change_after_the_approval_on_the_head_dismisses_it(make_config):
+    run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.tick(make_config)
+    assert run.memory.backing.bases == {7: "main"}
+    run.pulls[0].base.ref = "part-1"
+    run.pulls[0].trunk = "main"
+    run.github.fresh[7] = (_HEAD, "part-1")
+    run.github.fresh_trunks[7] = "main"
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert _dismissed(run) == [(7, 1, f"{_PREFIX}its base changed from main to part-1 after GreenLight approved it.")]
+    assert run.memory.backing.bases == {7: "part-1"}
+    assert run.memory.backing.keys[7].base_ref == "part-1"
+
+
+@pytest.mark.parametrize("cold", [pytest.param(False, id="never-read"), pytest.param(True, id="memory-started-cold")])
+def test_a_pr_with_no_base_recorded_only_records_it(make_config, cold):
+    run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    if cold:
+        run.memory.backing.keys[7] = BackingKey(None, _HEAD, "main", None, None, True)
+
+    run.tick(make_config)
+
+    assert (_dismissed(run), run.memory.backing.bases) == ([], {7: "part-1"})
+
+
+def test_a_retarget_with_a_held_approval_records_the_new_base_so_the_next_heads_approval_stands(make_config):
+    run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.tick(make_config)
+    kept = run.memory.backing.keys[7]
+    run.pulls[0] = _pull(7, head=_OLD, base="main", updated_at=_NOW)
+    run.github.fresh[7] = (_OLD, "main")
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    backing = run.memory.backing
+    assert (_dismissed(run), backing.waiting, backing.keys[7], backing.bases) == ([], frozenset({7}), kept, {7: "main"})
+    run.github.reviews[7] = [{**_review(1), "state": "DISMISSED"}, _review(2, commit=_OLD, given=_NOW)]
+    run.rows[7] = _row(7, STATUS_LAND, head=_OLD, version=_NOW - timedelta(seconds=30))
+    run.ledger = _NOW
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert (_dismissed(run), backing.waiting, backing.keys[7].base_ref) == ([], frozenset(), "main")
+
+
+def test_a_failed_dismissal_records_no_base_so_the_next_read_still_sees_the_change(make_config):
+    run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.tick(make_config)
+    run.pulls[0] = _pull(7, base="part-1", updated_at=_NOW, trunk="main")
+    run.github.fresh[7] = (_HEAD, "part-1")
+    run.github.fresh_trunks[7] = "main"
+    run.github.errors[("dismiss", 7)] = RuntimeError("dismissal refused")
+    run.clock += TICK_INTERVAL
+
+    report = run.tick(make_config)
+
+    assert (report.failed, run.memory.backing.bases) == ((7,), {7: "main"})
+    del run.github.errors[("dismiss", 7)]
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert _dismissed(run) == [(7, 1, f"{_PREFIX}its base changed from main to part-1 after GreenLight approved it.")]
+
+
+def test_the_recorded_bases_are_kept_for_the_open_prs_only(make_config):
+    run = _Run([_pull(7)], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.memory.backing.bases = {7: "main", 9: "part-1"}
+
+    run.tick(make_config)
+
+    assert run.memory.backing.bases == {7: "main"}
+
+
+def test_a_trunk_move_changes_the_key_so_the_pr_is_read_again(make_config):
+    run = _Run([_pull(7, base="part-1", trunk="main")], reviews={7: [_review(1)]}, rows={7: _row(7, STATUS_LAND)})
+    run.tick(make_config)
+    run.pulls[0].trunk = "release/2.9"
+    run.github.fresh_trunks[7] = "release/2.9"
+    run.clock += TICK_INTERVAL
+
+    run.tick(make_config)
+
+    assert run.github.read_numbers() == [7, 7]
+    assert _dismissed(run) == [(7, 1, f"{_PREFIX}the base is part-1, whose stack does not end on main.")]

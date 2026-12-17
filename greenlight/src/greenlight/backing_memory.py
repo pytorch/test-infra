@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
     from datetime import datetime
 
-BACKING_VERSION = 1
+BACKING_VERSION = 2
 
 
 class BackingVersionError(Exception):
@@ -27,13 +27,14 @@ class BackingVersionError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class BackingKey:
-    """What an approval-backing read of a PR judged: its listed ``updated_at`` (naive UTC) and head and base, its
-    latest non-shadow row's ``(status, run_id, version)`` (None: no row), and the gate rules' ``enforced`` (None:
-    unknown)."""
+    """What an approval-backing read of a PR judged: its listed ``updated_at`` (naive UTC), head, base and native
+    stack trunk (None: the listing names none), its latest non-shadow row's ``(status, run_id, version)`` (None: no
+    row), and the gate rules' ``enforced`` (None: unknown)."""
 
     updated_at: datetime | None
     head_sha: str
     base_ref: str
+    stack_trunk: str | None
     gate_row: tuple[str, int, datetime] | None
     rules_state: bool | None
 
@@ -87,17 +88,19 @@ class BackingSweep:
 class BackingMemory:
     """A ``gate`` repo's approval-backing check, kept in its stored scan memory.
 
-    ``keys`` holds each open PR's key as of its last settled read; ``checked_at`` is when the check last ran, or
-    None. ``waiting`` holds the PRs read again next run: their approval may yet be backed by a LAND row not
-    ingested, it is held on an older commit until the head's gate check passes or the head's review resolves it,
-    the ledger, the rules or the gate's check run could not be read to judge it, or the run's deadline left them
-    unread. ``attempts`` records every read attempt of a run, which ``reading_order`` orders the changed
-    and waiting PRs by. ``sweep`` is the sweep under way, or None, and ``sweep_started_at`` opens its window;
-    ``sweeps`` is the last sweep number given. ``decode_error`` says why the stored form did not decode, so this
-    memory started cold, until the next backing report carries it.
+    ``keys`` holds each open PR's key as of its last settled read; ``bases`` holds each open PR's base as of the check's
+    last read of it that did not fail, settled or not (a PR never read so has none); ``checked_at`` is when the check
+    last ran, or None. ``waiting`` holds the PRs read again next run: their approval may yet be backed by a LAND row not
+    ingested, it is held on an older commit until the head's gate check passes or the head's review resolves it, the
+    ledger, the rules or the gate's check run could not be read to judge it, or the run's deadline left them unread.
+    ``attempts`` records every read attempt of a run, which ``reading_order`` orders the changed and waiting PRs by.
+    ``sweep`` is the sweep under way, or None, and ``sweep_started_at`` opens its window; ``sweeps`` is the last sweep
+    number given. ``decode_error`` says why the stored form did not decode, so this memory started cold, until the next
+    backing report carries it.
     """
 
     keys: dict[int, BackingKey] = field(default_factory=dict)
+    bases: dict[int, str] = field(default_factory=dict)
     checked_at: datetime | None = None
     waiting: frozenset[int] = frozenset()
     attempts: Attempts = field(default_factory=Attempts)
@@ -156,7 +159,7 @@ def _sweep(value: object) -> BackingSweep:
 
 def _key_form(number: int, key: BackingKey) -> list[Any]:
     row = None if key.gate_row is None else [key.gate_row[0], key.gate_row[1], to_us(key.gate_row[2])]
-    return [number, or_none(key.updated_at, to_us), key.head_sha, key.base_ref, row, key.rules_state]
+    return [number, or_none(key.updated_at, to_us), key.head_sha, key.base_ref, key.stack_trunk, row, key.rules_state]
 
 
 def _gate_row(value: object) -> tuple[str, int, datetime]:
@@ -165,21 +168,28 @@ def _gate_row(value: object) -> tuple[str, int, datetime]:
 
 
 def _key(value: object) -> tuple[int, BackingKey]:
-    number, updated_at, head_sha, base_ref, row, rules_state = of_type(value, list)
+    number, updated_at, head_sha, base_ref, stack_trunk, row, rules_state = of_type(value, list)
     key = BackingKey(
         updated_at=or_none(updated_at, from_us),
         head_sha=as_str(head_sha),
         base_ref=as_str(base_ref),
+        stack_trunk=or_none(stack_trunk, as_str),
         gate_row=or_none(row, _gate_row),
         rules_state=or_none(rules_state, lambda answer: of_type(answer, bool)),
     )
     return as_int(number), key
 
 
+def _base(value: object) -> tuple[int, str]:
+    number, base = of_type(value, list)
+    return as_int(number), as_str(base)
+
+
 def backing_form(backing: BackingMemory) -> dict[str, Any]:
     return {
         "version": BACKING_VERSION,
         "keys": [_key_form(number, key) for number, key in sorted(backing.keys.items())],
+        "bases": [[number, base] for number, base in sorted(backing.bases.items())],
         "checked_at": or_none(backing.checked_at, to_us),
         "waiting": sorted(backing.waiting),
         "attempts": _attempts_form(backing.attempts),
@@ -202,6 +212,7 @@ def backing_from_form(value: object) -> BackingMemory:
         raise ValueError("a stored sweep and its start must be stored together")
     return BackingMemory(
         keys=dict(_key(row) for row in of_type(form["keys"], list)),
+        bases=dict(_base(pair) for pair in of_type(form["bases"], list)),
         checked_at=or_none(form["checked_at"], from_us),
         waiting=frozenset(as_int(number) for number in of_type(form["waiting"], list)),
         attempts=_attempts(form["attempts"]),

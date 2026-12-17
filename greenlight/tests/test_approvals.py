@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from greenlight import approvals, constants
+from greenlight import approvals, constants, merge_authz, stack_lookup
 from greenlight.approvals import (
     GREENLIGHT_LOGIN,
     PullFacts,
@@ -322,8 +322,61 @@ def test_review_record_rejects_a_bad_payload(payload: object) -> None:
 def test_pull_facts_parse_the_payload():
     facts = PullFacts.from_payload(_pull_payload())
 
-    assert facts == PullFacts(number=7, state="open", head_sha=HEAD, base_ref="main")
+    assert facts == PullFacts(number=7, state="open", head_sha=HEAD, base_ref="main", head_ref="feature")
     assert facts.is_open
+
+
+def test_pull_facts_keep_what_a_native_stack_lookup_reads():
+    payload = _pull_payload(
+        head={"sha": HEAD, "ref": "alice/part-2", "label": "alice:alice/part-2", "user": {"login": "alice"}},
+        base={"ref": "alice/part-1"},
+        stack={"base": {"ref": "main"}},
+    )
+
+    facts = PullFacts.from_payload(payload)
+
+    assert (facts.head_ref, facts.head_label, facts.head_owner, facts.stack_trunk) == (
+        "alice/part-2",
+        "alice:alice/part-2",
+        "alice",
+        "main",
+    )
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        pytest.param({"sha": HEAD}, id="absent"),
+        pytest.param({"sha": HEAD, "ref": 3, "label": ["x"], "user": "alice"}, id="malformed"),
+        pytest.param({"sha": HEAD, "ref": None, "label": None, "user": {"login": 4}}, id="null"),
+    ],
+)
+def test_pull_facts_read_the_lookup_fields_leniently(head):
+    facts = PullFacts.from_payload(_pull_payload(head=head, stack="not a stack"))
+
+    assert (facts.head_ref, facts.head_label, facts.head_owner, facts.stack_trunk) == ("", None, None, None)
+
+
+def test_the_based_view_is_what_the_gate_stack_lookup_reads():
+    payload = _pull_payload(
+        head={"sha": HEAD, "ref": "part-2", "label": "fork:part-2", "user": {"login": "fork"}},
+        base={"ref": "part-1"},
+        stack={"base": {"ref": "main"}},
+    )
+
+    view = PullFacts.from_payload(payload).based()
+
+    assert (view.head.sha, view.head.ref, view.base.ref) == (HEAD, "part-2", "part-1")
+    assert merge_authz.native_stack_trunk(view) == "main"
+    assert stack_lookup._head_param("pytorch/vision", view.raw_data) == "fork:part-2"
+
+
+def test_the_based_view_without_a_label_lists_by_the_heads_owner_and_ref_and_carries_no_stack():
+    view = PullFacts.from_payload(_pull_payload(head={"sha": HEAD, "ref": "part-2", "user": {"login": "fork"}})).based()
+
+    assert view.raw_data == {"head": {"ref": "part-2", "user": {"login": "fork"}}}
+    assert merge_authz.native_stack_trunk(view) is None
+    assert stack_lookup._head_param("pytorch/vision", view.raw_data) == "fork:part-2"
 
 
 def test_pull_facts_of_a_closed_pr_are_not_open():

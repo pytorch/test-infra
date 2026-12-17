@@ -10,10 +10,13 @@ lands a PR that only GreenLight authorizes only on a LAND row for the exact head
 commit the PR moved off authorizes nothing, and a failed post simply fails.
 
 On a ``gate`` repo an approval on an older commit holds the merge gate, so only a completed verdict for the current head
-takes it away: nothing is dismissed before the pinned approval is posted. Right after posting, a fresh read of the PR
-must still find the reviewed head on ``main`` (``merge_authz.accepts_base_for``, strict). When the head and base are
-unchanged, every live GreenLight approval older than it (GitHub's review ids grow) is dismissed, so the new one
-postdates the review it records and a newer record job's approval stands. When the head moved onto ``main``, only the
+takes it away: nothing is dismissed before the pinned approval is posted. The record job names the base the review
+diffed against (``reviewed_base``, from ``verdict --base-ref``): without one the approval raises, and when the PR's base
+is no longer it, nothing is posted, as a withdrawal posts nothing. Right after posting, a fresh read of the PR must
+still find the reviewed head on the reviewed base, which ``merge_authz.accepts_base_for`` (strict, its native stack
+looked up through ``stack_resolver``'s ``NativeStackResolver.gate``) accepts. When the head and base are unchanged,
+every live GreenLight approval older than it (GitHub's review ids grow) is dismissed, so the new one postdates the
+review it records and a newer record job's approval stands. When the head or base moved onto an accepted base, only the
 approval just posted is dismissed: the new head's gate check may already have seen the older approvals, and holds on
 them. On a refused base, the approval just posted goes, then every other live GreenLight approval. When the fresh read
 fails, the approval just posted is dismissed before the error propagates. When the approval fails, a fresh read
@@ -30,7 +33,7 @@ the account the merge gate and the scan judge, on a repo whose branch rules enfo
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from greenlight import approvals, github_client, merge_authz
 from greenlight.gate_rules import read_gate_rules
@@ -39,6 +42,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from greenlight.github_types import DismissibleReview, PostedReview, VerdictClient, VerdictPR, _VerdictReview
+    from greenlight.merge_authz import ResolveTrunk
+    from greenlight.stack_lookup import NativeStackResolver, StackClient
 
 logger = logging.getLogger(__name__)
 
@@ -86,18 +91,34 @@ def approve(
     head_sha: str,
     bot_login: str,
     gate: bool,
+    reviewed_base: str | None = None,
+    stack_resolver: NativeStackResolver | None = None,
 ) -> bool:
     """Approve ``pr`` at ``head_sha``; whether greenlight's approval stands.
 
     Without ``gate`` (a ``pytorchbot`` repo) greenlight's approval is left as it is when its counted review is an
-    approval, on any commit, and a posted one is not confirmed. With it the approval is always posted, then
-    confirmed by a fresh read, and only a confirmed approval dismisses the older ones. Nothing is dismissed before
-    posting on either.
+    approval, on any commit, and a posted one is not confirmed; ``reviewed_base`` and ``stack_resolver`` go unused.
+    With it ``reviewed_base`` is required (its absence raises), nothing is posted while ``pr``'s base is not it, and
+    otherwise the approval is always posted, then confirmed by a fresh read, and only a confirmed approval dismisses
+    the older ones. Nothing is dismissed before posting on either.
 
     Returns True when the approval was kept standing, posted on a ``pytorchbot`` repo, or posted and confirmed;
-    False when the fresh read found the PR moved and the approval just posted was withdrawn. Every failure raises.
+    False when nothing was posted for a moved base, or the fresh read found the PR moved and the approval just
+    posted was withdrawn. Every failure raises.
     """
-    if not gate and _counts_as_approved(pr, bot_login):
+    if gate:
+        if not reviewed_base:
+            raise ValueError(f"{repo}#{number}: a gate repo's LAND needs the reviewed base (--base-ref)")
+        if pr.base.ref != reviewed_base:
+            logger.warning(
+                "%s#%d: the base is %r, not the reviewed %r; posting no approval",
+                repo,
+                number,
+                pr.base.ref,
+                reviewed_base,
+            )
+            return False
+    elif _counts_as_approved(pr, bot_login):
         logger.info("already approved %s#%d; skipping re-approval", repo, number)
         return True
     commit = client.get_repo(repo).get_commit(head_sha)
@@ -107,12 +128,30 @@ def approve(
         )
     except Exception:
         if gate:
-            _clear_after_failed_post(client, repo=repo, number=number, bot_login=bot_login)
+            _clear_after_failed_post(client, repo=repo, number=number, bot_login=bot_login, resolver=stack_resolver)
         raise
     logger.info("approved %s#%d at %s", repo, number, head_sha)
-    if not gate:
+    if not gate or reviewed_base is None:
         return True
-    return _confirm(client, pr, review, repo=repo, number=number, head_sha=head_sha, bot_login=bot_login)
+    return _confirm(
+        client,
+        review,
+        repo=repo,
+        number=number,
+        head_sha=head_sha,
+        reviewed_base=reviewed_base,
+        bot_login=bot_login,
+        resolver=stack_resolver,
+    )
+
+
+def _resolve_trunk(
+    client: VerdictClient, resolver: NativeStackResolver | None, repo: str, number: int
+) -> ResolveTrunk | None:
+    """The gate stack lookup for one read of PR ``number``; None leaves the trunk to the PR's own payload."""
+    if resolver is None:
+        return None
+    return resolver.gate.for_pr(cast("StackClient", client), repo, number)
 
 
 def _counts_as_approved(pr: VerdictPR, bot_login: str) -> bool:
@@ -136,11 +175,15 @@ def _every(_review: _VerdictReview) -> bool:
     return True
 
 
-def _clear_after_failed_post(client: VerdictClient, *, repo: str, number: int, bot_login: str) -> None:
+def _clear_after_failed_post(
+    client: VerdictClient, *, repo: str, number: int, bot_login: str, resolver: NativeStackResolver | None
+) -> None:
     try:
         fresh = github_client.get_pr(client, repo, number)
         dismissed = 0
-        if not merge_authz.accepts_base_for(fresh, strict=True):
+        if not merge_authz.accepts_base_for(
+            fresh, strict=True, resolve_trunk=_resolve_trunk(client, resolver, repo, number)
+        ):
             dismissed = _dismiss_where(fresh, bot_login=bot_login, doomed=_every, skip=None, message=UNPOSTED_MESSAGE)
     except Exception:
         logger.error(
@@ -157,23 +200,26 @@ def _clear_after_failed_post(client: VerdictClient, *, repo: str, number: int, b
 
 def _confirm(
     client: VerdictClient,
-    pr: VerdictPR,
     review: PostedReview,
     *,
     repo: str,
     number: int,
     head_sha: str,
+    reviewed_base: str,
     bot_login: str,
+    resolver: NativeStackResolver | None,
 ) -> bool:
     try:
         fresh = github_client.get_pr(client, repo, number)
         fresh_head = fresh.head.sha
         fresh_base = fresh.base.ref
-        accepted = merge_authz.accepts_base_for(fresh, strict=True)
+        accepted = merge_authz.accepts_base_for(
+            fresh, strict=True, resolve_trunk=_resolve_trunk(client, resolver, repo, number)
+        )
     except Exception:
         _withdraw(review, repo=repo, number=number)
         raise
-    if approvals.same_sha(fresh_head, head_sha) and accepted:
+    if approvals.same_sha(fresh_head, head_sha) and fresh_base == reviewed_base and accepted:
         _supersede_others(fresh, review, repo=repo, number=number, bot_login=bot_login)
         return True
     logger.warning(
@@ -182,7 +228,7 @@ def _confirm(
         number,
         head_sha,
         fresh_head,
-        pr.base.ref,
+        reviewed_base,
         fresh_base,
         "accepted" if accepted else "refused",
     )

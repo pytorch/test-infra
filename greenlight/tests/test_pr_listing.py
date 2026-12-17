@@ -6,10 +6,8 @@ import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, NoReturn, cast
-from unittest.mock import Mock
 
 import pytest
-from github.PullRequest import PullRequest
 
 from greenlight import pr_listing
 from greenlight.change_feed import ChangeFeed
@@ -17,6 +15,7 @@ from greenlight.constants import TARGET_REPO
 from greenlight.pr_listing import OpenPR
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.scan_memory import ScanMemory
+from tests.test_pr_bases import LivePR
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -213,30 +212,6 @@ def test_every_pulls_listing_records_whether_trymerge_accepts_each_prs_base(pull
 
     assert [pr.base_accepted for pr in full] == [accepted]
     assert [pr.base_accepted for pr in fast] == [accepted]
-
-
-@pytest.mark.parametrize(
-    ("refs", "accepted"),
-    [
-        pytest.param({"base": {"ref": "main"}}, True, id="no-stack-on-main"),
-        pytest.param({"base": {"ref": "release/2.9"}}, False, id="no-stack-off-main"),
-        pytest.param({"base": {"ref": "alice/part-1"}, "stack": {"base": {"ref": "main"}}}, True, id="stack-on-main"),
-    ],
-)
-def test_judging_a_listed_pygithub_pulls_base_sends_no_request(refs, accepted):
-    requester = Mock()
-    requester.requestJsonAndCheck.side_effect = AssertionError("a listed PR was fetched")
-    payload = {
-        "url": "https://api.github.com/repos/pytorch/pytorch/pulls/1",
-        "number": 1,
-        "head": {"sha": "abc", "ref": "alice/part-2"},
-        **refs,
-    }
-    # A get_pulls page builds each item this way: from the list payload, not yet completed.
-    pull = PullRequest(requester, {}, payload, completed=False)
-
-    assert pr_listing._listed_base_accepted(pull) is accepted
-    assert requester.mock_calls == []
 
 
 def test_full_listing_maps_labels():
@@ -576,7 +551,9 @@ def _candidates(
 
 def test_candidate_numbers_without_a_cutoff_runs_the_full_listing(caplog):
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        (numbers, updated, labels, authors, heads), calls = _candidates(full=[_open_pr(2, "sha2"), _open_pr(1)])
+        (numbers, updated, labels, authors, heads, _proven), calls = _candidates(
+            full=[_open_pr(2, "sha2"), _open_pr(1)]
+        )
 
     assert calls == [f"fetch:{TARGET_REPO}"]
     assert numbers == [2, 1]
@@ -589,7 +566,7 @@ def test_candidate_numbers_without_a_cutoff_runs_the_full_listing(caplog):
 
 def test_candidate_numbers_hands_no_author_for_a_pr_on_a_base_trymerge_refuses(caplog):
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        (numbers, updated, labels, authors, heads), _calls = _candidates(
+        (numbers, updated, labels, authors, heads, _proven), _calls = _candidates(
             full=[_open_pr(1), _open_pr(2, "sha2", base_accepted=False), _open_pr(3, base_accepted=None)]
         )
 
@@ -607,7 +584,7 @@ def test_candidate_numbers_hands_no_author_for_a_pr_on_a_base_trymerge_refuses(c
 def test_a_listed_pull_on_a_refused_base_never_reaches_the_authors_the_scan_judges():
     repo = _FakeRepo([[_FakePull(1, "alice"), _FakePull(2, "alice", base_ref="release/2.9")]])
 
-    (numbers, _updated, _labels, authors, _heads), _calls = _candidates(
+    (numbers, _updated, _labels, authors, _heads, _proven), _calls = _candidates(
         full=pr_listing.list_open_prs_by_authors(_FakeClient(repo), TARGET_REPO, ["alice"])
     )
 
@@ -615,44 +592,83 @@ def test_a_listed_pull_on_a_refused_base_never_reaches_the_authors_the_scan_judg
     assert authors == {1: "alice"}
 
 
-def test_under_strict_base_only_a_pr_listed_on_main_keeps_its_author(caplog):
+def test_under_strict_base_every_listed_pr_keeps_its_author_and_only_main_or_a_stack_on_main_is_proven(caplog):
     listed = [
         dataclasses.replace(_open_pr(1), base_ref="main"),
         dataclasses.replace(_open_pr(2), base_ref="gh/alice/1/base"),
         dataclasses.replace(_open_pr(3), base_ref="alice/part-1"),
         _open_pr(4, base_accepted=None),
+        dataclasses.replace(_open_pr(5), base_ref="alice/part-1", stack_trunk="main"),
+        dataclasses.replace(_open_pr(6, base_accepted=False), base_ref="alice/part-1", stack_trunk="release/2.9"),
     ]
 
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        (numbers, _updated, _labels, authors, _heads), _calls = _candidates(full=listed, strict_base=True)
+        (numbers, _updated, _labels, authors, _heads, proven), _calls = _candidates(full=listed, strict_base=True)
 
-    # A gate repo has no trymerge to land a stack; an issues-endpoint PR's base is judged on a live read.
-    assert numbers == [1, 2, 3, 4]
-    assert authors == {1: "alice", 4: "alice"}
-    assert all(f"PR #{n} by alice: base not accepted" in caplog.text for n in (2, 3))
-    assert "PR #4 by alice: base not accepted" not in caplog.text
+    # Nothing is refused from a gate repo's listing: an unproven base is read live by the scan's Authority.
+    assert numbers == [1, 2, 3, 4, 5, 6]
+    assert authors == dict.fromkeys(numbers, "alice")
+    assert proven == frozenset({1, 5})
+    assert "base not accepted" not in caplog.text
+    assert all(f"PR #{n} by alice: listed base unproven; read live" in caplog.text for n in (2, 3, 4, 6))
+    assert "PR #1 by alice: listed base unproven" not in caplog.text
 
 
-def test_under_strict_base_a_change_feed_listing_keeps_only_a_pr_on_main(caplog):
+def test_under_strict_base_a_change_feed_listing_proves_main_and_a_stack_on_main(caplog):
     feed = [
         dataclasses.replace(_open_pr(1, base_accepted=True), base_ref="main", head_ref="alice/a"),
-        dataclasses.replace(_open_pr(2, base_accepted=True), base_ref="alice/part-1", head_ref="alice/part-2"),
+        dataclasses.replace(
+            _open_pr(2, base_accepted=True), base_ref="alice/part-1", head_ref="alice/part-2", stack_trunk="main"
+        ),
+        dataclasses.replace(_open_pr(3, base_accepted=None), base_ref="alice/part-1", head_ref="alice/part-2"),
     ]
 
-    (numbers, _updated, _labels, authors, _heads), calls = _candidates(listed=feed, strict_base=True)
+    (numbers, _updated, _labels, authors, _heads, proven), calls = _candidates(listed=feed, strict_base=True)
 
-    assert (numbers, authors, calls) == ([1, 2], {1: "alice"}, [])
+    assert (numbers, authors, proven, calls) == ([1, 2, 3], dict.fromkeys((1, 2, 3), "alice"), frozenset({1, 2}), [])
 
 
-def test_a_listed_pull_carries_its_base_branch_for_the_strict_rule():
-    repo = _FakeRepo([[_FakePull(1, "alice"), _FakePull(2, "alice", base_ref="alice/part-1", stack_trunk="main")]])
+def test_a_pytorchbot_listing_proves_nothing():
+    listed = [_open_pr(1), dataclasses.replace(_open_pr(2), base_ref="alice/part-1", stack_trunk="main")]
+
+    (_numbers, _updated, _labels, authors, _heads, proven), _calls = _candidates(full=listed)
+
+    assert (authors, proven) == ({1: "alice", 2: "alice"}, frozenset())
+
+
+def test_a_listed_pull_carries_its_base_branch_and_payload_stack_trunk_for_the_strict_rule():
+    repo = _FakeRepo(
+        [
+            [
+                _FakePull(1, "alice"),
+                _FakePull(2, "alice", base_ref="alice/part-1", stack_trunk="main"),
+                _FakePull(3, "alice", base_ref="alice/part-1", stack_trunk="release/2.9"),
+            ]
+        ]
+    )
 
     listed = pr_listing.list_open_prs_by_authors(_FakeClient(repo), TARGET_REPO, ["alice"])
-    (_numbers, _updated, _labels, lenient, _heads), _calls = _candidates(full=listed)
-    (_numbers, _updated, _labels, strict, _heads), _calls = _candidates(full=listed, strict_base=True)
+    fast = pr_listing.list_recently_updated_prs(_FakeClient(repo), TARGET_REPO, ["alice"], cutoff=_CUTOFF)
+    (_numbers, _updated, _labels, lenient, _heads, _proven), _calls = _candidates(full=listed)
+    (_numbers, _updated, _labels, strict, _heads, proven), _calls = _candidates(full=listed, strict_base=True)
 
-    assert [pr.base_ref for pr in listed] == ["main", "alice/part-1"]
-    assert (lenient, strict) == ({1: "alice", 2: "alice"}, {1: "alice"})
+    # _FakePull.raw_data raises: the trunk comes from the listing payload (_rawData), never a completing GET.
+    assert [(pr.base_ref, pr.stack_trunk) for pr in listed] == [
+        ("main", None),
+        ("alice/part-1", "main"),
+        ("alice/part-1", "release/2.9"),
+    ]
+    assert [pr.stack_trunk for pr in fast] == [None, "main", "release/2.9"]
+    assert (lenient, strict, proven) == ({1: "alice", 2: "alice"}, dict.fromkeys((1, 2, 3), "alice"), {1, 2})
+
+
+def test_an_issues_endpoint_pr_carries_no_stack_trunk():
+    issue = _FakeIssue(9, "alice")
+    repo = _FakeRepo(issues=[issue])
+
+    (listed,) = pr_listing.list_reverted_prs(_FakeClient(repo), TARGET_REPO, ["alice"])
+
+    assert (listed.base_ref, listed.stack_trunk, listed.base_accepted) == (None, None, None)
 
 
 def test_candidate_numbers_with_a_cutoff_runs_the_fast_listing(caplog):
@@ -670,7 +686,7 @@ def test_candidate_numbers_with_a_cutoff_runs_the_fast_listing(caplog):
 def test_candidate_numbers_for_a_single_pr_lists_nothing():
     result, calls = _candidates(pr=7, cutoff=_CUTOFF)
 
-    assert result == ([7], {}, {}, {}, {})
+    assert result == ([7], {}, {}, {}, {}, frozenset())
     assert calls == []
 
 
@@ -686,7 +702,7 @@ def test_candidate_numbers_lists_and_logs_the_scanned_repo(caplog):
 
 def test_candidate_numbers_uses_a_change_feed_listing_as_it_is(caplog):
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        (numbers, _updated, _labels, authors, heads), calls = _candidates(
+        (numbers, _updated, _labels, authors, heads, _proven), calls = _candidates(
             cutoff=_CUTOFF, listed=[_open_pr(3, "sha3"), _open_pr(5, base_accepted=False)]
         )
 
@@ -700,7 +716,7 @@ def test_candidate_numbers_uses_a_change_feed_listing_as_it_is(caplog):
 def test_candidate_numbers_for_a_single_pr_ignores_a_change_feed_listing():
     result, calls = _candidates(pr=7, cutoff=_CUTOFF, listed=[_open_pr(3)])
 
-    assert result == ([7], {}, {}, {}, {})
+    assert result == ([7], {}, {}, {}, {}, frozenset())
     assert calls == []
 
 
@@ -793,7 +809,7 @@ def test_select_listing_reads_the_reverted_listing_before_a_base_read_can_trip_a
         calls.append("reverted")
         return [missed]
 
-    def fetch_pr(number: int) -> _LivePR:
+    def fetch_pr(number: int) -> LivePR:
         calls.append(f"base:{number}")
         cancel.set()
         raise RuntimeError("rate limited")
@@ -868,184 +884,6 @@ def test_a_full_listing_forgets_every_accepted_base(entry, age, feed, pr, cleare
     assert memory.base_accepted(1, _STACK_KEY) is not cleared
 
 
-class _LiveRef:
-    def __init__(self, ref: str, sha: str = "sha1") -> None:
-        self.ref = ref
-        self.sha = sha
-
-
-class _LivePR:
-    def __init__(
-        self, base_ref: str, trunk: str | None, *, head_sha: str = "sha1", head_ref: str = "stack-top"
-    ) -> None:
-        self.base = _LiveRef(base_ref)
-        self.head = _LiveRef(head_ref, head_sha)
-        self.raw_data: dict[str, object] = {} if trunk is None else {"stack": {"base": {"ref": trunk}}}
-
-
-def _stacked(number: int, head_sha: str = "sha1", base_ref: str = "stack-below", head_ref: str = "stack-top") -> OpenPR:
-    return replace(_open_pr(number, head_sha, base_accepted=None), base_ref=base_ref, head_ref=head_ref)
-
-
-def _resolve(
-    memory: ScanMemory, prs: list[OpenPR], *, live: dict[int, _LivePR | Exception]
-) -> tuple[list[OpenPR], list[int], list[int]]:
-    reads: list[int] = []
-    failed: list[int] = []
-
-    def fetch_pr(number: int) -> _LivePR:
-        reads.append(number)
-        answer = live[number]
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    resolved = pr_listing.resolve_unknown_bases(
-        prs, memory=memory, fetch_pr=fetch_pr, failed=failed, cancel_event=threading.Event()
-    )
-    return resolved, reads, failed
-
-
-def test_an_accepted_base_is_kept_and_reused_without_a_read():
-    memory = ScanMemory()
-
-    first, first_reads, _ = _resolve(memory, [_stacked(1)], live={1: _LivePR("stack-below", "main")})
-    second, second_reads, failed = _resolve(memory, [_stacked(1)], live={})
-
-    assert first_reads == [1]
-    assert second_reads == []
-    assert failed == []
-    assert [pr.base_accepted for pr in first] == [True]
-    assert second == first
-
-
-def test_a_resolved_pr_carries_its_live_base_for_the_strict_rule():
-    lagging = _stacked(1, base_ref="alice/part-1")
-
-    resolved, reads, failed = _resolve(ScanMemory(), [lagging], live={1: _LivePR("main", None)})
-    (_numbers, _updated, _labels, authors, _heads), _calls = _candidates(listed=resolved, strict_base=True)
-
-    assert (reads, failed) == ([1], [])
-    assert [(pr.base_ref, pr.base_accepted) for pr in resolved] == [("main", True)]
-    assert authors == {1: "alice"}
-
-
-def test_a_refused_base_is_never_kept_so_a_trunk_moved_onto_main_is_seen_on_the_next_tick():
-    memory = ScanMemory()
-    prs = [_stacked(1)]
-
-    first, first_reads, _ = _resolve(memory, prs, live={1: _LivePR("stack-below", "release/2.9")})
-    second, second_reads, _ = _resolve(memory, prs, live={1: _LivePR("stack-below", "main")})
-
-    assert (first_reads, second_reads) == ([1], [1])
-    assert [pr.base_accepted for pr in first] == [False]
-    assert [pr.base_accepted for pr in second] == [True]
-
-
-@pytest.mark.parametrize(
-    "live",
-    [
-        pytest.param(_LivePR("stack-below", "main", head_sha="sha1-pushed"), id="head-sha"),
-        pytest.param(_LivePR("main", None), id="base-ref"),
-        pytest.param(_LivePR("stack-below", "main", head_ref="renamed"), id="head-ref"),
-    ],
-)
-def test_an_accepted_base_read_off_a_live_pr_unlike_the_listing_is_not_kept(live):
-    memory = ScanMemory()
-
-    resolved, reads, _ = _resolve(memory, [_stacked(1)], live={1: live})
-    _again, again_reads, _ = _resolve(memory, [_stacked(1)], live={1: live})
-
-    assert resolved[0].base_accepted is True
-    assert (reads, again_reads) == ([1], [1])
-    assert not memory.base_accepted(1, _STACK_KEY)
-
-
-@pytest.mark.parametrize(
-    "changed",
-    [
-        pytest.param({"head_sha": "sha1-pushed"}, id="head-sha"),
-        pytest.param({"base_ref": "main-ish"}, id="base-ref"),
-        pytest.param({"head_ref": "renamed"}, id="head-ref"),
-    ],
-)
-def test_a_pr_listed_under_another_key_has_its_base_read_again(changed):
-    memory = ScanMemory()
-    memory.remember_base(1, _STACK_KEY)
-
-    resolved, reads, _ = _resolve(memory, [_stacked(1, **changed)], live={1: _LivePR("release/2.9", None)})
-
-    assert reads == [1]
-    assert resolved[0].base_accepted is False
-    assert not memory.base_accepted(1, _STACK_KEY)
-
-
-def test_a_failed_base_read_is_never_kept():
-    memory = ScanMemory()
-
-    resolved, reads, failed = _resolve(memory, [_stacked(1)], live={1: RuntimeError("boom")})
-    again, again_reads, _ = _resolve(memory, [_stacked(1)], live={1: _LivePR("stack-below", "main")})
-
-    assert (resolved, reads, failed) == ([], [1], [1])
-    assert again_reads == [1]
-    assert again[0].base_accepted is True
-
-
-def test_a_failed_read_under_another_key_drops_the_earlier_acceptance():
-    memory = ScanMemory()
-    memory.remember_base(1, _STACK_KEY)
-
-    _resolve(memory, [_stacked(1, head_sha="sha2")], live={1: RuntimeError("boom")})
-    back, reads, _ = _resolve(memory, [_stacked(1)], live={1: _LivePR("stack-below", "release/2.9")})
-
-    assert reads == [1]
-    assert back[0].base_accepted is False
-    assert not memory.base_accepted(1, _STACK_KEY)
-
-
-def test_a_rate_limit_skip_under_another_key_drops_the_earlier_acceptance():
-    memory = ScanMemory()
-    memory.remember_base(1, _STACK_KEY)
-    cancel = threading.Event()
-    cancel.set()
-    failed: list[int] = []
-
-    def fetch_pr(number: int) -> _LivePR:
-        raise AssertionError(f"PR #{number} read after a rate limit")
-
-    pr_listing.resolve_unknown_bases(
-        [_stacked(1, head_sha="sha2")], memory=memory, fetch_pr=fetch_pr, failed=failed, cancel_event=cancel
-    )
-
-    assert failed == [1]
-    assert not memory.base_accepted(1, _STACK_KEY)
-
-
-def test_a_pr_missing_any_part_of_the_key_is_read_every_time():
-    memory = ScanMemory()
-    prs = [replace(_stacked(1), head_ref=None)]
-    live: dict[int, _LivePR | Exception] = {1: _LivePR("stack-below", "main")}
-
-    _resolve(memory, prs, live=live)
-    _resolved, reads, _ = _resolve(memory, prs, live=live)
-
-    assert reads == [1]
-
-
-def test_only_the_bases_of_the_listed_prs_whose_base_is_still_unknown_are_kept():
-    memory = ScanMemory()
-    for number in (5, 6, 7):
-        memory.remember_base(number, (f"sha{number}", "stack-below", "stack-top"))
-
-    prs = [_open_pr(6, "sha6"), _stacked(7, "sha7"), _stacked(1)]
-    _resolve(memory, prs, live={1: _LivePR("stack-below", "main")})
-
-    assert not memory.base_accepted(5, ("sha5", "stack-below", "stack-top"))
-    assert not memory.base_accepted(6, ("sha6", "stack-below", "stack-top"))
-    assert memory.base_accepted(7, ("sha7", "stack-below", "stack-top"))
-    assert memory.base_accepted(1, _STACK_KEY)
-
-
 def test_a_feed_pr_whose_stack_trunk_only_the_resolver_finds_on_main_is_accepted_and_kept():
     memory = _memory_marked(timedelta(minutes=20))
     asked: list[int] = []
@@ -1063,7 +901,7 @@ def test_a_feed_pr_whose_stack_trunk_only_the_resolver_finds_on_main_is_accepted
         window=timedelta(hours=24),
         read_feed=lambda repo, authors, cutoff: _STACK_FEED,
         fetch_reverted=list,
-        fetch_pr=lambda number: _LivePR("stack-below", None),
+        fetch_pr=lambda number: LivePR("stack-below", None),
         failed=[],
         cancel_event=threading.Event(),
         resolve_trunk_for_pr=resolve_for,
@@ -1075,32 +913,17 @@ def test_a_feed_pr_whose_stack_trunk_only_the_resolver_finds_on_main_is_accepted
     assert memory.base_accepted(1, _STACK_KEY)
 
 
-def test_a_failed_native_stack_lookup_drops_the_pr_as_a_failed_read():
-    failed: list[int] = []
-
-    def resolve(pr: object) -> str | None:
-        raise RuntimeError("every stack lookup failed")
-
-    resolved = pr_listing.resolve_unknown_bases(
-        [_stacked(1)],
-        memory=ScanMemory(),
-        fetch_pr=lambda number: _LivePR("stack-below", None),
-        failed=failed,
-        cancel_event=threading.Event(),
-        resolve_trunk_for_pr=lambda number: resolve,
-    )
-
-    assert resolved == []
-    assert failed == [1]
-
-
-def test_a_gate_repos_feed_tick_reads_the_live_base_without_a_native_stack_lookup():
+def test_a_gate_repos_feed_tick_reads_no_base_and_keeps_no_base_memory():
     memory = _memory_marked(timedelta(minutes=20))
+    memory.remember_base(1, _STACK_KEY)
     gate_feed_repo = replace(_FEED_REPO, repo="pytorch/vision", safety="gate", mode="shadow")
     failed: list[int] = []
 
-    def resolve_for(number: int) -> NoReturn:
-        raise AssertionError("a gate repo's strict base never needs a native stack's trunk")
+    def unreachable_read(number: int) -> NoReturn:
+        raise AssertionError(f"PR #{number}'s base read on a gate repo's feed tick")
+
+    def unreachable_resolver(number: int) -> NoReturn:
+        raise AssertionError("a gate repo's feed tick looks up no native stack")
 
     listing = pr_listing.select_listing(
         gate_feed_repo,
@@ -1111,12 +934,12 @@ def test_a_gate_repos_feed_tick_reads_the_live_base_without_a_native_stack_looku
         window=timedelta(hours=24),
         read_feed=lambda repo, authors, cutoff: _STACK_FEED,
         fetch_reverted=list,
-        fetch_pr=lambda number: _LivePR("stack-below", None),
+        fetch_pr=unreachable_read,
         failed=failed,
         cancel_event=threading.Event(),
-        resolve_trunk_for_pr=resolve_for,
+        resolve_trunk_for_pr=unreachable_resolver,
     )
 
-    assert listing.feed is not None
-    assert [(pr.base_ref, pr.base_accepted) for pr in listing.feed] == [("stack-below", False)]
+    assert listing.feed == _STACK_FEED.prs
     assert failed == []
+    assert memory.base_accepted(1, _STACK_KEY)

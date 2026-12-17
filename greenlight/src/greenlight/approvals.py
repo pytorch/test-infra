@@ -1,10 +1,11 @@
 """GreenLight's own reviews: which stand, what the merge gate decides from them, and how they are read and dismissed.
 
 The gate (``gate_check``), the verdict and the scan all judge GreenLight's approvals through these predicates, which
-accept PyGithub review objects and ``ReviewRecord`` alike. ``ReviewReader`` reads a PR and its reviews with conditional
-requests: a 304 costs no rate-limit request, but GitHub ties an ETag to the token that received it, so a 304 comes
-back only while the token is the same. A PR payload embeds its base and head repositories, so its ETag can change
-while the PR itself does not.
+accept PyGithub review objects and ``ReviewRecord`` alike. ``PullFacts`` is what one read of a PR says; its ``based``
+view is the ``github_types._BasedPR`` shape a native-stack lookup (``stack_lookup``) reads. ``ReviewReader`` reads a PR
+and its reviews with conditional requests: a 304 costs no rate-limit request, but GitHub ties an ETag to the token that
+received it, so a 304 comes back only while the token is the same. A PR payload embeds its base and head repositories,
+so its ETag can change while the PR itself does not.
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from greenlight import constants
 from greenlight.cohort import GREENLIGHT_APP_SLUG
+from greenlight.merge_authz import extract_stack_trunk
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
-    from greenlight.github_types import GateReview, JsonRequester, VerdictPR, _VerdictReview
+    from greenlight.github_types import GateReview, JsonRequester, VerdictPR, _PRHead, _PRRef, _VerdictReview
 
 GREENLIGHT_LOGIN = f"{GREENLIGHT_APP_SLUG}{constants.BOT_LOGIN_SUFFIX}"
 REVIEWS_PER_PAGE = 100
@@ -181,27 +183,72 @@ class ReviewRecord:
 
 
 @dataclass(frozen=True)
+class PullRef:
+    ref: str
+    sha: str = ""
+
+
+@dataclass(frozen=True)
+class PullView:
+    """A ``github_types._BasedPR``: a PR's head and base and the raw payload a native-stack lookup reads."""
+
+    head: _PRHead
+    base: _PRRef
+    raw_data: Mapping[str, object]
+
+
+@dataclass(frozen=True)
 class PullFacts:
+    """One read of a PR. ``head_ref``, ``head_label``, ``head_owner`` (the head's ``user.login``) and
+    ``stack_trunk`` (``merge_authz.extract_stack_trunk``) are read leniently: a missing or malformed one is empty
+    or None, so they never fail a read the other fields pass."""
+
     number: int
     state: str
     head_sha: str
     base_ref: str
+    head_ref: str = ""
+    head_label: str | None = None
+    head_owner: str | None = None
+    stack_trunk: str | None = None
 
     @property
     def is_open(self) -> bool:
         return self.state == _PR_STATE_OPEN
+
+    def based(self) -> PullView:
+        """This read as a ``PullView``, its ``raw_data`` holding only the head's ref, label and owner and the
+        stack's trunk, the parts ``stack_lookup`` reads."""
+        head: dict[str, object] = {"ref": self.head_ref}
+        if self.head_label is not None:
+            head["label"] = self.head_label
+        if self.head_owner is not None:
+            head["user"] = {"login": self.head_owner}
+        raw: dict[str, object] = {"head": head}
+        if self.stack_trunk is not None:
+            raw["stack"] = {"base": {"ref": self.stack_trunk}}
+        return PullView(PullRef(self.head_ref, self.head_sha), PullRef(self.base_ref), raw)
 
     @classmethod
     def from_payload(cls, payload: object) -> PullFacts:
         data = payload_mapping(payload, "pull request")
         head = payload_mapping(data.get("head"), "pull request head")
         base = payload_mapping(data.get("base"), "pull request base")
+        user = head.get("user")
         return cls(
             number=payload_required(data, "number", int, "pull request"),
             state=payload_required(data, "state", str, "pull request"),
             head_sha=payload_required(head, "sha", str, "pull request head"),
             base_ref=payload_required(base, "ref", str, "pull request base"),
+            head_ref=_text(head.get("ref")) or "",
+            head_label=_text(head.get("label")),
+            head_owner=_text(user.get("login")) if isinstance(user, dict) else None,
+            stack_trunk=extract_stack_trunk(data),
         )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def payload_mapping(value: object, what: str) -> dict[str, Any]:

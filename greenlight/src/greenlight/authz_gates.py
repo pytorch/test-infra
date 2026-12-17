@@ -2,8 +2,9 @@
 
 Both run once the merge rules are resolved. The ``@greenlight recheck`` requester must be in the
 evaluation cohort; the ``--pr`` target's author must be eligible for that PR, so a request carries
-authority only for a PR on a base the repo's rule accepts whose author one valid merge rule names and
-whose changed files that rule covers. A refusal is logged and dispatches nothing, but a refused PR whose
+authority only for a PR on a base the repo's rule accepts (on a ``safety: gate`` repo ``main`` or a
+GitHub-native stack whose trunk is ``main``) whose author one valid merge rule names and whose changed
+files that rule covers. A refusal is logged and dispatches nothing, but a refused PR whose
 author GitHub can name still goes through the revert guard, and a failure there fails the pass.
 """
 
@@ -50,9 +51,10 @@ def admit_target(
     """Judge the ``--pr`` target, or return None when the run must refuse it outright.
 
     ``--pr`` names an arbitrary PR, so it is refused unless its base passes the repo's base rule
-    (``merge_authz.accepts_base_for``, strict on a ``gate`` repo) and one valid merge rule names its
-    author and covers every file it changes (``cohort.assess_coverage``, files from
-    ``merge_authz.changed_files``), or greenlight would review/approve any PR on request. A refused PR
+    (``merge_authz.accepts_base_for``, strict on a ``gate`` repo, whose ``resolve_trunk_for_pr`` the caller
+    builds from ``stack_lookup.NativeStackResolver.gate``) and one valid merge rule names its author and
+    covers every file it changes (``cohort.assess_coverage``, files from ``merge_authz.changed_files``
+    under the same rule), or greenlight would review/approve any PR on request. A refused PR
     whose author GitHub can name comes back as a ``refused`` target instead, for the revert guard
     alone: an author outside every merge rule is outside the cohort the scheduled scan lists, so
     nothing else would revoke it.
@@ -68,7 +70,7 @@ def admit_target(
     if not accepts_base_for(target, strict=entry.strict_base, resolve_trunk=resolve):
         logger.info("--pr %d by %s: its base %r is not accepted", pr, author, target.base.ref)
     else:
-        rule, reason = assess_coverage(author, rules, lambda: changed_files(target, resolve))
+        rule, reason = assess_coverage(author, rules, lambda: changed_files(target, resolve, strict=entry.strict_base))
         logger.info("--pr %d by %s: %s", pr, author, reason)
         if rule is not None:
             return Target(pr, author, False)

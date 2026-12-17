@@ -31,7 +31,8 @@ approval on the head, `approvals.head_approvers`) at least as many times as the 
 rules require (`gate_rules.read_required_approvals`, at least 1): GreenLight's older stamp then decides
 nothing, since those approvals alone satisfy the merge rule. It reads GitHub only (the reviews, the
 branch's rules and each such reviewer's permission, `writers.holds_write`), never the ledger, so it runs
-with the run's `GITHUB_TOKEN` alone, fork PRs included.
+with the run's `GITHUB_TOKEN` alone, fork PRs included. It does not look at the PR's base: a base change
+on the same head is the backing check's and the record job's to catch (below).
 
 | GreenLight stamp | Writers approved the head as often as required | Gate |
 | --- | --- | --- |
@@ -101,14 +102,18 @@ How a ruleset workflow behaves (GitHub docs):
 On every repo, `pytorch/pytorch` included (`land_approval.py`, called from `verdict`):
 
 1. The approval is pinned to the reviewed commit (`commit_id`).
-2. On a gate repo, right after approving, the record job reads the PR again. When its base is no longer
-   `main`, or `main` is no longer the repo's default branch, it dismisses the review it just created
-   and every other live GreenLight approval. When its head moved, it dismisses the review it just
-   created; the older approvals stay, for the new head's gate to hold on and its own review to resolve.
-   When that read fails, it dismisses the review it just created and fails. When posting the approval
-   fails, it reads the PR and, on a base that is no longer `main` (or `main` no longer the default
-   branch), dismisses every live GreenLight approval (otherwise none: an approval the failed post may
-   have applied is the backing check's to dismiss), then fails, so a failed record job leaves an older
+2. On a gate repo, the record job gets the base the review diffed against (`verdict --base-ref`, from
+   the review job's diff step) and compares it with the live base, as it compares the head: a different
+   base means the review saw another diff, so it posts nothing, as a withdrawal does. No `--base-ref`
+   fails the job, so no row is uploaded and the PR is reviewed again. Right after approving, it reads
+   the PR again. When its base is no longer the reviewed base, its stack no longer ends on `main`
+   (`merge_authz.accepts_base_for`), or `main` is no longer the repo's default branch, it dismisses the
+   review it just created and, on a refused base, every other live GreenLight approval. When its head
+   moved, it dismisses the review it just created; the older approvals stay, for the new head's gate to
+   hold on and its own review to resolve. When that read fails, it dismisses the review it just created
+   and fails. When posting the approval fails, it reads the PR and, on a base the rule refuses,
+   dismisses every live GreenLight approval (otherwise none: an approval the failed post may have
+   applied is the backing check's to dismiss), then fails, so a failed record job leaves an older
    approval standing and the gate holding. A `LAND` whose approval the re-read withdrew sets no `GL/*`
    label.
 3. On a `pytorchbot` repo it keeps an existing approval whenever GreenLight's latest review (the one
@@ -173,7 +178,9 @@ work the scan runs before the review for every gate repo that is not `off`. For 
 approval, in order:
 
 1. The gate is not enforced: it is dismissed.
-2. The base is not `main`: it is dismissed (no gate guards another base).
+2. Its base is not `main` and its GitHub-native stack does not end on `main` (the gate stack lookup,
+   `NativeStackResolver.gate`): it is dismissed (no gate guards another base). A lookup that cannot tell
+   leaves it waiting.
 3. It is on a commit other than the head: it is **held**, left standing for the gate to hold on, until
    the head's own review approves again or withdraws it. It is dismissed only when a `greenlight-gate`
    check run on the PR's current head has completed with success: that run passed without seeing it,
@@ -183,7 +190,14 @@ approval, in order:
    per scan; a gate repo is public, so its installation token needs no `checks` permission. A forged
    passing check run of that name only makes the scan dismiss, never keep. A failed read, or rules it
    could not read, leaves the approval waiting for the next scan.
-4. It is on the head: it stands only when the PR's latest non-shadow ledger row (the one pytorch's land
+4. It is on the head and the PR's base differs from the base the check kept at its last read of the PR
+   (any read of its reviews that did not fail, settled or not, so a held approval's PR keeps its base
+   current): it is dismissed. The fingerprint covers the base, so the same scan reviews the PR again. A
+   PR with no kept base (its first read, or the first scan after the memory's format changed) only has
+   its base recorded; a failed read records nothing. The check
+   reads no event log: a rewritten lower branch, or a retarget there and back between two of its reads,
+   keeps the base name and goes unseen (accepted by Jean, 2026-12-17).
+5. It is on the head: it stands only when the PR's latest non-shadow ledger row (the one pytorch's land
    guard would read) is a `LAND` for that head. One wait: an approval whose latest row is missing, an
    in-flight marker, a `LAND` for another head, or a `NO_LAND`, `CANCELLED` or `FAILED` older than the
    approval, is kept while the ledger holds no row more than 2 minutes newer than the approval (its own
@@ -217,10 +231,27 @@ gate repo: with another login the check fails the scan (after the review ran). `
 its share of the tick. A sweep slice it leaves carries over; a changed or waiting PR it leaves is the
 error above.
 
-**Base rule**: in a gate repo the base must be `main` and the repo's default branch must be `main`,
-in the listing, the `--pr` gate, the record job and its re-read (`merge_authz.accepts_base_for`);
-ghstack and native-stack bases count only on `pytorchbot` repos. A PR stacked on another branch is
-reviewed in shadow and never approved.
+**Base rule**: in a gate repo the repo's default branch must be `main`, and the PR's base must be `main`
+or the PR must sit in a GitHub-native stack (`gh stack`) whose trunk is `main`, in the listing, the
+scan's eligibility, the `--pr` gate, the record job and its re-read (`merge_authz.accepts_base_for`).
+GitHub evaluates every PR of a native stack against its trunk's rules, so each PR's own gate runs as if
+it targeted `main`, and merging PR k merges it with every PR below it: the top PR's gate holds the whole
+merge while its stamp is stale. The listing proves a base from its own payload (`main`, or a `stack`
+trunk of `main`); any other PR gets one live read before its eligibility is judged, catch-all authors
+included, through the gate stack lookup (`NativeStackResolver.gate`: its own fallback state, never
+shared with pytorch/pytorch's, and "not in a stack" only on a confirmed answer). ghstack PRs and classic
+branch stacks are refused: ghstack has no landing path on a gate repo (`ghstack land` pushes to `main`,
+which the ruleset blocks), and a classic upper PR's stamp would count when merging into the branch below,
+where the gate never runs. A refused PR is reviewed in shadow and never approved.
+
+**Re-review after a base change**: on a gate repo the fingerprint covers the PR's base branch
+(`pr_hash`), so a retarget changes the eval hash and the next scan reviews the PR again; a fresh
+`LAND` approves after the base change and counts. pytorch/pytorch's fingerprint is unchanged. A base
+change that ends on the same branch name (a rewritten lower branch, or a retarget there and back between
+two scans) keeps the hash and the kept base, so nothing in GreenLight sees it: those two cases are
+accepted, not protected (Jean, 2026-12-17).
+After a partial merge of a native stack GitHub rebases the PRs above, so each gets a new head and a new
+review.
 
 **When the review of a new head does not end in a verdict** (it failed for good, the PR became a draft,
 its author left the cohort, a human decided it, a `Stale` label), the old approval stays held and the
@@ -236,8 +267,14 @@ next scan:
   PR lagged the push, or the approval was posted between the push and the record job's re-read); the
   check dismisses it once it sees the gate's passed run on the head, about a scan (2 minutes) later, and
   the gate does not run again for a review;
-- a PR retargeted from `main` to a branch whose own rules accept one approval but do not require the
-  gate (GitHub keeps approvals on a retarget unless the branch dismisses stale ones);
+- a retarget on the same head (by hand, or GitHub's automatic retarget after the PR below merges): the
+  gate does not look at the base, and its earlier passed run stays passed on that commit, so the old
+  stamp can merge until the backing check dismisses it, about a scan later; a change that keeps the
+  base name (a force-push to the lower branch, or a retarget there and back between two scans) is not
+  seen at all (both accepted by Jean, 2026-12-17);
+- a PR retargeted from `main` or a stack to a branch whose own rules accept one approval but do not
+  require the gate, or a PR unstacked onto such a branch (GitHub keeps approvals on a retarget unless the
+  branch dismisses stale ones); the backing check's rule 2 dismisses the stamp on its next read;
 - an approval an old record job posts when re-run by hand after a newer `NO_LAND`, which waits on the
   ledger like any fresh approval before it is withdrawn;
 - a gate passed by writers' approvals of the head while GreenLight's old approval still stands: if a
@@ -293,6 +330,13 @@ active, each recorded here when done:
    actor also bypasses every rule requiring an approval; otherwise a bypasser merges on a stale approval.
 7. A ruleset run's `GITHUB_TOKEN` reads the branch's rules and a reviewer's collaborator permission, so a
    writer's approval of the head passes the gate over GreenLight's stale stamp.
+8. On a GitHub-native stack: the ruleset gate runs on every PR of the stack and is required for each,
+   and a merge from the top PR is blocked while that PR's gate holds on a stale stamp.
+9. The branches of a stack require no approvals of their own, so a stamp on a PR unstacked onto one
+   authorizes nothing there.
+10. End to end on an upper PR of a native stack, once the reviewer workflow serves the repo: the scan
+    dispatches it, the record job approves it with `--base-ref`, and a retarget dismisses the stamp and
+    starts a new review.
 
 ## Onboarding a gate repo
 

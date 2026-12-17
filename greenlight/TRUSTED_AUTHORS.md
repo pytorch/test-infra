@@ -21,9 +21,9 @@ A PR is authoritative only when one rule in its repo's `merge_rules.yaml` both n
 author and covers every file the PR changes (`cohort.assess_coverage`), and trymerge accepts its base
 (`merge_authz.accepts_base`): a PR based on `main`, a ghstack PR, one whose head branch is named
 `gh/<user>/<N>/head`, or a PR in a GitHub-native stack whose trunk is `main`. On a `safety: gate`
-repo ([GATE.md](GATE.md)) the base must be `main` and the repo's default branch `main`
-(`merge_authz.accepts_base_for`): ghstack and native-stack bases count only where pytorchbot's
-trymerge lands the PR. Team refs are expanded
+repo ([GATE.md](GATE.md)) the repo's default branch must be `main` and the base `main` or a
+GitHub-native stack whose trunk is `main` (`merge_authz.accepts_base_for`): ghstack bases count only
+where pytorchbot's trymerge lands the PR. Team refs are expanded
 to their members, approver membership is exact-case against the author's login as GitHub reports it,
 and file patterns keep trymerge's own semantics (`merge_authz.MergeRule.covers`, compiled once by
 `merge_authz.compile_rule`). This is the merge-authority boundary: the "Greenlight Review Bot" rule
