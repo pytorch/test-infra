@@ -507,6 +507,17 @@ class TestChecks(TestCase):
                 errors = self.errors({**check, **change})
                 self.assertTrue(any(key in e for e in errors), errors)
 
+    def test_release_matrix_step_checks_the_stable_version_on_test_infra_main(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(
+            steps["4.3"]["check"],
+            {
+                "type": "url_exists",
+                "url": "https://raw.githubusercontent.com/pytorch/test-infra/main/tools/scripts/generate_binary_build_matrix.py",
+                "contains": 'CURRENT_STABLE_VERSION = "{version}"',
+            },
+        )
+
     def test_release_day_checks_the_create_release_run_and_the_sdists(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.15.1")["steps"]}
         self.assertEqual(
