@@ -101,12 +101,22 @@ open items of the milestone (step 3.1) and the open cherry-picks of the tracker 
 the final RC this way. A step its collector has not recorded, like a `manual_link` step, is not
 flagged, so it does not stay red for good.
 
+**A release is Released once its release day and post-release are over**: the step that
+checks the `v{version}` tag is done, and so is every step of the tag step's phase and the
+phases after it (release day and post-release), except informational steps and steps whose
+window closes at GA, which nothing checks after GA. The tag alone does not release it: until
+then the board shows it in the release-day or post-release phase, and the collectors keep
+checking those steps (the docs, the announcement, the get-started page, Docker Hub, the
+tracker issue). Steps of the earlier phases left open do not hold it back. 2.15.0 shipped
+before steps 4.10 to 4.16 existed and removes them.
+
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
-(its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
-done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
-RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
-`nightly_scan.py` and `triton_scan.py`) skip the in-flight checks, whether or not its milestone
-is still open. The nightly collector continues checking an unfinished release-channel
+(its `cancels_release` step is done), Released (above) or done (every step that is not
+informational is done, an `rc_scoped` one at the newest RC), the daily collectors
+(`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py` and
+`triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
+`dev_discuss_scan.py` keeps a release that has a config file in flight after its tag, for the
+GA announcement (4.7). The nightly collector continues checking an unfinished release-channel
 validation (steps 4.17 and 4.18) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that

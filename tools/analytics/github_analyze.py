@@ -936,34 +936,50 @@ def release_outcome(
 ) -> Optional[str]:
     """
     Whether the release portal shows the release as over, as torchci/lib/api/releases/
-    board.ts decides it: "Cancelled" once a cancels_release step is done, "Released" once
-    the step that checks the v{version} tag is done, "Done" once every step that is not
-    informational is done (an rc_scoped step at the newest RC); None while it is not over.
+    board.ts decides it: "Cancelled" once a cancels_release step is done; "Released" once
+    the step that checks the v{version} tag is done and so is every step of the release
+    day and after (the tag step's phase and the later ones), except those whose window
+    closes at GA; "Done" once every step is done. Steps that are informational do not
+    count, and an rc_scoped step is checked at the newest RC. None while it is not over.
     """
+    numbered = [
+        (int(match[1]), rc) for (_, rc) in states if (match := RC_NAME.fullmatch(rc))
+    ]
+    newest_rc = max(numbered)[1] if numbered else ""
 
-    def done(step: Dict[str, Any], rc: str = "") -> bool:
+    def done(step: Dict[str, Any]) -> bool:
+        rc = newest_rc if step.get("rc_scoped") else ""
         return states.get((step["id"], rc)) == "done"
 
     steps = config["steps"]
     if any(step.get("cancels_release") and done(step) for step in steps):
         return "Cancelled"
     counted = [step for step in steps if not step.get("informational")]
-    for step in counted:
-        check = step["check"]
-        if (
-            check["type"] == "github_ref_exists"
-            and check.get("kind") == "tag"
-            and check.get("ref") == "v{version}"
+    tag_step = next(
+        (
+            step
+            for step in counted
+            if step["check"]["type"] == "github_ref_exists"
+            and step["check"].get("kind") == "tag"
+            and step["check"].get("ref") == "v{version}"
             and done(step)
+        ),
+        None,
+    )
+    if tag_step is not None:
+        phases = [phase["id"] for phase in config.get("phases") or []]
+        if tag_step.get("phase") in phases:
+            release_day = set(phases[phases.index(tag_step["phase"]) :])
+        else:  # no phase order: every step counts
+            release_day = {step.get("phase") for step in counted}
+        if all(
+            done(step)
+            for step in counted
+            if step.get("phase") in release_day
+            and (step.get("window") or {}).get("closes") != "ga"
         ):
             return "Released"
-    numbered = [
-        (int(match[1]), rc) for (_, rc) in states if (match := RC_NAME.fullmatch(rc))
-    ]
-    rc = max(numbered)[1] if numbered else ""
-    if counted and all(
-        done(step, rc if step.get("rc_scoped") else "") for step in counted
-    ):
+    if counted and all(done(step) for step in counted):
         return "Done"
     return None
 
