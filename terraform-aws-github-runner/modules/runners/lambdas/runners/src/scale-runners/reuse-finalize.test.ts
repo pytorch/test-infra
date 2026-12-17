@@ -340,6 +340,18 @@ describe('reuseFinalize', () => {
     expectNoDelivery();
   });
 
+  it('acknowledges the record once the fallback request was sent even if removing the reuse tag fails', async () => {
+    mockEC2.describeReplaceRootVolumeTasks.mockResolvedValue(taskInState('failed'));
+    mockEC2.deleteTags.mockRejectedValue(new Error('EC2 unavailable'));
+
+    expect(await reuseFinalize([record(baseMessage)], metrics)).toEqual([]);
+
+    expect(sqsSendMessage).toBeCalledTimes(1);
+    expect(sqsSendMessage).toBeCalledWith(metrics, expectedFallback, RETRY_QUEUE_URL, 0);
+    expect(mockEC2.deleteTags).toBeCalledWith(reuseTaskTagDeletion);
+    expectNoDelivery();
+  });
+
   it.each([
     ['is not set', { runnerBootstrapProfileArn: undefined }],
     ['is empty', { runnerBootstrapProfileArn: '' }],

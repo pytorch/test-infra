@@ -1125,6 +1125,15 @@ describe('tryReuseRunner', () => {
         ]),
       ],
       ['is no longer returned by EC2', { Reservations: [], $metadata: {} }],
+      [
+        'finished another job since it was listed',
+        instanceWithTags([
+          { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
+          { Key: 'Application', Value: 'github-action-runner' },
+          { Key: 'GithubRunnerID', Value: '5678' },
+          { Key: 'EphemeralRunnerFinished', Value: `${Math.floor(Date.now() / 1000)}` },
+        ]),
+      ],
     ])('skips a candidate that %s when re-read', async (_name, reRead) => {
       const listing = instanceWithTags(candidateTags());
       mockEC2.describeInstances.mockImplementation(async (params: { InstanceIds?: string[] }) => {

@@ -217,11 +217,19 @@ async function terminalFailure(ec2: EC2, msg: ReuseFinalizeMessage, metrics: Reu
       runnerLabels: [msg.runnerType.runnerTypeName],
     };
     await sqsSendMessage(metrics, fallback, retryQueueUrl, 0);
+    try {
+      await deleteReuseTaskTag(ec2, msg, metrics);
+    } catch (e) {
+      console.error(
+        `[reuseFinalize] Requeued the request but failed to remove ${REUSE_TASK_ID_TAG} from ${msg.instanceId}; ` +
+          `scale-down reclaims the instance after its grace period`,
+        e,
+      );
+    }
   } else {
     console.error(`[reuseFinalize] RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL is not set, cannot requeue the request`);
+    await deleteReuseTaskTag(ec2, msg, metrics);
   }
-
-  await deleteReuseTaskTag(ec2, msg, metrics);
   metrics.outcome('failure');
 }
 

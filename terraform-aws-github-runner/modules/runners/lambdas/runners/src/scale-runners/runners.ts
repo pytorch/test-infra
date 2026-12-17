@@ -651,9 +651,11 @@ export async function tryReuseRunner(
           const currentTags =
             current.Reservations?.flatMap((r) => r.Instances ?? []).find((i) => i.InstanceId === runner.instanceId)
               ?.Tags ?? [];
+          const currentFinished = currentTags.find((t) => t.Key === 'EphemeralRunnerFinished')?.Value;
           if (
             currentTags.some((t) => t.Key === REUSE_TASK_ID_TAG) ||
-            !currentTags.some((t) => t.Key === 'EphemeralRunnerFinished')
+            currentFinished === undefined ||
+            (runner.ephemeralRunnerFinished !== undefined && currentFinished !== `${runner.ephemeralRunnerFinished}`)
           ) {
             throw new Error(`Runner ${runner.instanceId} is no longer available for reuse`);
           }

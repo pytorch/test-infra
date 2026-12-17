@@ -259,7 +259,7 @@ ssm_agent_unit_state() {
 }
 
 ssm_agent_state_running() {
-  [[ "$1" =~ ^(active|activating|reloading)$ ]]
+  [[ "$1" =~ ^(active|activating|reloading|deactivating)$ ]]
 }
 
 stop_ssm_agents() {
