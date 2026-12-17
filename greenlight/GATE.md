@@ -199,22 +199,23 @@ sweep that reads every open PR within each 15-minute window (a sweep that misses
 repo's error). A `shadow` repo never gets an approval from GreenLight, so its scans read only the PRs
 with a ledger row (every PR GreenLight ever approved has one) and run no sweep. What the check knows
 between scans is kept in the repo's stored scan memory, an optional `backing` key of it, left out while
-empty so other repos' stored memory is unchanged. A scan starts no review read 120 s after the check
-started, nor past the worker's own deadline; the changed and waiting PRs get the first half of that (the
-PRs with a ledger row and the waiting ones before the others, and in each group the ones never tried
-first, then the one tried longest ago), then the sweep's slice, then the rest, and a changed or waiting PR
-left unread is the repo's error (it is read next scan). The memory is saved right after the check. When
-ClickHouse cannot be read, the check still reads the changed PRs it remembers with a ledger row,
-dismisses what the rules, the base or a passed gate check dismiss, leaves the rest for the next scan, and
-reports the error. It logs, each scan, how many PRs it read and how long it took.
+empty so other repos' stored memory is unchanged. A scan starts no review read `BACKING_DEADLINE` (120
+s) after the check started, nor past the scan's eligibility cutoff (`ScanDeadline.authority_at`); the
+changed and waiting PRs get the first half of that (the PRs with a ledger row and the waiting ones
+before the others, and in each group the ones never tried first, then the one tried longest ago), then
+the sweep's slice, then the rest, and a changed or waiting PR left unread is the repo's error (it is
+read next scan). The memory is saved right after the check. When ClickHouse cannot be read, the check
+still reads the changed PRs it remembers with a ledger row, dismisses what the rules, the base or a
+passed gate check dismiss, leaves the rest for the next scan, and reports the error. It logs, each scan,
+how many PRs it read and how long it took.
 
 A listing scan from the CLI runs the check too, so it needs `BOT_LOGIN=pytorchgreenlight[bot]` for a
 gate repo: with another login the check fails the scan (after the review ran). `--pr` runs no check.
 
 **The scan's time budget**: the backing check runs before the review, under the scan's soft deadline
-(`guards.ScanDeadline`, README "Deployment"). It starts no read `BACKING_DEADLINE` (120 s) after it
-started, nor past the deadline's eligibility cutoff, so the review's safety work keeps its share of the
-tick; what it leaves is read on the next scan, not an error. The memory is saved right after it.
+(`guards.ScanDeadline`, README "Deployment"), with the cutoffs above, so the review's safety work keeps
+its share of the tick. A sweep slice it leaves carries over; a changed or waiting PR it leaves is the
+error above.
 
 **Base rule**: in a gate repo the base must be `main` and the repo's default branch must be `main`,
 in the listing, the `--pr` gate, the record job and its re-read (`merge_authz.accepts_base_for`);
