@@ -376,11 +376,13 @@ proposed rows without ClickHouse credentials.
 
 `crcr_summary` is checked by `tools/analytics/crcr_scan.py` (GitHub Analytics Daily) for the RC
 `crcr_release_dispatch.py` sends: the newest RC, whose binary builds succeeded, of the newest
-release in flight with an RC. It lists every repo at L2 or above with `release` in its
-allowlist `events`, from the reports in `default.crcr_workflow_job`; a repo that reported
-nothing is `no_result`. Each workflow counts at its newest run and each job at its final
-attempt; a repo fails when any job did not end in `success`, `skipped` or `neutral`. The step
-is informational: done once every repo has reported.
+release in flight with an RC. While a newer RC's builds are incomplete, it is not sent yet, so
+the previous RC is still scanned and the portal shows that one instead of the newer RC as all
+`no_result`. It lists every repo at L2 or above with `release` in its allowlist `events`,
+from the reports in `default.crcr_workflow_job`; a repo that reported nothing is `no_result`.
+Each workflow counts at its newest run and each job at its final attempt; a repo fails when
+any job did not end in `success`, `skipped` or `neutral`. The step is informational: done once
+every repo has reported.
 
 ### Artifact collection
 
