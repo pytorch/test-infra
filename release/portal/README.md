@@ -381,8 +381,10 @@ while the branch exists without it.
 `url_exists` is checked by `tools/analytics/url_exists_scan.py` in the daily workflow for
 every configured release, including releases after GA. It follows redirects and checks for
 HTTP 200; `contains` also requires the rendered text in the response body. The get-started
-step starts one calendar day after the GitHub release is published, and stops being checked
-when a newer configured release ships. A previously completed step is not rechecked. A
+step (4.9) starts on the day the GitHub release is published, and stops being checked when a
+newer configured release ships. Step 4.3 is done once test-infra main declares the release as
+`CURRENT_STABLE_VERSION` in `tools/scripts/generate_binary_build_matrix.py`, which the
+go-live PR sets (pytorch/test-infra#9820 for 2.16.0). A previously completed step is not rechecked. A
 timeout or server error writes no row, preserving the prior state. Informational checks
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.

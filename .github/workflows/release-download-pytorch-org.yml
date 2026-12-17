@@ -229,6 +229,16 @@ jobs:
               "${packages// /, } ${!version} - promoted to download.pytorch.org${skip_targets:+ (skipped: ${skip_targets})}" \
               "${DRY_RUN}"
 
+      # The role's sessions last at most an hour (max_session_duration = 3600 on
+      # gha_workflow_promote_wheels in configerator), and a torch promotion uses most
+      # of the first one: 2.16.0 lost it partway through this backfill. A new session
+      # gives the backfill its own hour; it skips wheels that already have a checksum.
+      - name: Refresh aws credentials before the SHA256 backfill
+        if: ${{ inputs.dryrun == 'disabled' }}
+        uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
+        with:
+          role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_promote_wheels
+          aws-region: us-east-1
       - name: Recompute SHA256 on whl/ (prod) for promoted package
         if: ${{ inputs.dryrun == 'disabled' }}
         shell: bash

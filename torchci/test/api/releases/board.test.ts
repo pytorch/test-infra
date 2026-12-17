@@ -927,8 +927,14 @@ describe("buildIndex", () => {
     });
 
     test("a release-day step left keeps the release in flight", () => {
-      const index = buildIndex([{ config, rows: releaseDay }], NOW);
-      expect(buildBoard(config, releaseDay, NOW).phase).toBe("RC build");
+      // Preparation is done; 2.2, in the tag step's phase, is left.
+      const rows = [
+        row({ release: "2.15.0", step_id: "1.1", status: "done" }),
+        row({ release: "2.15.0", step_id: "1.2", status: "done" }),
+        ...releaseDay.slice(1),
+      ];
+      const index = buildIndex([{ config, rows }], NOW);
+      expect(buildBoard(config, rows, NOW).phase).toBe("RC build");
       expect(index.releases[0]).toMatchObject({
         status: "in_progress",
         phase: "RC build",

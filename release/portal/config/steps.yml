@@ -507,7 +507,13 @@ steps:
     tier: M
     owner: release-manager
     due: {anchor: ga, offset_days: 0}
-    check: {type: manual_link, what_to_check: "The build matrix and the quick start are updated for the release", link: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#modify-release-matrix"}
+    runbook: {url: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#modify-release-matrix"}
+    # The go-live PR (#9820 for 2.16.0) moves test-infra main's stable version to the
+    # release, with the quick start and the build matrix.
+    check:
+      type: url_exists
+      url: "https://raw.githubusercontent.com/pytorch/test-infra/main/tools/scripts/generate_binary_build_matrix.py"
+      contains: 'CURRENT_STABLE_VERSION = "{version}"'
   - id: "4.4"
     phase: 4
     name: Docker images published to GHCR
