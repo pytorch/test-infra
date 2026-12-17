@@ -58,6 +58,8 @@ automatically:
 Common inputs: `runner`, `docker-image`, `gpu-arch-type`/`gpu-arch-version`, `script`, `timeout`,
 `repository`, `ref`, `submodules`, `download-artifact`, `upload-artifact`, `upload-artifact-to-s3`,
 `secrets-env`. If you omit `docker-image` it defaults to `pytorch/almalinux-builder:<arch>`.
+Set `job-kind` (for example `test`) so HUD's cost page can tell what the job is; see
+[Declaring a job's kind](job_kind.md).
 
 ## 2. Standalone pattern
 
