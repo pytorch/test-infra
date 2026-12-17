@@ -81,8 +81,35 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 60)
+        self.assertEqual(len(resolved["steps"]), 61)
         self.assertEqual(resolved["branch"], "release/2.16")
+
+    def test_docker_images_are_checked_on_ghcr_then_docker_hub(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        for step_id, index, depends_on in (
+            ("4.4", "ghcr", ["3.4", "3.5", "3.7"]),
+            ("4.19", "dockerhub", ["4.4"]),
+        ):
+            with self.subTest(step_id=step_id):
+                self.assertEqual(steps[step_id]["depends_on"], depends_on)
+                self.assertEqual(
+                    steps[step_id]["check"],
+                    {
+                        "type": "index_listing",
+                        "index": index,
+                        "channel": "release",
+                        "package_types": ["docker"],
+                    },
+                )
+        for release in ("2.15.0", "2.15.1"):
+            with self.subTest(release=release):
+                resolved = {
+                    step["id"]: step for step in cfg.load_resolved(release)["steps"]
+                }
+                self.assertNotIn("4.19", resolved)
+                self.assertEqual(resolved["4.4"]["name"], "Docker images published")
+                self.assertNotIn("runbook", resolved["4.4"])
+                self.assertEqual(resolved["4.4"]["check"]["index"], "dockerhub")
 
     def test_promotion_is_listed_and_validated_in_separate_steps(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}

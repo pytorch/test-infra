@@ -392,7 +392,8 @@ proposed rows without ClickHouse credentials.
 Daily for configured releases with open milestones, including those that have shipped.
 Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
 or at the GA tag once it exists. This collector covers torch wheels, libtorch archives,
-RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Docker images.
+RC and GA Docker images in GitHub Container Registry, and the pytorch/pytorch Docker Hub
+images.
 It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
@@ -402,10 +403,15 @@ installation-selector URLs and planned extraction builds. The selector generator
 test URLs for the current candidate. Release-channel exclusions come from
 `release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
-default for the current candidate/stable release). RC Docker expectations use the test
-rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
-Container Registry package. Docker Hub expectations use the release rows and the promotion
-workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
+default for the current candidate/stable release). RC Docker expectations (step 2.17) use the
+test rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
+Container Registry package. GA Docker expectations (step 4.4) use the release rows and
+inspect the public `pytorch/pytorch` package, which `docker-release.yml` pushes on the GA
+tag. Docker Hub expectations (step 4.19) use the same release rows without the CPU image,
+which `release-docker.yml` does not copy from GitHub Container Registry to Docker Hub,
+independently of libtorch. The GA images are built from the GA tag, so steps 4.4 and 4.19
+are not collected against an RC before the tag exists. 2.15.0 and 2.15.1 predate the split:
+their step 4.4 keeps the Docker Hub check and they have no step 4.19. Each matrix must target the release's
 configured candidate or stable version; otherwise the check leaves prior observations
 unchanged until the publishing policy is updated.
 
@@ -463,8 +469,8 @@ disappear from both rows and counts, including when a manual collection reuses a
 
 Scheduled collection stops when the milestone closes, the release is cancelled, or all
 applicable release-channel `index_listing` checks have recorded `done` after GA. A GA tag
-alone does not stop collection: download.pytorch.org, PyPI and Docker Hub publication must
-still be checked. Target discovery and explicit writing commands enforce this rule using
+alone does not stop collection: download.pytorch.org, PyPI, GitHub Container Registry and
+Docker Hub publication must still be checked. Target discovery and explicit writing commands enforce this rule using
 the existing release-state reader. If completion state cannot be read, a writing run stops
 without collecting or writing data. Collected history is retained; no new configuration
 snapshot mechanism is introduced. Explicit dry runs remain available for historical releases.

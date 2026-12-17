@@ -325,12 +325,50 @@ class TestObservations(TestCase):
             scan,
             "ghcr_docker_expectations",
             return_value=expected,
-        ) as policy, patch.object(scan, "ghcr_docker_files", return_value=[]):
+        ) as policy, patch.object(scan, "ghcr_docker_files", return_value=[]) as files:
             found, observed, warnings = scan.collect_step(RELEASE, step, object(), {})
         self.assertEqual(found, expected)
         self.assertEqual(observed, [])
         self.assertEqual(warnings, [])
-        policy.assert_called_once_with(RELEASE)
+        policy.assert_called_once_with(RELEASE, "test")
+        files.assert_called_once_with(RELEASE, package="pytorch-test")
+
+    def test_ghcr_release_collection_lists_the_production_package(self):
+        step = {
+            "id": "4.4",
+            "check": {
+                "type": "index_listing",
+                "index": "ghcr",
+                "channel": "release",
+                "package_types": ["docker"],
+            },
+        }
+        key = ArtifactKey(
+            "docker",
+            "pytorch",
+            "cu135",
+            "",
+            "linux",
+            "x86_64",
+            "ghcr",
+            "cudnn9-runtime",
+        )
+        url = "https://github.com/orgs/pytorch/packages/container/package/pytorch"
+        tag = PublishedFile(
+            f"{RELEASE}-cuda13.5-cudnn9-runtime", url, None, None, "linux", "x86_64"
+        )
+        with patch.object(
+            scan,
+            "ghcr_docker_expectations",
+            return_value=[ExpectedArtifact(key, url)],
+        ) as policy, patch.object(
+            scan, "ghcr_docker_files", return_value=[tag]
+        ) as files:
+            found, observed, _ = scan.collect_step(RELEASE, step, object(), {})
+        policy.assert_called_once_with(RELEASE, "release")
+        files.assert_called_once_with(RELEASE, package="pytorch")
+        self.assertEqual([artifact.key for artifact in found], [key])
+        self.assertEqual([artifact.key for artifact in observed], [key])
 
 
 class TestChecksums(TestCase):
@@ -632,7 +670,8 @@ class TestCollectionLifetime(TestCase):
             for step_id, source, packages in (
                 ("4.1", "download.pytorch.org", ["wheel", "libtorch"]),
                 ("4.2", "pypi", ["wheel"]),
-                ("4.4", "dockerhub", ["docker"]),
+                ("4.4", "ghcr", ["docker"]),
+                ("4.19", "dockerhub", ["docker"]),
             )
         ]
         self.config = {
@@ -1150,8 +1189,11 @@ class TestCommand(TestCase):
 
     def test_release_channel_is_listed_from_the_newest_rc_before_the_ga_tag(self):
         release_step = {"id": "4.1", "check": {**STEP["check"], "channel": "release"}}
+        # The GHCR and Docker Hub images are built from the GA tag, not an RC.
+        ghcr = {**release_step["check"], "index": "ghcr", "package_types": ["docker"]}
+        ghcr_step = {"id": "4.4", "check": ghcr}
         docker = {**release_step["check"], "index": "dockerhub", "package_types": []}
-        docker_step = {"id": "4.4", "check": docker}
+        docker_step = {"id": "4.19", "check": docker}
         listed = [ListedArtifact(KEY, URL, 100)]
         collector = Mock(return_value=([ExpectedArtifact(KEY, URL)], listed, []))
         for evidence, collected in ((EVIDENCE, ["2.4", "4.1"]), (None, ["4.1"])):
@@ -1162,7 +1204,9 @@ class TestCommand(TestCase):
                     release_target=Mock(return_value=TARGET),
                     load_build_matrix=Mock(return_value=object()),
                     load_resolved=Mock(
-                        return_value={"steps": [STEP, release_step, docker_step]}
+                        return_value={
+                            "steps": [STEP, release_step, ghcr_step, docker_step]
+                        }
                     ),
                     previous_release=Mock(return_value=None),
                     rc_workflow_evidence=Mock(return_value=(evidence, [])),

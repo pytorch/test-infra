@@ -295,12 +295,13 @@ def collect_step(
         expected = docker_expectations(release)
         return expected, observed_docker(docker_files(release), release), warnings
     if source == "ghcr":
-        if channel != "test":
-            raise ValueError("GHCR Docker collection is only defined for RC artifacts")
-        expected = ghcr_docker_expectations(release)
+        expected = ghcr_docker_expectations(release, channel)
+        package = "pytorch-test" if channel == "test" else "pytorch"
         return (
             expected,
-            observed_docker(ghcr_docker_files(release), release, source),
+            observed_docker(
+                ghcr_docker_files(release, package=package), release, source
+            ),
             warnings,
         )
     excluded = promotion_exclusions(release) if channel == "release" else []
@@ -635,12 +636,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     steps = [(step, target["rc"]) for step in index_steps(config, target["rc"])]
     # Promotion to download.pytorch.org and PyPI precedes the GA tag, which is cut
     # from the final RC, so until the tag exists the newest RC's matrix is the
-    # expectation. Docker Hub images are built from the GA tag itself.
+    # expectation. The GHCR and Docker Hub images are built from the GA tag itself.
     if target["rc"]:
         steps += [
             (step, "")
             for step in index_steps(config, "")
-            if step["check"]["index"] != "dockerhub"
+            if step["check"]["index"] not in ("dockerhub", "ghcr")
         ]
     for step, rc in steps:
         check = step["check"]
