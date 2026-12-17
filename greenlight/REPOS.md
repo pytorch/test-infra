@@ -4,12 +4,30 @@ Each repo GreenLight serves holds its own config at `.github/greenlight/config.y
 branch. The directory also holds the repo's GreenLight review policy file. The modules involved are
 listed under "Modules" below.
 
-For `pytorch/pytorch` the review policy is `.github/greenlight/SKILL.md`. The reviewer workflow reads
-it from the repo's default branch (a trusted sparse checkout of `main`) and stages it at
-`.claude/skills/greenlight-review/SKILL.md` before the model runs, so a PR cannot change the policy
-it is reviewed under; a PR that touches `.github/greenlight/` is declined with a NO_LAND before any
-model runs. The drift tests that parse the policy read it from `GREENLIGHT_SKILL_PATH` when set,
-else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one. The reusable action
+Every repo's review policy is `.github/greenlight/SKILL.md` on its default branch. The reviewer
+workflow reads it from a trusted sparse checkout of the reviewed repo's `main` and stages it at
+`.claude/skills/greenlight-review/SKILL.md` before the model runs
+(`.claude/hooks/greenlight/stage-policy.py stage`), so a PR cannot change the policy it is reviewed
+under. A PR that touches `.github/greenlight/` (the path itself or anything under it, on either side
+of a rename or copy) is declined with a `not_trivial` NO_LAND before the policy is staged, and no
+model runs.
+
+The staged policy must be a regular, non-empty UTF-8 file inside the checkout, with no symlink on
+its path (`.github`, `.github/greenlight` or the file itself), and must pass the reason-bullet
+contract `stage-policy.py check-policy` enforces: exactly one line-initial `- LAND:` bullet, offering
+only `clean`, and exactly one line-initial `- NO_LAND:` bullet whose backticked codes, at least one,
+are all codes other than `clean` in `.claude/hooks/greenlight/verdict-schema.json`'s reason enum (a
+bullet's wrapped continuation lines count as part of it). A missing or invalid policy:
+
+- on `pytorch/pytorch` fails the review job, so the run records a `FAILED` marker rather than a
+  verdict: a bad merge to its `main` then stamps no NO_LAND on the PRs reviewed meanwhile.
+- on any other repo has the review job write a canned `review_error` NO_LAND
+  (`.claude/hooks/greenlight/no-policy-verdict.json`) instead of running the model, so a misconfigured
+  repo fails closed and the record job dismisses any prior GreenLight approval.
+
+The drift tests that parse the policy read it from `GREENLIGHT_SKILL_PATH` when set,
+else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one; their reason-bullet
+check is the same `check-policy` code. The reusable action
 `.github/actions/greenlight-config-check`, run by pytorch/pytorch's `greenlight-config-check`
 workflow on changes to `.github/greenlight/`, runs them against the PR's policy, and test-infra's
 `greenlight-tests.yml` runs them against pytorch/pytorch main's policy. Each side checks against the

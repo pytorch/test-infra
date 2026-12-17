@@ -1,0 +1,5 @@
+{
+  "status": "NO_LAND",
+  "reason": "review_error",
+  "message": "- Policy\n  - The repository has no valid GreenLight review policy at .github/greenlight/SKILL.md on its default branch\n  - GreenLight declined before any review ran, so nothing in the change was examined\n  - A human reviewer should assess this change"
+}

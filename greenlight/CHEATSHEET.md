@@ -8,7 +8,7 @@ PyTorch Green Light runs one iteration of its `review` phase and exits (cron-lik
 loops as a daemon with `--loop`; in production the scheduled scan runs as the `greenlight-scan`
 AWS Lambda (EventBridge `rate(2 minutes)`; a planner invokes one worker per configured repo), with
 the CLI modes kept for local use. It also has the
-one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
+one-shot `verdict`, `drci-poke`, `check-config`, and `target` subcommands:
 
 - `review` — scan the open PRs from the evaluation cohort in `--repo` (default `pytorch/pytorch`;
   its `.github/greenlight/config.yml` decides the mode, `check-config PATH --repo R` validates one, [REPOS.md](REPOS.md)) (every
@@ -103,6 +103,17 @@ one-shot `verdict`, `drci-poke`, and `check-config` subcommands:
 - `check-config` — validate a repo's `.github/greenlight/config.yml` offline (`check-config PATH
   --repo OWNER/NAME`), reporting every problem and, for `pytorch/pytorch`, every value its built-in
   entry pins or ignores. Exits non-zero on any problem ([REPOS.md](REPOS.md)).
+- `target` — the reviewer workflow's input check, run in each of its jobs before any App token is
+  minted (README.md, "Reviewing a repo's PRs"). `--strict --repo R --pr N --head-sha SHA` checks the
+  inputs' shapes (an empty `R` is `pytorch/pytorch`; any other must be `pytorch/<name>`) and, for any
+  repo but `pytorch/pytorch`, reads with `PYTORCH_GREENLIGHT_GITHUB_TOKEN` the repo's live identity and
+  its config, which must be readable, served and not `off`. `--offline --repo R --review-repo R2
+  --drci-poke true|false --pr N --head-sha SHA` makes no read: the same shapes, with `R` (empty for
+  `pytorch/pytorch`) equal to the review job's `R2`. On success it writes `repo`, `owner`, `name`,
+  `pr_number`, `head_sha` (lowercased), `checkout` (`pytorch` for `pytorch/pytorch`, `target`
+  otherwise: the directory the PR is checked out into) and `drci_poke` as `key=value` lines to
+  `--github-output PATH`, or to stdout; on failure it writes none, prints one
+  `greenlight target: ...` line on stderr and exits non-zero.
 
 The delegation has a side the greenlight repo does not control: the HUD renders the Green Light
 section for the repos in `GREENLIGHT_REPOS` (`torchci/lib/greenlight/greenlightConfig.ts`), and
@@ -197,7 +208,7 @@ the scan flags `--repo`, `--pr`, `--max`, `--ref`, and `--timeout-minutes`.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BOT_LOGIN` | unset | The App's own `<slug>[bot]` login; author-scopes the recheck-refusal comment and picks out greenlight's approvals to revoke on a reverted or ineligible PR. Must be App-shaped when set; either revocation refuses the scan without it |
-| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra` plus Contents: read (its `.github/greenlight/config.yml`) and PR write on the scanned repo (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels); `verdict` needs PR write (approval, dismissal, `GL/*` label) plus Contents: read on the PR's repo and Members: read on the `pytorch` org (for its merge-rule check) |
+| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra` plus Contents: read (its `.github/greenlight/config.yml`) and PR write on the scanned repo (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels); `verdict` needs PR write (approval, dismissal, `GL/*` label) plus Contents: read on the PR's repo and Members: read on the `pytorch` org (for its merge-rule check); `target --strict` on any repo but `pytorch/pytorch` only reads that public repo's metadata and `.github/greenlight/config.yml` (the reviewer workflow passes the job's read-only `GITHUB_TOKEN`) |
 | `PYTORCH_GREENLIGHT_INTERVAL_SECONDS` | `60` | Seconds between iterations in `--loop` mode |
 | `PYTORCH_GREENLIGHT_LOG_LEVEL` | `INFO` | Logging level (`INFO`, `DEBUG`, ...) |
 | `PYTORCH_GREENLIGHT_LOCK_PATH` | unset | Single-instance lock file (unset = no lock) |
@@ -273,10 +284,14 @@ The end-to-end flow, per cohort PR:
    the `GL/*` labels of its reverted and `Stale` PRs and of those the review window keeps; `--pr` never does.
 4. The reviewer workflow's `announce_start` job records an `AI_REVIEW_STARTED` marker, so
    the next scan sees the review as in-flight and does not re-dispatch it.
-5. Before the model runs, the workflow sanitizes the untrusted `./pytorch` checkout —
-   stripping in-repo AI-assistant instruction files and restoring only trusted pytorch `main`
+5. Before the model runs, the workflow stages the reviewed repo's own policy from its `main`
+   (`.github/greenlight/SKILL.md`, [REPOS.md](REPOS.md)) and sanitizes the untrusted checkout,
+   `./pytorch` for `pytorch/pytorch` and `./target` for any other repo —
+   stripping in-repo AI-assistant instruction files and restoring only the trusted `main`
    skills, with a deny-root detector that fails the review if any instruction file loads from
-   `./pytorch` (see the README's "Reviewer checkout sanitizing"). It then reviews the PR and
+   the checkout (see the README's "Reviewer checkout sanitizing"). A diff touching
+   `.github/greenlight/`, or outside `pytorch/pytorch` a missing or invalid policy, gets a canned
+   `NO_LAND` instead of a review. Otherwise it reviews the PR and
    records its verdict through `verdict`, which emits a row to
    `s3://gha-artifacts/greenlight_pr_state/` (ingested into `misc.greenlight_pr_state`) and,
    for `LAND`/`NO_LAND`, approves or dismisses greenlight's prior approval and, unless shadow,
