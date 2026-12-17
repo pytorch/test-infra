@@ -218,6 +218,9 @@ export function Card({
   children?: ReactNode;
 }) {
   const state = status.ready ? "ready" : status.error ? "failed" : "loading";
+  const subtitle = [status.ready && caption, context]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div
       className={cx(
@@ -238,10 +241,7 @@ export function Card({
             </Tipped>
             {badge && <PercentileBadge stat={badge} />}
           </h3>
-          {state === "ready" && caption && (
-            <p className={s.caption}>{caption}</p>
-          )}
-          {context && <p className={s.caption}>{context}</p>}
+          {subtitle && <p className={s.caption}>{subtitle}</p>}
         </hgroup>
         {state === "ready" && figure}
         {state === "loading" && <Shimmer className={s.shimmerFig} />}
@@ -335,15 +335,13 @@ export function LegendKey({
   swatch,
   label,
   value,
-  title,
 }: {
   swatch: string;
   label: string;
   value?: string;
-  title?: string;
 }) {
   return (
-    <span className={s.lk} title={title}>
+    <span className={s.lk}>
       <i className={cx(s.sw, swatch)} aria-hidden />
       {label}
       {value !== undefined && <b className={s.lkValue}>{value}</b>}

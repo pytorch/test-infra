@@ -122,43 +122,30 @@ const PULL_STATS = {
 };
 
 const ROWS: Record<string, unknown[]> = {
-  master_commit_red_historical: [
+  main_commit_status_historical: [
     {
       granularity_bucket: BUCKET,
       green: 8,
       flaky: 1,
       red: 1,
+      no_ci: 2,
       pending: 0,
-      total: 10,
+      total: 12,
     },
     {
       granularity_bucket: LATEST,
       green: 2,
       flaky: 1,
       red: 2,
+      no_ci: 3,
       pending: 2,
-      total: 7,
-    },
-  ],
-  master_commit_red_avg_historical: [
-    {
-      granularity_bucket: BUCKET,
-      commits: 10,
-      broken_trunk_red: 1,
-      any_red: 2,
-    },
-    {
-      granularity_bucket: LATEST,
-      commits: 5,
-      broken_trunk_red: 2,
-      any_red: 3,
+      total: 10,
     },
   ],
   main_pushes_historical: [
     {
       granularity_bucket: BUCKET,
       before_range: 0,
-      commits: 12,
       reverts: 1,
       pushes: 10,
       first_push: "2026-12-10T00:05:00Z",
@@ -377,18 +364,32 @@ const shimmers = (node: ReactTestInstance) =>
     (child) => typeof child.type === "string" && hasClass(child, "shimmer")
   ).length;
 
-function reading(renderer: ReactTestRenderer, title: string) {
+function reading(renderer: ReactTestRenderer, title: string, metric?: string) {
   return part(renderer, title).find(
-    (node) => node.type === "button" && hasClass(node, "reading")
+    (node) =>
+      node.type === "button" &&
+      (metric
+        ? node.props["aria-label"]?.startsWith(metric + ". ")
+        : hasClass(node, "reading"))
   );
 }
 
 const captions = (renderer: ReactTestRenderer, title: string) =>
   part(renderer, title).findByType("hgroup").findAllByType("p").map(textOf);
+const workflowNote = "Based on workflows which block viable/strict upgrade";
 const readingLines = (node: ReactTestInstance) => node.children.map(textOf);
 
 const tip = (renderer: ReactTestRenderer) =>
   elements(renderer, (node) => node.props.role === "status")[0];
+
+const table = (renderer: ReactTestRenderer) =>
+  tip(renderer)
+    .findAllByType("tr")
+    .map((row) =>
+      row
+        .findAll((node) => node.type === "th" || node.type === "td")
+        .map(textOf)
+    );
 
 function choose(renderer: ReactTestRenderer, label: string, value: string) {
   const menu = renderer.root.find(
@@ -401,12 +402,9 @@ const asked = (query: string) =>
   mockAsked.filter((question) => question.query === query);
 
 const RANGE_PARTS = [
-  "# commits",
-  "% commits red on main (broken trunk)",
-  "% commits red on main (flaky)",
   "% force merges due to failed PR checks",
   "% force merges due to impatience",
-  "Commits red on main",
+  "Commits on main",
   "Disabled tests",
   "Failed Jobs Log Classifications",
   "Job durationavg",
@@ -449,6 +447,7 @@ describe("the /metrics page", () => {
     expect(titles(parts(renderer))).toEqual(ALL_PARTS);
     expect(titles(busy(renderer))).toEqual(ALL_PARTS);
     expect(captions(renderer, "Merge retry rate")).toEqual([]);
+    expect(captions(renderer, "Commits on main")).toEqual([workflowNote]);
     for (const node of parts(renderer)) {
       expect(shimmers(node)).toBeGreaterThan(0);
     }
@@ -462,10 +461,11 @@ describe("the /metrics page", () => {
     for (const question of mockAsked.filter((q) => ofRange(q.params))) {
       expect(question.params.stopTime).toBe(STOP_7D);
     }
-    expect(asked("master_commit_red_historical")[0].params).toEqual({
+    expect(asked("main_commit_status_historical")[0].params).toEqual({
       startTime: START_7D,
       stopTime: STOP_7D,
       granularity: "hour",
+      workflowNames: ["lint", "pull", "trunk", "linux-aarch64", "docs-build"],
     });
     expect(asked("workflow_duration_historical")[0].params).toEqual({
       startTime: START_7D,
@@ -520,23 +520,31 @@ describe("the /metrics page", () => {
     const plot = part(renderer, title).find(
       (node) => typeof node.type === "string" && hasClass(node, "plot")
     );
+    const currentTarget = {
+      matches: (selector: string) => selector === ":focus-visible",
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width: 280,
+        height: 100,
+      }),
+    };
     return {
       at: (bucket: number) =>
         act(() =>
           plot.props.onPointerMove({
             stopPropagation: () => {},
-            currentTarget: {
-              getBoundingClientRect: () => ({
-                left: 0,
-                top: 0,
-                width: 280,
-                height: 100,
-              }),
-            },
+            currentTarget,
             clientX: bucket * 10 + 5,
             clientY: 50,
           })
         ),
+      focus: () => act(() => plot.props.onFocus({ currentTarget })),
+      key: (key: string) =>
+        act(() =>
+          plot.props.onKeyDown({ currentTarget, key, preventDefault: () => {} })
+        ),
+      blur: () => act(() => plot.props.onBlur()),
       leave: () => act(() => plot.props.onPointerLeave()),
       readout: () => textOf(tip(renderer)),
     };
@@ -544,23 +552,22 @@ describe("the /metrics page", () => {
 
   test("focus and hover show the last bucket and full range for each commit reading", () => {
     const renderer = render();
-    const count = reading(renderer, "Commits red on main");
-    const red = reading(renderer, "% commits red on main (broken trunk)");
-    const flaky = reading(renderer, "% commits red on main (flaky)");
-    expect(captions(renderer, "Commits red on main")).toEqual([
-      "Push heads in the last 6h",
-      "Based on workflows which block viable/strict upgrade",
+    const commits = "Commits on main";
+    const count = reading(renderer, commits, commits);
+    const red = reading(renderer, commits, "Red commit rate");
+    const flaky = reading(renderer, commits, "Flaky commit rate");
+    expect(captions(renderer, commits)).toEqual([
+      `2 red and 1 flaky out of 5 finished commits in the last 6h · ${workflowNote}`,
     ]);
-    expect(captions(renderer, "% commits red on main (broken trunk)")).toEqual([
-      "2/5 in the last 6h",
-    ]);
-    expect(captions(renderer, "% commits red on main (flaky)")).toEqual([
-      "1/5 in the last 6h",
-    ]);
-    expect(readingLines(count)).toEqual(["7"]);
-    expect(count.props["aria-label"]).toContain("Full 7d, 17");
-    expect(readingLines(red)).toEqual(["40.0%"]);
-    expect(readingLines(flaky)).toEqual(["20.0%"]);
+    expect(readingLines(count)).toEqual(["Commits", "10"]);
+    expect(readingLines(red)).toEqual(["Red", "40.0%"]);
+    expect(readingLines(flaky)).toEqual(["Flaky", "20.0%"]);
+    expect(count.props["aria-label"]).toContain("Full 7d, 22, 15 finished");
+    for (const node of [count, red, flaky]) {
+      expect(node.props["aria-label"]).toContain(
+        "Still filling: jobs may still be running."
+      );
+    }
     expect(red.props["aria-label"]).toContain("Last 6h, 40.0%, 2 of 5");
     const event = {
       pointerType: "mouse",
@@ -590,43 +597,100 @@ describe("the /metrics page", () => {
     expect(rows()).toEqual(["20.0%Last 6h1 of 5", "13.3%Full 7d2 of 15"]);
     act(() => flaky.props.onPointerLeave(event));
     expect(hasClass(tip(renderer), "tipOn")).toBe(false);
+
+    const noCi = reading(renderer, commits, "No CI commits");
+    expect(textOf(noCi)).toBe("No CI");
+    act(() => noCi.props.onFocus(event));
+    expect(rows()).toEqual(["3Last 6h", "5Full 7d"]);
+    expect(textOf(tip(renderer))).toContain("10 or fewer jobs");
   });
 
   test.each([
-    [2, ["—"], "unavailable, 2 finished commits · 3 needed", "8.3%, 1 of 12"],
-    [3, ["0.0%"], "0.0%, 0 of 3", "7.7%, 1 of 13"],
+    [2, ["Red", "—"], "unavailable, 2 finished · 3 needed", "8.3%, 1 of 12"],
+    [3, ["Red", "0.0%"], "0.0%, 0 of 3", "7.7%, 1 of 13"],
   ] as const)(
     "zero red commits with %i finished commits in the last bucket",
     (finished, headline, latest, full) => {
       mockAnswer = (query) =>
-        query === "master_commit_red_avg_historical"
+        query === "main_commit_status_historical"
           ? {
               rows: [
                 ROWS[query][0],
                 {
                   granularity_bucket: LATEST,
-                  commits: finished,
-                  broken_trunk_red: 0,
-                  any_red: 0,
+                  green: finished,
+                  flaky: 0,
+                  red: 0,
+                  no_ci: 2,
+                  pending: 3,
+                  total: finished + 5,
                 },
               ],
             }
           : answered(query);
       const renderer = render();
-      const red = reading(renderer, "% commits red on main (broken trunk)");
+      const red = reading(renderer, "Commits on main", "Red commit rate");
       expect(readingLines(red)).toEqual(headline);
-      expect(
-        captions(renderer, "% commits red on main (broken trunk)")[0]
-      ).toBe(
+      const summary =
         finished === 2
           ? "2 finished commits in the last 6h · 3 needed"
-          : "0/3 in the last 6h"
-      );
+          : "0 red and 0 flaky out of 3 finished commits in the last 6h";
+      expect(captions(renderer, "Commits on main")).toEqual([
+        `${summary} · ${workflowNote}`,
+      ]);
       expect(red.props["aria-label"]).toContain(
         `Last 6h, ${latest}. Full 7d, ${full}`
       );
     }
   );
+
+  test("switching Count and % preserves all commit categories and the finished-only headline", () => {
+    const renderer = render();
+    const title = "Commits on main";
+    const card = part(renderer, title);
+    const [count, share] = card
+      .findByProps({ "aria-label": "Commits as" })
+      .findAllByType("button");
+    const columns = () => card.findAll((node) => hasClass(node, "stackCol"));
+    const bands = () =>
+      card.findAllByType("path").filter((path) => path.props.style?.fill);
+    const contents = [
+      ["", "Commits", "Share"],
+      ["All commits", "10", ""],
+      ["Green", "2", "20.0%"],
+      ["Flaky", "1", "10.0%"],
+      ["Red", "2", "20.0%"],
+      ["No CI", "3", "30.0%"],
+      ["Pending", "2", "20.0%"],
+    ];
+    expect(count.props["aria-pressed"]).toBe(true);
+    expect(columns()).toHaveLength(2);
+    expect(bands()).toHaveLength(0);
+    const plot = pointer(renderer, title);
+    plot.at(27);
+    expect(table(renderer)).toEqual(contents);
+    plot.leave();
+    act(() => share.props.onClick());
+    expect(share.props["aria-pressed"]).toBe(true);
+    expect(columns()).toHaveLength(0);
+    expect(bands()).toHaveLength(5);
+    expect(readingLines(reading(renderer, title, "Red commit rate"))).toEqual([
+      "Red",
+      "40.0%",
+    ]);
+    // Keyboard focus starts at the newest bucket. The previous one is empty.
+    plot.focus();
+    expect(table(renderer)).toEqual(contents);
+    plot.key("ArrowLeft");
+    expect(table(renderer)).toContainEqual(["Red", "0", "—"]);
+    plot.key("ArrowRight");
+    expect(table(renderer)).toEqual(contents);
+    plot.blur();
+    expect(hasClass(tip(renderer), "tipOn")).toBe(false);
+    act(() => count.props.onClick());
+    expect(columns()).toHaveLength(2);
+    expect(bands()).toHaveLength(0);
+  });
 
   test("a plot says its bucket under the pointer, and why it draws nothing", () => {
     const renderer = render();
@@ -698,7 +762,6 @@ describe("the /metrics page", () => {
   test("the phrase under each title describes the headline's sample and interval", () => {
     const renderer = render();
     const phrases = {
-      "# commits": "Total in the last 6h",
       Reverts: "Total in the last 6h",
       "Workflow load": "Total in the last 6h",
       "PR landing timeavg": "4 merges in the last 6h",
@@ -789,10 +852,6 @@ describe("the /metrics page", () => {
       elements(renderer, (node) => node.type === "h2").map(textOf)
     ).toEqual(["Trunk health", "Queue", "Time to signal", "Failures"]);
 
-    expect(readingLines(reading(renderer, "# commits"))).toEqual(["0"]);
-    expect(reading(renderer, "# commits").props["aria-label"]).toContain(
-      "Full 7d, 12, in 10 pushes"
-    );
     expect(readingLines(reading(renderer, "Reverts"))).toEqual(["0"]);
     expect(reading(renderer, "Reverts").props["aria-label"]).toContain(
       "Full 7d, 1"
@@ -873,7 +932,7 @@ describe("the /metrics page", () => {
 
   test("a part whose query failed says so, and the others draw", () => {
     mockAnswer = (query) =>
-      query === "master_commit_red_avg_historical"
+      query === "main_commit_status_historical"
         ? { error: new Error("The query failed (HTTP 500).") }
         : answered(query);
     const renderer = render();
@@ -885,19 +944,16 @@ describe("the /metrics page", () => {
             typeof child.type === "string" && child.props.role === "alert"
         ).length > 0
     );
-    expect(titles(failed)).toEqual([
-      "% commits red on main (broken trunk)",
-      "% commits red on main (flaky)",
-    ]);
+    expect(titles(failed)).toEqual(["Commits on main"]);
     expect(textOf(failed[0])).toContain(
       "Could not load this. The query failed (HTTP 500)."
     );
-    expect(readingLines(reading(renderer, "# commits"))).toEqual(["0"]);
+    expect(readingLines(reading(renderer, "Reverts"))).toEqual(["0"]);
 
     const retry = failed[0].findByType("button");
     expect(textOf(retry)).toBe("Try again");
     act(() => retry.props.onClick());
-    expect(mockRetried).toEqual(["master_commit_red_avg_historical"]);
+    expect(mockRetried).toEqual(["main_commit_status_historical"]);
   });
 
   test("a part that reads two queries waits for both, and fails with either", () => {
@@ -925,10 +981,11 @@ describe("the /metrics page", () => {
     expect(titles(busy(renderer))).toEqual([]);
 
     choose(renderer, "Time Range", "14");
-    expect(asked("master_commit_red_historical").at(-1)!.params).toEqual({
+    expect(asked("main_commit_status_historical").at(-1)!.params).toEqual({
       startTime: "2026-11-27T08:00:00.000",
       stopTime: STOP_7D,
       granularity: "hour",
+      workflowNames: ["lint", "pull", "trunk", "linux-aarch64", "docs-build"],
     });
     expect(titles(busy(renderer))).toEqual([...RANGE_PARTS].sort());
     for (const title of NOW_PARTS) {
@@ -948,13 +1005,13 @@ describe("the /metrics page", () => {
     act(() => {
       jest.advanceTimersByTime(HOUR_MS);
     });
-    expect(asked("master_commit_red_historical").at(-1)!.params.stopTime).toBe(
+    expect(asked("main_commit_status_historical").at(-1)!.params.stopTime).toBe(
       "2026-12-11T09:00:00.000"
     );
     expect(titles(busy(renderer))).toEqual([]);
-    expect(readingLines(reading(renderer, "Commits red on main"))).toEqual([
-      "7",
-    ]);
+    expect(
+      readingLines(reading(renderer, "Commits on main", "Commits on main"))
+    ).toEqual(["Commits", "10"]);
   });
 
   test("less of a range is still filling as the hours pass, though it asks nothing new", () => {
@@ -963,7 +1020,7 @@ describe("the /metrics page", () => {
     jest.setSystemTime(Date.UTC(2026, 11, 11, 2, 30));
     const renderer = render();
     choose(renderer, "Time Range", "90");
-    const commits = () => textOf(part(renderer, "Commits red on main"));
+    const commits = () => textOf(part(renderer, "Commits on main"));
     expect(commits()).toContain("still filling");
     // How much of each plot of a part is veiled, of its 90 days.
     const veiled = (title: string) =>
@@ -979,20 +1036,19 @@ describe("the /metrics page", () => {
     expect(veiled(impatient)).toEqual([two]);
     // No jobs to wait for: only the day that is not over.
     expect(veiled("Merge retry rate")).toEqual([one]);
-    expect(veiled("# commits")).toEqual([one]);
     expect(veiled("Reverts")).toEqual([one]);
-    expect(veiled("Commits red on main")).toEqual([two]);
-    const before = asked("master_commit_red_historical").at(-1)!.params;
+    expect(veiled("Commits on main")).toEqual([two]);
+    const before = asked("main_commit_status_historical").at(-1)!.params;
 
     act(() => {
       jest.advanceTimersByTime(4 * HOUR_MS);
     });
-    expect(asked("master_commit_red_historical").at(-1)!.params).toEqual(
+    expect(asked("main_commit_status_historical").at(-1)!.params).toEqual(
       before
     );
     // The day before has settled; the day in progress never does.
     expect(commits()).toContain("still filling");
-    expect(veiled("Commits red on main")).toEqual([one]);
+    expect(veiled("Commits on main")).toEqual([one]);
     expect(veiled(forced)).toEqual([one]);
     expect(veiled(impatient)).toEqual([one]);
     expect(veiled("Merge retry rate")).toEqual([one]);
@@ -1010,11 +1066,9 @@ describe("the /metrics page", () => {
     // is in progress; jobs of the one before it are still running too.
     const [inProgress, jobsRunning] = ["3.57%", "7.14%"];
     const waitsForJobs = [
-      "% commits red on main (broken trunk)",
-      "% commits red on main (flaky)",
       "% force merges due to failed PR checks",
       "% force merges due to impatience",
-      "Commits red on main",
+      "Commits on main",
       "Failed Jobs Log Classifications",
       "Linux Foundation rollover",
       "Time to Red Signalavg",
@@ -1043,8 +1097,7 @@ describe("the /metrics page", () => {
         ).length > 0
     );
     expect(edged).toEqual([
-      "# commits",
-      "Commits red on main",
+      "Commits on main",
       "Failed Jobs Log Classifications",
       "Queue times historical",
       "Reverts",
@@ -1064,7 +1117,6 @@ describe("the /metrics page", () => {
       cells.flatMap((cell, i) => (hasClass(cell, "cellWarn") ? [i] : []))
     ).toEqual([22, 27]);
     for (const title of [
-      "# commits",
       "Reverts",
       "Disabled tests",
       "Queue times historical",
@@ -1079,18 +1131,10 @@ describe("the /metrics page", () => {
     // A cell says its longest wait, then tables the jobs behind it: the same
     // three rows on every cell, a row with no job included.
     const cell = pointer(renderer, "Queue times historical");
-    const table = () =>
-      tip(renderer)
-        .findAll((node) => node.type === "tr")
-        .map((row) =>
-          row
-            .findAll((node) => node.type === "th" || node.type === "td")
-            .map(textOf)
-        );
     const head = ["", "Count", "Queue time", "Repo"];
     cell.at(27);
     expect(cell.readout()).toContain("linux.2xlarge1.5h");
-    expect(table()).toEqual([
+    expect(table(renderer)).toEqual([
       head,
       ["Started", "40", "10.0m", "pytorch"],
       ["Never started", "1", "20.0m", "meta-pytorch/monarch"],
@@ -1098,7 +1142,7 @@ describe("the /metrics page", () => {
     ]);
     cell.at(22);
     expect(cell.readout()).toContain("linux.2xlarge2.0h");
-    expect(table()).toEqual([
+    expect(table(renderer)).toEqual([
       head,
       ["Started", "12", "2.0h", "pytorch"],
       ["Never started", "0", "—", "—"],
@@ -1106,7 +1150,7 @@ describe("the /metrics page", () => {
     ]);
     cell.at(21);
     expect(cell.readout()).toContain("linux.2xlargeno queue");
-    expect(table()).toEqual([
+    expect(table(renderer)).toEqual([
       head,
       ["Started", "0", "—", "—"],
       ["Never started", "0", "—", "—"],
@@ -1159,7 +1203,6 @@ describe("the /metrics page", () => {
               {
                 granularity_bucket: "2026-12-11T07:00:00Z",
                 before_range: 0,
-                commits: 1,
                 reverts: 0,
                 pushes: 1,
                 first_push: "2026-12-11T07:10:00Z",
@@ -1325,7 +1368,7 @@ describe("the /metrics page", () => {
   const held = (renderer: ReactTestRenderer) =>
     pickers(renderer).map((picker) => picker.props.value.toISOString());
   const rangeAsked = () => {
-    const { startTime, stopTime } = asked("master_commit_red_historical").at(
+    const { startTime, stopTime } = asked("main_commit_status_historical").at(
       -1
     )!.params;
     return [startTime, stopTime];
@@ -1374,7 +1417,7 @@ describe("the /metrics page", () => {
   const written = () => mockReplace.mock.calls.at(-1)![0].query;
   const startsAsked = () => [
     ...new Set(
-      asked("master_commit_red_historical").map(
+      asked("main_commit_status_historical").map(
         (question) => question.params.startTime
       )
     ),
@@ -1388,9 +1431,11 @@ describe("the /metrics page", () => {
     ]);
     expect(rangeAsked()).toEqual(["2026-11-11T08:00:00.000", STOP_7D]);
     expect(startsAsked()).toEqual(["2026-11-11T08:00:00.000"]);
-    expect(reading(renderer, "# commits").props["aria-label"]).toContain(
-      "Last 12h"
-    );
+    expect(
+      reading(renderer, "Commits on main", "Commits on main").props[
+        "aria-label"
+      ]
+    ).toContain("Last 12h");
     expect(captions(renderer, "Reverts")).toEqual(["Total in the last 12h"]);
     expect(titles(parts(renderer))).toContain("PR landing timep90");
     expect(titles(parts(renderer))).not.toContain("PR landing timeavg");
@@ -1403,12 +1448,15 @@ describe("the /metrics page", () => {
       "Time Range: Year to Date",
       "Percentile: avg",
     ]);
-    expect(asked("master_commit_red_historical").at(-1)!.params).toEqual({
+    expect(asked("main_commit_status_historical").at(-1)!.params).toEqual({
       startTime: "2026-01-01T00:00:00.000",
       stopTime: "2026-12-12T00:00:00.000",
       granularity: "day",
+      workflowNames: ["lint", "pull", "trunk", "linux-aarch64", "docs-build"],
     });
-    expect(reading(year, "# commits").props["aria-label"]).toContain("Last 7d");
+    expect(
+      reading(year, "Commits on main", "Commits on main").props["aria-label"]
+    ).toContain("Last 7d");
     expect(captions(year, "Reverts")).toEqual(["Total in the last 7d"]);
     act(() => year.unmount());
 

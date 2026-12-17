@@ -1,6 +1,5 @@
 import {
   commitFates,
-  commitRed,
   disabledTests,
   disabledTestsStart,
   forceMerges,
@@ -124,19 +123,21 @@ describe("query rows as the page's charts", () => {
       red: number,
       flaky: number,
       pending: number,
-      green: number
+      green: number,
+      no_ci = 0
     ) => ({
       granularity_bucket: at(hours),
       red,
       flaky,
       pending,
       green,
-      total: red + flaky + pending + green,
+      no_ci,
+      total: red + flaky + pending + green + no_ci,
     });
     const fates = commitFates(
       [
         fate(0, 1, 0, 0, 2),
-        fate(2, 0, 1, 0, 1),
+        fate(2, 0, 1, 0, 1, 2),
         fate(3, 2, 0, 0, 0),
         fate(47, 0, 0, 4, 1),
         fate(48, 9, 9, 9, 9), // outside range
@@ -146,49 +147,15 @@ describe("query rows as the page's charts", () => {
     expect(fates.series.red.slice(0, 2)).toEqual([1, 2]);
     expect(fates.series.green.slice(0, 2)).toEqual([3, 0]);
     expect(fates.series.pending[15]).toBe(4);
-    expect(fates.total).toEqual({
-      green: 4,
-      flaky: 1,
-      red: 3,
-      pending: 4,
-      all: 12,
+    expect(fates.series.none.slice(0, 2)).toEqual([2, 0]);
+    expect(fates.latest).toEqual({ all: 5, finished: 1, red: 0, flaky: 0 });
+    expect(fates.total).toEqual({ all: 14, finished: 8, red: 3, flaky: 1 });
+    expect(commitFates([], range).latest).toEqual({
+      all: 0,
+      finished: 0,
+      red: 0,
+      flaky: 0,
     });
-  });
-
-  test("% commits red: broken trunk and flaky, by the tiles' rule", () => {
-    const { red, flaky } = commitRed(
-      [
-        {
-          granularity_bucket: at(0),
-          commits: 4,
-          broken_trunk_red: 1,
-          any_red: 2,
-        },
-        {
-          granularity_bucket: at(1),
-          commits: 6,
-          broken_trunk_red: 2,
-          any_red: 2,
-        },
-        {
-          granularity_bucket: at(9),
-          commits: 10,
-          broken_trunk_red: 0,
-          any_red: 5,
-        },
-      ],
-      range
-    );
-    // 3/20 broke trunk (last attempt); (9 - 3)/20 = 30% were flaky only.
-    expect(red.figure).toBeCloseTo(15);
-    expect(red.hits).toBe(3);
-    expect(red.of).toBe(20);
-    expect(flaky.figure).toBeCloseTo(30);
-    expect(red.values[0]).toBeCloseTo(30);
-    expect(red.counts[0]).toBe(10);
-    expect(flaky.values[3]).toBeCloseTo(50);
-    expect(red.values[1]).toBeNull();
-    expect(commitRed([], range).red.figure).toBeNull();
   });
 
   test("force merges, the retry rate and the rollover: a share of each bucket's and of the range's", () => {
@@ -239,11 +206,10 @@ describe("query rows as the page's charts", () => {
     expect(lf.figure).toBe(25);
   });
 
-  test("pushes to main: commits, reverts and the longest time without a push", () => {
+  test("reverts and the longest time without a push to main", () => {
     const push = (hours: number, values: object = {}) => ({
       granularity_bucket: at(Math.floor(hours)),
       before_range: 0,
-      commits: 1,
       reverts: 0,
       pushes: 1,
       first_push: at(hours),
@@ -253,9 +219,8 @@ describe("query rows as the page's charts", () => {
     });
     const pushes = mainPushes(
       [
-        push(-1, { before_range: 1, commits: 0, pushes: 1 }),
+        push(-1, { before_range: 1, reverts: 1 }),
         push(2, {
-          commits: 5,
           reverts: 1,
           pushes: 2,
           last_push: at(2.5),
@@ -265,10 +230,8 @@ describe("query rows as the page's charts", () => {
       ],
       range
     );
-    expect(pushes.totalCommits).toBe(6);
     expect(pushes.totalReverts).toBe(1);
-    expect(pushes.totalPushes).toBe(3);
-    expect(pushes.commits.slice(0, 4)).toEqual([5, 0, 0, 1]);
+    expect(pushes.reverts.slice(0, 4)).toEqual([1, 0, 0, 0]);
     // Bucket 0 [0,3): -1h -> 2h = 3h. Bucket 1 [3,6): 2.5h -> 6h = 3.5h.
     // Bucket 3 [9,12): 2.5h -> 10h = 7.5h. Bucket 15 [45,48): 10h -> 48h = 38h.
     expect(pushes.longestWait[0]).toBe(3 * HOUR);

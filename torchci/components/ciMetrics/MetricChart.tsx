@@ -414,11 +414,8 @@ export type Unit = "count" | "pct";
 export interface StackSeries {
   swatch: string;
   label: string;
-  title?: string;
   total: number;
   series: number[];
-  // Omit from readout when the bucket count is 0.
-  optional?: boolean;
 }
 
 export function StackChart({
@@ -432,7 +429,6 @@ export function StackChart({
   onUnit,
   fills = false,
   flow = false,
-  shareChip,
 }: {
   range: MetricsRange;
   plotId: string;
@@ -446,8 +442,6 @@ export function StackChart({
   onUnit: (_unit: Unit) => void;
   fills?: boolean;
   flow?: boolean;
-  // Override hover chip in % mode.
-  shareChip?: (_i: number, _total: number) => string;
 }) {
   const n = range.n;
   const filling = fillingOf(range, fills);
@@ -469,26 +463,19 @@ export function StackChart({
           fill="edge"
           filling={filling.count}
           mark={(i) => ({
-            chip: !totals[i]
-              ? ""
-              : share && shareChip
-              ? shareChip(i, totals[i])
-              : amount(totals[i]),
+            chip: totals[i] ? amount(totals[i]) : "",
           })}
           readout={(i) => ({
             // Total first, then parts top-down to match the stack.
             rows: [
               { label: what, value: amount(totals[i]) },
-              ...[...parts]
-                .reverse()
-                .filter((part) => !part.optional || part.series[i] > 0)
-                .map(
-                  (part): ReadoutRow => ({
-                    swatch: part.swatch,
-                    label: part.label,
-                    value: said(part.series[i], totals[i]),
-                  })
-                ),
+              ...[...parts].reverse().map(
+                (part): ReadoutRow => ({
+                  swatch: part.swatch,
+                  label: part.label,
+                  value: said(part.series[i], totals[i]),
+                })
+              ),
             ],
             note: filling.note(i),
           })}
@@ -510,7 +497,6 @@ export function StackChart({
             swatch={part.swatch}
             label={part.label}
             value={amount(part.total)}
-            title={part.title}
           />
         ))}
         {filling.count > 0 && (

@@ -1,4 +1,9 @@
-import { metricBounds, MetricId, METRICS } from "lib/ciMetrics/metrics";
+import {
+  COMMIT_RATE_LIMIT,
+  metricBounds,
+  MetricId,
+  METRICS,
+} from "lib/ciMetrics/metrics";
 import {
   dotsScale,
   gridOf,
@@ -207,14 +212,14 @@ describe("the page's limits and warnings", () => {
   test("the others turn yellow three quarters of the way to their limit", () => {
     // Explicit warning overrides the 3/4 rule.
     expect(marks("lag")).toEqual([4, 6]);
-    expect(marks("red")).toEqual([15, 20]);
-    expect(marks("flaky")).toEqual([15, 20]);
+    expect(COMMIT_RATE_LIMIT).toBe(20);
+    expect(nearOf(COMMIT_RATE_LIMIT)).toBe(15);
     // Time to Red Signal has a limit at p90 alone.
     expect(marks("ttrs", "p90")).toEqual([37.5, 50]);
     expect(marks("ttrs", "p50")).toEqual([null, null]);
     // A weekly limit cannot be applied to a single interval.
     expect(marks("reverts")).toEqual([null, null]);
-    expect(marks("commits")).toEqual([null, null]);
+    expect(marks("commits_chart")).toEqual([null, null]);
     expect(marks("disabled")).toEqual([null, null]);
   });
 

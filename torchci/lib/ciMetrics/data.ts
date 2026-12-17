@@ -48,7 +48,7 @@ function sumsOf<Field extends string>(
   return sums;
 }
 
-/* ── Commits red on main: what became of each commit ── */
+/* ── Commits on main ── */
 
 interface CommitFateRow {
   granularity_bucket: string;
@@ -56,31 +56,38 @@ interface CommitFateRow {
   flaky: number;
   pending: number;
   green: number;
+  no_ci: number;
   total: number;
 }
 
-export const FATES = ["green", "flaky", "red", "pending"] as const;
-type Fate = (typeof FATES)[number];
+export const FATES = ["green", "flaky", "red", "none", "pending"] as const;
+export type Fate = (typeof FATES)[number];
 
-interface CommitFates {
-  series: Record<Fate, number[]>;
-  total: Record<Fate, number> & { all: number };
-}
-
-export function commitFates(
-  rows: CommitFateRow[],
-  range: MetricsRange
-): CommitFates {
-  const series = sumsOf(rows, range, FATES);
-  const total = {
-    green: sum(series.green),
-    flaky: sum(series.flaky),
-    red: sum(series.red),
-    pending: sum(series.pending),
-    all: 0,
+export function commitFates(rows: CommitFateRow[], range: MetricsRange) {
+  const { no_ci, total, ...graded } = sumsOf(rows, range, [
+    "green",
+    "flaky",
+    "red",
+    "pending",
+    "no_ci",
+    "total",
+  ]);
+  // The stack counts every commit. Only finished heads enter either rate.
+  const summarize = (read: (_values: number[]) => number) => {
+    const red = read(graded.red);
+    const flaky = read(graded.flaky);
+    return {
+      all: read(total),
+      finished: read(graded.green) + red + flaky,
+      red,
+      flaky,
+    };
   };
-  total.all = total.green + total.flaky + total.red + total.pending;
-  return { series, total };
+  return {
+    series: { ...graded, none: no_ci },
+    latest: summarize((values) => values[range.n - 1]),
+    total: summarize(sum),
+  };
 }
 
 /* ── A share or a statistic per bucket, with what stands behind it ── */
@@ -110,33 +117,6 @@ function rateSeries(counts: number[], hits: number[]): RateSeries {
     hitsByBucket: hits,
     of,
     hits: k,
-  };
-}
-
-interface CommitRedRow {
-  granularity_bucket: string;
-  commits: number;
-  broken_trunk_red: number;
-  any_red: number;
-}
-
-// Matching master_commit_red_avg: broken trunk is red on the last attempt,
-// flaky is red on any earlier attempt and not on the last.
-export function commitRed(
-  rows: CommitRedRow[],
-  range: MetricsRange
-): { red: RateSeries; flaky: RateSeries } {
-  const { commits, broken_trunk_red, any_red } = sumsOf(rows, range, [
-    "commits",
-    "broken_trunk_red",
-    "any_red",
-  ]);
-  return {
-    red: rateSeries(commits, broken_trunk_red),
-    flaky: rateSeries(
-      commits,
-      any_red.map((any, i) => any - broken_trunk_red[i])
-    ),
   };
 }
 
@@ -256,12 +236,11 @@ export function lfRollover(
   return rateSeries(jobs, lf_jobs);
 }
 
-/* ── Pushes to main: # commits, # reverts, and the time between pushes ── */
+/* ── Reverts and time between pushes to main ── */
 
 interface MainPushesRow {
   granularity_bucket: string;
   before_range: number;
-  commits: number;
   reverts: number;
   pushes: number;
   first_push: string;
@@ -270,11 +249,8 @@ interface MainPushesRow {
 }
 
 interface MainPushes {
-  commits: number[];
   reverts: number[];
-  totalCommits: number;
   totalReverts: number;
-  totalPushes: number;
   // Longest gap without a push per bucket (seconds), including waits still
   // running at the bucket's end; null if no push is known before then.
   longestWait: Series;
@@ -287,10 +263,10 @@ export function mainPushes(
   range: MetricsRange,
   readAt: number = Infinity
 ): MainPushes {
-  const { commits, reverts, pushes } = sumsOf(
+  const { reverts } = sumsOf(
     rows.filter((row) => Number(row.before_range) !== 1),
     range,
-    ["commits", "reverts", "pushes"]
+    ["reverts"]
   );
   const longestWait = nulls(range.n);
   // Rows with a push, oldest first (last push before the range, then in-range).
@@ -325,14 +301,7 @@ export function mainPushes(
     if (lastPush !== null) widen(end - lastPush);
     longestWait[i] = worst;
   }
-  return {
-    commits,
-    reverts,
-    totalCommits: sum(commits),
-    totalReverts: sum(reverts),
-    totalPushes: sum(pushes),
-    longestWait,
-  };
+  return { reverts, totalReverts: sum(reverts), longestWait };
 }
 
 /* ── # disabled tests ── */

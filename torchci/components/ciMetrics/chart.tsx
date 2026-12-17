@@ -277,6 +277,8 @@ interface HoverMark {
   // Line y in percent from plot top.
   y?: number | null;
   level?: Level;
+  // Internal edges of a stacked area, each in its band's colour.
+  dots?: { y: number | null; color: string }[];
   // Column height in percent.
   col?: number | null;
 }
@@ -320,7 +322,14 @@ function HoverMarks({
         className={cx(s.hand, slot && s.handSlot, on && s.handOn)}
         style={{ left }}
       />
-      {!slot && (
+      {at.dots?.map((dot) => (
+        <i
+          key={dot.color}
+          className={cx(s.hdot, on && dot.y !== null && s.hdotOn)}
+          style={{ left, top: percent(dot.y ?? 50), background: dot.color }}
+        />
+      ))}
+      {!slot && !at.dots && (
         <i
           className={cx(
             s.hdot,
@@ -386,6 +395,7 @@ export function FillZone({
 export function Plot({
   range,
   plotId,
+  label,
   className,
   under = "weekends",
   fill,
@@ -399,6 +409,7 @@ export function Plot({
 }: {
   range: MetricsRange;
   plotId: string;
+  label?: string;
   className?: string;
   under?: "weekends" | "days";
   // How the trailing `filling` buckets are drawn (see FillZone).
@@ -413,10 +424,12 @@ export function Plot({
   children: ReactNode;
 }) {
   const n = range.n;
-  const pointer = usePlotPointer(plotId, n, (i) => ({
-    time: bucketText(range, i),
-    ...readout(i),
-  }));
+  const pointer = usePlotPointer(
+    plotId,
+    n,
+    (i) => ({ time: bucketText(range, i), ...readout(i) }),
+    label
+  );
   return (
     <div
       className={cx(s.plot, className)}
@@ -440,7 +453,7 @@ export function Plot({
 
 /* ── Marks ── */
 
-const svgBox = (n: number) => ({
+export const svgBox = (n: number) => ({
   viewBox: `0 0 ${n} 100`,
   preserveAspectRatio: "none" as const,
   "aria-hidden": true,

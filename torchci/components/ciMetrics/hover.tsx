@@ -4,7 +4,9 @@
 import {
   createContext,
   FocusEvent,
+  MouseEvent,
   PointerEvent,
+  KeyboardEvent as ReactKeyboardEvent,
   ReactNode,
   RefObject,
   useContext,
@@ -29,7 +31,7 @@ export interface ReadoutTable {
   // A column of names (`text`) is set left; one of figures, right.
   head: { label: string; text?: boolean }[];
   // A row that holds nothing (a count of zero) is `faint`.
-  rows: { cells: string[]; faint?: boolean }[];
+  rows: { cells: string[]; faint?: boolean; swatch?: string }[];
 }
 
 // Readout payload; limits are shown on the plot, never repeated here.
@@ -213,29 +215,59 @@ function useRelease(store: HoverStore, owner: unknown) {
 export function usePlotPointer(
   plot: string,
   n: number,
-  readout: (_i: number) => ReadoutContent
+  readout: (_i: number) => ReadoutContent,
+  label?: string
 ) {
   const { store } = useHover();
   useRelease(store, plot);
+  const focusAt = (el: HTMLElement, index: number) => {
+    const box = boxOf(el);
+    const i = Math.max(0, Math.min(n - 1, index));
+    const x = box.left + ((i + 0.5) * box.width) / n;
+    store.point(plot, i, { x, y: box.top + box.height / 2, box }, () =>
+      readout(i)
+    );
+  };
+  const point = (event: MouseEvent<HTMLElement>) => {
+    // A plot inside a card that answers the pointer itself answers first.
+    event.stopPropagation();
+    const box = boxOf(event.currentTarget);
+    // A plot with no box (hidden at this width) has no bucket anywhere.
+    if (!box.width || n <= 0) return store.clear();
+    const i = Math.max(
+      0,
+      Math.min(n - 1, Math.floor(((event.clientX - box.left) / box.width) * n))
+    );
+    store.point(plot, i, { x: event.clientX, y: event.clientY, box }, () =>
+      readout(i)
+    );
+  };
   return {
-    onPointerMove: (event: PointerEvent<HTMLElement>) => {
-      // A plot inside a card that answers the pointer itself answers first.
-      event.stopPropagation();
-      const box = boxOf(event.currentTarget);
-      // A plot with no box (hidden at this width) has no bucket anywhere.
-      if (!box.width || n <= 0) return store.clear();
-      const i = Math.max(
-        0,
-        Math.min(
-          n - 1,
-          Math.floor(((event.clientX - box.left) / box.width) * n)
-        )
-      );
-      store.point(plot, i, { x: event.clientX, y: event.clientY, box }, () =>
-        readout(i)
-      );
+    onPointerMove: point,
+    onPointerLeave: (event?: PointerEvent<HTMLElement>) => {
+      if (!label || event?.pointerType !== "touch") store.release(plot);
     },
-    onPointerLeave: () => store.clear(),
+    ...(label && {
+      role: "group",
+      tabIndex: 0,
+      "aria-label": label,
+      onClick: point,
+      onFocus: (event: FocusEvent<HTMLElement>) => {
+        if (event.currentTarget.matches(":focus-visible"))
+          focusAt(event.currentTarget, n - 1);
+      },
+      onBlur: () => store.release(plot),
+      onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const step = event.key === "ArrowLeft" ? -1 : 1;
+        const held = store.plot === plot ? store.index : null;
+        focusAt(
+          event.currentTarget,
+          held === null ? (step > 0 ? 0 : n - 1) : held + step
+        );
+      },
+    }),
   };
 }
 
@@ -345,6 +377,9 @@ function TipTable({ table }: { table: ReadoutTable }) {
             {row.cells.map((cell, j) =>
               j === 0 ? (
                 <th key={j} scope="row" className={side(j)}>
+                  {row.swatch && (
+                    <i className={`${s.sw} ${row.swatch}`} aria-hidden />
+                  )}
                   {cell}
                 </th>
               ) : (
