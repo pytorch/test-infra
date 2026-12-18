@@ -37,7 +37,7 @@ def test_the_diff_step_writes_the_validated_base_ref_to_its_outputs():
 
 
 def test_the_review_job_exposes_the_diff_steps_base_ref():
-    assert _JOBS["review"]["outputs"] == {"base_ref": "${{ steps.diff.outputs.base_ref }}"}
+    assert _JOBS["review"]["outputs"]["base_ref"] == "${{ steps.diff.outputs.base_ref }}"
 
 
 def test_the_record_job_passes_the_review_jobs_base_ref_to_the_verdict_through_the_environment():

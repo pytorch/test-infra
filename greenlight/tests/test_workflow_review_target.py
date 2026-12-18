@@ -55,6 +55,11 @@ _TARGET_INPUT_ENV = {
 }
 _EXPORTED_OUTPUTS = {"repo": "${{ steps.target.outputs.repo }}", "drci_poke": "${{ steps.target.outputs.drci_poke }}"}
 _EXPORTING_JOBS = ("announce_start", "review")
+# The review job's other export, pinned with the verdict's --base-ref in test_review_workflow_base_ref.py.
+_OTHER_OUTPUTS: dict[str, dict[str, str]] = {
+    "announce_start": {},
+    "review": {"base_ref": "${{ steps.diff.outputs.base_ref }}"},
+}
 _RECORD_MINT_GATE = "always() && steps.target.outcome == 'success'"
 _CONCURRENCY_GROUP = (
     "${{ (github.event.inputs.repo == '' || github.event.inputs.repo == 'pytorch/pytorch') && "
@@ -202,8 +207,9 @@ def test_review_checks_out_only_the_validated_repo() -> None:
 
 @pytest.mark.parametrize("job", _EXPORTING_JOBS)
 def test_job_exports_the_validated_target(job: str) -> None:
-    assert JOBS[job].get("outputs") == _EXPORTED_OUTPUTS, _target_drift(
-        f"job {job} exports {JOBS[job].get('outputs')}, not {_EXPORTED_OUTPUTS}."
+    expected = {**_OTHER_OUTPUTS[job], **_EXPORTED_OUTPUTS}
+    assert JOBS[job].get("outputs") == expected, _target_drift(
+        f"job {job} exports {JOBS[job].get('outputs')}, not {expected}."
     )
 
 
