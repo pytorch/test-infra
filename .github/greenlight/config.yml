@@ -1,0 +1,5 @@
+# GreenLight settings: https://github.com/pytorch/test-infra/blob/main/greenlight/REPOS.md
+status_comment: greenlight
+safety: gate
+eligibility: write_permission
+mode: shadow

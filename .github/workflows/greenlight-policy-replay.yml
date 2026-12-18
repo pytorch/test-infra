@@ -93,7 +93,7 @@ jobs:
       - name: Checkout test-infra
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          fetch-depth: 1
+          path: test-infra
           persist-credentials: false
 
       - name: Resolve the pull request and its merge base
@@ -105,11 +105,11 @@ jobs:
           IN_PR_NUMBER: ${{ inputs.pr_number }}
           IN_HEAD_SHA: ${{ inputs.head_sha }}
           POLICY_DIR: ${{ github.workspace }}/.github/greenlight
-        run: bash .github/scripts/greenlight_policy_replay_plan.sh
+        run: bash test-infra/.github/scripts/greenlight_policy_replay_plan.sh
 
       - name: Check the PR's GreenLight config and policy at its head
         if: steps.resolve.outputs.mode == 'external' && steps.resolve.outputs.pr_number != ''
-        uses: ./.github/actions/greenlight-config-check
+        uses: ./test-infra/.github/actions/greenlight-config-check
         with:
           repo: ${{ steps.resolve.outputs.target_repo }}
 

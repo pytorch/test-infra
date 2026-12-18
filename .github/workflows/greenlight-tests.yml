@@ -65,6 +65,8 @@ jobs:
       - name: Type-check
         run: just typecheck
       - name: Test
+        env:
+          GREENLIGHT_SKILL_PATH: ${{ github.workspace }}/.github/greenlight/SKILL.md
         run: just test
       - name: Fetch pytorch/pytorch's review policy
         run: |
