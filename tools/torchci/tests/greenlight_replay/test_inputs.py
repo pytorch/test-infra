@@ -11,6 +11,7 @@ inputs rather than correcting them, and a "fixed" filter would make every replay
 differ from the run it claims to reproduce.
 """
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -20,7 +21,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from torchci.greenlight_replay import inputs as inputs_mod, workflow as workflow_mod
+from torchci.greenlight_replay import (
+    inputs as inputs_mod,
+    policy_declines,
+    workflow as workflow_mod,
+)
 from torchci.greenlight_replay.inputs import build_inputs
 from torchci.greenlight_replay.policy import GIT_REF_PATTERN, Policy
 
@@ -38,6 +43,8 @@ BEFORE = "2026-08-30T10:00:00Z"
 AFTER = "2026-09-02T10:00:00Z"
 
 DIFF = b"diff --git a/a.py b/a.py\n+one\n-two\n"
+
+SHIPPED_HOOKS = Path(__file__).resolve().parents[4] / ".claude/hooks/greenlight"
 
 
 def completed(stdout=b"", returncode=0, stderr=b""):
@@ -128,6 +135,8 @@ class InputsTestCase(unittest.TestCase):
         base_ref=GHSTACK_BASE_REF,
         cutoff=CUTOFF,
         gh_version=(2, 93, 0),
+        policy_missing=False,
+        tree_declines=True,
     ):
         with mock.patch.object(inputs_mod, RUN_SEAM, side_effect=gh), mock.patch.object(
             inputs_mod, GH_VERSION_SEAM, return_value=gh_version
@@ -140,6 +149,8 @@ class InputsTestCase(unittest.TestCase):
                 cutoff,
                 self.run_dir,
                 policy or make_policy(),
+                tree_declines=tree_declines,
+                policy_missing=policy_missing,
             )
 
     def build_logging(self, level, gh, **kwargs):
@@ -262,6 +273,121 @@ class SizeGateTest(InputsTestCase):
         result = self.build(gh)
         self.assertEqual(result.diff_lines, 2)
         self.assertEqual(result.diff_bytes, 13)
+
+
+class FileCapTest(InputsTestCase):
+    """The file cap counts the diff's file headers, as the workflow's grep does."""
+
+    def test_one_file_over_the_file_cap_is_a_breach(self):
+        two_files = DIFF + b"diff --git a/b.py b/b.py\n+three\n"
+        for cap, too_large in ((2, False), (1, True)):
+            with self.subTest(cap=cap):
+                policy = dataclasses.replace(make_policy(), max_diff_files=cap)
+                result = self.build(FakeGh(diff=two_files), policy=policy)
+                self.assertEqual(result.too_large, too_large)
+
+    def test_a_policy_without_a_file_cap_declines_on_lines_and_bytes_alone(self):
+        many = b"".join(b"diff --git a/%d b/%d\n" % (n, n) for n in range(300))
+        self.assertFalse(self.build(FakeGh(diff=many)).too_large)
+
+
+class DeterministicDeclineTest(InputsTestCase):
+    """A repo-aware tree's self-change and no-policy declines, in the workflow's order,
+    with nothing read for the stack of a pull request no model will review."""
+
+    TOUCHING = (
+        b"diff --git a/.github/greenlight/SKILL.md b/.github/greenlight/SKILL.md\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.read_back = mock.MagicMock(return_value=(None, None))
+        patched = mock.patch.object(inputs_mod, "read_back", self.read_back)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def repo_aware(self, **caps):
+        return dataclasses.replace(
+            make_policy(**caps),
+            root=Path(self._tmp.name),
+            repo_aware=True,
+            stage_policy_script=SHIPPED_HOOKS / policy_declines.STAGE_POLICY_FILENAME,
+            no_policy_verdict={
+                "status": "NO_LAND",
+                "reason": "review_error",
+                "message": "-",
+            },
+        )
+
+    def test_a_change_to_the_greenlight_directory_gets_the_self_change_verdict(self):
+        for missing in (False, True):
+            with self.subTest(policy_missing=missing):
+                result = self.build(
+                    FakeGh(diff=self.TOUCHING),
+                    policy=self.repo_aware(),
+                    policy_missing=missing,
+                )
+                self.assertFalse(result.too_large)
+                self.assertEqual(
+                    result.canned_verdict, policy_declines.SELF_CHANGE_VERDICT
+                )
+        self.read_back.assert_not_called()
+
+    def test_a_missing_policy_gets_the_trees_no_policy_verdict(self):
+        policy = self.repo_aware()
+        result = self.build(FakeGh(), policy=policy, policy_missing=True)
+        self.assertEqual(result.canned_verdict, policy.no_policy_verdict)
+        self.read_back.assert_not_called()
+        self.assertIsNotNone(result.metadata_path)
+
+    def test_the_size_gate_declines_first(self):
+        result = self.build(
+            FakeGh(diff=self.TOUCHING),
+            policy=self.repo_aware(max_diff_lines=0),
+            policy_missing=True,
+        )
+        self.assertTrue(result.too_large)
+        self.assertIsNone(result.canned_verdict)
+
+    def test_anything_else_is_reviewed_with_its_stack(self):
+        result = self.build(FakeGh(), policy=self.repo_aware())
+        self.assertIsNone(result.canned_verdict)
+        self.read_back.assert_called_once()
+
+    def test_without_tree_declines_the_trees_script_never_runs(self):
+        marker = Path(self._tmp.name) / "ran"
+        script = Path(self._tmp.name) / policy_declines.STAGE_POLICY_FILENAME
+        script.write_text(
+            f"import pathlib\npathlib.Path({str(marker)!r}).touch()\nprint('true')\n",
+            encoding="utf-8",
+        )
+        policy = dataclasses.replace(self.repo_aware(), stage_policy_script=script)
+        result = self.build(
+            FakeGh(diff=self.TOUCHING),
+            policy=policy,
+            policy_missing=True,
+            tree_declines=False,
+        )
+        self.assertFalse(marker.exists())
+        self.assertIsNone(result.canned_verdict)
+        self.read_back.assert_called_once()
+        result = self.build(FakeGh(diff=self.TOUCHING), policy=policy)
+        self.assertTrue(marker.exists())
+        self.assertEqual(result.canned_verdict, policy_declines.SELF_CHANGE_VERDICT)
+
+    def test_without_tree_declines_the_size_gate_still_declines(self):
+        result = self.build(
+            FakeGh(), policy=self.repo_aware(max_diff_lines=0), tree_declines=False
+        )
+        self.assertTrue(result.too_large)
+        self.read_back.assert_not_called()
+
+    def test_a_legacy_tree_declines_neither(self):
+        result = self.build(
+            FakeGh(diff=self.TOUCHING), policy=make_policy(), policy_missing=True
+        )
+        self.assertIsNone(result.canned_verdict)
+        self.read_back.assert_called_once()
 
 
 class CommentFilterTest(InputsTestCase):
@@ -483,6 +609,7 @@ class DiffStepBaseRefTest(unittest.TestCase):
                     "LC_ALL": locale,
                     "BASE_REF": base_ref,
                     "GH_CALLS": str(calls),
+                    "REPO": "pytorch/pytorch",
                     "PR_NUMBER": str(PR_NUMBER),
                     "HEAD_SHA": HEAD_SHA,
                     "GITHUB_OUTPUT": str(outputs),

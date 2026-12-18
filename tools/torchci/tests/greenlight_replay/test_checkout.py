@@ -16,6 +16,7 @@ from replay_runner_fixtures import ScratchTestCase
 from torchci.greenlight_replay.checkout import (
     GitError,
     PYTORCH_CHECKOUT_DIRNAME,
+    require_dirname,
     WorktreePool,
 )
 from torchci.greenlight_replay.trusted_skills import (
@@ -192,6 +193,27 @@ class TestSlotLayout(PoolTestCase):
         self.addCleanup(self.pool.release, worktree)
         self.assertTrue((worktree / "torch" / "one.py").is_file())
         self.assertFalse((worktree / "torch" / "two.py").exists())
+
+    def test_another_repos_checkout_sits_in_the_directory_named_for_it(self):
+        pool = WorktreePool(
+            self.root / "other.git",
+            slots=1,
+            repo_url=f"file://{self.origin}",
+            checkout_dirname="target",
+        )
+        pool.ensure_clone()
+        worktree = pool.acquire(self.second)
+        self.addCleanup(pool.release, worktree)
+        self.assertEqual(worktree.name, "target")
+        self.assertEqual(WorktreePool.workspace_of(worktree), worktree.parent)
+        self.assertTrue((worktree / "torch" / "two.py").is_file())
+
+    def test_a_directory_restrict_read_would_refuse_is_refused(self):
+        for name in ("", ".", "..", ".git", ".GIT", "-x", "a/b", "a\\b", "a\0b"):
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    WorktreePool(self.root / "bad.git", slots=1, checkout_dirname=name)
+        self.assertEqual(require_dirname("target"), "target")
 
 
 class TestSlotReuse(PoolTestCase):

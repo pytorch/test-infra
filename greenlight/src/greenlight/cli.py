@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from greenlight import drci_poke, gate_check, repo_config, repo_scan, verdict
+from greenlight import drci_poke, gate_check, repo_config, repo_scan, verdict, workflow_target
 from greenlight.config import Config
 from greenlight.constants import (
     BOT_LOGIN_SUFFIX,
@@ -223,6 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo", type=validate_repo, required=True, help="owner/name of the repository the file belongs to"
     )
     gate_check.add_parser(subparsers)
+    workflow_target.add_parser(subparsers)
     return parser
 
 
@@ -320,6 +321,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_check_config(args)
     if args.command == "gate-check":
         return gate_check.run(args)
+    if args.command == "target":
+        return workflow_target.run(args)
     try:
         config = _config_from_args(args)
         configure_logging(config.log_level)

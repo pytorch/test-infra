@@ -27,7 +27,8 @@ cohort in one repo its own `.github/greenlight/config.yml` configures ([REPOS.md
 below) and, for each one, computes its fingerprint
 (`eval_hash`), reads the PR's latest recorded state from ClickHouse
 `misc.greenlight_pr_state`, and dispatches the reviewer workflow
-(`greenlight-pr-review.yml` on `pytorch/test-infra`) for eligible PRs that are new or changed since
+(`greenlight-pr-review.yml` on `pytorch/test-infra`, with the PR's repo as its `repo` input; see
+"Reviewing a repo's PRs") for eligible PRs that are new or changed since
 their last review. A reverted PR is dropped from every path, permanently: greenlight revokes its
 own approving review, records a `REVERTED` row, and never reviews the PR again. A PR counts as
 reverted once it carries the `Reverted` label (matched case-insensitively) or has ever recorded a
@@ -449,7 +450,7 @@ unprefixed `BOT_LOGIN`:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BOT_LOGIN` | unset | The App's own `<slug>[bot]` login. Author-scopes the `--pr` recheck-refusal comment, and picks out greenlight's own approvals to revoke on a reverted or ineligible PR. Must be App-shaped when set; either revocation refuses the whole scan without it |
-| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token used by `review` and `verdict`; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra`, Contents: read on the scanned repo (its `.github/greenlight/config.yml`), PR write on the scanned repo (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels), and org Members: read (`read:org`) to expand `merge_rules.yaml` team refs; `verdict` needs PR write (its approval, dismissal and `GL/*` label), plus Contents: read on the PR's repo and Members: read on the `pytorch` org for its merge-rule check |
+| `PYTORCH_GREENLIGHT_GITHUB_TOKEN` | unset | GitHub token used by `review`, `verdict` and `target --strict`; `review` needs Actions: write (`workflow_dispatch`) on `pytorch/test-infra`, Contents: read on the scanned repo (its `.github/greenlight/config.yml`), PR write on the scanned repo (to revoke its approval on a reverted or ineligible PR and to set the `GL/*` labels), and org Members: read (`read:org`) to expand `merge_rules.yaml` team refs; `verdict` needs PR write (its approval, dismissal and `GL/*` label), plus Contents: read on the PR's repo and Members: read on the `pytorch` org for its merge-rule check; `target --strict` on any repo but `pytorch/pytorch` only reads that public repo's metadata and `.github/greenlight/config.yml` (the reviewer workflow passes the job's read-only `GITHUB_TOKEN`) |
 | `PYTORCH_GREENLIGHT_INTERVAL_SECONDS` | `60` | Seconds between iterations in `--loop` mode |
 | `PYTORCH_GREENLIGHT_LOG_LEVEL` | `INFO` | Logging level (e.g. `INFO`, `DEBUG`) |
 | `PYTORCH_GREENLIGHT_LOCK_PATH` | unset | Lock file path guarding against concurrent runs (unset = no lock) |
@@ -569,10 +570,19 @@ asset is present before pinning a tag.
 
 Create the [`GL/*` labels](STATUS_LABELS.md) in each served repo before merging code that writes them.
 
+## Reviewing a repo's PRs
+
+The scan dispatches the reviewer workflow (`greenlight-pr-review.yml`) with the PR's repo as its
+`repo` input for any repo but `pytorch/pytorch`, which it omits (an empty `repo` means
+`pytorch/pytorch`; `dispatch.py`). [REPOS.md](REPOS.md#reviewing-a-repos-prs) describes the input check
+each of its jobs runs first, the tokens and checkouts it uses, and the canned NO_LAND declines it
+writes before the model.
+
 ## Reviewer checkout sanitizing
 
-The reviewer workflow (`greenlight-pr-review.yml`) checks the PR's `pytorch/pytorch` tree
-out under `./pytorch`, which is untrusted: a PR could plant AI-assistant instruction files
+The reviewer workflow (`greenlight-pr-review.yml`) checks the PR's tree out under `./pytorch`
+(`./target` outside `pytorch/pytorch`; below, `./pytorch` stands for either), which is untrusted: a
+PR could plant AI-assistant instruction files
 that Claude Code auto-loads as steering — its own `CLAUDE.md`, `CLAUDE.local.md`, and
 `.claude/rules`, plus defense-in-depth `AGENTS.md`, `.cursorrules`, and
 `.github/copilot-instructions.md` — and thereby override the reviewer's task. Two layers,
@@ -580,8 +590,8 @@ both before the model runs and neither ever `continue-on-error`, close this off:
 
 - **Sanitize, restore skills only** — `sanitize-untrusted-checkout.sh` strips every such
   instruction file from `./pytorch`, then restores only `.claude/skills/` from a separate
-  sparse checkout of trusted pytorch `main`. The model then runs with none of the PR's
-  steering loadable, so it judges pytorch PRs code-only and does not auto-load pytorch's own
+  sparse checkout of the reviewed repo's trusted `main`. The model then runs with none of the PR's
+  steering loadable, so it judges PRs code-only and does not auto-load the repo's own
   `CLAUDE.md` conventions as context. A PR's edits to these files still appear in the reviewed
   diff (`/tmp/greenlight-pr.diff`, produced by `gh api` compare) and are reviewed as data. The
   forbidden-name set is single-sourced in the script and must be re-verified on any
@@ -594,6 +604,7 @@ both before the model runs and neither ever `continue-on-error`, close this off:
   only a FAILED marker, never a LAND.
 
 Both scripts live at `.claude/hooks/greenlight/`, alongside the reviewer's existing
+`stage-policy.py` (policy staging and the `.github/greenlight/` decline),
 `restrict-read.py` (read-path guard), `restrict-write.sh` (write-path guard),
 `validate-on-stop.sh` (verdict-schema guard), and `budget-reminder.sh` (advisory
 time-budget nudge, see below).
@@ -608,7 +619,8 @@ the diff or tree coaxing the model to read a credential and emit it in the verdi
 both are best-effort defense-in-depth, not guarantees:
 
 - **Read confinement** — a `restrict-read.py` PreToolUse hook confines the model's
-  `Read`/`Glob`/`Grep` by `os.path.realpath` to `./pytorch`, the trusted `.claude/skills` and
+  `Read`/`Glob`/`Grep` by `os.path.realpath` to `./pytorch` (the checkout directory its one
+  optional argument names, `pytorch` by default), the trusted `.claude/skills` and
   `.claude/hooks`, and the `/tmp/greenlight-*` scratch files, denying everything else (the OIDC
   credentials under `/proc`, the `$GITHUB_ENV` file, `./pytorch/.git`). `persist-credentials: false`
   on the `./pytorch` checkout additionally keeps the scoped token out of `./pytorch/.git/config`.
@@ -634,7 +646,8 @@ The reviewer has no Bash and so no clock; the workflow paces it. `greenlight-pr-
 source of truth for the budget, declaring `GREENLIGHT_REVIEW_TARGET_BUDGET_MIN` (today 20 minutes),
 `GREENLIGHT_REVIEW_SOFT_BUDGET_MIN` (25) and `GREENLIGHT_REVIEW_HARD_BUDGET_MIN` (33), all clear of
 the model step's 37-minute timeout; the step immediately before the model step resolves them to
-absolute epochs in `$GITHUB_ENV`, and is skipped on the oversized-diff path above.
+absolute epochs in `$GITHUB_ENV`, and is skipped whenever a canned NO_LAND replaces the model (see
+"Reviewing a repo's PRs").
 `budget-reminder.sh` pushes the current tier to the model as `hookSpecificOutput.additionalContext`
 on `PostToolUse`, rate-limited through `$RUNNER_TEMP/greenlight-budget-reminder-last` to one nudge
 per `GREENLIGHT_REVIEW_REMINDER_INTERVAL_SEC` (180s), or per `GREENLIGHT_REVIEW_URGENT_INTERVAL_SEC`
@@ -769,7 +782,7 @@ All gates must pass before a change is complete.
 src/greenlight/
   __init__.py      # package exports (Config, __version__)
   __main__.py      # `python -m greenlight` entry point
-  cli.py           # CLI parsing (review + verdict + drci-poke + check-config + gate-check subcommands), dispatch, exit codes
+  cli.py           # CLI parsing (review + verdict + drci-poke + check-config + gate-check + target subcommands), dispatch, exit codes
   lambda_handler.py # AWS Lambda entry point: the scheduled planner and the per-repo worker scan (see REPOS.md)
   lambda_state.py  # the Lambda worker's scan memory and eligibility snapshot save and seed
   discovery.py     # the Lambda planner's configured-repo discovery: installation repos whose config gives them work
@@ -798,6 +811,7 @@ src/greenlight/
   state_emit.py    # build and emit a state row to S3 for replicator ingestion; single source of the row schema and object key
   decision.py      # decide which scanned PRs need a (re-)dispatch (new/changed vs. in-flight AI_REVIEW_STARTED)
   dispatch.py      # trigger the reviewer workflow on pytorch/test-infra via workflow_dispatch
+  workflow_target.py # `greenlight target`: the reviewer workflow's check of its repo, PR and head SHA inputs, run before any token is minted
   verdict.py       # one-shot: emit a verdict row for S3->replicator, then approve/dismiss, set the GL/* label and (unless shadow or Dr. CI renders it) comment
   author_eligibility.py # record-time eligibility check (has_eligible_author), reading the repo's merge rules or collaborator role and PR live
   verdict_input.py # resolve and validate the verdict command's input: its status, and a LAND/NO_LAND's reason and message

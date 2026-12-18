@@ -29,16 +29,16 @@ The dry run makes every check a real run makes short of invoking a model, and
 prints what it checked and what it did not. It confirms the scratch root is
 usable, the binaries are on the reviewer's PATH and the policy ref exists on the
 remote, then fetches the policy and checks it: the workflow parses, the diff caps
-and canned verdict are readable, any stack step is a version the harness
+and canned verdicts are readable, any stack step is a version the harness
 recognises, the verdict schema uses only keywords the harness implements, every
 hook script resolves, and the inference profile maps to a model. That costs a few
 seconds and about 34 MB. Fetching twice is safe: materializing clears its
 destination and re-extracts, so a dry run does not spoil the real run after it.
 
-What it does not do is the per-run work: the blobless pytorch clone, the worktree
-slots, and each pull request's diff, metadata and stack context. Those are
-gigabytes and a few GitHub round trips per pull request, and nothing they could
-tell you is a property of the policy. Everything that fails identically for every
+What it does not do is the per-run work: the blobless clone of the reviewed
+repo, the worktree slots, and each pull request's diff, metadata and stack
+context. Those are gigabytes and a few GitHub round trips per pull request, and
+nothing they could tell you is a property of the policy. Everything that fails identically for every
 pull request in the sweep is caught here.
 
 Runtime requirements:
@@ -54,16 +54,19 @@ Runtime requirements:
   reviewer, whose `PATH` is pinned rather than inherited, so both must be
   reachable from `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`; the sweep checks
   this before it starts. On Bedrock, `AWS_REGION` and credentials in `~/.aws`.
-- Disk: one blobless pytorch clone plus a worktree per `--parallelism`, a second
-  sparse clone of pytorch main for the sanitize step and the review policy, and
-  the policy tree. Roughly 1.2-1.8 GB per policy pull request at the default
-  parallelism, kept under `--workdir` and never cleaned up automatically.
+- Disk: one blobless clone of the reviewed repo plus a worktree per
+  `--parallelism`, a sparse clone of its main for the sanitize step and the review
+  policy, and the policy tree. Roughly 1.2-1.8 GB per policy pull request at the
+  default parallelism, kept under `--workdir` and never cleaned up automatically.
 
 Everything the tool does to GitHub and ClickHouse is read-only. It writes only
 under `--workdir`, to `--output` and, run as `collect.py`, to `--answers`. In CI,
 `collect.py` frames and samples once and records every GitHub read both policies
 make; replay jobs run `--presampled` with `GREENLIGHT_REPLAY_GITHUB_ANSWERS`
 naming that record, so they need neither ClickHouse nor an authenticated `gh`.
+`collect.py` holds those credentials, so it runs none of the policy tree's code:
+it skips the `stage-policy.py` declines and records the reads of every pull
+request they would have spared as well.
 
 | flag | default | effect |
 | --- | --- | --- |
@@ -85,7 +88,7 @@ naming that record, so they need neither ClickHouse nor an authenticated `gh`.
 | `--dry-run` | off | resolve the frame and sample, check the invocation, print the bill |
 
 `--sample-n` is an upper bound rather than a promise. A sampled row can still be
-dropped when its first-landing verdict turns out to be a size-gate decline, which
+dropped when its first-landing verdict turns out to be a canned decline, which
 is only known after re-derivation, so the realised sample can come in a row or
 two short. The run logs both numbers; everything downstream — the cost estimate,
 the summary, the degraded ratio — counts what was actually attempted.
@@ -133,7 +136,7 @@ what the column says. Single-landing rows are admitted only at `exact` or
 
 **3. A rate computed over this file is a rate over the frame, not over
 greenlight.** The frame drops pull requests that never landed, ones with no
-verdict, size-gate declines, and stale single-landing verdicts. That is a large
+verdict, canned declines, and stale single-landing verdicts. That is a large
 share of the export and it is not a fixed one — it moves with the corpus.
 Whatever you compute, say which population it is over, and put the run's own
 funnel line beside it; in CI, that line is in the collect job's log.
@@ -163,12 +166,14 @@ charged to the first stage that rejects it, so the counts partition the input.
 re-derived. **The stage list is `frame.FUNNEL_STAGES`**; read that rather than a
 list in prose here, which goes stale. Three of those deserve saying out loud:
 
-**Size-gate declines are excluded.** When the diff was over the workflow's line or
-byte cap, CI dropped a canned `NO_LAND` in place and never started a model.
-Re-running one of those measures the cap, not the policy, so they are dropped
-from the frame by matching the canned message. A *new* cap can still decline a
-pull request that was reviewed before; that row keeps the canned verdict, is
-counted as a verdict, and costs nothing — no checkout is taken for it.
+**Canned declines are excluded.** When the diff was over the workflow's line, byte
+or file cap, edited `.github/greenlight/`, or the repo had no valid policy, CI
+dropped a canned `NO_LAND` in place and never started a model. Re-running one
+measures the gate, not the policy, so they are dropped from the frame by matching
+the canned message; `--presampled` replays whatever it is given. A gate of the
+policy under test can still decline a pull request that was reviewed before; that
+row keeps the canned verdict, is counted as a verdict, and costs nothing — no
+checkout is taken for it.
 
 **Pull requests that never landed are excluded**, along with those greenlight
 never reached a verdict on. There is nothing to hold a new verdict against.
@@ -181,55 +186,8 @@ calls apiece — paid for the sampled rows only, not the whole frame.
 
 ## Stack context
 
-A policy whose workflow runs the "Collect stack context" step shows the reviewer
-the open pull requests among the five directly above the reviewed one in its
-ghstack or GitHub stack, each with its diff. The replay rebuilds that as of the
-replayed verdict's `decision_version`, the cutoff the comment filter uses, rather
-than as of today: by replay time the pull requests above a landed one have
-usually closed, and ghstack has rewritten the listing in the body. A GitHub
-stack's is rebuilt best effort, from its membership today, by `stack_native.py`.
-
-**The step is pinned.** `stack_step.py` and `stack.py` reproduce its ghstack
-branch line by line, bar its check of a sibling's base name, which the rebuild,
-diffing from the base's SHA, never reads. Loading a policy refuses a step
-digesting to neither `stack_step.STEP_SHA256` nor `GHSTACK_ONLY_STEP_SHA256`,
-the ghstack-only version, which replays as CI ran it. Every key but `name`
-counts: an edited `run:`, `env` or `shell`, or an added `if:`, is refused. The
-gate finds it by a `run:` naming `/tmp/greenlight-stack` and refuses a second
-one; neither its order nor its job is checked. A policy without the step replays
-with no stack context, as CI ran it, and so does one with the step moved into a
-script, a known limit. Changing the step means porting it and re-pinning.
-
-**The body is read back under every policy.** For every ghstack pull request
-whose diff the size gate lets through, the metadata document's body is the body at
-the cutoff: the newest revision edited at or before it. That holds whether or not
-the policy has the step, so a control arm and the stack arm show one body. Other
-pull requests keep today's body, a deviation apart from the stack context.
-
-Per ghstack pull request that costs one GraphQL query for its edit history, plus
-one per further 100 revisions; per other pull request, when the step covers GitHub
-stacks, one for its stack. In a stack the step covers, it also costs:
-
-- one aliased GraphQL query for the up to five pull requests above it: when each
-  opened and closed, its last 100 commits, and a count of force-pushes of its
-  head, and in a ghstack of its base and of retargets, after the cutoff;
-- one REST compare per pull request kept, from its final `baseRefOid`, or in a
-  GitHub stack the head then of the entry below, to its newest commit dated at or
-  before the cutoff, capped at 2000 lines like the step.
-
-Telling a pull request is not ghstack costs nothing more: the `gh pr view` the
-metadata already makes reports its head branch. If that call fails under a policy
-with the step, one GraphQL query finds out instead. One whose diff the size gate
-declines costs nothing: its canned verdict reads no context.
-
-**Where CI degrades, the replay fails the row.** The step is `continue-on-error`,
-and any fault in it quietly drops the whole context. Here only the step's own
-exits write nothing and carry on: a pull request in no stack the step covers, or
-not named in its own listing. Anything else removes whatever was written and
-fails the row into the error count, where a rerun retries it: a GitHub error, a
-head or base rewritten after the cutoff, more than 100 commits, or a body or head
-that cannot be pinned to one revision then. A GitHub stack skips such an entry,
-and the one above.
+How the replay rebuilds the context the workflow's stack step collects, what that
+costs and where it fails a row rather than degrading: [STACK.md](STACK.md).
 
 ## The new columns
 
@@ -292,8 +250,31 @@ consequences:
 <workdir>/pr-8830/runs/<pr>/       diff, metadata, stack JSON and directory, settings, verdict
 <workdir>/pr-8830/checkpoint.jsonl
 <workdir>/pr-8830/pytorch.git      bare clone, with the reviewer slots beside it
-<workdir>/pr-8830/pytorch-main-skills/   pytorch main's .claude/skills and .github/greenlight
+<workdir>/pr-8830/pytorch-main-skills/   main's .claude/skills and .github/greenlight
+<workdir>/pr-8830/staged-policy/SKILL.md the reviewed repo's staged policy (repo-aware)
 ```
+
+A policy ref is **repo-aware** when its workflow's prompt names the `target`
+step's outputs. For one, `--repo` decides the layout: pytorch/pytorch keeps the
+names above, and any other repo gets `<owner>+<name>.git` and
+`<owner>+<name>-main-skills/`, cloned from that repo. The slots' checkout
+directory is whatever the tree's own `stage-policy.py checkout-dir <repo>` prints
+(`pytorch` or `target`), and `restrict-read.py` is handed it unless it is
+`pytorch`. The tree's `stage-policy.py stage` stages the repo's main's
+`.github/greenlight/SKILL.md` once per sweep into `staged-policy/`, and every slot
+reviews under that copy, over any skill the tree carries. Each pull request then
+meets CI's deterministic declines in CI's order: the size gate (lines, bytes and,
+where the workflow states one, files), then `stage-policy.py touches` — a diff
+naming `.github/greenlight` gets the selfcheck step's canned `not_trivial` — then
+the staging result: a repo other than pytorch/pytorch without a valid policy gets
+the tree's `no-policy-verdict.json`, and pytorch/pytorch without one stops the
+sweep before anything is spent, as its review job fails in CI. A declined pull
+request takes no slot and no stack context. `stage-policy.py` runs under the
+system `python3 -I` as a subprocess; nothing of the tree is imported. A legacy ref
+replays as it always did whatever `--repo` says: pytorch's checkout directory and
+`pytorch-main-skills/`, pytorch main's policy, and the size gate as its only
+decline. Only its clone is named after `--repo`, as a repo-aware ref's is, so one
+workdir never holds two repos' objects under one name.
 
 Stack context lands in the run directory as `greenlight-stack.json`, with each
 sibling's diff at `greenlight-stack/<n>.diff`. The JSON's `diff` fields keep CI's
@@ -315,8 +296,9 @@ silent: the reviewer would read a missing file, or an earlier sweep's stack, and
 return a verdict that looks real.
 
 The reviewer's workspace root is **a pool slot**, not the policy tree: a slot
-holds the checkout at `pytorch`, a *copy* of the policy's `.claude` beside it and,
-if that tree has no review skill, pytorch main's: all `restrict-read.py` allows.
+holds the checkout, a *copy* of the policy's `.claude` beside it and the review
+skill — the staged copy under a repo-aware ref; under a legacy one the tree's own
+or, without one, pytorch main's: all `restrict-read.py` allows.
 
 `runs/` is a sibling of the slots rather than a child, and that is load-bearing.
 Each run directory is passed to the reviewer as its own `--add-dir`, and
@@ -390,9 +372,9 @@ Six deviations, taken deliberately:
   exist to leave a manifest for a later CI step that does not run here.
 
 Everything else comes from the policy tree at the ref under test: the prompt, the
-diff caps, the canned too-large verdict, the schema, the remaining hooks, and the
-sanitize step that strips the reviewed checkout's own agent instructions before
-the model sees it.
+diff caps, the canned verdicts, `stage-policy.py`, the schema, the remaining hooks,
+and the sanitize step that strips the reviewed checkout's own agent instructions
+before the model sees it.
 
 **It invokes `claude` directly rather than through any local wrapper**, because a
 wrapper that forces its own flags makes `--restricted` unusable and loads MCP

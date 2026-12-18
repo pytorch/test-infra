@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from greenlight import cli, drci_poke, github_client, repo_config, repo_scan, verdict
+from greenlight import cli, drci_poke, github_client, repo_config, repo_scan, verdict, workflow_target
 from greenlight.config import Config
 from greenlight.constants import (
     DEFAULT_DISPATCH_REF,
@@ -598,6 +598,65 @@ def test_gate_check_parser_requires_repo_pr_and_head(missing: str) -> None:
 
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["gate-check", *argv])
+
+
+def test_target_parser_parses_both_modes():
+    head = "a" * 40
+    strict = cli.build_parser().parse_args(["target", "--strict", "--repo", "", "--pr", "7", "--head-sha", head])
+    assert (strict.command, strict.strict, strict.offline, strict.repo) == ("target", True, False, "")
+    assert (strict.review_repo, strict.drci_poke, strict.github_output) == (None, None, None)
+    offline = cli.build_parser().parse_args(
+        [
+            *("target", "--offline", "--repo", "pytorch/vision", "--review-repo", "pytorch/vision"),
+            *("--drci-poke", "false", "--pr", "7", "--head-sha", head, "--github-output", "out"),
+        ]
+    )
+    assert (offline.offline, offline.review_repo, offline.drci_poke, offline.github_output) == (
+        True,
+        "pytorch/vision",
+        "false",
+        "out",
+    )
+
+
+@pytest.mark.parametrize("modes", [[], ["--strict", "--offline"]], ids=["no-mode", "both-modes"])
+def test_target_parser_requires_exactly_one_mode(modes: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["target", *modes, "--repo", "", "--pr", "7", "--head-sha", "a" * 40])
+
+
+@pytest.mark.parametrize("missing", ["--repo", "--pr", "--head-sha"])
+def test_target_parser_requires_repo_pr_and_head(missing: str) -> None:
+    values = {"--repo": "", "--pr": "7", "--head-sha": "a" * 40}
+    argv = [part for flag, value in values.items() if flag != missing for part in (flag, value)]
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["target", "--strict", *argv])
+
+
+def test_main_target_dispatches_to_workflow_target(monkeypatch):
+    seen: list[object] = []
+
+    def fake_run(args: object) -> int:
+        seen.append(args)
+        return EXIT_FAILURE
+
+    monkeypatch.setattr(workflow_target, "run", fake_run)
+    configure = Mock()
+    monkeypatch.setattr(cli, "configure_logging", configure)
+
+    rc = cli.main(["target", "--strict", "--repo", "", "--pr", "7", "--head-sha", "a" * 40])
+
+    assert rc == EXIT_FAILURE
+    assert [getattr(args, "command", None) for args in seen] == ["target"]
+    configure.assert_not_called()
+
+
+def test_main_target_prints_the_primary_outputs(capsys):
+    assert cli.main(["target", "--strict", "--repo", "", "--pr", "7", "--head-sha", "A" * 40]) == EXIT_OK
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0] == "repo=pytorch/pytorch"
+    assert f"head_sha={'a' * 40}" in out.splitlines()
+    assert err == ""
 
 
 def test_review_help_names_the_gate_repo_base_rule(capsys):

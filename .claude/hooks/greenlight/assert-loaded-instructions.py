@@ -4,7 +4,7 @@
 Claude Code's ``InstructionsLoaded`` hook appends one JSON object per loaded memory file
 (``CLAUDE.md`` / ``.claude/rules``) to a manifest (JSONL); a ``SessionStart`` hook writes a
 sentinel. After the model has run, this script asserts that no loaded instruction file resolves
-under any ``--untrusted-root`` (the reviewed ``pytorch`` checkout). A missing sentinel means the
+under any ``--untrusted-root`` (the reviewed repo's checkout). A missing sentinel means the
 hook subsystem never ran, which is itself a failure -- that distinguishes a genuinely clean run
 (zero project memory) from one where the observation machinery silently misfired.
 

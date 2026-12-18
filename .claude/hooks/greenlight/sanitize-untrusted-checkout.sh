@@ -1,8 +1,8 @@
 #!/bin/bash
-# Sanitize an untrusted pytorch/pytorch checkout before the greenlight reviewer
-# (Claude Code) is pointed at it: strip every in-repo AI-assistant instruction
-# file so a reviewed PR cannot rewrite the reviewer's own steering, then restore
-# ONLY the trusted skills tree taken from pytorch main.
+# Sanitize an untrusted checkout of the reviewed repo before the greenlight
+# reviewer (Claude Code) is pointed at it: strip every in-repo AI-assistant
+# instruction file so a reviewed PR cannot rewrite the reviewer's own steering,
+# then restore ONLY the trusted skills tree taken from that repo's main.
 #
 # Usage: sanitize-untrusted-checkout.sh <untrusted_dir> <trusted_skills_src_dir>
 #

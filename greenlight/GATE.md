@@ -306,11 +306,20 @@ Checked read-only on 2026-11-17:
 
 ## Before a repo goes active
 
-**Prerequisite**: the reviewer workflow (`.github/workflows/greenlight-pr-review.yml`) reviews only
-`pytorch/pytorch` today: it takes no `repo` input, keys its concurrency on the PR number alone, scopes
-its record token to `pytorch` and passes `--repo pytorch/pytorch`. It must review another repo's PRs
-end to end before any gate repo is active: without it the gate holds after every push on an approved PR
-and fails at its timeout.
+**Prerequisite**: the reviewer workflow (`.github/workflows/greenlight-pr-review.yml`) must review the
+repo's PRs end to end before the repo is active: without it the gate holds after every push on an
+approved PR and fails at its timeout. The workflow reviews any configured `pytorch/*` repo named by its
+`repo` input ([REPOS.md](REPOS.md#reviewing-a-repos-prs)); during onboarding, before the repo goes
+active, record here that a shadow dispatch for the repo (`repo` input set) ran all three jobs against
+it, staged that repo's own `.github/greenlight/SKILL.md` from its `main`, and recorded its verdict.
+
+Activating `pytorch/test-infra` itself also needs CODEOWNERS protection, with code-owner review
+required on `main`, on GreenLight's privileged execution paths (`.github/actions/setup-uv`,
+`greenlight/`, `.claude/hooks/greenlight/` and `.github/workflows/greenlight-pr-review.yml`) and on the
+CODEOWNERS files themselves, at every location GitHub reads: `.github/CODEOWNERS`, `CODEOWNERS` and
+`docs/CODEOWNERS`, searched in that order with the first found used, so an unowned
+`.github/CODEOWNERS` would override an owned root file. In test-infra the reviewer's own code sits in
+the repo it reviews, so without that protection a PR could change the reviewer that reviews it.
 
 **Checks that need write access**, run on the first gate repo during its onboarding, before it is
 active, each recorded here when done:
@@ -336,9 +345,8 @@ active, each recorded here when done:
    and a merge from the top PR is blocked while that PR's gate holds on a stale stamp.
 9. The branches of a stack require no approvals of their own, so a stamp on a PR unstacked onto one
    authorizes nothing there.
-10. End to end on an upper PR of a native stack, once the reviewer workflow serves the repo: the scan
-    dispatches it, the record job approves it with `--base-ref`, and a retarget dismisses the stamp and
-    starts a new review.
+10. End to end on an upper PR of a native stack: the scan dispatches it, the record job approves it
+    with `--base-ref`, and a retarget dismisses the stamp and starts a new review.
 
 ## Onboarding a gate repo
 

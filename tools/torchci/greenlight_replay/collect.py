@@ -44,7 +44,7 @@ from torchci.greenlight_replay.frame import (
     apply_frame,
     fetch_first_verdicts,
     fetch_landings,
-    is_size_gate_decline,
+    is_canned_decline,
     LAND,
     load_rows,
     rederive_first_landing,
@@ -52,11 +52,11 @@ from torchci.greenlight_replay.frame import (
 )
 from torchci.greenlight_replay.options import build_parser
 from torchci.greenlight_replay.policy import materialize as materialize_policy, Policy
+from torchci.greenlight_replay.stopping import RUN_FAILURE_ABORT_RATIO
 from torchci.greenlight_replay.sweep import (
     POLICY_DIRNAME,
     pr_number,
     row_inputs,
-    RUN_FAILURE_ABORT_RATIO,
     RUNS_DIRNAME,
 )
 
@@ -192,11 +192,11 @@ def select_sample(
     # sampled would otherwise fail the whole run, dry runs included.
     sample, declined = rederive_multi_landing(client, args.repo, sample, landings)
     if declined:
-        # apply_frame settles the gate only for rows whose verdict is final, so a
+        # apply_frame settles the gates only for rows whose verdict is final, so a
         # multi-landing row reaches its canned decline only once re-derived.
-        funnel["size_gate"] += declined
+        funnel["canned_decline"] += declined
         logger.info(
-            "%d of %d sampled rows were size-gate declines at their first landing",
+            "%d of %d sampled rows were canned declines at their first landing",
             declined,
             requested,
         )
@@ -227,9 +227,9 @@ def rederive_multi_landing(
             restated = rederive_first_landing(
                 client, repo, dict(row), min(event.ts for event in lands)
             )
-            # The canned decline came from a byte comparison with no model in it,
-            # so replaying it would measure the cap rather than the policy.
-            if is_size_gate_decline(restated):
+            # The canned decline came from a gate with no model in it, so replaying
+            # it would measure the gate rather than the policy.
+            if is_canned_decline(restated):
                 declined += 1
                 continue
             rederived.append(restated)
@@ -246,7 +246,7 @@ def collect_one(repo: str, row: Mapping[str, str], runs: Path, policy: Policy) -
     """
     label = str(row.get("pr_number"))
     try:
-        row_inputs(repo, row, runs / str(pr_number(row)), policy)
+        row_inputs(repo, row, runs / str(pr_number(row)), policy, tree_declines=False)
     except Exception as exc:
         logger.error("could not collect PR %s: %s", label, exc, exc_info=True)
         return False
