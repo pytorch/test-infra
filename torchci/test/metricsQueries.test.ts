@@ -277,6 +277,49 @@ describe("the /metrics page's sibling queries keep their originals' rules", () =
     });
   }
 
+  test("a stranded job or an open run alone cannot mark a job interval", () => {
+    const sql = normalize(read("ci_metrics_pending_jobs"));
+    expect(sql).toContain(
+      "status in ('queued', 'in_progress') and conclusion = ''"
+    );
+    expect(sql).toContain("status != 'completed' and conclusion = ''");
+    expect(sql).toContain("j.run_id = r.id and j.run_attempt = r.run_attempt");
+    expect(sql).toContain(
+      "r.run_attempt = 1 and lower(r.name) in ('pull', 'trunk'), r.created_at"
+    );
+    expect(sql).toContain("'failed', if(r.on_main, j.created_at");
+    expect(sql).toContain("'load', if(j.running, j.started_at");
+  });
+
+  test("red signal uses an eligible PR SHA and only backdates a running Test step", () => {
+    const parts = ctes(read("ci_metrics_pending_jobs"));
+    expect(parts.get("prs")).toContain(
+      "event = 'pull_request' and name in ('pull', 'trunk', 'lint')"
+    );
+    const tests = parts.get("tests");
+    expect(tests).toContain(
+      "startswith(n, 'test') and s = 'in_progress' and t > 0"
+    );
+    expect(tests).toContain("run_id not in");
+    expect(tests).toContain("run_attempt = 1 and conclusion = 'failure'");
+    expect(tests).toContain("startswith(n, 'test') and s = 'failure'");
+    expect(parts.get("events")).toContain(
+      "if(t.test_start > 0, t.test_start, observed)"
+    );
+  });
+
+  test("force merges mark the original request only while the linked run is active", () => {
+    const sql = normalize(read("ci_metrics_pending_merges"));
+    expect(sql).toContain(
+      "(j.1, j.2) in (select id, run_attempt from default.workflow_run final"
+    );
+    expect(sql).toContain("in (select issue_url, run_id from active)");
+    expect(sql).toContain(
+      "(issue_url, id) in (select issue_url, comment_id from started)"
+    );
+    expect(sql).toContain("id not in (select comment_id from default.merges");
+  });
+
   test("main_commit_status_historical checks pending before grading by latest attempt", () => {
     // The KPI lists what ends a pending job. The chart checks the inverse.
     const identity = ctes(read("master_commit_red")).get("job_identity");

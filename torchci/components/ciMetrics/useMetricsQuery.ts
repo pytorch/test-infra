@@ -1,7 +1,7 @@
 // Per-part SWR query hooks: parts fetch independently, deduplicate matching
 // requests, shimmer on a new choice, and hold prior data across refreshes.
 
-import { MetricsRange, rangeParams } from "lib/ciMetrics/range";
+import { bucketIndex, MetricsRange, rangeParams } from "lib/ciMetrics/range";
 import { Stat } from "lib/ciMetrics/stats";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import useSWR from "swr";
@@ -104,6 +104,45 @@ function queryUrl(query: string, params: object): string {
   )}?parameters=${encodeURIComponent(JSON.stringify(params))}`;
 }
 
+function useRows(query: string, params: object) {
+  return useSWR<unknown[]>(queryUrl(query, params), fetchRows, {
+    refreshInterval: REFRESH_MS,
+    focusThrottleInterval: FOCUS_THROTTLE_MS,
+    onSuccess: noteAnswer,
+  });
+}
+
+export type Activity =
+  | "tts_pull"
+  | "tts_trunk"
+  | "ttrs"
+  | "load"
+  | "failed"
+  | "merge";
+
+// SWR shares these two small snapshots across the charts. They never block
+// the data, and a missing or failed snapshot is no evidence of pending work.
+// Key jobs by the displayed range for PR eligibility and a fresh snapshot
+// when the hour rolls over. Held charts still use their own bucket boundaries.
+export function usePendingBuckets(range: MetricsRange, metric: Activity) {
+  const { data, error } = useRows(
+    metric === "merge"
+      ? "ci_metrics_pending_merges"
+      : "ci_metrics_pending_jobs",
+    metric === "merge" ? {} : rangeParams(range)
+  );
+  return useMemo(() => {
+    const buckets = new Set<number>();
+    if (!data || error) return buckets;
+    for (const row of data as { time: number; metric?: Activity }[]) {
+      if (metric !== "merge" && row.metric !== metric) continue;
+      const i = bucketIndex(range, Number(row.time));
+      if (i >= 0) buckets.add(i);
+    }
+    return buckets;
+  }, [data, error, metric, range]);
+}
+
 // Keeps `ctx` paired with `params`'s rows; holds prior rows only while `choice`
 // is unchanged so a new choice shimmers.
 export function useMetricsQuery<Row, Ctx>(
@@ -112,14 +151,7 @@ export function useMetricsQuery<Row, Ctx>(
   ctx: Ctx,
   choice: string
 ): QueryResult<Row, Ctx> {
-  const url = queryUrl(query, params);
-  const { data, error, mutate } = useSWR<unknown[], Error>(url, fetchRows, {
-    refreshInterval: REFRESH_MS,
-    focusThrottleInterval: FOCUS_THROTTLE_MS,
-    onSuccess: noteAnswer,
-  });
-  // Re-pair cached rows with the current `ctx` (a day-ending range keeps the
-  // same URL through the day while `range.fill` shrinks each hour).
+  const { data, error, mutate } = useRows(query, params);
   const fresh = useMemo<Loaded<Row, Ctx> | undefined>(
     () =>
       data === undefined

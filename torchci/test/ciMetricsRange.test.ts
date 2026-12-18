@@ -44,10 +44,7 @@ describe("the /metrics page's ranges", () => {
     expect(range.granularity).toBe("hour");
     expect(range.step).toBe(6 * HOUR);
     expect(range.n).toBe(28);
-    // The last bucket is not over. It and the one before hold hours of the
-    // newest 6, still filling; 1d trend spans 4 buckets.
     expect(range.open).toBe(1);
-    expect(range.fill).toBe(2);
     expect(range.trendSteps).toBe(4);
     expect(range.trendWords).toBe("1d");
     expect(rangeParams(range)).toEqual({
@@ -62,9 +59,7 @@ describe("the /metrics page's ranges", () => {
     const day = rangeOfLastDays(1, NOW);
     expect(day.n).toBe(24);
     expect(day.step).toBe(HOUR);
-    // The hour in progress and the 6 before it.
     expect(day.open).toBe(1);
-    expect(day.fill).toBe(7);
     expect(day.trendSteps).toBe(6);
   });
 
@@ -74,14 +69,9 @@ describe("the /metrics page's ranges", () => {
     expect(range.stop).toBe(Date.UTC(2026, 11, 12) / 1000);
     expect(range.step).toBe(DAY);
     expect(range.n).toBe(90);
-    // Today is not over; yesterday ended >6h before NOW.
     expect(range.open).toBe(1);
-    expect(range.fill).toBe(1);
-    // In a day's first hours the day before is still filling too.
     const early = rangeOfLastDays(90, Date.UTC(2026, 11, 11, 2, 30) / 1000);
-    expect(early.stop).toBe(range.stop);
-    expect(early.open).toBe(1);
-    expect(early.fill).toBe(2);
+    expect(early).toEqual(range);
   });
 
   test("a year's first bucket is short: buckets end at the range's end", () => {
@@ -188,12 +178,10 @@ describe("the /metrics page's ranges", () => {
     expect(rangeBetween(NOON - 2 * DAY, NOW + 5 * DAY, NOW).stop).toBe(
       NOON + HOUR
     );
-    // A range that ended days ago takes its stop's hour too, and none of it
-    // is in progress or filling.
+    // A range that ended days ago takes its stop's hour too.
     const past = rangeBetween(NOON - 9 * DAY, NOON - 2 * DAY + 59, NOW);
     expect(past.stop).toBe(NOON - 2 * DAY + HOUR);
     expect(past.open).toBe(0);
-    expect(past.fill).toBe(0);
     // Past a month, the UTC day its stop falls in.
     const long = rangeBetween(NOON - 60 * DAY, NOON - 2 * DAY, NOW);
     expect(long.granularity).toBe("day");
@@ -201,7 +189,6 @@ describe("the /metrics page's ranges", () => {
     const empty = rangeBetween(NOON, NOON, NOW);
     expect(empty.stop - empty.start).toBe(HOUR);
     expect(empty.n).toBe(1);
-    expect(rangeBetween(NOON - 9 * DAY, NOON - 2 * DAY, NOW).fill).toBe(0);
   });
 
   test("an end of a range set by hand moved past the other takes it along", () => {

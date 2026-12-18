@@ -234,14 +234,16 @@ interface LfRolloverRow {
   granularity_bucket: string;
   lf_jobs: number;
   jobs: number;
+  pending: number;
 }
 
-export function lfRollover(
-  rows: LfRolloverRow[],
-  range: MetricsRange
-): RateSeries {
-  const { jobs, lf_jobs } = sumsOf(rows, range, ["jobs", "lf_jobs"]);
-  return rateSeries(jobs, lf_jobs);
+export function lfRollover(rows: LfRolloverRow[], range: MetricsRange) {
+  const { jobs, lf_jobs, pending } = sumsOf(rows, range, [
+    "jobs",
+    "lf_jobs",
+    "pending",
+  ]);
+  return { ...rateSeries(jobs, lf_jobs), pending };
 }
 
 /* ── Reverts and time between pushes to main ── */

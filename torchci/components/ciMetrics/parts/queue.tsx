@@ -41,7 +41,7 @@ import {
   vars,
 } from "../frame";
 import { Tipped, useHoverHere, useHoverIndex, usePlotPointer } from "../hover";
-import { fillingOf, LineChart } from "../MetricChart";
+import { Filling, fillingOf, LineChart, STILL_RUNNING } from "../MetricChart";
 import { intervalCaption, MetricFigure, sampleNote } from "../MetricFigure";
 import {
   bucketParams,
@@ -212,14 +212,17 @@ const HeatCells = memo(function HeatCells({ hours }: { hours: number[] }) {
 function HeatRow({
   row,
   range,
+  live,
   lit,
 }: {
   row: QueueGridRow;
   range: MetricsRange;
+  live: boolean;
   lit: boolean;
 }) {
   const n = range.n;
-  const filling = fillingOf(range, false);
+  // Closed buckets, including a plot held over the hour, record past waits.
+  const queued = live && Number(row.cells[n - 1]?.queued ?? 0) > 0;
   const plotId = `queue:${row.name}`;
   // The longest wait, then the jobs behind it in a table.
   const pointer = usePlotPointer(plotId, n, (i) => {
@@ -234,7 +237,7 @@ function HeatRow({
         },
       ],
       table: { head: QUEUE_CELL_HEAD, rows: queueCellTable(row.cells[i]) },
-      note: filling.note(i),
+      note: queued && i === n - 1 ? "Still filling: jobs are queued." : "",
     };
   });
   const index = useHoverIndex();
@@ -257,8 +260,7 @@ function HeatRow({
         {...pointer}
       >
         <HeatCells hours={row.hours} />
-        {/* Where the bucket in progress begins. */}
-        <FillZone kind="edge" count={filling.count} n={n} />
+        {queued && <FillZone kind="edge" count={1} n={n} />}
         {/* Cross-chart hover hand. */}
         <i
           className={cx(s.hand, s.handSlot, on && s.handOn)}
@@ -314,6 +316,7 @@ function QueueGridPart({
                   key={row.name}
                   row={row}
                   range={grid.range}
+                  live={grid.range.stop > sel.now}
                   lit={hovered === row.name}
                 />
               ))}
@@ -322,11 +325,6 @@ function QueueGridPart({
             </div>
             <div className={cx(s.foot, footLit && s.footLit)}>
               {queueKeys}
-              {grid.range.open > 0 && (
-                <span className={s.blockKeys}>
-                  <LegendKey swatch={s.swFill} label="still filling" />
-                </span>
-              )}
               <span className={s.footNote}>
                 {grid.rows.length
                   ? "Queueing an hour or more now first, longest at the top; then by the latest such queue. "
@@ -508,16 +506,21 @@ function LfPart({ sel }: { sel: Selection }) {
     lfRollover
   );
   const def = METRICS.lf;
-  const last = (shaped?.range ?? sel.range).n - 1;
+  const range = shaped?.range ?? sel.range;
+  const last = range.n - 1;
   const latest = shaped?.view.values[last] ?? null;
-  const filling = fillingOf(shaped?.range ?? sel.range, true).latest;
+  const filling = fillingOf(
+    range,
+    (i) => !!shaped?.view.pending[i],
+    STILL_RUNNING
+  );
   const latestNote =
     shaped &&
     sampleNote(
       "jobs",
       shaped.view.counts[last],
       shaped.view.hitsByBucket[last],
-      filling
+      filling.latest
     );
   return (
     <Part cols={3} rows={1} narrower={[4, 12]}>
@@ -538,15 +541,17 @@ function LfPart({ sel }: { sel: Selection }) {
                 "jobs",
                 shaped.view.of,
                 shaped.view.hits,
-                filling
+                filling.latest
               )}
-              definition={filling}
+              definition={filling.latest}
             />
           )
         }
         status={status}
       >
-        {shaped && <LfChart range={shaped.range} rate={shaped.view} />}
+        {shaped && (
+          <LfChart range={shaped.range} rate={shaped.view} filling={filling} />
+        )}
       </Card>
     </Part>
   );
@@ -555,9 +560,11 @@ function LfPart({ sel }: { sel: Selection }) {
 function LfChart({
   range,
   rate,
+  filling,
 }: {
   range: MetricsRange;
   rate: ReturnType<typeof lfRollover>;
+  filling: Filling;
 }) {
   const { values, counts } = rate;
   const scale = scaleOf(values);
@@ -580,7 +587,7 @@ function LfChart({
           note: value === null ? "No jobs in this bucket." : "",
         };
       }}
-      fills
+      filling={filling}
       area="wash"
     />
   );

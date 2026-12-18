@@ -13,7 +13,7 @@ import {
   Section,
   TABLE_CHROME,
 } from "../frame";
-import { CountChart, fillingOf } from "../MetricChart";
+import { CountChart, Filling, useActivity } from "../MetricChart";
 import { bucketParams, Selection, useRangeQuery } from "../useMetricsQuery";
 
 // The chart over the table.
@@ -46,20 +46,23 @@ function CaptureSeries({
   range,
   row,
   plotId,
+  filling,
 }: {
   range: MetricsRange;
   row: LogCapture;
   plotId: string;
+  filling: Filling;
 }) {
   const top = Math.max(1e-9, ...row.series) * 1.1;
   const kind = range.n > 40 ? "tight" : "plain";
-  const filling = fillingOf(range, true);
   return (
     <Plot
       range={range}
       plotId={plotId}
       className={s.plotInline}
       under="days"
+      fill="edge"
+      isFilling={filling.isFilling}
       slot
       small
       colKind={kind}
@@ -79,7 +82,7 @@ function CaptureSeries({
         values={row.series}
         top={top}
         kind={kind}
-        fillFrom={filling.from}
+        isFilling={filling.isFilling}
       />
     </Plot>
   );
@@ -92,6 +95,7 @@ function CapturesPart({ sel }: { sel: Selection }) {
     bucketParams(sel.range),
     logCaptures
   );
+  const filling = useActivity(shaped?.range ?? sel.range, "failed");
   const columns: Column<LogCapture>[] = shaped
     ? [
         {
@@ -142,6 +146,7 @@ function CapturesPart({ sel }: { sel: Selection }) {
             <CaptureSeries
               range={shaped.range}
               row={row}
+              filling={filling}
               plotId={`capture:${JSON.stringify(row.captures)}`}
             />
           ),
@@ -156,6 +161,7 @@ function CapturesPart({ sel }: { sel: Selection }) {
             <div className={s.blockChart}>
               <CountChart
                 id="failed"
+                filling={filling}
                 range={shaped.range}
                 values={shaped.view.series}
                 wide
@@ -165,9 +171,6 @@ function CapturesPart({ sel }: { sel: Selection }) {
                   swatch={s.swBar}
                   label="Failed jobs over time, every classification together"
                 />
-                {fillingOf(shaped.range, true).count > 0 && (
-                  <LegendKey swatch={s.swFill} label="still filling" />
-                )}
               </div>
             </div>
             <DataTable
