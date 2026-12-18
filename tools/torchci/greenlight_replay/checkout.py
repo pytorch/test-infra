@@ -288,6 +288,20 @@ class WorktreePool:
         )
         return completed.returncode == 0
 
+    def read_file(
+        self, commit: str, path: str, *, pr_number: int | None = None
+    ) -> bytes:
+        """``blob.read_regular_file`` at ``commit``, fetched first if absent.
+
+        ``pr_number`` reaches a commit only a pull request ref serves, as for
+        ``acquire``.
+        """
+        from torchci.greenlight_replay.blob import read_regular_file
+
+        _require_sha(commit)
+        self._ensure_commit(commit, pr_number)
+        return read_regular_file(self.bare_clone, commit, path)
+
     def _ensure_commit(self, head_sha: str, pr_number: int | None) -> None:
         if self.has_commit(head_sha):
             return

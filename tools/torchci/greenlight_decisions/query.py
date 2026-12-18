@@ -104,13 +104,18 @@ def _as_of_literal(value: datetime) -> str:
     return _as_utc(value).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-def _require_trailer_scan_matched(rows: list[dict[str, Any]]) -> None:
-    """Refuse a result in which no PR at all was matched by the landing trailer.
+def _require_trailer_scan_matched(rows: list[dict[str, Any]], repo: str) -> None:
+    """Refuse a ``DEFAULT_REPO`` result in which no PR at all was matched by the landing trailer.
 
-    The trailer classifies the large majority of landed PRs, and a format change degrades to
-    silence rather than to an error: every affected PR simply reads ``closed-abandoned``. A corpus
-    holding closed PRs but not one trailer match is not a state pytorch/pytorch reaches.
+    On pytorch/pytorch the trailer classifies the large majority of landed PRs, and a format
+    change degrades to silence rather than to an error: every affected PR simply reads
+    ``closed-abandoned``. A corpus holding closed PRs but not one trailer match is not a state
+    pytorch/pytorch reaches. Any other repo may land only through GitHub's merge button, where
+    no trailer is the expected state and ``landed`` rests on GitHub's ``merged`` flag alone, so
+    its result is returned as is.
     """
+    if repo != DEFAULT_REPO:
+        return
     if not any(row["pr_status"] != "open" for row in rows):
         return
     if any(row[_TRAILER_HEALTH_FIELD] for row in rows):
@@ -154,8 +159,9 @@ def fetch_decisions(
     UTC rather than as local time; the default is now. ``decision_version`` comes back as naive
     UTC to match.
 
-    Raises ``RuntimeError`` if the landing-trailer scan matched nothing while the corpus holds
-    closed PRs, which means the trailer format changed and every landing went undetected.
+    For ``DEFAULT_REPO`` only, raises ``RuntimeError`` if the landing-trailer scan matched
+    nothing while the corpus holds closed PRs, which means the trailer format changed and every
+    landing went undetected. Other repos skip that check: they need not land through mergebot.
 
     Every PR in the corpus gets a row, including those greenlight never reached a verdict on --
     ``lifecycle_status`` says which of those it is, and ``decision`` is empty.
@@ -176,5 +182,5 @@ def fetch_decisions(
         "multi_value_separator": MULTI_VALUE_SEPARATOR,
     }
     rows = list(client.query(SQL_DECISIONS, parameters=parameters).named_results())
-    _require_trailer_scan_matched(rows)
+    _require_trailer_scan_matched(rows, repo)
     return [_coerce(row) for row in rows]

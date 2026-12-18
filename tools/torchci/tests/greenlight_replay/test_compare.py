@@ -11,6 +11,7 @@ one, which runs the module the way the workflow does.
 
 import contextlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -41,6 +42,7 @@ OTHER_HEAD = "b" * 40
 BASE_SHA = "1234567890ab" + "c" * 28
 HEAD_SHA = "fedcba098765" + "d" * 28
 RUN_URL = "https://github.com/pytorch/test-infra/actions/runs/123"
+HARNESS_SHA = "0123456789ab" + "e" * 28
 CANARY = "CANARY-model-prose-7f3a"
 SUBPROCESS_TIMEOUT_SECONDS = 60
 
@@ -128,9 +130,9 @@ class ReplayCase(unittest.TestCase):
             self.load(arm_dirs(self.root, "change", change, runs)),
         )
 
-    def render(self, comparison):
+    def render(self, comparison, **source):
         return compare_render.render(
-            comparison, base_sha=BASE_SHA, head_sha=HEAD_SHA, run_url=RUN_URL
+            comparison, base_sha=BASE_SHA, head_sha=HEAD_SHA, run_url=RUN_URL, **source
         )
 
 
@@ -759,12 +761,93 @@ class TestDegenerateRuns(ReplayCase):
         self.assertNotIn("This PR had", flips)
 
 
+class TestCrossRepo(ReplayCase):
+    POLICY_REPO = "pytorch/pytorch"
+
+    def test_the_commits_link_to_the_policy_repo_and_the_harness_is_named(self):
+        markdown = self.render(
+            self.compare({1: "LL"}, {1: "NN"}),
+            policy_repo=self.POLICY_REPO,
+            harness_sha=HARNESS_SHA,
+        )
+        header = markdown.split("\n\n")[1]
+        commit = "https://github.com/pytorch/pytorch/commit/"
+        harness = "https://github.com/pytorch/test-infra/commit/"
+        self.assertEqual(
+            header,
+            "Re-reviewed 1 historical pytorch/pytorch PR 2 times under the base policy "
+            f"([`{BASE_SHA[:12]}`]({commit}{BASE_SHA}), the merge base) and 2 times "
+            f"under this PR's policy ([`{HEAD_SHA[:12]}`]({commit}{HEAD_SHA})), on "
+            "Bedrock. The policies compared are `pytorch/pytorch`'s "
+            "`.github/greenlight/SKILL.md` at those two commits. Both arms ran the "
+            "replay harness of pytorch/test-infra at "
+            f"[`{HARNESS_SHA[:12]}`]({harness}{HARNESS_SHA}). [Workflow run]({RUN_URL}).",
+        )
+        attribution = section(markdown, "How to read this")
+        attribution = attribution[attribution.index("- **Attribution.**") :]
+        self.assertIn(
+            "Each arm uses `pytorch/pytorch`'s `.github/greenlight/SKILL.md` at its "
+            "commit; the verdict schema, hooks and `greenlight-pr-review.yml` prompt "
+            "and settings of both arms come from the pytorch/test-infra commit of the "
+            "replay harness",
+            attribution,
+        )
+        self.assertNotIn("its policy commit's skill", attribution)
+        self.assertIn("are not comparable with each other.", attribution)
+
+    def test_no_results_still_names_the_policy_repo(self):
+        change = [write_run(self.root, "change-1", [], exit_code="1")]
+        comparison = compare.compare(self.load(change), self.load(change))
+        header = self.render(comparison, policy_repo="my-org/my_repo.x").split("\n\n")[
+            1
+        ]
+        self.assertIn(
+            "[`1234567890ab`](https://github.com/my-org/my_repo.x/commit/", header
+        )
+        self.assertIn("produced results. The policies compared are", header)
+        self.assertNotIn("harness", header)
+
+    def test_the_harness_alone_keeps_the_commits_unlinked(self):
+        header = self.render(
+            self.compare({1: "LL"}, {1: "NN"}), harness_sha=HARNESS_SHA
+        ).split("\n\n")[1]
+        self.assertIn(f"(`{BASE_SHA[:12]}`, the merge base)", header)
+        self.assertNotIn("/commit/" + BASE_SHA, header)
+        self.assertNotIn("The policies compared", header)
+        self.assertIn(f"/pytorch/test-infra/commit/{HARNESS_SHA})", header)
+
+    def test_without_either_the_attribution_is_the_policy_commits(self):
+        how_to_read = section(
+            self.render(self.compare({1: "LL"}, {1: "NN"})), "How to read this"
+        )
+        self.assertIn(
+            "- **Attribution.** Each arm uses its policy commit's skill, verdict schema, "
+            "hooks and `greenlight-pr-review.yml` prompt and settings; the CLI version "
+            "and context window are the replay workflow's. Both arms ran the same "
+            "harness and backend at the same time on the same PRs, so a difference "
+            "between them is this PR's change plus run-to-run noise. The two flip "
+            "rates have different bases and are not comparable with each other.\n\n"
+            "</details>",
+            how_to_read,
+        )
+        self.assertNotIn("/commit/", how_to_read)
+
+
 class TestSizeGuard(ReplayCase):
+    def test_the_limit_leaves_the_callers_headroom(self):
+        self.assertLessEqual(
+            compare_render.MAX_BYTES + compare_render.CALLER_HEADROOM,
+            compare_render.GITHUB_COMMENT_LIMIT,
+        )
+        self.assertGreaterEqual(compare_render.CALLER_HEADROOM, 300)
+
     def test_a_long_comment_caps_every_pr_table(self):
         prs = range(1, 801)
         comparison = self.compare(dict.fromkeys(prs, "LLN"), dict.fromkeys(prs, "NNL"))
         markdown = self.render(comparison)
-        self.assertLessEqual(len(markdown), compare_render.MAX_CHARS)
+        self.assertLessEqual(
+            compare_render.utf8_size(markdown), compare_render.MAX_BYTES
+        )
         flips = section(markdown, "### Non-true flips")
         self.assertEqual(flips.count("\n| [#"), compare_render.CAPPED_ROWS)
         self.assertIn(
@@ -788,10 +871,43 @@ class TestSizeGuard(ReplayCase):
             for run in (1, 2)
         ]
         comparison = compare.compare(self.load(base), self.load(base))
-        markdown = self.render(comparison)
-        self.assertLessEqual(len(markdown), compare_render.MAX_CHARS)
+        for source in ({}, {"policy_repo": REPO, "harness_sha": HARNESS_SHA}):
+            with self.subTest(**source):
+                markdown = self.render(comparison, **source)
+                self.assertLessEqual(
+                    compare_render.utf8_size(markdown), compare_render.MAX_BYTES
+                )
+                self.assertGreater(
+                    compare_render.utf8_size(markdown), compare_render.MAX_BYTES - 200
+                )
+                self.assertTrue(markdown.endswith(compare_render.TRUNCATION_NOTE))
+                self.assertEqual(
+                    markdown.count("<details>"), markdown.count("</details>")
+                )
+
+    def test_the_limit_counts_utf8_bytes_not_characters(self):
+        comparison = self.compare(TestArithmetic.BASE, TestArithmetic.CHANGE)
+        full = self.render(comparison)
+        characters, size = len(full), compare_render.utf8_size(full)
+        self.assertLess(characters, size)
+        limit = (characters + size) // 2
+        with mock.patch.object(compare_render, "MAX_BYTES", limit):
+            markdown = self.render(comparison)
+        self.assertLessEqual(compare_render.utf8_size(markdown), limit)
         self.assertTrue(markdown.endswith(compare_render.TRUNCATION_NOTE))
-        self.assertEqual(markdown.count("<details>"), markdown.count("</details>"))
+
+    def test_a_cut_never_splits_a_multibyte_character(self):
+        limit = 1000
+        note = compare_render.utf8_size(compare_render.TRUNCATION_NOTE)
+        for offset in range(3):
+            with self.subTest(offset=offset), mock.patch.object(
+                compare_render, "MAX_BYTES", limit
+            ):
+                text = "x" * (limit - note - offset) + "→" * 400
+                cut = compare_render._cut(text)
+                self.assertLessEqual(compare_render.utf8_size(cut), limit)
+                self.assertTrue(cut.endswith(compare_render.TRUNCATION_NOTE))
+                self.assertNotIn("\ufffd", cut)
 
 
 def cli_argv(base, change, output, **overrides):
@@ -847,6 +963,53 @@ class TestCli(ReplayCase):
             with self.subTest(sha):
                 self.assertIn("--base-sha", self.rejected(**{"base-sha": sha}))
                 self.assertIn("--head-sha", self.rejected(**{"head-sha": sha}))
+                self.assertIn("--harness-sha", self.rejected(**{"harness-sha": sha}))
+
+    def test_a_malformed_policy_repo_is_refused(self):
+        for repo in (
+            "pytorch",
+            "pytorch/pytorch/extra",
+            "pytorch/",
+            "/pytorch",
+            "../pytorch",
+            "pytorch/..",
+            "pytorch/.",
+            "py torch/pytorch",
+            "pytorch/pytorch\n",
+            "pytorch/pytorch)",
+            "",
+        ):
+            with self.subTest(repo):
+                self.assertIn("--policy-repo", self.rejected(**{"policy-repo": repo}))
+
+    def test_the_policy_repo_and_harness_reach_the_comment(self):
+        output = Path(self.root) / "cross.md"
+        with self.assertLogs(compare.logger, "INFO"):
+            status = self.main(
+                self.argv(
+                    str(output),
+                    **{"policy-repo": "pytorch/pytorch", "harness-sha": HARNESS_SHA},
+                )
+            )
+        self.assertEqual(status, compare.EXIT_OK)
+        text = output.read_text(encoding="utf-8")
+        self.assertIn(f"https://github.com/pytorch/pytorch/commit/{BASE_SHA}", text)
+        self.assertIn(f"https://github.com/pytorch/pytorch/commit/{HEAD_SHA}", text)
+        self.assertIn(
+            f"https://github.com/pytorch/test-infra/commit/{HARNESS_SHA}", text
+        )
+
+    def test_without_the_new_flags_the_comment_is_unchanged(self):
+        plain, explicit = Path(self.root) / "plain.md", Path(self.root) / "explicit.md"
+        with self.assertLogs(compare.logger, "INFO"):
+            self.main(self.argv(str(plain)))
+        comparison = compare.compare(self.load(self.base), self.load(self.change))
+        explicit.write_text(
+            self.render(comparison, policy_repo=None, harness_sha=None),
+            encoding="utf-8",
+        )
+        self.assertEqual(plain.read_bytes(), explicit.read_bytes())
+        self.assertNotIn(b"/commit/", plain.read_bytes())
 
     def test_a_run_url_must_name_a_workflow_run(self):
         for url in (
@@ -870,6 +1033,34 @@ class TestCli(ReplayCase):
             status = self.main(self.argv(output))
         self.assertEqual(status, compare.EXIT_FAILED)
         self.assertIn("could not write", logs.output[-1])
+
+    def summary(self, base, change):
+        output, summary = Path(self.root) / "comment.md", Path(self.root) / "s.json"
+        argv = cli_argv(base, change, str(output), summary=str(summary))
+        with self.assertLogs(compare.logger, "INFO"):
+            self.assertEqual(self.main(argv), compare.EXIT_OK)
+        return json.loads(summary.read_text(encoding="utf-8")), output.read_text()
+
+    def test_the_summary_counts_the_comparable_prs(self):
+        self.assertEqual(self.summary(self.base, self.change)[0], {"comparable": 2})
+
+    def test_the_summary_is_0_when_nothing_is_comparable(self):
+        root = Path(self.root) / "disjoint"
+        root.mkdir()
+        base = arm_dirs(root, "base", {1: "LL-", 2: "---"})
+        change = arm_dirs(root, "change", {1: "---", 2: "NN-"})
+        summary, comment = self.summary(base, change)
+        self.assertEqual(summary, {"comparable": 0})
+        self.assertIn("Nothing is comparable", comment)
+
+    def test_an_unwritable_summary_exits_1_after_the_comment(self):
+        output = Path(self.root) / "comment.md"
+        summary = str(Path(self.root) / "no-such-dir" / "s.json")
+        with self.assertLogs(compare.logger, "ERROR") as logs:
+            status = self.main(self.argv(str(output), summary=summary))
+        self.assertEqual(status, compare.EXIT_FAILED)
+        self.assertIn("could not write", logs.output[-1])
+        self.assertTrue(output.read_text(encoding="utf-8"))
 
 
 BLOCK_AND_RUN = textwrap.dedent(

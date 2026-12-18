@@ -306,6 +306,20 @@ class TestFetchDecisions(unittest.TestCase):
         ]
         self.assertEqual(len(self.fetch(rows)[0]), 2)
 
+    def test_another_repo_with_no_trailer_match_is_returned_as_is(self) -> None:
+        # Only pytorch/pytorch lands through mergebot's trailer; a merge-button repo
+        # leaves none, and its landed cell rests on GitHub's merged flag.
+        rows = [
+            self.raw_row(
+                repo="pytorch/vision",
+                pr_status="closed-merged",
+                landed_via_trailer=0,
+            )
+        ]
+        [row], _ = self.fetch(rows, repo="pytorch/vision")
+        self.assertEqual(row["pr_status"], "closed-merged")
+        self.assertTrue(row["landed"])
+
     def test_an_all_open_corpus_is_not_a_dead_scan(self) -> None:
         # Nothing has landed yet, so no trailer match is the correct state.
         rows = [self.raw_row(pr_status="open", landed_via_trailer=0)]

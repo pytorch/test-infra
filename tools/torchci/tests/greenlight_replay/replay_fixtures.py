@@ -25,6 +25,7 @@ from unittest import mock
 import torchci.greenlight_replay.__main__ as cli
 from torchci.greenlight_replay import (
     collect as collect_module,
+    policy_prep as policy_prep_module,
     preflight as preflight_module,
     sweep as sweep_module,
 )
@@ -83,11 +84,15 @@ def run_result(status="LAND", outcome=Outcome.SUCCESS):
 class FakePool:
     """Lays slots out as the real pool does: ``<workspace>/<checkout>``, one per slot."""
 
-    def __init__(self, bare_clone, slots, repo_url=None, checkout_dirname="pytorch"):
+    def __init__(
+        self, bare_clone, slots, repo_url=None, checkout_dirname="pytorch", files=None
+    ):
         self.bare_clone = Path(bare_clone)
         self.slots = slots
         self.repo_url = repo_url
         self.checkout_dirname = checkout_dirname
+        self.files = dict(files or {})
+        self.reads = []
         self.slot_root = self.bare_clone.parent / f"{self.bare_clone.name}-slots"
         self.cloned = False
         self.acquired = []
@@ -99,6 +104,10 @@ class FakePool:
 
     def ensure_clone(self):
         self.cloned = True
+
+    def read_file(self, commit, path, *, pr_number=None):
+        self.reads.append((commit, path, pr_number))
+        return self.files[(commit, path)]
 
     def acquire(self, head_sha, *, pr_number=None):
         with self._lock:
@@ -125,11 +134,12 @@ class PoolFactory:
 
     workspace_of = staticmethod(WorktreePool.workspace_of)
 
-    def __init__(self, made):
+    def __init__(self, made, files=None):
         self.made = made
+        self.files = files
 
     def __call__(self, bare_clone, slots, repo_url=None, checkout_dirname="pytorch"):
-        pool = FakePool(bare_clone, slots, repo_url, checkout_dirname)
+        pool = FakePool(bare_clone, slots, repo_url, checkout_dirname, self.files)
         self.made.append(pool)
         return pool
 
@@ -156,6 +166,7 @@ class Fakes:
         repo_aware=False,
         trusted_text=TRUSTED_POLICY_TEXT,
         canned_verdict=None,
+        repo_files=None,
     ):
         self.rows = [dict(row) for row in rows]
         self.statuses = dict(statuses or {})
@@ -175,6 +186,8 @@ class Fakes:
         self.canned_verdict = canned_verdict
         self.input_kwargs = []
         self.review_kwargs = []
+        self.trusted_calls = []
+        self.repo_files = dict(repo_files or {})
         self.checkpoint = {}
         self.pools = []
         self.materialized = []
@@ -204,13 +217,15 @@ class Fakes:
             "write_replay_csv": self.write_replay_csv,
         }
         machinery = {
-            "materialize_policy": self.materialize_policy,
             "materialize_trusted_skills": self.materialize_trusted_skills,
-            "WorktreePool": PoolFactory(self.pools),
+            "WorktreePool": PoolFactory(self.pools, self.repo_files),
             "build_inputs": self.build_inputs,
-            "assert_hooks_present": self.assert_hooks_present,
             "run_review": self.run_review,
             "append_checkpoint": self.append_checkpoint,
+        }
+        policy_seams = {
+            "materialize_policy": self.materialize_policy,
+            "assert_hooks_present": self.assert_hooks_present,
         }
         # No network and no reviewer binary requirement in a unit test; both are
         # covered directly against preflight instead.
@@ -222,6 +237,7 @@ class Fakes:
             (collect_module, framing),
             (cli, entry_point),
             (sweep_module, machinery),
+            (policy_prep_module, policy_seams),
             (preflight_module, gates),
         ):
             for name, replacement in names.items():
@@ -306,8 +322,9 @@ class Fakes:
         if self.hooks_missing:
             raise RuntimeError("hook scripts are missing")
 
-    def materialize_trusted_skills(self, dest, repo_url=None):
+    def materialize_trusted_skills(self, dest, repo_url=None, **kwargs):
         self.trusted_urls.append(repo_url)
+        self.trusted_calls.append({"repo_url": repo_url, **kwargs})
         dest = Path(dest)
         (dest / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
         if self.trusted_policy:
@@ -368,6 +385,7 @@ class Fakes:
             "repo": row.get("repo", ""),
             "base_ref": row.get("base_ref", ""),
             "decision_head_sha": row.get("decision_head_sha", ""),
+            "base_sha": row.get("base_sha", ""),
         }
 
     def load_checkpoint(self, path):

@@ -1,0 +1,111 @@
+name: GreenLight policy replay dispatch
+
+# Called by a pytorch repo GreenLight serves when one of its pull requests (PRs) changes .github/greenlight/SKILL.md.
+# It asks HUD, with this job's OIDC token, to start pytorch/test-infra's greenlight-policy-replay.yml for the PR,
+# which comments the before-and-after comparison back on it. HUD accepts only tokens minted for this workflow at
+# test-infra main and takes the repo from the token, never from the request, so this job needs no secret and checks
+# out nothing.
+
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: Head commit of the pull request (40 lowercase hex)
+        type: string
+        required: true
+      pr_number:
+        description: Pull request number; when empty, it is looked up from head_owner and head_branch
+        type: string
+        required: false
+        default: ""
+      head_owner:
+        description: Owner of the pull request's head repository (the fork owner for a fork)
+        type: string
+        required: false
+        default: ""
+      head_branch:
+        description: The pull request's head branch
+        type: string
+        required: false
+        default: ""
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_HEAD_SHA: ${{ inputs.head_sha }}
+          IN_PR_NUMBER: ${{ inputs.pr_number }}
+          IN_HEAD_OWNER: ${{ inputs.head_owner }}
+          IN_HEAD_BRANCH: ${{ inputs.head_branch }}
+        run: |
+          set -euo pipefail
+          skip() { echo "::notice::$1; no policy replay."; exit 0; }
+          [[ "$IN_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid head_sha: '$IN_HEAD_SHA'"; exit 1; }
+          [[ -z "$IN_PR_NUMBER" || "$IN_PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::invalid pr_number: '$IN_PR_NUMBER'"; exit 1; }
+          pr=$IN_PR_NUMBER
+          if [ -z "$pr" ]; then
+            # workflow_run lists no pull requests for a fork's head, so the PR is found by its head instead.
+            [[ "$IN_HEAD_OWNER" =~ ^[A-Za-z0-9-]{1,39}$ && ${#IN_HEAD_BRANCH} -le 255 && "$IN_HEAD_BRANCH" =~ [^[:space:]] &&
+              ! "$IN_HEAD_BRANCH" =~ [[:cntrl:]] ]] ||
+              skip "no pr_number, and no usable head_owner and head_branch to find the pull request by"
+            pages=$(gh api -X GET --paginate "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=open -f base=main -f head="$IN_HEAD_OWNER:$IN_HEAD_BRANCH" -F per_page=100)
+            prs=$(jq -s -c --arg sha "$IN_HEAD_SHA" '[.[][] | select(.head.sha == $sha) | .number]' <<<"$pages")
+            [ "$(jq length <<<"$prs")" -eq 1 ] ||
+              skip "$(jq length <<<"$prs") open pull requests from $IN_HEAD_OWNER:$IN_HEAD_BRANCH have head $IN_HEAD_SHA"
+            pr=$(jq -r '.[0]' <<<"$prs")
+            [[ "$pr" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::unexpected pull request number: '$pr'"; exit 1; }
+          fi
+          echo "pr_number=$pr" >>"$GITHUB_OUTPUT"
+
+      - name: Ask HUD to start the replay
+        if: steps.pr.outputs.pr_number != ''
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          ENDPOINT: https://hud.pytorch.org/api/greenlight/policy-replay
+        run: |
+          set -euo pipefail
+          [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]] ||
+            { echo "::error::no OIDC token: the calling job must grant id-token: write"; exit 1; }
+          # The endpoint's own URL is the token's audience.
+          audience=$(jq -rn --arg a "$ENDPOINT" '$a | @uri')
+          token=$(curl -sSf --proto =https --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er '.value | strings') ||
+            { echo "::error::could not get an OIDC token"; exit 1; }
+          [[ "$token" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::the OIDC token is not a JWT"; exit 1; }
+          echo "::add-mask::$token"
+          headers=$(mktemp)
+          printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$token" >"$headers"
+          body=$(jq -cn --argjson pr "$PR_NUMBER" --arg sha "$HEAD_SHA" '{pr_number: $pr, head_sha: $sha}')
+          response=$(mktemp)
+          post() {
+            curl -sS --proto =https --connect-timeout 10 --max-time 60 -o "$response" -w '%{http_code}' \
+              -H "@$headers" --data-binary "$body" "$ENDPOINT"
+          }
+          rc=0
+          status=$(post) || rc=$?
+          # Exits 6 (resolve) and 7 (connect) come before any request is sent, so retrying them cannot start a second
+          # replay; a POST that reached HUD is never repeated.
+          if [[ "$rc" -eq 6 || "$rc" -eq 7 ]]; then
+            sleep 10
+            rc=0
+            status=$(post) || rc=$?
+          fi
+          [ "$rc" -eq 0 ] || { echo "::error::could not reach $ENDPOINT (curl exit $rc)"; exit 1; }
+          detail=$(head -c 2000 "$response" | tr -d '\r' | tr '\n' ' ')
+          case "$status" in
+            202) echo "Dispatched the GreenLight policy replay for #$PR_NUMBER at $HEAD_SHA: $detail" ;;
+            200) reason=$(jq -r '.reason // "unspecified" | tostring' "$response" 2>/dev/null | head -c 200 | tr -cd 'A-Za-z0-9_ .:/-') || reason=unspecified
+              echo "::notice::HUD did not start a policy replay for #$PR_NUMBER: ${reason:-unspecified}" ;;
+            *) echo "::error::HUD answered HTTP $status: $detail"; exit 1 ;;
+          esac

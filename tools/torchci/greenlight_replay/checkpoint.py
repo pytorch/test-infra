@@ -42,13 +42,20 @@ CHECKPOINT_PR_KEY = "pr_number"
 # What the verdict was computed from, recorded so a resumed entry can prove it
 # belongs to the row it is about to be merged into. These are the row cells the
 # reviewer is actually driven by: the diff it reads is ``base_ref...head`` in
-# ``repo``. The pull request number is not among them because it is the key the
-# entry is stored under, so the lookup already enforces it.
+# ``repo``, or ``base_sha...head`` once a merge-commit landing has emptied that.
+# The pull request number is not among them because it is the key the entry is
+# stored under, so the lookup already enforces it.
 #
 # Stored verbatim rather than hashed. A digest would compare just as well and
 # read as nothing at all, and the first question anyone asks of a re-run is which
 # field moved.
-CHECKPOINT_IDENTITY_FIELDS = ("repo", "base_ref", "decision_head_sha")
+CHECKPOINT_IDENTITY_FIELDS = ("repo", "base_ref", "decision_head_sha", "base_sha")
+
+# Identity fields an entry may lack and still name its input, read as blank: an
+# export without the column, and an entry written before the field was recorded,
+# both drove the reviewer with no base SHA. Such an entry still stands in for a row
+# with a blank ``base_sha`` and is re-run for one that has a SHA.
+OPTIONAL_IDENTITY_FIELDS = frozenset({"base_sha"})
 
 # Carried beside the cells, never into the CSV. A successful run spends nothing
 # on diagnostics in its message, so without these a resumed sweep could not total
@@ -211,11 +218,14 @@ def _entry_identity(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
     Absence is judged on the keys rather than on their values: an entry written
     before the identity existed has no keys, while one written for a row with a
     blank cell has the key and a blank, and only the first of those is unable to
-    answer the question.
+    answer the question. An ``OPTIONAL_IDENTITY_FIELDS`` key is read as blank instead.
     """
-    if any(field not in entry for field in CHECKPOINT_IDENTITY_FIELDS):
+    if any(
+        field not in entry and field not in OPTIONAL_IDENTITY_FIELDS
+        for field in CHECKPOINT_IDENTITY_FIELDS
+    ):
         return None
-    return tuple(as_text(entry[field]) for field in CHECKPOINT_IDENTITY_FIELDS)
+    return tuple(as_text(entry.get(field)) for field in CHECKPOINT_IDENTITY_FIELDS)
 
 
 def _describe_identity(identity: tuple[str, ...] | None) -> str:

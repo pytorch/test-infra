@@ -198,6 +198,63 @@ class TestCollect(CollectTestCase):
         self.assertEqual(code, collect.EXIT_FAILED)
         self.assertEqual((inputs.policies, inputs.calls), ([], []))
 
+    def test_an_empty_sample_allowed_to_be_empty_exits_4(self):
+        inputs = FakeInputs()
+        code = self.collect(
+            Fakes([]),
+            inputs,
+            "--sample-n",
+            "5",
+            "--output",
+            str(self.sample),
+            "--allow-empty-corpus",
+        )
+        self.assertEqual(code, collect.EXIT_NO_CORPUS)
+        self.assertEqual(code, 4)
+        self.assertFalse(self.sample.exists())
+        self.assertEqual((inputs.policies, inputs.calls), ([], []))
+
+    def test_an_empty_presampled_input_allowed_to_be_empty_exits_4(self):
+        code = self.collect(
+            Fakes([]), FakeInputs(), "--presampled", "--allow-empty-corpus"
+        )
+        self.assertEqual(code, collect.EXIT_NO_CORPUS)
+
+    def test_a_framing_failure_allowed_to_be_empty_still_exits_1(self):
+        fakes = Fakes([replay_row(194379)])
+        fakes.fetch_landings = mock.Mock(side_effect=RuntimeError("ClickHouse is down"))
+        code = self.collect(
+            fakes, FakeInputs(), "--sample-n", "5", "--allow-empty-corpus"
+        )
+        self.assertEqual(code, collect.EXIT_FAILED)
+
+    def test_a_non_empty_sample_allowed_to_be_empty_collects_as_usual(self):
+        inputs = FakeInputs()
+        code = self.collect(
+            Fakes([replay_row(194379)]),
+            inputs,
+            "--sample-n",
+            "5",
+            "--allow-empty-corpus",
+        )
+        self.assertEqual(code, collect.EXIT_OK)
+        self.assertEqual(built(inputs), [194379])
+
+    def test_the_replay_harness_does_not_take_the_flag(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            cli.main(
+                [
+                    "--input",
+                    "s.csv",
+                    "--policy-ref",
+                    POLICY_SHA,
+                    "--presampled",
+                    "--allow-empty-corpus",
+                ]
+            )
+        self.assertIn("--allow-empty-corpus", stderr.getvalue())
+
     def test_a_sample_that_cannot_be_written_fails_the_run(self):
         unwritable = self.root / "missing" / "sample.csv"
         inputs = FakeInputs()

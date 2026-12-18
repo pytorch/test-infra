@@ -71,6 +71,9 @@ class TestArgumentParsing(unittest.TestCase):
         self.assertFalse(args.resume)
         self.assertFalse(args.dry_run)
         self.assertFalse(args.presampled)
+        self.assertIsNone(args.skill_ref)
+        self.assertIsNone(args.skill_pr)
+        self.assertIsNone(args.trusted_skills_ref)
 
     def test_input_is_required(self):
         self.assertIn("--input", self.rejected(["--policy-pr", "1", "--sample-n", "1"]))
@@ -159,6 +162,112 @@ class TestArgumentParsing(unittest.TestCase):
         )
 
 
+class TestSkillFlags(unittest.TestCase):
+    """The skill and trusted-checkout commits: full SHAs only, and the skill
+    commit is part of what names the run's workdir and checkpoint."""
+
+    BASE = ["--input", "c.csv", "--policy-pr", "8830", "--sample-n", "5"]
+    SKILL = "a" * 40
+    OTHER = "b" * 40
+
+    def parse(self, argv):
+        return options.build_parser().parse_args([*self.BASE, *argv])
+
+    def rejected(self, argv):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self.parse(argv)
+        return stderr.getvalue()
+
+    def test_full_shas_and_a_pull_request_number_parse(self):
+        args = self.parse(
+            [
+                "--skill-ref",
+                self.SKILL,
+                "--skill-pr",
+                "17",
+                "--trusted-skills-ref",
+                self.OTHER,
+            ]
+        )
+        self.assertEqual(
+            (args.skill_ref, args.skill_pr, args.trusted_skills_ref),
+            (self.SKILL, 17, self.OTHER),
+        )
+
+    def test_anything_but_a_full_lowercase_sha_is_refused(self):
+        for flag in ("--skill-ref", "--trusted-skills-ref"):
+            for bad in ("main", "a" * 39, "a" * 41, "A" * 40, "-" + "a" * 39, ""):
+                with self.subTest(flag=flag, value=bad):
+                    self.assertIn(flag, self.rejected([flag, bad]))
+
+    def test_a_skill_pr_without_a_skill_ref_is_refused(self):
+        self.assertIn("needs --skill-ref", self.rejected(["--skill-pr", "17"]))
+
+    def test_a_skill_pr_must_be_positive(self):
+        self.assertIn(
+            "--skill-pr", self.rejected(["--skill-ref", self.SKILL, "--skill-pr", "0"])
+        )
+
+    def test_without_the_flags_the_workdir_label_is_the_policys(self):
+        self.assertEqual(cli.run_label("pr-8830", self.parse([])), "pr-8830")
+
+    def test_the_skill_and_trusted_commits_name_the_workdir(self):
+        labels = {
+            cli.run_label("pr-8830", self.parse(argv))
+            for argv in (
+                [],
+                ["--skill-ref", self.SKILL],
+                ["--skill-ref", self.OTHER],
+                ["--trusted-skills-ref", self.SKILL],
+                ["--skill-ref", self.SKILL, "--trusted-skills-ref", self.OTHER],
+                ["--repo", "pytorch/vision"],
+            )
+        }
+        self.assertEqual(len(labels), 6)
+
+    def test_repos_that_slug_alike_get_different_workdirs(self):
+        labels = {
+            cli._slug(cli.run_label("pr-8830", self.parse(["--repo", repo])))
+            for repo in ("pytorch-labs/replay", "pytorch/labs-replay")
+        }
+        self.assertEqual(len(labels), 2)
+
+    def test_the_default_repo_leaves_the_label_alone(self):
+        self.assertEqual(
+            cli.run_label("pr-8830", self.parse(["--repo", "pytorch/pytorch"])),
+            "pr-8830",
+        )
+
+    def test_two_skill_commits_never_share_a_checkpoint(self):
+        roots = []
+        for skill in (self.SKILL, self.OTHER):
+            fakes = Fakes(
+                [replay_row(194379)],
+                repo_files={(skill, ".github/greenlight/SKILL.md"): b"skill\n"},
+            )
+            with run_replay(fakes, ["--skill-ref", skill]) as (code, _):
+                self.assertEqual(code, cli.EXIT_OK)
+            roots.append(fakes.materialized[0].parent)
+        self.assertNotEqual(roots[0], roots[1])
+        for root, skill in zip(roots, (self.SKILL, self.OTHER)):
+            self.assertIn(skill, root.name)
+
+    def test_a_dry_run_names_the_skill_and_reads_nothing(self):
+        fakes = Fakes([replay_row(194379)])
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs(cli.logger, level="INFO") as logs:
+            with run_replay(
+                fakes, ["--dry-run", "--skill-ref", self.SKILL, "--skill-pr", "17"]
+            ) as (code, _):
+                self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.pools, [])
+        self.assertTrue(
+            any(self.SKILL in line and "PR 17" in line for line in logs.output)
+        )
+
+
 class TestDryRun(unittest.TestCase):
     """A sweep costs about $1.33 a pull request, so --dry-run has to be free.
 
@@ -199,6 +308,40 @@ class TestDryRun(unittest.TestCase):
     def test_an_empty_frame_is_a_failure_not_an_empty_sweep(self):
         with run_replay(Fakes([]), ["--dry-run"]) as (code, _):
             self.assertEqual(code, cli.EXIT_FAILED)
+
+    def dry_run_logs(self, fakes, argv):
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs(level="INFO") as logs:
+            with run_replay(fakes, ["--dry-run", *argv]) as (code, _):
+                pass
+        return code, logs.output
+
+    def test_a_trusted_ref_a_legacy_tree_cannot_honour_fails_the_dry_run(self):
+        fakes = Fakes([replay_row(194379)])
+        code, logs = self.dry_run_logs(
+            fakes, ["--repo", "pytorch/vision", "--trusted-skills-ref", "a" * 40]
+        )
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual(fakes.pools, [])
+        self.assertTrue(any("legacy tree" in line for line in logs))
+
+    def test_the_trusted_checkout_line_names_the_repo_actually_pinned(self):
+        trusted = "a" * 40
+        for repo_aware, repo, pinned in (
+            (False, "pytorch/pytorch", "pytorch/pytorch"),
+            (True, "pytorch/vision", "pytorch/vision"),
+        ):
+            with self.subTest(repo_aware=repo_aware):
+                code, logs = self.dry_run_logs(
+                    Fakes([replay_row(194379)], repo_aware=repo_aware),
+                    ["--repo", repo, "--trusted-skills-ref", trusted],
+                )
+                self.assertEqual(code, cli.EXIT_OK)
+                self.assertIn(
+                    f"INFO:{cli.__name__}:trusted checkout: {pinned} at {trusted}",
+                    logs,
+                )
 
 
 class TestSizeGateAfterRederivation(unittest.TestCase):
@@ -303,6 +446,46 @@ class TestResume(unittest.TestCase):
             rows = read_csv(output)
         self.assertEqual(fakes.reviewed, [194379])
         self.assertEqual(rows[0]["new_decision"], "LAND")
+
+    def judged_entry(self, number, **identity):
+        return {
+            "new_decision": "NO_LAND",
+            "new_decision_reason": "risky",
+            "new_decision_summary": "",
+            "new_decision_message": "",
+            "repo": "pytorch/pytorch",
+            "base_ref": "main",
+            "decision_head_sha": f"{number:040d}",
+            **identity,
+        }
+
+    def test_an_entry_for_the_same_base_sha_is_reused(self):
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        fakes.checkpoint[194379] = self.judged_entry(194379, base_sha="c" * 40)
+        with run_replay(fakes, ["--resume", "--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_OK)
+            rows = read_csv(output)
+        self.assertEqual(fakes.reviewed, [])
+        self.assertEqual(rows[0]["new_decision"], "NO_LAND")
+
+    def test_an_entry_written_before_the_base_sha_is_re_reviewed_for_a_row_with_one(
+        self,
+    ):
+        # The diff may have come from base_sha...head since; the entry cannot say.
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        fakes.checkpoint[194379] = self.judged_entry(194379)
+        with run_replay(fakes, ["--resume", "--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_OK)
+            rows = read_csv(output)
+        self.assertEqual(fakes.reviewed, [194379])
+        self.assertEqual(rows[0]["new_decision"], "LAND")
+
+    def test_an_entry_for_another_base_sha_is_re_reviewed(self):
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        fakes.checkpoint[194379] = self.judged_entry(194379, base_sha="d" * 40)
+        with run_replay(fakes, ["--resume", "--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.reviewed, [194379])
 
     def test_a_spoiled_row_is_retried_rather_than_skipped(self):
         # An outage is the usual reason to resume. Skipping by number alone would
