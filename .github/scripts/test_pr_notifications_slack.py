@@ -43,6 +43,10 @@ MANIFEST: dict[str, Any] = {
 
 
 class RenderDigestTest(unittest.TestCase):
+    def test_full_queue_link_filters_to_individual_requests(self) -> None:
+        digest = pns.render_digest(MANIFEST, "alice") or ""
+        self.assertIn("%20user-review-requested%3A%40me%20", digest)
+
     def test_escapes_titles(self) -> None:
         manifest = json.loads(json.dumps(MANIFEST))
         manifest["reviewers"]["bob"]["final_review"] = [{"pr": 2}]

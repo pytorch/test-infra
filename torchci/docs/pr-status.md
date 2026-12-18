@@ -155,9 +155,9 @@ without `@` mentions. Responding or removing a request refreshes the list.
 The daily notifications manifest includes only outstanding final-review requests
 for PRs ready for maintainer review. Its schema is
 `reviewers: { login: { final_review: [...] } }`, with `ManifestPr.stage` always
-`final_review`. Team requests expand to members other than the PR author. Each
-reviewer receives a PR once; a direct request takes precedence over a team
-reference (`via`). Queued triaged PRs are not reviewer notification work.
+`final_review`. PRs that request only teams are omitted from the manifest. If a
+PR requests both teams and individuals, only the individuals receive it. Each
+reviewer receives a PR once. Queued triaged PRs are not reviewer notification work.
 
 The opt-in Slack digest renders only final review and distinguishes `open source`
 PRs from maintainer PRs. Within each group, it sorts oldest stage timestamps first
