@@ -35,6 +35,7 @@ function* walk(
 // (app/api/README.md, Heavy queries).
 const HEAVY_PATHS = [
   "/api/tests",
+  "/api/tests/cost/backends",
   "/api/tests/cost/cases",
   "/api/tests/cost/coverage/jobs",
 ];

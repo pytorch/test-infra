@@ -270,6 +270,26 @@ argMax per id instead of `ORDER BY _inserted_at DESC LIMIT 1 BY id` (4.34 / 4.07
 extracted once per job (4.61 / 6.55 / 4.75 s vs 4.80 / 4.87 / 4.94 s). Neither beats
 run-to-run noise, so the form that mirrors test_cost_mv stays.
 
+### ExecuTorch backend trend
+
+The seven-day backend query applies the coverage job eligibility rules,
+then aggregates all eligible jobs in ClickHouse. Only the drill-down list
+is capped, at eight jobs per day/backend. Unfiltered views skip workflow
+metadata; filtered views use the latest retained path for candidate run IDs.
+
+Local ClickHouse `EXPLAIN indexes = 1` and six alternating trials per scope
+compared with a full-row read followed by exact application-side aggregation.
+All counts, milliseconds and top-eight job IDs matched (60,016 jobs across
+14 buckets unfiltered; 60,006 across six with `workflow=pull`). Fixture
+checks include ambiguous names, metadata dedup, old workflow runs, and UTC
+boundaries. With the current attribution rules held fixed, eight rotated
+uncached trials on a local 120K-row fixture with 7,000 recurring job names
+matched every count, millisecond and ordered job link. Median local times
+were 469 → 194 ms unfiltered and 550 → 241 ms with `workflow=pull` after
+adding the early URL check and encoding repeated names for attribution.
+The exact repository check and dedup ordering are unchanged. Production
+timing, result-cache hits, scan size, and coverage parity are unverified.
+
 ### The cases gate
 
 `ci.runs` is sorted by `(tests_id, environments_id, …)` and partitioned by day. A file's

@@ -23,6 +23,7 @@ import {
   exactValues,
   PARAMETER_DEFINITIONS as TEST_PARAMETERS,
 } from "lib/api/tests/parameters";
+import { BACKEND_REPOS } from "lib/tests/cost/backend";
 import { z } from "zod/v4";
 
 // The endpoint takes the repository and the window: its answer holds every
@@ -96,6 +97,34 @@ export const COST_TREND_PARAMETER_DEFINITIONS = {
       ),
   },
 } as const satisfies Record<string, ParameterDefinition>;
+
+export const COST_BACKEND_PARAMETER_DEFINITIONS = {
+  repo: {
+    encoding: "single",
+    schema: z
+      .enum(BACKEND_REPOS)
+      .describe("Repository with backend attribution enabled."),
+  },
+  workflow: COST_TREND_PARAMETER_DEFINITIONS.workflow,
+} as const satisfies Record<string, ParameterDefinition>;
+
+const CostBackendParamsSchema = parameterSchema(
+  COST_BACKEND_PARAMETER_DEFINITIONS
+);
+export type CostBackendParams = z.infer<typeof CostBackendParamsSchema>;
+
+export const parseCostBackendParams = (raw: RawQuery) =>
+  parseParameters(
+    raw,
+    COST_BACKEND_PARAMETER_DEFINITIONS,
+    CostBackendParamsSchema
+  );
+
+export const costBackendQueryParameters = () =>
+  parameterQueryParameters(
+    CostBackendParamsSchema,
+    COST_BACKEND_PARAMETER_DEFINITIONS
+  );
 
 export const CostTrendParamsSchema = parameterSchema(
   COST_TREND_PARAMETER_DEFINITIONS

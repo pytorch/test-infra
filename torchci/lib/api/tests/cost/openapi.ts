@@ -6,6 +6,7 @@ import {
   type SchemaRef,
 } from "lib/api/schema";
 import {
+  costBackendQueryParameters,
   costCasesQueryParameters,
   costCoverageJobsQueryParameters,
   costCoverageQueryParameters,
@@ -18,6 +19,7 @@ import {
 import {
   CasesLaneSchema,
   ContributorSchema,
+  CostBackendsSchema,
   CostCasesSchema,
   CostCoverageJobsSchema,
   CostCoverageSchema,
@@ -70,6 +72,7 @@ export const costApiOpenApi: ApiResource = {
     CasesLane: CasesLaneSchema,
     CostCoverage: CostCoverageSchema,
     CostCoverageJobs: CostCoverageJobsSchema,
+    CostBackends: CostBackendsSchema,
     CostOwners: CostOwnersSchema,
   },
   paths: (ref) => ({
@@ -199,6 +202,23 @@ export const costApiOpenApi: ApiResource = {
             ref(CostCoverageSchema)
           ),
           ...errorResponses(ref, INVALID),
+        },
+      },
+    },
+    "/api/tests/cost/backends": {
+      get: {
+        operationId: "getTestsCostBackends",
+        tags: ["tests"],
+        summary: "ExecuTorch CI runner-hours by backend and day",
+        description:
+          "Completed ExecuTorch jobs on a runner, including builds and jobs without test reports, over the last seven whole UTC days. Attributes each job once using its job name. Workflow filters match known workflow files. Returns all eligible time per group and the longest jobs. A heavy query: the database may refuse it (429).",
+        parameters: costBackendQueryParameters(),
+        responses: {
+          "200": jsonResponse(
+            "Backend runner time and longest jobs.",
+            ref(CostBackendsSchema)
+          ),
+          ...heavyErrorResponses(ref),
         },
       },
     },
