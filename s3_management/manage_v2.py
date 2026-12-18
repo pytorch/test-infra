@@ -609,6 +609,9 @@ LINKED_WHEEL_EXCEPTIONS: Dict[str, Tuple[str, Dict[str, Set[str]]]] = {
     "whl/test/cu135": ("whl/test/cu134", {"torchvision": {"0.29.2"}}),
     "whl/test/rocm10.1": ("whl/test/rocm10.0", {"torchvision": {"0.29.2"}}),
     "whl/test/rocm10.2": ("whl/test/rocm10.0", {"torchvision": {"0.29.2"}}),
+    "whl/cu135": ("whl/cu134", {"torchvision": {"0.29.2"}}),
+    "whl/rocm10.1": ("whl/rocm10.0", {"torchvision": {"0.29.2"}}),
+    "whl/rocm10.2": ("whl/rocm10.0", {"torchvision": {"0.29.2"}}),
 }
 
 # How many packages should we keep of a specific package?
