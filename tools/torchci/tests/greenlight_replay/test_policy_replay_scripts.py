@@ -688,7 +688,8 @@ class CommentScriptTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("not commenting", result.stdout)
                 self.assertEqual(
-                    [c["endpoint"] for c in self.box.calls()], [f"repos/{R}/pulls/42"]
+                    [c["endpoint"] for c in self.box.calls()],
+                    [f"repos/{R}/issues/42/comments", f"repos/{R}/pulls/42"],
                 )
 
     def test_comments_on_a_pr_still_open_at_its_head_against_main(self):
@@ -723,6 +724,40 @@ class CommentScriptTest(unittest.TestCase):
                 self.assertEqual(write["method"], "POST")
                 self.assertIn(f"run={RUN_ID} policy={blobs} -->", write["body"])
 
+    def test_rechecks_an_expected_pair_at_an_unchanged_head(self):
+        expected = f"{'1' * 40}..{'2' * 40}"
+        for label, base_skill, posts in (
+            ("merge base moved", "4" * 40, False),
+            ("same pair", "1" * 40, True),
+        ):
+            with self.subTest(label):
+                (self.box.dir / "calls.jsonl").unlink(missing_ok=True)
+                self.skill_pair(PR_HEAD, base_skill, "2" * 40)
+                result = self.require_current_head(
+                    PR_HEAD, "main", EXPECTED_PAIR=expected
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.pair_reads()), 1)
+                if not posts:
+                    self.assertIn("not commenting", result.stdout)
+                    self.assertEqual(self.writes(), [])
+                    continue
+                (write,) = self.writes()
+                self.assertEqual(write["method"], "POST")
+                self.assertIn(f"head={PR_HEAD} run={RUN_ID} -->", write["body"])
+
+    def test_reads_the_comments_before_checking_the_pr(self):
+        self.skill_pair(PR_HEAD, "1" * 40, "2" * 40)
+        result = self.require_current_head(
+            PR_HEAD, "main", EXPECTED_PAIR=f"{'1' * 40}..{'2' * 40}"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reads = [c["endpoint"] for c in self.box.calls() if c["method"] == "GET"]
+        self.assertEqual(
+            reads[:2], [f"repos/{R}/issues/42/comments", f"repos/{R}/pulls/42"]
+        )
+        self.assertNotIn(f"repos/{R}/issues/42/comments", reads[1:])
+
     def test_a_checked_pair_replaces_a_newer_comment_that_records_none(self):
         blobs = f"{'1' * 40}..{'2' * 40}"
         self.comments(self.marked(6, run="1001"))
@@ -741,7 +776,7 @@ class CommentScriptTest(unittest.TestCase):
                     [("PATCH", f"repos/{R}/issues/comments/6")] * writes,
                 )
 
-    def test_a_newer_comment_with_a_pair_wins_over_a_checked_pair(self):
+    def test_a_checked_pair_replaces_a_newer_comment_that_records_another(self):
         blobs = f"{'1' * 40}..{'2' * 40}"
         comment = self.marked(6, run="1001")
         comment["body"] = comment["body"].replace(
@@ -751,6 +786,24 @@ class CommentScriptTest(unittest.TestCase):
         self.skill_pair(PR_HEAD, "1" * 40, "2" * 40)
         result = self.require_current_head(PR_HEAD, "main", POLICY_BLOBS=blobs)
         self.assertEqual(result.returncode, 0, result.stderr)
+        (write,) = self.writes()
+        self.assertEqual(
+            (write["method"], write["endpoint"]),
+            ("PATCH", f"repos/{R}/issues/comments/6"),
+        )
+        self.assertIn(f"run={RUN_ID} policy={blobs} -->", write["body"])
+
+    def test_a_newer_comment_with_the_same_pair_wins_over_a_checked_pair(self):
+        blobs = f"{'1' * 40}..{'2' * 40}"
+        comment = self.marked(6, run="1001")
+        comment["body"] = comment["body"].replace(
+            "run=1001 -->", f"run=1001 policy={blobs} -->"
+        )
+        self.comments(comment)
+        self.skill_pair(PR_HEAD, "1" * 40, "2" * 40)
+        result = self.require_current_head(PR_HEAD, "main", POLICY_BLOBS=blobs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.pair_reads()), 1)
         self.assertIn("leaving its comment", result.stdout)
         self.assertEqual(self.writes(), [])
 
