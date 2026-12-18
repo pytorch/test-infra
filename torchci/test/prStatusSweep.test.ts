@@ -6,6 +6,7 @@ import {
   formDrciComment,
   upsertPrStatusSection,
 } from "lib/drciUtils";
+import * as diff from "lib/prReview/sameReviewDiff";
 import * as prStatus from "lib/prStatus";
 import { PR_STATUS_START, renderPrStatusSection } from "lib/prStatus";
 import { refreshPrStatusComments } from "lib/prStatusSweep";
@@ -378,6 +379,87 @@ test("isolates comment write errors and returns the affected PRs", async () => {
   ];
   expect(await refresh()).toEqual({ checked: 2, failed: [1] });
   handleScope(scopes);
+});
+
+test("recovers a missed push but leaves equivalent and unreviewed ready PRs alone", async () => {
+  const snapshot = {
+    head: { sha: "c".repeat(40) },
+    base: { sha: "d".repeat(40) },
+  };
+  const reviewed = { head_sha: "a".repeat(40), base_sha: "b".repeat(40) };
+  jest
+    .mocked(clickhouse.queryClickhouseSaved)
+    .mockResolvedValueOnce([{ number: 1 }, { number: 2 }, { number: 3 }])
+    .mockResolvedValueOnce([
+      { pr_number: 1, ...reviewed },
+      { pr_number: 2, ...reviewed },
+    ]);
+  const compare = jest
+    .spyOn(diff, "sameReviewDiff")
+    .mockImplementation(async (client, owner, repo, old, current) => {
+      expect(client).toBe(reader);
+      expect(old).toEqual(reviewed);
+      return current.head_sha === "e".repeat(40);
+    });
+  const update = jest.spyOn(drci, "upsertPrStatusSection").mockResolvedValue();
+  const remove = jest.spyOn(writer.rest.issues, "removeLabel");
+  const add = jest.spyOn(writer.rest.issues, "addLabels");
+  const scopes = [
+    reads(pull(1, snapshot)),
+    reads(pull(2, { ...snapshot, head: { sha: "e".repeat(40) } })),
+    reads(pull(3, snapshot)),
+    api().get(`/repos/${REPO}/pulls/1`).reply(200, pull(1, snapshot)),
+    api()
+      .delete(`/repos/${REPO}/issues/1/labels/ready%20for%20review`)
+      .reply(200, []),
+    api()
+      .post(`/repos/${REPO}/issues/1/labels`, { labels: ["in progress"] })
+      .reply(200, []),
+  ];
+  expect(await refresh()).toEqual({ checked: 3, failed: [] });
+  handleScope(scopes);
+  expect(clickhouse.queryClickhouseSaved).toHaveBeenCalledTimes(2);
+  expect(clickhouse.queryClickhouseSaved).toHaveBeenCalledWith(
+    "pr_review_verdicts_for_prs",
+    { repo: REPO, prNumbers: [1, 2, 3] }
+  );
+  expect(compare).toHaveBeenCalledTimes(2);
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(update.mock.calls.map((call) => call[3]).sort()).toEqual([2, 3]);
+});
+
+test("a concurrent transition prevents writing the stale ready snapshot", async () => {
+  const snapshot = { head: { sha: "new" }, base: { sha: "base" } };
+  jest
+    .mocked(clickhouse.queryClickhouseSaved)
+    .mockResolvedValueOnce([{ number: 1 }])
+    .mockResolvedValueOnce([
+      { pr_number: 1, head_sha: "old", base_sha: "base" },
+    ]);
+  jest.spyOn(diff, "sameReviewDiff").mockResolvedValue(false);
+  const update = jest.spyOn(drci, "upsertPrStatusSection").mockResolvedValue();
+  const scopes = [
+    reads(pull(1, snapshot)),
+    api()
+      .get(`/repos/${REPO}/pulls/1`)
+      .reply(200, pull(1, { ...snapshot, labels: [{ name: "in progress" }] })),
+  ];
+  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  handleScope(scopes);
+  expect(update).not.toHaveBeenCalled();
+});
+
+test("a review query failure preserves label state and still repairs comments", async () => {
+  jest
+    .mocked(clickhouse.queryClickhouseSaved)
+    .mockResolvedValueOnce([{ number: 1 }])
+    .mockRejectedValueOnce(new Error("unavailable"));
+  const update = jest.spyOn(drci, "upsertPrStatusSection").mockResolvedValue();
+  const scope = reads();
+  expect(await refresh()).toEqual({ checked: 1, failed: [1] });
+  handleScope(scope);
+  expect(update).toHaveBeenCalledTimes(1);
 });
 
 test("rotates a numeric, deduplicated batch across all results without saved state", async () => {

@@ -4,7 +4,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 
 export const config = { maxDuration: 900 };
 
-// Reads use the dedicated PR status app; only comment writes use PyTorchBot.
+// Reads use the dedicated PR status app; PyTorchBot writes comments and labels.
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse

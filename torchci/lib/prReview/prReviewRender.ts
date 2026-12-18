@@ -66,6 +66,7 @@ const SEVERITY_ORDER = ["major", "minor", "info"];
 export interface PrReviewRow {
   pr_number: number;
   head_sha: string;
+  base_sha?: string;
   status: string;
   verdict: string | null;
   summary: string;
@@ -263,15 +264,19 @@ function renderSection(
   row: PrReviewRow,
   repo: string,
   currentHeadSha: string,
-  inProgress: boolean = false
+  {
+    inProgress,
+    diffUnchanged,
+  }: { inProgress?: boolean; diffUnchanged?: boolean } = {}
 ): string {
-  const lines = [
-    ...bodyLines,
-    "",
-    ...reviewedCommitLines(row.head_sha, currentHeadSha).map(
-      escapeCommentOpeners
-    ),
-  ];
+  const commitLines = diffUnchanged
+    ? [
+        `Reviewed commit: ${shortSha(
+          row.head_sha
+        )} (diff unchanged at current head ${shortSha(currentHeadSha)})`,
+      ]
+    : reviewedCommitLines(row.head_sha, currentHeadSha);
+  const lines = [...bodyLines, "", ...commitLines.map(escapeCommentOpeners)];
   const runUrl = reviewRunUrl(repo, row.review_run_id);
   if (runUrl) {
     lines.push("", `[Review run](${runUrl})`);
@@ -285,9 +290,10 @@ function renderSection(
   if (reportUrl) {
     lines.push("", `[:bug: Report a bad review](${reportUrl})`);
   }
-  const summary = isOutdatedVerdict(row.head_sha, currentHeadSha)
-    ? `${GREENLIGHT_OUTDATED_HEADLINE_PREFIX}${headline}`
-    : headline;
+  const summary =
+    !diffUnchanged && isOutdatedVerdict(row.head_sha, currentHeadSha)
+      ? `${GREENLIGHT_OUTDATED_HEADLINE_PREFIX}${headline}`
+      : headline;
   // Two newlines after <p> so the body is parsed as markdown, matching the
   // other Dr.CI sections.
   const marker = inProgress ? `${PR_REVIEW_PENDING_MARKER}\n` : "";
@@ -304,7 +310,8 @@ export function renderPrReviewSection(
   row: PrReviewRow,
   repo: string,
   now: Date,
-  currentHeadSha: string
+  currentHeadSha: string,
+  diffUnchanged = false
 ): string {
   const status = (row.status || "").trim();
   const verdict = (row.verdict || "").trim();
@@ -327,7 +334,7 @@ export function renderPrReviewSection(
       row,
       repo,
       currentHeadSha,
-      true
+      { inProgress: true }
     );
   }
 
@@ -345,7 +352,8 @@ export function renderPrReviewSection(
       [fence(row.summary), ...findingsLines(row)],
       row,
       repo,
-      currentHeadSha
+      currentHeadSha,
+      { diffUnchanged }
     );
   }
 

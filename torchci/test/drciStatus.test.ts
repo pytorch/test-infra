@@ -10,6 +10,7 @@ import * as greenlight from "lib/greenlight/greenlightComment";
 import { PR_REVIEW_PENDING_ALT_ATTR } from "lib/greenlight/greenlightSweep";
 import * as prReview from "lib/prReview/prReviewComment";
 import * as promotion from "lib/prReview/readyForReviewPromotion";
+import * as reviewDiff from "lib/prReview/sameReviewDiff";
 import { PR_STATUS_END, PR_STATUS_START } from "lib/prStatus";
 import nock from "nock";
 import { updateDrciComments } from "pages/api/drci/drci";
@@ -87,7 +88,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function statusReads(failure = "", prNumber = 1) {
+function statusReads(failure = "", prNumber = 1, label = "triaged") {
   const scope = nock("https://api.github.com")
     .get(`/repos/${REPO}/issues/${prNumber}/labels?per_page=100`)
     .reply(failure === "labels" ? 503 : 200, [{ name: "triaged" }]);
@@ -103,7 +104,9 @@ function statusReads(failure = "", prNumber = 1) {
       draft: false,
       created_at: "2026-10-01T00:00:00Z",
       user: { login: "author" },
-      labels: [{ name: "triaged" }],
+      labels: [{ name: label }],
+      head: { sha: "newhead" },
+      base: { sha: "live-base" },
       requested_reviewers: [{ login: "bob" }],
       requested_teams: [],
     });
@@ -132,7 +135,84 @@ function expectCiUpdate(section: string, commentId = 11) {
   expect(writer.rest.pulls.get).not.toHaveBeenCalled();
   expect(reader.rest.issues.updateComment).not.toHaveBeenCalled();
   expect(reader.rest.checks.create).not.toHaveBeenCalled();
+  return body;
 }
+
+describe("automated review on a new head", () => {
+  const reviewed = {
+    pr_number: 1,
+    head_sha: SHA, // The workflow mirror hasn't caught up with the live PR.
+    base_sha: "old-base",
+    status: "succeeded",
+    verdict: "ready_for_human_review",
+    summary: "Looks good.",
+    findings_count: 0,
+    findings_json: "",
+    review_run_id: 123,
+    timestamp: "2026-10-30 00:00:00.000",
+  };
+
+  async function update(row = reviewed, label = "ready for review") {
+    jest.mocked(prReview.buildPrReviewSections).mockRestore();
+    jest.mocked(clickhouse.queryClickhouseSaved).mockResolvedValueOnce([row]);
+    const scope = statusReads("", 1, label);
+    await updateDrciComments(writer, "pytorch", "pytorch", [1]);
+    handleScope(scope);
+    return expectCiUpdate("AUTOMATED REVIEW");
+  }
+
+  test.each(["unchanged", "changed", "error"])("diff: %s", async (result) => {
+    const compare = jest.spyOn(reviewDiff, "sameReviewDiff");
+    if (result === "error") {
+      compare.mockRejectedValue(new Error("comparison unavailable"));
+    } else {
+      compare.mockResolvedValue(result === "unchanged");
+    }
+    const body = await update();
+    expect(compare).toHaveBeenCalledWith(
+      reader,
+      "pytorch",
+      "pytorch",
+      { base_sha: "old-base", head_sha: SHA },
+      { base_sha: "live-base", head_sha: "newhead" }
+    );
+    expect(body).toContain(`Reviewed commit: \`${SHA}\``);
+    if (result === "unchanged") {
+      expect(body).toContain("diff unchanged at current head `newhead`");
+      expect(body).not.toMatch(/OUTDATED|NOT the current head/);
+    } else {
+      expect(body).toContain(
+        "OUTDATED (earlier commit) - Ready for human review"
+      );
+      expect(body).not.toContain("diff unchanged");
+    }
+  });
+
+  test.each<[string, typeof reviewed, string]>([
+    ["in progress", reviewed, "Ready for human review"],
+    [
+      "ready for review",
+      { ...reviewed, head_sha: "newhead" },
+      "Ready for human review",
+    ],
+    ["ready for review", { ...reviewed, base_sha: "" }, "OUTDATED"],
+    [
+      "ready for review",
+      { ...reviewed, status: "model_error" },
+      "reason: `model_error`",
+    ],
+  ])("skips comparison for %s, %j", async (label, row, expected) => {
+    const compare = jest
+      .spyOn(reviewDiff, "sameReviewDiff")
+      .mockResolvedValue(true);
+    const body = await update(row, label);
+    expect(compare).not.toHaveBeenCalled();
+    expect(body).toContain(expected);
+    if (expected === "Ready for human review")
+      expect(body).not.toContain("OUTDATED");
+    expect(body).not.toContain("diff unchanged");
+  });
+});
 
 test.each(["labels", "reviews", "pull"])(
   "a failed %s read preserves PR Status while updating the CI comment and check",

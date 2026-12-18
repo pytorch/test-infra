@@ -3,6 +3,7 @@
 // one batched query, then delegates the (pure) rendering to prReviewRender.ts.
 
 import { queryClickhouseSaved } from "lib/clickhouse";
+import { isOutdatedVerdict } from "lib/greenlight/greenlightCommitLine";
 import {
   PrReviewRequest,
   PrReviewRow,
@@ -10,15 +11,19 @@ import {
   renderPrReviewSection,
   timestampMs,
 } from "lib/prReview/prReviewRender";
+import { sameReviewDiff } from "lib/prReview/sameReviewDiff";
 import {
   PR_STATUS_LABEL_IN_PROGRESS,
   PR_STATUS_LABEL_READY_FOR_REVIEW,
   PR_STATUS_LABEL_REVIEW_OPT_OUT,
+  PrStatusState,
 } from "lib/prStatus";
 import { RecentWorkflowsData } from "lib/types";
+import { Octokit } from "octokit";
 
 export interface PrReviewSection {
   body: string;
+  row?: PrReviewRow;
   missingRequest?: boolean;
 }
 
@@ -38,6 +43,58 @@ export function prReviewSectionForLabels(
     return "";
   }
   return section?.body ?? "";
+}
+
+// Display only: promotion and capture matching still require the exact SHA.
+export async function prReviewSectionForCi(
+  section: PrReviewSection | undefined,
+  labels: string[],
+  reader: Octokit | null,
+  owner: string,
+  repo: string,
+  state?: PrStatusState
+): Promise<string> {
+  const row = section?.row;
+  const pr = state?.pullRequest;
+  if (
+    !reader ||
+    !row ||
+    !state?.labels.includes(PR_STATUS_LABEL_READY_FOR_REVIEW) ||
+    state.labels.includes(PR_STATUS_LABEL_REVIEW_OPT_OUT) ||
+    pr?.state !== "open" ||
+    pr.draft ||
+    !pr.headSha
+  ) {
+    return prReviewSectionForLabels(section, labels);
+  }
+
+  let diffUnchanged = false;
+  if (
+    row.status === "succeeded" &&
+    row.base_sha &&
+    pr.baseSha &&
+    isOutdatedVerdict(row.head_sha, pr.headSha)
+  ) {
+    try {
+      diffUnchanged = await sameReviewDiff(
+        reader,
+        owner,
+        repo,
+        { base_sha: row.base_sha, head_sha: row.head_sha },
+        { base_sha: pr.baseSha, head_sha: pr.headSha }
+      );
+    } catch (e) {
+      console.warn("PR review diff comparison failed for PR", row.pr_number, e);
+    }
+  }
+  // The workflow mirror can lag the live head, even when comparison failed.
+  return renderPrReviewSection(
+    row,
+    prReviewRepoKey(owner, repo),
+    new Date(),
+    pr.headSha,
+    diffUnchanged
+  );
 }
 
 // Use the raw jobs, before Dr.CI discards older runs: an unrelated label can
@@ -103,6 +160,20 @@ export function prReviewRepoKey(owner: string, repo: string): string {
   return `${owner}/${repo}`.trim().toLowerCase();
 }
 
+export async function fetchPrReviewRows(
+  owner: string,
+  repo: string,
+  prNumbers: number[]
+): Promise<PrReviewRow[]> {
+  if (prNumbers.length === 0) {
+    return [];
+  }
+  return (await queryClickhouseSaved("pr_review_verdicts_for_prs", {
+    repo: prReviewRepoKey(owner, repo),
+    prNumbers,
+  })) as PrReviewRow[];
+}
+
 /**
  * Build the automated review section for every PR in a Dr.CI sweep.
  * Takes pr_number -> the PR's head sha at sweep time. Returns pr_number ->
@@ -124,11 +195,7 @@ export async function buildPrReviewSections(
     return sections;
   }
 
-  const rows = (await queryClickhouseSaved("pr_review_verdicts_for_prs", {
-    repo: repoKey,
-    prNumbers,
-  })) as PrReviewRow[];
-
+  const rows = await fetchPrReviewRows(owner, repo, prNumbers);
   const now = new Date();
   for (const row of rows) {
     // Per row, so one bad row cannot strip the section off every other PR. The
@@ -141,7 +208,7 @@ export async function buildPrReviewSections(
         headShaByPr.get(Number(row.pr_number)) ?? ""
       );
       if (rendered) {
-        sections.set(Number(row.pr_number), { body: rendered });
+        sections.set(Number(row.pr_number), { body: rendered, row });
       }
     } catch (e) {
       console.error("pr review section render threw for PR", row.pr_number, e);
