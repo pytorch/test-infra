@@ -123,7 +123,7 @@ class LayoutTest(DeclinesTestCase):
         legacy = make_policy()
         for repo, clone in (
             ("pytorch/pytorch", "pytorch.git"),
-            (OTHER_REPO, "pytorch-test-infra.git"),
+            (OTHER_REPO, "pytorch+test-infra.git"),
         ):
             with self.subTest(repo):
                 self.assertEqual(
@@ -149,11 +149,18 @@ class LayoutTest(DeclinesTestCase):
             policy_declines.layout(self.policy, OTHER_REPO),
             policy_declines.Layout(
                 "target",
-                "pytorch-test-infra.git",
-                "pytorch-test-infra-main-skills",
+                "pytorch+test-infra.git",
+                "pytorch+test-infra-main-skills",
                 "https://github.com/pytorch/test-infra.git",
             ),
         )
+
+    def test_two_repos_never_share_a_cache_directory(self):
+        for policy in (self.policy, make_policy()):
+            with self.subTest(repo_aware=policy.repo_aware):
+                one = policy_declines.layout(policy, "pytorch-test/infra")
+                two = policy_declines.layout(policy, "pytorch/test-infra")
+                self.assertNotEqual(one.bare_clone_dirname, two.bare_clone_dirname)
 
     def test_a_repo_that_is_not_owner_slash_name_is_refused(self):
         for policy in (self.policy, make_policy()):

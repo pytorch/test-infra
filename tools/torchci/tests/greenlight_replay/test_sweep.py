@@ -190,13 +190,13 @@ class TestRepoAwareSweep(unittest.TestCase):
         with run_replay(fakes, self.OTHER) as (code, _):
             self.assertEqual(code, cli.EXIT_OK)
             (pool,) = fakes.pools
-            self.assertEqual(pool.bare_clone.name, "pytorch-test-infra.git")
+            self.assertEqual(pool.bare_clone.name, "pytorch+test-infra.git")
             self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
             worktree = pool.acquired[0][0]
             self.assertEqual(worktree.name, "target")
             skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
             self.assertEqual(skill.read_text(encoding="utf-8"), VALID_POLICY_TEXT)
-            trusted = fakes.materialized[0].parent / "pytorch-test-infra-main-skills"
+            trusted = fakes.materialized[0].parent / "pytorch+test-infra-main-skills"
             self.assertTrue(trusted.is_dir())
         self.assertEqual(
             fakes.trusted_urls, ["https://github.com/pytorch/test-infra.git"]
@@ -262,7 +262,7 @@ class TestRepoAwareSweep(unittest.TestCase):
             skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
             self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
         (pool,) = fakes.pools
-        self.assertEqual(pool.bare_clone.name, "pytorch-test-infra.git")
+        self.assertEqual(pool.bare_clone.name, "pytorch+test-infra.git")
         self.assertEqual(pool.acquired[0][0].name, "pytorch")
         self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
         self.assertEqual(fakes.trusted_urls, ["https://github.com/pytorch/pytorch.git"])

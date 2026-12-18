@@ -109,7 +109,7 @@ one-shot `verdict`, `drci-poke`, `check-config`, and `target` subcommands:
   repo but `pytorch/pytorch`, reads with `PYTORCH_GREENLIGHT_GITHUB_TOKEN` the repo's live identity and
   its config, which must be readable, served and not `off`. `--offline --repo R --review-repo R2
   --drci-poke true|false --pr N --head-sha SHA` makes no read: the same shapes, with `R` (empty for
-  `pytorch/pytorch`) equal to the review job's `R2`. On success it writes `repo`, `owner`, `name`,
+  `pytorch/pytorch`) equal to the `R2` the review job, or failing that `announce_start`, exported. On success it writes `repo`, `owner`, `name`,
   `pr_number`, `head_sha` (lowercased), `checkout` (`pytorch` for `pytorch/pytorch`, `target`
   otherwise: the directory the PR is checked out into) and `drci_poke` as `key=value` lines to
   `--github-output PATH`, or to stdout; on failure it writes none, prints one

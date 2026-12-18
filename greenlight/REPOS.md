@@ -186,15 +186,15 @@ Each of its three jobs first runs `greenlight target` (`workflow_target.py`) on 
 `pr_number` and `head_sha`, before it mints any token or checks the PR out, and from then on uses only
 that step's outputs:
 
-- `--strict` (`announce_start`, the review job, and the record job when the review job exported no
+- `--strict` (`announce_start`, the review job, and the record job when neither of them exported a
   repo): the inputs' shapes (the repo `pytorch/<name>`, the PR number a positive decimal integer, the
   head SHA 40 hex characters, lowercased), then, for any repo but `pytorch/pytorch`, with the job's
   read-only `GITHUB_TOKEN`, the live checks (above) and a readable, served config whose `mode` is not
   `off`. `pytorch/pytorch` makes no read.
-- `--offline` (the record job once the review job exported its repo): the same shapes, the repo
-  required to equal the one the review job exported, and its `drci_poke` re-checked, with no read at
-  all, so neither a transient GitHub failure nor the repo going `off` since the review started blocks a
-  NO_LAND's dismissal.
+- `--offline` (the record job once the review job, or failing that `announce_start`, exported its
+  repo): the same shapes, the repo required to equal the one that job exported, and its `drci_poke`
+  re-checked, with no read at all, so neither a transient GitHub failure nor the repo going `off` since
+  the review started blocks the terminal row or a NO_LAND's dismissal.
 
 `announce_start` and the record job mint GreenLight's App token, from the one App key, scoped to the
 validated repo alone. The review job checks the PR out into `./pytorch` for `pytorch/pytorch` and

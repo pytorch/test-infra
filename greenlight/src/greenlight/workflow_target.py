@@ -159,8 +159,8 @@ def add_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) 
             f"--repo empty means {TARGET_REPO}; any other value must be a {ALLOWED_OWNER}/<name> slug. "
             f"--strict admits a repo other than {TARGET_REPO} only when, read with {TOKEN_ENV}, its "
             "GreenLight config serves it with a mode other than off and GitHub names it exactly, public, "
-            "on main. --offline re-checks, with no read, the --review-repo and --drci-poke the review "
-            "job exported."
+            "on main. --offline re-checks, with no read, the --review-repo and --drci-poke an earlier job "
+            "(review, else announce_start) exported."
         ),
     )
     mode = parser.add_mutually_exclusive_group(required=True)

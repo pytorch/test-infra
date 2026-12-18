@@ -85,6 +85,8 @@ TARGET_OUTPUTS = "steps.target.outputs."
 PRIMARY_CACHE_STEM = "pytorch"
 BARE_CLONE_SUFFIX = ".git"
 TRUSTED_SKILLS_SUFFIX = "-main-skills"
+# Outside both halves of a slug, so two repos never share a cache directory.
+OWNER_NAME_SEPARATOR = "+"
 TRUSTED_SKILLS_DIRNAME = PRIMARY_CACHE_STEM + TRUSTED_SKILLS_SUFFIX
 
 POLICY_MISSING = "policy_missing=true"
@@ -212,7 +214,11 @@ def layout(policy: Policy, repo: str) -> Layout:
     # would read as an option.
     if not _REPO_PATTERN.fullmatch(repo) or repo.startswith("-"):
         raise ValueError(f"refusing to lay a replay out for repo {repo!r}")
-    stem = PRIMARY_CACHE_STEM if repo == DEFAULT_REPO else repo.replace("/", "-")
+    stem = (
+        PRIMARY_CACHE_STEM
+        if repo == DEFAULT_REPO
+        else repo.replace("/", OWNER_NAME_SEPARATOR)
+    )
     if not policy.repo_aware:
         return Layout(
             PYTORCH_CHECKOUT_DIRNAME,

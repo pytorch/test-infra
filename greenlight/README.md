@@ -573,7 +573,8 @@ Create the [`GL/*` labels](STATUS_LABELS.md) in each served repo before merging 
 ## Reviewing a repo's PRs
 
 The scan dispatches the reviewer workflow (`greenlight-pr-review.yml`) with the PR's repo as its
-`repo` input (`dispatch.py`). [REPOS.md](REPOS.md#reviewing-a-repos-prs) describes the input check
+`repo` input for any repo but `pytorch/pytorch`, which it omits (an empty `repo` means
+`pytorch/pytorch`; `dispatch.py`). [REPOS.md](REPOS.md#reviewing-a-repos-prs) describes the input check
 each of its jobs runs first, the tokens and checkouts it uses, and the canned NO_LAND declines it
 writes before the model.
 

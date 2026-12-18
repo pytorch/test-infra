@@ -256,8 +256,8 @@ consequences:
 
 A policy ref is **repo-aware** when its workflow's prompt names the `target`
 step's outputs. For one, `--repo` decides the layout: pytorch/pytorch keeps the
-names above, and any other repo gets `<owner>-<name>.git` and
-`<owner>-<name>-main-skills/`, cloned from that repo. The slots' checkout
+names above, and any other repo gets `<owner>+<name>.git` and
+`<owner>+<name>-main-skills/`, cloned from that repo. The slots' checkout
 directory is whatever the tree's own `stage-policy.py checkout-dir <repo>` prints
 (`pytorch` or `target`), and `restrict-read.py` is handed it unless it is
 `pytorch`. The tree's `stage-policy.py stage` stages the repo's main's
