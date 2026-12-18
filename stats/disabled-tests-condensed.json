@@ -1484,6 +1484,41 @@
       "xpu"
     ]
   ],
+  "test_type_promotion_clamp_min_xpu (__main__.TestBinaryUfuncsDeviceXPU)": [
+    "210196",
+    "https://github.com/pytorch/pytorch/issues/210196",
+    [
+      "xpu"
+    ]
+  ],
+  "test_type_promotion_max_binary_xpu (__main__.TestBinaryUfuncsDeviceXPU)": [
+    "210197",
+    "https://github.com/pytorch/pytorch/issues/210197",
+    [
+      "xpu"
+    ]
+  ],
+  "test_type_promotion_maximum_xpu (__main__.TestBinaryUfuncsDeviceXPU)": [
+    "210198",
+    "https://github.com/pytorch/pytorch/issues/210198",
+    [
+      "xpu"
+    ]
+  ],
+  "test_type_promotion_min_binary_xpu (__main__.TestBinaryUfuncsDeviceXPU)": [
+    "210199",
+    "https://github.com/pytorch/pytorch/issues/210199",
+    [
+      "xpu"
+    ]
+  ],
+  "test_type_promotion_minimum_xpu (__main__.TestBinaryUfuncsDeviceXPU)": [
+    "210200",
+    "https://github.com/pytorch/pytorch/issues/210200",
+    [
+      "xpu"
+    ]
+  ],
   "test_upper_bound_i64_cuda (__main__.AOTInductorTestDualWrapper)": [
     "187000",
     "https://github.com/pytorch/pytorch/issues/187000",
