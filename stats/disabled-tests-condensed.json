@@ -7,14 +7,6 @@
       "macos"
     ]
   ],
-  "test__int8_mm_large_m_mps (__main__.TestGroupedMMMPS)": [
-    "208550",
-    "https://github.com/pytorch/pytorch/issues/208550",
-    [
-      "mac",
-      "macos"
-    ]
-  ],
   "test_activation_backward_reduced_precision_op_sigmoid_xpu_bfloat16 (__main__.TestUnaryUfuncsXPU)": [
     "208584",
     "https://github.com/pytorch/pytorch/issues/208584",
@@ -847,13 +839,6 @@
     [
       "mac",
       "macos"
-    ]
-  ],
-  "test_grouped_gemm_strided_False_a_row_major_False_b_row_major_False_2d_3d_gemv_cpu_bfloat16 (__main__.TestGroupedMMCPU)": [
-    "209183",
-    "https://github.com/pytorch/pytorch/issues/209183",
-    [
-      "linux"
     ]
   ],
   "test_hang_then_next_submission_succeeds (__main__.TunableOpRealWorkerTest)": [
