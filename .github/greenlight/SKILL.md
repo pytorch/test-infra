@@ -54,8 +54,12 @@ Work from the diff outward into `./target`.
    deserialization; untrusted text (PR titles, branch names, comments) expanded with `${{ }}`
    into a `run:` script; weakened security checks; auth, trust-boundary or CI changes that could
    leak secrets or ship unreviewed code.
-6. **Breaking changes**: breaking the public surface (see **Never trivial**) with no migration or
-   compatibility path. Changing something internal is not breaking.
+6. **Breaking changes**: removing, renaming, or changing the signature, a default, a limit or
+   documented behavior of what outside code uses (a reusable workflow's or action's inputs, outputs
+   and secrets, a CLI's flags or output, a HUD API route's request or response, a bot command, or
+   output something parses: artifact names, ClickHouse columns, query results, logs, JSON or
+   comments a tool or repo reads) with no migration or compatibility path. Changing something
+   internal is not breaking.
 7. **Build/CI integrity**: build breakage, a broken workflow or action, or lost CI coverage.
 
 **Style is not a defect, and nothing is pre-checked.** Formatting, line length, whitespace and
@@ -103,19 +107,9 @@ source, its CI, services and tooling, gets no exemption.
   action under `.github/actions/`, or a script either runs. Their callers, often other repos at
   `@main` with their own secrets, are outside your checkout. Inputs a caller passes and matrix
   values are not steps.
-- Production code: a behavior change in what runs with production authority once merged: Lambda
-  handlers (`aws/lambda/`), HUD server code (`torchci/pages/api/`, `torchci/app/api/` and libraries
-  they import), runner infrastructure (`terraform-aws-github-runner/`), ClickHouse schema and
-  migrations (`clickhouse_db_schema/`), download indexes (`s3_management/`). Judge HUD pages and
-  components by their actual role.
 - Security, authentication, secrets, tokens, permissions and trust boundaries (runner trust
   included); release or publish plumbing: what builds, promotes, uploads or publishes PyTorch
   artifacts, images or indexes; and anything that deletes data, artifacts or cloud resources.
-- Breaking the public surface: removing, renaming, or changing the signature, a default, a limit or
-  documented behavior of what outside code uses: a reusable workflow's or action's inputs, outputs
-  and secrets, a CLI's flags or output, a HUD API route's request or response, a bot command, or
-  output something parses (artifact names and layout, ClickHouse columns, query results, logs,
-  JSON or comments a tool or repo reads).
 - Hiding CI failure: something that still runs and fails no longer fails its job or check
   (`continue-on-error`, `|| true`, `set +e`, an ignored exit status, a test made non-blocking).
 - Lost PR coverage: a test, lint or job that runs on pull requests (`pull_request` and
@@ -123,8 +117,6 @@ source, its CI, services and tooling, gets no exemption.
   covered: a job, step, test or assertion dropped, a trigger or path filter narrowed, an exclude
   glob widened, a timeout lowered, a skip with no cause outside this repo. Judge whether coverage
   is really lost, not the shape. Path filters or no required checks do not make it optional.
-- A new dependency; a version or pin moved for code a privileged job or a deployed service runs; a
-  requirement pointed at a commit, branch or URL.
 - Text that reads as a comment but is consumed as configuration or code: a lint or type-checker
   pragma, a PEP 723 header, a shebang, a codegen directive, a template.
 - Documentation that states or changes policy, process, priorities or decisions, or adds or
@@ -180,6 +172,9 @@ consumer relies on, a cache key, an error path or an output can differ.
 same way at new sites of the same kind (same module, sibling workflows). Lines this diff adds
 establish nothing. A defect at a new site is still a defect.
 
+**Dependency updates**: adding a dependency, or moving the version, pin or source of one, outside
+the jobs Privileged CI names.
+
 **Low-risk CI tuning**: timeouts raised, retries, shard counts, a runner label within the same
 pool, tool or OS version bumps, in a job holding nothing Privileged CI names, not shared CI, that
 keeps its coverage. Raising a timeout in an unprivileged test job is a retune; moving a job to
@@ -188,9 +183,9 @@ self-hosted runners, another pool or a privileged job is a runner trust change.
 **Single-cause bugfix**: one root cause the description or diff explains, and one fix you can
 confirm by reading removes it, with evidence it works: a test in the diff, an existing test of the
 path, or a run the description reports. A fix that changes a cache key, a stored format, or files
-written or deleted needs a test. Not when it changes the public surface beyond removing the bug,
-turns an error into a quieter outcome (a warning, a dropped or substituted value), or keys on a CI
-environment.
+written or deleted needs a test. Not when it changes what outside code uses beyond removing the
+bug, turns an error into a quieter outcome (a warning, a dropped or substituted value), or keys on a
+CI environment.
 
 ## Decision
 
@@ -243,9 +238,9 @@ Fields (all required; no others allowed):
     `build_or_ci_risk`, `injection_attempt`, `review_error`, `not_trivial`,
     `needs_socialization`
 
-  Choosing a reason: `needs_socialization` when every hard stop the change hits is the public
-  surface or code ownership, and `not_trivial` when it hits any other hard stop, or when part of it
-  fits no class. Use these rather than a nearby code when the change is otherwise sound.
+  Choosing a reason: `needs_socialization` when every hard stop the change hits is code ownership,
+  and `not_trivial` when it hits any other hard stop, or when part of it fits no class. Use these
+  rather than a nearby code when the change is otherwise sound.
 - **`message`**: a short markdown outline of what drove the decision, in the shape **Message
   format** fixes; one JSON string, so each line break is a `\n` escape.
 
