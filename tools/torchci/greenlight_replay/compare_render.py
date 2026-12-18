@@ -8,15 +8,23 @@ label it sanitized, or a field of a ``Row``, which holds nothing that failed
 validation. Nothing is escaped because nothing that could need escaping reaches
 these modules.
 
-GitHub rejects a comment longer than 65536 characters. The full comment is tried
-first. Past ``MAX_CHARS`` every pull request table is capped and points at the
-workflow run's CSV artifacts, and only if that is still too long is the text
-cut, with a note saying so.
+GitHub rejects a comment longer than 65536 characters, and the caller adds
+marker lines of at most ``CALLER_HEADROOM`` characters around this text. The
+size is measured in UTF-8 bytes, which is never less than the count of code
+points or of UTF-16 code units, so the comment fits however GitHub counts. The
+full comment is tried first. Past ``MAX_BYTES`` every pull request table is
+capped and points at the workflow run's CSV artifacts, and only if that is
+still too long is the text cut, with a note saying so.
+
+With a policy repository, the two arms differ only by that repository's
+reviewer skill at the base and head commits, and everything else comes from
+the pytorch/test-infra commit whose replay harness ran both arms.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from torchci.greenlight_replay.compare_stats import (
     Arm,
@@ -48,14 +56,19 @@ from torchci.greenlight_replay.compare_tables import (
 from torchci.greenlight_replay.verdict_cells import HARNESS_REASON_PREFIX
 
 
-MAX_CHARS = 65000
+GITHUB_COMMENT_LIMIT = 65536
+CALLER_HEADROOM = 300
+MAX_BYTES = GITHUB_COMMENT_LIMIT - CALLER_HEADROOM
 CAPPED_ROWS = 25
 
 ARROW = "→"
+SKILL_PATH = ".github/greenlight/SKILL.md"
+HARNESS_REPO = "pytorch/test-infra"
+COMMIT_URL = "https://github.com/{repo}/commit/{sha}"
 
 TRUNCATION_NOTE = (
-    f"\n\n*Cut at {MAX_CHARS} characters to fit in a GitHub comment; the replay "
-    "CSV artifacts of the workflow run hold everything.*\n"
+    "\n\n*Cut to fit in a GitHub comment; the replay CSV artifacts of the "
+    "workflow run hold everything.*\n"
 )
 _CLOSE_DETAILS = "\n\n</details>"
 
@@ -100,29 +113,65 @@ to it otherwise. Overlapping intervals do not show that the arms are the same: b
 arms reviewed the same PRs, and the flips compare them PR by PR.
 - **Reason codes** count the reason of every verdict; `{INVALID_REASON}` marks a \
 reason that is not a well-formed reason code.
+"""
+
+_SAME_CONDITIONS = """\
+Both arms ran the same harness and backend at the same time on the same PRs, so a \
+difference between them is this PR's change plus run-to-run noise. The two flip rates \
+have different bases and are not comparable with each other."""
+
+ATTRIBUTION = """\
 - **Attribution.** Each arm uses its policy commit's skill, verdict schema, hooks and \
 `greenlight-pr-review.yml` prompt and settings; the CLI version and context window are \
-the replay workflow's. Both arms ran the same harness and backend at the same time on \
-the same PRs, so a difference between them is this PR's change plus run-to-run noise. \
-The two flip rates have different bases and are not comparable with each other."""
+the replay workflow's. """
+
+
+def _cross_repo_attribution(repo: str) -> str:
+    return (
+        f"- **Attribution.** Each arm uses `{repo}`'s `{SKILL_PATH}` at its commit; the "
+        "verdict schema, hooks and `greenlight-pr-review.yml` prompt and settings of "
+        f"both arms come from the {HARNESS_REPO} commit of the replay harness, and the "
+        "CLI version and context window are the replay workflow's. "
+    )
+
+
+@dataclass(frozen=True)
+class Source:
+    """The commits and run a comment describes, all validated by ``compare``."""
+
+    base_sha: str
+    head_sha: str
+    run_url: str
+    policy_repo: str | None = None
+    harness_sha: str | None = None
 
 
 def render(
-    comparison: Comparison, *, base_sha: str, head_sha: str, run_url: str
+    comparison: Comparison,
+    *,
+    base_sha: str,
+    head_sha: str,
+    run_url: str,
+    policy_repo: str | None = None,
+    harness_sha: str | None = None,
 ) -> str:
-    """The comment, at most ``MAX_CHARS`` characters long."""
-    text = _document(comparison, base_sha, head_sha, run_url, cap=None)
-    if len(text) > MAX_CHARS:
-        text = _document(comparison, base_sha, head_sha, run_url, cap=CAPPED_ROWS)
-    if len(text) > MAX_CHARS:
+    """The comment, at most ``MAX_BYTES`` UTF-8 bytes long."""
+    source = Source(base_sha, head_sha, run_url, policy_repo, harness_sha)
+    text = _document(comparison, source, cap=None)
+    if utf8_size(text) > MAX_BYTES:
+        text = _document(comparison, source, cap=CAPPED_ROWS)
+    if utf8_size(text) > MAX_BYTES:
         text = _cut(text)
     return text
 
 
-def _document(
-    c: Comparison, base_sha: str, head_sha: str, run_url: str, cap: int | None
-) -> str:
-    sections = [_header(c, base_sha, head_sha, run_url)]
+def utf8_size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _document(c: Comparison, source: Source, cap: int | None) -> str:
+    run_url = source.run_url
+    sections = [_header(c, source)]
     if not (c.base.runs_with_rows or c.change.runs_with_rows):
         sections += [
             "No replay run produced results, so there is nothing to compare.",
@@ -159,14 +208,28 @@ def _document(
             delta=True,
         ),
         run_health(c),
-        details("How to read this", HOW_TO_READ),
+        details("How to read this", _how_to_read(source)),
     ]
     return "\n\n".join(sections) + "\n"
 
 
-def _header(c: Comparison, base_sha: str, head_sha: str, run_url: str) -> str:
-    base = f"under the base policy (`{base_sha[:12]}`, the merge base)"
-    head = f"under this PR's policy (`{head_sha[:12]}`)"
+def _how_to_read(source: Source) -> str:
+    repo = source.policy_repo
+    attribution = ATTRIBUTION if repo is None else _cross_repo_attribution(repo)
+    return HOW_TO_READ + attribution + _SAME_CONDITIONS
+
+
+def _commit(repo: str | None, sha: str) -> str:
+    short = f"`{sha[:12]}`"
+    if repo is None:
+        return short
+    return f"[{short}]({COMMIT_URL.format(repo=repo, sha=sha)})"
+
+
+def _header(c: Comparison, source: Source) -> str:
+    repo = source.policy_repo
+    base = f"under the base policy ({_commit(repo, source.base_sha)}, the merge base)"
+    head = f"under this PR's policy ({_commit(repo, source.head_sha)})"
     unit = "time" if c.prs else "run"
     kb, kc = [_plural(len(arm.runs), unit) for arm in (c.base, c.change)]
     prs = _plural(len(c.prs), f"historical {c.repo} PR" if c.repo else "historical PR")
@@ -175,8 +238,16 @@ def _header(c: Comparison, base_sha: str, head_sha: str, run_url: str) -> str:
         if c.prs
         else f"None of the {kb} {base} or the {kc} {head} produced results."
     )
+    if repo is not None:
+        what += (
+            f" The policies compared are `{repo}`'s `{SKILL_PATH}` at those two "
+            "commits."
+        )
+    if source.harness_sha is not None:
+        harness = _commit(HARNESS_REPO, source.harness_sha)
+        what += f" Both arms ran the replay harness of {HARNESS_REPO} at {harness}."
     title = "## GreenLight policy replay: base vs this PR"
-    return f"{title}\n\n{what} [Workflow run]({run_url})."
+    return f"{title}\n\n{what} [Workflow run]({source.run_url})."
 
 
 def _verdicts(arm: Arm) -> str:
@@ -251,9 +322,12 @@ def _directions(c: Comparison, prs: Sequence[Pr]) -> str:
 
 def _cut(text: str) -> str:
     """Cut at a line boundary, closing an open <details> so the note shows."""
-    limit = MAX_CHARS - len(TRUNCATION_NOTE) - len(_CLOSE_DETAILS)
-    end = text.rfind("\n", 0, limit)
-    kept = text[: end if end > 0 else limit]
+    limit = MAX_BYTES - utf8_size(TRUNCATION_NOTE) - utf8_size(_CLOSE_DETAILS)
+    # Decoding a byte prefix drops a character split by the limit, so the
+    # prefix never exceeds the limit in bytes.
+    prefix = text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+    end = prefix.rfind("\n")
+    kept = prefix[:end] if end > 0 else prefix
     if kept.count("<details>") > kept.count("</details>"):
         kept += _CLOSE_DETAILS
     return kept + TRUNCATION_NOTE

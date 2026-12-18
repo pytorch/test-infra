@@ -77,6 +77,8 @@ _UNSAFE_DIRNAMES = frozenset({"", ".", "..", ".git"})
 _UNSAFE_DIRNAME_CHARS = ("/", "\\", "\0")
 
 _SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+_OID_RE = re.compile(r"\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_REGULAR_FILE_MODES = ("100644", "100755")
 
 # Each of these names a repository outright and short-circuits the upward walk before any
 # ceiling is consulted, so a ceiling alone does not confine a subprocess. Shared with
@@ -169,6 +171,27 @@ def _git(
             f"{completed.stderr.strip()}"
         )
     return completed
+
+
+def _git_bytes(
+    args: Sequence[str], *, cwd: Path, ceiling: Path, timeout_s: int = 600
+) -> bytes:
+    """``_git`` for output that has to arrive as the exact bytes git wrote."""
+    completed = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        env=git_env(ceiling, lazy_fetch=True),
+        capture_output=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if completed.returncode != 0:
+        stderr = completed.stderr.decode("utf-8", "replace").strip()
+        raise GitError(
+            f"git {' '.join(args)} failed in {cwd} (exit {completed.returncode}): "
+            f"{stderr}"
+        )
+    return completed.stdout
 
 
 class WorktreePool:
@@ -287,6 +310,47 @@ class WorktreePool:
             lazy_fetch=False,
         )
         return completed.returncode == 0
+
+    def read_file(
+        self, commit: str, path: str, *, pr_number: int | None = None
+    ) -> bytes:
+        """The bytes of the regular file at ``path`` in ``commit``, fetched if absent.
+
+        ``pr_number`` reaches a commit only a pull request ref serves, as for
+        ``acquire``. Refuses a missing or empty file and anything that is not a
+        regular file: a symlink holds its target's name, not the content, and a
+        submodule or a directory holds no content at all.
+        """
+        _require_sha(commit)
+        if not path or path.startswith(("-", "/")):
+            raise GitError(f"refusing a path that is not repository-relative: {path!r}")
+        self._ensure_commit(commit, pr_number)
+        listed = _git(
+            ["ls-tree", "--full-tree", "-z", commit, "--", path],
+            cwd=self.bare_clone,
+            ceiling=self.bare_clone.parent,
+            timeout_s=120,
+        )
+        entries = [entry for entry in listed.stdout.split("\0") if entry]
+        meta, _, name = (
+            entries[0].partition("\t") if len(entries) == 1 else ("", "", "")
+        )
+        fields = meta.split()
+        if name != path or len(fields) != 3:
+            raise GitError(f"{commit} has no {path}")
+        mode, kind, oid = fields
+        if kind != "blob" or mode not in _REGULAR_FILE_MODES or not _OID_RE.match(oid):
+            raise GitError(
+                f"{path} at {commit} is not a regular file (mode {mode}, {kind})"
+            )
+        content = _git_bytes(
+            ["cat-file", "blob", oid],
+            cwd=self.bare_clone,
+            ceiling=self.bare_clone.parent,
+        )
+        if not content:
+            raise GitError(f"{path} at {commit} is empty")
+        return content
 
     def _ensure_commit(self, head_sha: str, pr_number: int | None) -> None:
         if self.has_commit(head_sha):

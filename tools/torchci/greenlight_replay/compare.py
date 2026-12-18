@@ -6,7 +6,10 @@ times under the PR's own policy. Each run is a directory holding the harness's
 ``replay.csv`` and its exit status. This entry point reads those directories,
 pairs the arms with ``compare_stats`` and writes the markdown ``compare_render``
 lays out: what each arm concluded, how much each disagreed with itself from run
-to run, and which pull requests flipped between them.
+to run, and which pull requests flipped between them. With ``--policy-repo``
+the two commits are that repository's, and the arms differ only by its
+``.github/greenlight/SKILL.md``; ``--harness-sha`` names the pytorch/test-infra
+commit whose replay harness ran both.
 
 Everything read here is untrusted: the runs executed hook scripts from the PR
 under test and recorded model output. A ``Row`` therefore keeps only values that
@@ -175,6 +178,14 @@ def commit_sha(text: str) -> str:
     return text
 
 
+def policy_repo(text: str) -> str:
+    if not _REPO_PATTERN.fullmatch(text) or any(
+        part in (".", "..") for part in text.split("/")
+    ):
+        raise argparse.ArgumentTypeError(f"must be <owner>/<repo>: {text!r}")
+    return text
+
+
 def run_url(text: str) -> str:
     if not RUN_URL_PATTERN.fullmatch(text):
         raise argparse.ArgumentTypeError(
@@ -207,6 +218,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--head-sha", type=commit_sha, required=True, help="the PR's head commit"
     )
     parser.add_argument(
+        "--policy-repo",
+        type=policy_repo,
+        help="the repository whose .github/greenlight/SKILL.md the arms compare, "
+        "holding --base-sha and --head-sha (default: pytorch/test-infra's policy)",
+    )
+    parser.add_argument(
+        "--harness-sha",
+        type=commit_sha,
+        help="the pytorch/test-infra commit whose replay harness ran both arms",
+    )
+    parser.add_argument(
         "--run-url", type=run_url, required=True, help="the workflow run to link to"
     )
     parser.add_argument("--output", required=True, help="markdown destination")
@@ -222,7 +244,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         [load_run(path) for path in args.change],
     )
     markdown = render(
-        comparison, base_sha=args.base_sha, head_sha=args.head_sha, run_url=args.run_url
+        comparison,
+        base_sha=args.base_sha,
+        head_sha=args.head_sha,
+        run_url=args.run_url,
+        policy_repo=args.policy_repo,
+        harness_sha=args.harness_sha,
     )
     try:
         with open(args.output, "w", encoding="utf-8") as handle:

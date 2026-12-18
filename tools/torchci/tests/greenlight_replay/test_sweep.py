@@ -32,6 +32,7 @@ from replay_fixtures import (
     VALID_POLICY_TEXT,
 )
 from torchci.greenlight_replay import (
+    policy_prep as policy_prep_module,
     preflight as preflight_module,
     stopping as stopping_module,
     sweep as sweep_module,
@@ -368,6 +369,112 @@ class TestPolicyStaging(unittest.TestCase):
         self.assert_refused()
 
 
+SKILL_SHA = "5" * 40
+TRUSTED_SHA = "7" * 40
+SKILL_PATH = workspace_module.TRUSTED_POLICY_SKILL
+
+
+class TestSkillRef(unittest.TestCase):
+    """``--skill-ref`` reads the skill out of the sweep's own clone of ``--repo``
+    and stages it in every slot; ``--trusted-skills-ref`` pins the trusted
+    checkout, which is cloned from ``--repo``."""
+
+    def run_with(self, argv, skill=b"pr head skill\n", **kwargs):
+        fakes = Fakes(
+            [replay_row(194000 + n) for n in range(3)],
+            repo_files={(SKILL_SHA, SKILL_PATH): skill},
+            **kwargs,
+        )
+        with run_replay(fakes, ["--parallelism", "2", *argv]) as (code, _):
+            staged = {
+                (ws / workspace_module.POLICY_SKILL).read_bytes()
+                for ws in fakes.workspaces
+            }
+        return code, fakes, staged
+
+    def test_every_slot_reviews_under_the_skill_at_the_commit(self):
+        code, fakes, staged = self.run_with(
+            ["--skill-ref", SKILL_SHA, "--skill-pr", "88"], policy_skill="own\n"
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {b"pr head skill\n"})
+        self.assertEqual(len(fakes.reviewed), 3)
+        self.assertEqual(fakes.pools[0].reads, [(SKILL_SHA, SKILL_PATH, 88)])
+
+    def test_the_skill_needs_none_in_either_tree(self):
+        code, _, staged = self.run_with(
+            ["--skill-ref", SKILL_SHA], trusted_policy=False
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {b"pr head skill\n"})
+
+    def test_an_empty_skill_stops_the_sweep_before_any_pull_request(self):
+        code, fakes, _ = self.run_with(["--skill-ref", SKILL_SHA], skill=b"")
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual(fakes.reviewed, [])
+
+    def test_an_unreadable_skill_stops_the_sweep(self):
+        code, fakes, _ = self.run_with(["--skill-ref", "6" * 40])
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual(fakes.reviewed, [])
+
+    def test_without_the_flag_nothing_is_read_and_the_trusted_tip_is_used(self):
+        code, fakes, staged = self.run_with([])
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {TRUSTED_POLICY_TEXT.encode()})
+        self.assertEqual(fakes.pools[0].reads, [])
+        self.assertEqual(
+            fakes.trusted_calls,
+            [{"repo_url": "https://github.com/pytorch/pytorch.git", "ref": "main"}],
+        )
+
+    def test_a_repo_aware_tree_stages_the_skill_at_the_commit(self):
+        code, fakes, staged = self.run_with(
+            ["--repo", "pytorch/vision", "--skill-ref", SKILL_SHA],
+            skill=VALID_POLICY_TEXT.encode(),
+            repo_aware=True,
+            trusted_text=TRUSTED_POLICY_TEXT,
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {VALID_POLICY_TEXT.encode()})
+        self.assertEqual(len(fakes.reviewed), 3)
+
+    def test_a_repo_aware_tree_declines_under_a_skill_it_refuses(self):
+        fakes = Fakes(
+            [replay_row(194000 + n) for n in range(3)],
+            repo_files={(SKILL_SHA, SKILL_PATH): b"no bullets here\n"},
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+            canned_verdict={
+                "status": "NO_LAND",
+                "reason": "review_error",
+                "message": "-",
+            },
+        )
+        argv = ["--repo", "pytorch/vision", "--skill-ref", SKILL_SHA]
+        with run_replay(fakes, ["--parallelism", "2", *argv]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            fakes.input_kwargs, [{"tree_declines": True, "policy_missing": True}] * 3
+        )
+        self.assertEqual(fakes.pools[0].acquired, [])
+
+    def test_the_trusted_checkout_is_pinned_and_cloned_from_the_repo(self):
+        code, fakes, _ = self.run_with(
+            ["--repo", "pytorch/vision", "--trusted-skills-ref", TRUSTED_SHA],
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            fakes.trusted_calls,
+            [{"repo_url": "https://github.com/pytorch/vision.git", "ref": TRUSTED_SHA}],
+        )
+        self.assertEqual(
+            fakes.pools[0].repo_url, "https://github.com/pytorch/vision.git"
+        )
+
+
 class TestModelMapping(unittest.TestCase):
     """The policy names a Bedrock inference profile, read verbatim out of the CI
     workflow. Off Bedrock, passed through it turns every run into an API error,
@@ -409,7 +516,7 @@ class TestModelMapping(unittest.TestCase):
 
     def test_local_model_names_what_it_knows(self):
         with self.assertRaises(ValueError) as caught:
-            sweep_module.local_model("nope")
+            policy_prep_module.local_model("nope")
         self.assertIn(POLICY_MODEL, str(caught.exception))
         self.assertIn("--model", str(caught.exception))
 
@@ -418,10 +525,10 @@ class TestModelMapping(unittest.TestCase):
             with self.subTest(switch=switch):
                 with mock.patch.dict(os.environ, {BEDROCK_SWITCH: switch}, clear=False):
                     self.assertEqual(
-                        sweep_module.local_model(POLICY_MODEL), DEFAULT_MODEL
+                        policy_prep_module.local_model(POLICY_MODEL), DEFAULT_MODEL
                     )
                     with self.assertRaises(ValueError):
-                        sweep_module.local_model(UNMAPPED_PROFILE)
+                        policy_prep_module.local_model(UNMAPPED_PROFILE)
 
 
 class TestBedrockModel(unittest.TestCase):
@@ -436,11 +543,13 @@ class TestBedrockModel(unittest.TestCase):
         with mock.patch.dict(os.environ, {BEDROCK_SWITCH: "1"}, clear=False):
             for profile in (POLICY_MODEL, UNMAPPED_PROFILE):
                 with self.subTest(profile=profile):
-                    self.assertEqual(sweep_module.local_model(profile), profile)
+                    self.assertEqual(policy_prep_module.local_model(profile), profile)
 
     def test_the_reviewer_is_asked_for_the_profile(self):
         fakes = Fakes([replay_row(194379)], policy_model=UNMAPPED_PROFILE)
-        with mock.patch.object(sweep_module, "bedrock_enabled", return_value=True):
+        with mock.patch.object(
+            policy_prep_module, "bedrock_enabled", return_value=True
+        ):
             with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
                 self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(fakes.models, [UNMAPPED_PROFILE])
@@ -448,7 +557,9 @@ class TestBedrockModel(unittest.TestCase):
     def test_the_model_flag_still_overrides_the_profile(self):
         fakes = Fakes([replay_row(194379)])
         argv = ["--parallelism", "1", "--model", "claude-sonnet-5"]
-        with mock.patch.object(sweep_module, "bedrock_enabled", return_value=True):
+        with mock.patch.object(
+            policy_prep_module, "bedrock_enabled", return_value=True
+        ):
             with run_replay(fakes, argv) as (code, _):
                 self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(fakes.models, ["claude-sonnet-5"])
@@ -668,7 +779,7 @@ class TestStartupChecks(unittest.TestCase):
             schema = Path(directory) / "verdict-schema.json"
             schema.write_text("{not json", encoding="utf-8")
             with self.assertRaises(ValueError) as caught:
-                sweep_module.check_schema(SimpleNamespace(schema_path=schema))
+                policy_prep_module.check_schema(SimpleNamespace(schema_path=schema))
             self.assertIn("not readable JSON", str(caught.exception))
 
     def test_a_dry_run_refuses_a_scratch_root_it_could_not_use(self):

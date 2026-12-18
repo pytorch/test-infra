@@ -82,7 +82,8 @@ request they would have spared as well.
 | `--workdir` | `/tmp/greenlight-replay` | scratch root; keep it under `/tmp/greenlight-*` |
 | `--resume` | off | re-run only what has no verdict yet |
 | `--timeout-minutes` | `37` | wall clock allowed per reviewer run |
-| `--repo` | `pytorch/pytorch` | which repo the sampled pull requests belong to |
+| `--repo` | `pytorch/pytorch` | which repo the sampled pull requests belong to; the trusted checkout is cloned from it |
+| `--skill-ref`, `--skill-pr`, `--trusted-skills-ref` | — | `--skill-ref`: full commit SHA in `--repo` whose `.github/greenlight/SKILL.md` every slot reviews under, whatever either tree carries; read from the sweep's clone, fetched by SHA or else through `refs/pull/<--skill-pr>/head`, refused if missing, empty or not a regular file. `--trusted-skills-ref`: full commit SHA in `--repo` to pin the trusted checkout to instead of the tip of `main`. Both join the workdir name, so runs under other ones never share a checkpoint |
 | `--model` | the policy's profile, mapped unless on Bedrock | model id for the local CLI |
 | `--context-window` | `1000000` | window that model must report; pair it with `--model` or Bedrock |
 | `--dry-run` | off | resolve the frame and sample, check the invocation, print the bill |
@@ -105,14 +106,13 @@ harness rather than the policy.
 separate things make the difference between those columns unattributable to the
 policy change.
 
-The stored `decision` did not come from one policy. It came from whichever of
-nine policy versions was live when that pull request was reviewed, and those
-versions do not agree with each other: weekly `NO_LAND` rates over the corpus
-run from 0.286 to 0.800 — a **51.4 percentage-point** spread, chi-square(7) =
-60.5, p = 1.2e-10 as of 2026-09-18. The largest single week-over-week move
-within that, **-33 points**, lands on a known policy change, which is the more
-damning fact of the two: the baseline column does not merely vary, it steps when
-the policy steps.
+The stored `decision` did not come from one policy. It came from whichever of nine
+policy versions was live when that pull request was reviewed, and those versions
+do not agree with each other: weekly `NO_LAND` rates over the corpus run from
+0.286 to 0.800 — a **51.4 percentage-point** spread, chi-square(7) = 60.5,
+p = 1.2e-10 as of 2026-09-18. The largest single week-over-week move within that,
+**-33 points**, lands on a known policy change, which is the more damning fact of
+the two: the baseline column does not merely vary, it steps when the policy steps.
 
 The reviewer also does not repeat itself. Asked twice about the *same* head SHA
 it returned a different status 13 times out of 71 repeated pairs — 18.3%, 95%
@@ -320,7 +320,7 @@ profile, which the local gateway does not resolve, and the runner asserts that t
 model which answered is the one it asked for, so passing it through fails every
 run. Quietly substituting a default is worse: a policy pull request that switches
 models would replay on the model it replaced and read as a clean sweep of the new
-policy. So `sweep.LOCAL_MODELS` translates the profile, an unrecognised one, such
+policy. So `LOCAL_MODELS` translates the profile, an unrecognised one, such
 as today's, stops the sweep before the clone, and `--model` overrides it. With
 `CLAUDE_CODE_USE_BEDROCK=1` the profile passes through as the CLI's model id.
 **Pair `--model`, or Bedrock, with `--context-window`**: a run reporting any other
@@ -378,5 +378,5 @@ before the model sees it.
 
 **It invokes `claude` directly rather than through any local wrapper**, because a
 wrapper that forces its own flags makes `--restricted` unusable and loads MCP
-tools — including GitHub writes — that a reviewer confined to reading one
-checkout must not have.
+tools — including GitHub writes — that a reviewer confined to reading one checkout
+must not have.

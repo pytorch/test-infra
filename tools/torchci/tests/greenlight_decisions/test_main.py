@@ -154,6 +154,7 @@ class TestCliWiring(unittest.TestCase):
         self.assertIsNone(args.sample_frac)
         self.assertIsNone(args.sample_cap)
         self.assertEqual(args.seed, 0)
+        self.assertFalse(args.allow_empty_corpus)
 
     def test_default_output_path_carries_the_as_of(self):
         self.assertEqual(
@@ -219,6 +220,34 @@ class TestMainExitCodes(unittest.TestCase):
 
     def test_an_empty_result_returns_one(self):
         self.assertEqual(self._run(["--skip-loc"], decisions=[]), 1)
+
+    def test_an_empty_result_allowed_to_be_empty_returns_four(self):
+        # A repository greenlight has not reviewed yet: the caller skips the
+        # replay rather than reporting a broken export.
+        code = self._run(["--skip-loc", "--allow-empty-corpus"], decisions=[])
+        self.assertEqual(code, cli.EXIT_NO_CORPUS)
+        self.assertEqual(code, 4)
+
+    def test_a_clickhouse_failure_allowed_to_be_empty_still_returns_one(self):
+        code = self._run(
+            ["--skip-loc", "--allow-empty-corpus"],
+            error=RuntimeError("connection refused"),
+        )
+        self.assertEqual(code, cli.EXIT_FAILED)
+
+    def test_a_connection_failure_allowed_to_be_empty_still_returns_one(self):
+        with mock.patch.object(cli, "connect", side_effect=OSError("refused")):
+            self.assertEqual(cli.main(["--allow-empty-corpus"]), cli.EXIT_FAILED)
+
+    def test_a_non_empty_result_allowed_to_be_empty_exports_as_usual(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "out.csv"
+            code = self._run(
+                ["--skip-loc", "--allow-empty-corpus", "--output", str(path)],
+                decisions=[DECIDED],
+            )
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertTrue(path.exists())
 
     def test_an_unwritable_output_returns_one(self):
         code = self._run(

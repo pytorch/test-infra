@@ -71,6 +71,9 @@ class TestArgumentParsing(unittest.TestCase):
         self.assertFalse(args.resume)
         self.assertFalse(args.dry_run)
         self.assertFalse(args.presampled)
+        self.assertIsNone(args.skill_ref)
+        self.assertIsNone(args.skill_pr)
+        self.assertIsNone(args.trusted_skills_ref)
 
     def test_input_is_required(self):
         self.assertIn("--input", self.rejected(["--policy-pr", "1", "--sample-n", "1"]))
@@ -156,6 +159,112 @@ class TestArgumentParsing(unittest.TestCase):
         self.assertIsNone(
             preflight_module.remap.run_dir_violation(str(runs.resolve())),
             f"{options.DEFAULT_WORKDIR} is outside the read sandbox's scratch prefix",
+        )
+
+
+class TestSkillFlags(unittest.TestCase):
+    """The skill and trusted-checkout commits: full SHAs only, and the skill
+    commit is part of what names the run's workdir and checkpoint."""
+
+    BASE = ["--input", "c.csv", "--policy-pr", "8830", "--sample-n", "5"]
+    SKILL = "a" * 40
+    OTHER = "b" * 40
+
+    def parse(self, argv):
+        return options.build_parser().parse_args([*self.BASE, *argv])
+
+    def rejected(self, argv):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self.parse(argv)
+        return stderr.getvalue()
+
+    def test_full_shas_and_a_pull_request_number_parse(self):
+        args = self.parse(
+            [
+                "--skill-ref",
+                self.SKILL,
+                "--skill-pr",
+                "17",
+                "--trusted-skills-ref",
+                self.OTHER,
+            ]
+        )
+        self.assertEqual(
+            (args.skill_ref, args.skill_pr, args.trusted_skills_ref),
+            (self.SKILL, 17, self.OTHER),
+        )
+
+    def test_anything_but_a_full_lowercase_sha_is_refused(self):
+        for flag in ("--skill-ref", "--trusted-skills-ref"):
+            for bad in ("main", "a" * 39, "a" * 41, "A" * 40, "-" + "a" * 39, ""):
+                with self.subTest(flag=flag, value=bad):
+                    self.assertIn(flag, self.rejected([flag, bad]))
+
+    def test_a_skill_pr_without_a_skill_ref_is_refused(self):
+        self.assertIn("needs --skill-ref", self.rejected(["--skill-pr", "17"]))
+
+    def test_a_skill_pr_must_be_positive(self):
+        self.assertIn(
+            "--skill-pr", self.rejected(["--skill-ref", self.SKILL, "--skill-pr", "0"])
+        )
+
+    def test_without_the_flags_the_workdir_label_is_the_policys(self):
+        self.assertEqual(cli.run_label("pr-8830", self.parse([])), "pr-8830")
+
+    def test_the_skill_and_trusted_commits_name_the_workdir(self):
+        labels = {
+            cli.run_label("pr-8830", self.parse(argv))
+            for argv in (
+                [],
+                ["--skill-ref", self.SKILL],
+                ["--skill-ref", self.OTHER],
+                ["--trusted-skills-ref", self.SKILL],
+                ["--skill-ref", self.SKILL, "--trusted-skills-ref", self.OTHER],
+                ["--repo", "pytorch/vision"],
+            )
+        }
+        self.assertEqual(len(labels), 6)
+
+    def test_repos_that_slug_alike_get_different_workdirs(self):
+        labels = {
+            cli._slug(cli.run_label("pr-8830", self.parse(["--repo", repo])))
+            for repo in ("pytorch-labs/replay", "pytorch/labs-replay")
+        }
+        self.assertEqual(len(labels), 2)
+
+    def test_the_default_repo_leaves_the_label_alone(self):
+        self.assertEqual(
+            cli.run_label("pr-8830", self.parse(["--repo", "pytorch/pytorch"])),
+            "pr-8830",
+        )
+
+    def test_two_skill_commits_never_share_a_checkpoint(self):
+        roots = []
+        for skill in (self.SKILL, self.OTHER):
+            fakes = Fakes(
+                [replay_row(194379)],
+                repo_files={(skill, ".github/greenlight/SKILL.md"): b"skill\n"},
+            )
+            with run_replay(fakes, ["--skill-ref", skill]) as (code, _):
+                self.assertEqual(code, cli.EXIT_OK)
+            roots.append(fakes.materialized[0].parent)
+        self.assertNotEqual(roots[0], roots[1])
+        for root, skill in zip(roots, (self.SKILL, self.OTHER)):
+            self.assertIn(skill, root.name)
+
+    def test_a_dry_run_names_the_skill_and_reads_nothing(self):
+        fakes = Fakes([replay_row(194379)])
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs(cli.logger, level="INFO") as logs:
+            with run_replay(
+                fakes, ["--dry-run", "--skill-ref", self.SKILL, "--skill-pr", "17"]
+            ) as (code, _):
+                self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.pools, [])
+        self.assertTrue(
+            any(self.SKILL in line and "PR 17" in line for line in logs.output)
         )
 
 
