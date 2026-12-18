@@ -345,9 +345,8 @@ active, each recorded here when done:
    and a merge from the top PR is blocked while that PR's gate holds on a stale stamp.
 9. The branches of a stack require no approvals of their own, so a stamp on a PR unstacked onto one
    authorizes nothing there.
-10. End to end on an upper PR of a native stack, once the reviewer workflow serves the repo: the scan
-    dispatches it, the record job approves it with `--base-ref`, and a retarget dismisses the stamp and
-    starts a new review.
+10. End to end on an upper PR of a native stack: the scan dispatches it, the record job approves it
+    with `--base-ref`, and a retarget dismisses the stamp and starts a new review.
 
 ## Onboarding a gate repo
 
