@@ -71,12 +71,6 @@ interface Pin {
   holds?: string[];
 }
 
-const carriesTime = (sibling: string): Edit => ({
-  sibling,
-  original: "",
-  why: "the time the result is bucketed by",
-});
-
 const everyPr: Edit = {
   sibling: "main_pr_sha_rows",
   original: "merged_pr_sha_rows",
@@ -85,44 +79,17 @@ const everyPr: Edit = {
 
 const PINS: Pin[] = [
   {
-    original: "master_commit_red",
-    sibling: "master_commit_red_historical",
-    same: [
-      "commits",
-      "all_jobs",
-      "job_identity",
-      "attempt_status",
-      "job_group_status",
-    ],
-    edited: {
-      all_runs: [
-        {
-          sibling: "workflow_run.head_sha",
-          original: "workflow_run.head_commit.'id'",
-          why: "same commit read without the wide head_commit tuple",
-        },
-      ],
-      commit_overall_conclusion: [
-        {
-          sibling: "count(*) > 10",
-          original: "count(*) > 10 order by time desc",
-          why: "the final SELECT orders the result",
-        },
-      ],
-    },
-  },
-  {
     original: "master_commit_red_avg",
-    sibling: "master_commit_red_avg_historical",
-    edited: {
-      pushes: [
-        carriesTime(", tupleelement(p, 2) as time"),
-        carriesTime(", push.head_commit.'timestamp'"),
-      ],
-      all_runs: [carriesTime(", push.time as time")],
-      all_jobs: [carriesTime("any(run.time) as time, ")],
-      all_reds: [carriesTime("any(time) as time, ")],
-    },
+    sibling: "main_commit_status_historical",
+    holds: [
+      "event != 'workflow_run'",
+      "job.name != 'ciflow_should_run'",
+      "job.name != 'generate-test-matrix'",
+      "job.name not like '%rerun_disabled_tests%'",
+      "job.name not like '%unstable%'",
+      "name not like '%mem_leak_check%'",
+      "job.conclusion in ('failure', 'timed_out', 'cancelled'), (job.run_attempt, job.id)",
+    ],
   },
   {
     original: "pr_landing_time_avg",
@@ -232,11 +199,12 @@ const PINS: Pin[] = [
   },
   {
     original: "num_commits_master",
-    sibling: "main_pushes_historical",
+    sibling: "main_commit_status_historical",
     holds: [
       "repository.full_name = 'pytorch/pytorch'",
       "ref = 'refs/heads/main'",
-      "limit 1 by ref, before, after",
+      "head_commit.'timestamp' >= {starttime: datetime64(3)}",
+      "head_commit.'timestamp' < {stoptime: datetime64(3)}",
     ],
   },
   {
@@ -308,6 +276,41 @@ describe("the /metrics page's sibling queries keep their originals' rules", () =
       }
     });
   }
+
+  test("main_commit_status_historical checks pending before grading by latest attempt", () => {
+    // The KPI lists what ends a pending job. The chart checks the inverse.
+    const identity = ctes(read("master_commit_red")).get("job_identity");
+    expect(identity).toContain(
+      "max(raw_conclusion != ''), 'resolved', any(run_status) = 'completed', 'resolved', datediff('hour', max(created_at), now()) > 36, 'failed', 'pending'"
+    );
+    const parts = ctes(read("main_commit_status_historical"));
+    const attempts = parts.get("attempts");
+    expect(attempts).toContain(
+      "max(job.conclusion != '') = 0 and any(run.status) != 'completed' and datediff('hour', max(job.created_at), now()) <= 36"
+    );
+    expect(attempts).toContain(
+      "group by job.head_sha, job.name, job.run_id, job.run_attempt"
+    );
+    expect(attempts).not.toContain("mem_leak_check");
+    expect(parts.get("by_name")).toContain(
+      "argmaxmerge(last_attempt) as last_red from attempts group by sha, name"
+    );
+    expect(parts.get("heads")).toContain(
+      "multiif(max(pending), 'pending', sumif(jobs, counted) <= 10, 'none', maxif(last_red, counted), 'red', maxif(ever_red, counted), 'flaky', 'green')"
+    );
+  });
+
+  test("main_commit_status_historical counts ungraded heads and non-head commits as No CI", () => {
+    const sql = normalize(read("main_commit_status_historical"));
+    expect(sql).toContain("commits.size0 as n");
+    expect(sql).toContain("limit 1 by (ref, before, after)");
+    expect(sql).toContain(
+      "from pushes as p left join heads as h on h.sha = p.sha"
+    );
+    expect(sql).toContain(
+      "sum(p.n) - green - flaky - red - pending as no_ci, sum(p.n) as total"
+    );
+  });
 
   // The chart shows a failure when it happens, so on any PR against main; the
   // KPI waits for the PR to merge. Both keep to the same repository and base

@@ -67,6 +67,45 @@ export function linePaths(
   return { line, area, points };
 }
 
+// Stacked shares, ordered from the baseline up. Keep each band's upper
+// edge for its stroke and trace its lower edge backwards to close the fill.
+// Empty buckets break the stack; an isolated bucket gets its full width.
+export function sharePaths(parts: number[][], totals: number[]) {
+  const reached = totals.map(() => 0);
+  return parts.map((counts) => {
+    let area = "";
+    let edge = "";
+    const dots: Series = totals.map(() => null);
+    const upper: string[] = [];
+    const lower: string[] = [];
+    totals.forEach((total, i) => {
+      if (!total) return;
+      const below = reached[i];
+      const above = below + counts[i];
+      reached[i] = above;
+      const y = (count: number) => (100 * (total - count)) / total;
+      // Mark only visible interior boundaries, once per boundary.
+      if (counts[i] && above < total) dots[i] = y(above);
+
+      const point = (x: number, move: boolean) => {
+        const top = `${x} ${y(above).toFixed(2)}`;
+        upper.push(top);
+        lower.push(`${x} ${y(below).toFixed(2)}`);
+        edge += (move ? "M" : "L") + top;
+      };
+      if (!totals[i - 1]) point(i, true);
+      // Skip strokes lying flat on the baseline (nothing in the band).
+      point(i + 0.5, !above && !reached[i - 1]);
+      if (!totals[i + 1]) {
+        point(i + 1, !above);
+        area += `M${upper.join("L")}L${lower.reverse().join("L")}Z`;
+        upper.length = lower.length = 0;
+      }
+    });
+    return { area, edge, dots };
+  });
+}
+
 interface Band {
   level: "in" | "near" | "over";
   top: number;

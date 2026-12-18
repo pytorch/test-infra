@@ -22,44 +22,22 @@ export interface MetricDef {
 }
 
 const HOURS = 3600;
+export const COMMIT_RATE_LIMIT = 20;
 // A rate or TTS interval needs this many events. Full-range statistics
 // still include all events, including those in sparse intervals.
 export const MIN_BUCKET_EVENTS = 3;
 
 export const METRICS = {
   commits_chart: {
-    title: "Commits red on main",
+    title: "Commits on main",
     unit: "count",
     fills: true,
-    tip: "Push head commits on pytorch/pytorch main (Lint, pull, trunk, linux-aarch64, docs-build). Stacked bars group commits into pending (job in flight), red (a job failed, timed out, was cancelled, or stalled >36h on all attempts), flaky (on some), or green.",
-  },
-  commits: {
-    title: "# commits",
-    unit: "count",
-    tip: "Individual commits pushed to pytorch/pytorch main, counting every commit in multi-commit pushes (grouped by each push's head commit time).",
+    tip: `Every commit pushed to pytorch/pytorch main, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates use only finished heads with more than 10 jobs across lint, pull, trunk, linux-aarch64 and docs-build. Latest rates require three finished commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
   },
   reverts: {
     title: "Reverts",
     unit: "count",
     tip: 'Pushes to pytorch/pytorch main whose head commit message starts with "Revert " or "Back out" (case-sensitive). Each bar counts one interval. The weekly limit is 10 reverts.',
-  },
-  red: {
-    title: "% commits red on main (broken trunk)",
-    unit: "pct",
-    limit: () => 20,
-    perBucket: true,
-    of: "finished commits",
-    fills: true,
-    tip: "Finished pytorch/pytorch main head commits (Lint, pull, trunk, linux-aarch64, docs-build) that had a failure, timeout, or cancellation on a job's latest attempt. The line shows intervals with at least three finished commits and a rolling trend. The limit is 20%.",
-  },
-  flaky: {
-    title: "% commits red on main (flaky)",
-    unit: "pct",
-    limit: () => 20,
-    perBucket: true,
-    of: "finished commits",
-    fills: true,
-    tip: "Finished pytorch/pytorch main head commits (Lint, pull, trunk, linux-aarch64, docs-build) that had a failure, timeout, or cancellation only on earlier attempts. The line shows intervals with at least three finished commits and a rolling trend. The limit is 20%.",
   },
   lag: {
     title: "viable/strict lag",

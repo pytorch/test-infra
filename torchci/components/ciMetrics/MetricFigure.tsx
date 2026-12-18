@@ -67,6 +67,7 @@ export function MetricFigure({
   latest,
   total,
   now,
+  heading,
   word,
   latestNote = word,
   totalNote = word,
@@ -82,6 +83,7 @@ export function MetricFigure({
   // A snapshot can have activity rather than a second count (disabled tests).
   total: number | string | null;
   now?: boolean;
+  heading?: string;
   latestNote?: ReadingNote;
   totalNote?: ReadingNote;
   stat?: Stat;
@@ -139,10 +141,13 @@ export function MetricFigure({
       {...handlers}
     >
       {children ?? (
-        <span className={s.valueLine}>
-          <Figure parts={figureParts(latest, unit)} />
-          {word && <span className={s.readWord}>{word}</span>}
-        </span>
+        <>
+          {heading && <span className={s.readHeading}>{heading}</span>}
+          <span className={s.valueLine}>
+            <Figure parts={figureParts(latest, unit)} />
+            {word && <span className={s.readWord}>{word}</span>}
+          </span>
+        </>
       )}
     </button>
   );

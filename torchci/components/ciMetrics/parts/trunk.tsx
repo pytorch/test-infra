@@ -1,11 +1,9 @@
 import {
   commitFates,
-  commitRed,
   disabledTests,
   DisabledTests,
   DisabledTestsRow,
   disabledTestsStart,
-  FATES,
   forceMerges,
   landingTime,
   LandingTimeRow,
@@ -17,13 +15,19 @@ import {
   StrictLagRow,
 } from "lib/ciMetrics/data";
 import {
+  counted,
   durationFigure,
   durationText,
   int,
   momentText,
   valueText,
 } from "lib/ciMetrics/format";
-import { FRESHNESS, METRICS } from "lib/ciMetrics/metrics";
+import {
+  COMMIT_RATE_LIMIT,
+  FRESHNESS,
+  METRICS,
+  MIN_BUCKET_EVENTS,
+} from "lib/ciMetrics/metrics";
 import { DAY, MetricsRange, queryTime } from "lib/ciMetrics/range";
 import {
   Level,
@@ -35,13 +39,13 @@ import {
 import { useMemo, useState } from "react";
 import { axisFromZero, axisOf } from "../chart";
 import s from "../ciMetrics.module.css";
+import { CommitChart } from "../CommitChart";
 import { Card, Figure, Part, Section } from "../frame";
 import { useStillPointer } from "../hover";
 import {
   CountChart,
   fillingOf,
   LineChart,
-  StackChart,
   Unit,
   ZonedCard,
 } from "../MetricChart";
@@ -59,7 +63,7 @@ import {
   useRangeQuery,
 } from "../useMetricsQuery";
 
-// Workflows that block viable/strict (used by "% commits red").
+// Workflows that block viable/strict.
 const BLOCKING_WORKFLOWS = [
   "lint",
   "pull",
@@ -73,69 +77,108 @@ const DOCS_JOBS = [
   "docs push / build-docs-cpp-true",
 ];
 
-/* ── Commits red on main ── */
+/* ── Commits on main ── */
 
-const FATE_WORDS = {
-  green: ["Green", "every job passed"],
-  flaky: ["Flaky", "failed, then passed on a rerun"],
-  red: ["Red", "failed every attempt"],
-  pending: ["Pending", "still running"],
-} as const;
+function CommitFigures({
+  range,
+  view: { latest, total },
+}: {
+  range: MetricsRange;
+  view: ReturnType<typeof commitFates>;
+}) {
+  const filling = fillingOf(range, true).latest;
+  return (
+    <div className={s.commitFigures}>
+      <MetricFigure
+        range={range}
+        title={METRICS.commits_chart.title}
+        unit="count"
+        heading="Commits"
+        definition={filling}
+        latest={latest.all}
+        total={total.all}
+        latestNote={`${int(latest.finished)} finished`}
+        totalNote={`${int(total.finished)} finished`}
+      />
+      {(["red", "flaky"] as const).map((key) => {
+        const heading = key === "red" ? "Red" : "Flaky";
+        const value =
+          latest.finished >= MIN_BUCKET_EVENTS
+            ? (100 * latest[key]) / latest.finished
+            : null;
+        const level = levelAt(value, COMMIT_RATE_LIMIT);
+        return (
+          <MetricFigure
+            key={key}
+            className={
+              level === "over" ? s.over : level === "near" ? s.near : undefined
+            }
+            range={range}
+            title={`${heading} commit rate`}
+            unit="pct"
+            heading={heading}
+            definition={filling}
+            latest={value}
+            total={total.finished ? (100 * total[key]) / total.finished : null}
+            latestNote={
+              value === null
+                ? `${int(
+                    latest.finished
+                  )} finished · ${MIN_BUCKET_EVENTS} needed`
+                : { hits: latest[key], of: latest.finished }
+            }
+            totalNote={
+              total.finished
+                ? { hits: total[key], of: total.finished }
+                : "No finished commits"
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function commitCaption(
+  range: MetricsRange,
+  { latest }: ReturnType<typeof commitFates>
+) {
+  const sample = counted(latest.finished, "finished commits");
+  return intervalCaption(
+    range,
+    latest.finished < MIN_BUCKET_EVENTS
+      ? { sample, minimum: MIN_BUCKET_EVENTS }
+      : `${int(latest.red)} red and ${int(latest.flaky)} flaky out of ${sample}`
+  );
+}
 
 function CommitsChartPart({ sel }: { sel: Selection }) {
   const [unit, setUnit] = useState<Unit>("count");
   const { shaped, ...status } = useRangeQuery(
     sel,
-    "master_commit_red_historical",
-    seriesParams(sel.range),
+    "main_commit_status_historical",
+    { ...seriesParams(sel.range), workflowNames: BLOCKING_WORKFLOWS },
     commitFates
   );
   const def = METRICS.commits_chart;
-  const range = shaped?.range ?? sel.range;
-  const fates = shaped?.view;
   return (
-    <Part cols={6} rows={1}>
+    <Part cols={8} rows={1} narrower={[8, 12]} className={s.commitPart}>
       <Card
         title={def.title}
         tip={def.tip}
-        caption={intervalCaption(range, "Push heads")}
+        caption={shaped && commitCaption(shaped.range, shaped.view)}
         context="Based on workflows which block viable/strict upgrade"
         figure={
-          fates && (
-            <MetricFigure
-              range={range}
-              title={def.title}
-              unit="count"
-              definition={fillingOf(range, true).latest}
-              latest={FATES.reduce(
-                (n, fate) => n + fates.series[fate][range.n - 1],
-                0
-              )}
-              total={fates.total.all}
-            />
-          )
+          shaped && <CommitFigures range={shaped.range} view={shaped.view} />
         }
         status={status}
       >
-        {fates && (
-          <StackChart
-            range={range}
-            plotId="commits_chart"
-            parts={FATES.map((fate) => ({
-              swatch: s[fate],
-              label: FATE_WORDS[fate][0],
-              title: FATE_WORDS[fate][1],
-              total: fates.total[fate],
-              series: fates.series[fate],
-              optional: fate === "pending",
-            }))}
-            what="Commits"
+        {shaped && (
+          <CommitChart
+            range={shaped.range}
+            series={shaped.view.series}
             unit={unit}
             onUnit={setUnit}
-            fills
-            shareChip={(i, total) =>
-              `${((100 * fates.series.red[i]) / total).toFixed(0)}% red`
-            }
           />
         )}
       </Card>
@@ -143,9 +186,7 @@ function CommitsChartPart({ sel }: { sel: Selection }) {
   );
 }
 
-/* ── # commits, # reverts ── */
-
-// Shared by # commits, # reverts, and Last main push.
+// Shared by Reverts and Last main push.
 const useMainPushes = (sel: Selection) =>
   useRangeQuery(
     sel,
@@ -154,17 +195,11 @@ const useMainPushes = (sel: Selection) =>
     mainPushes
   );
 
-function PushCountPart({
-  sel,
-  id,
-}: {
-  sel: Selection;
-  id: "commits" | "reverts";
-}) {
+function RevertsPart({ sel }: { sel: Selection }) {
   const { shaped, ...status } = useMainPushes(sel);
-  const def = METRICS[id];
+  const def = METRICS.reverts;
   return (
-    <Part cols={3} rows={1}>
+    <Part cols={4} rows={1} narrower={[4, 6]}>
       <Card
         title={def.title}
         tip={def.tip}
@@ -176,48 +211,22 @@ function PushCountPart({
               title={def.title}
               unit="count"
               definition={fillingOf(shaped.range, false).latest}
-              latest={shaped.view[id][shaped.range.n - 1]}
-              total={
-                id === "commits"
-                  ? shaped.view.totalCommits
-                  : shaped.view.totalReverts
-              }
-              totalNote={
-                id === "commits"
-                  ? `in ${int(shaped.view.totalPushes)} pushes`
-                  : undefined
-              }
+              latest={shaped.view.reverts[shaped.range.n - 1]}
+              total={shaped.view.totalReverts}
             />
           )
         }
         status={status}
       >
         {shaped && (
-          <CountChart id={id} range={shaped.range} values={shaped.view[id]} />
+          <CountChart
+            id="reverts"
+            range={shaped.range}
+            values={shaped.view.reverts}
+          />
         )}
       </Card>
     </Part>
-  );
-}
-
-/* ── A rate or a time with a limit ── */
-
-function CommitRedPart({ sel, id }: { sel: Selection; id: "red" | "flaky" }) {
-  const { shaped, ...status } = useRangeQuery(
-    sel,
-    "master_commit_red_avg_historical",
-    { ...seriesParams(sel.range), workflowNames: BLOCKING_WORKFLOWS },
-    commitRed
-  );
-  const rate = shaped?.view[id];
-  return (
-    <ZonedCard
-      id={id}
-      sel={sel}
-      range={shaped?.range}
-      series={rate}
-      status={status}
-    />
   );
 }
 
@@ -235,6 +244,8 @@ function LandingPart({ sel }: { sel: Selection }) {
       sel={sel}
       range={shaped?.range}
       series={shaped?.view}
+      cols={4}
+      narrower={[4, 6]}
       status={status}
     />
   );
@@ -258,6 +269,8 @@ function ForceMergePart({
     <ZonedCard
       id={id}
       sel={sel}
+      cols={4}
+      narrower={[4, 6]}
       range={shaped?.range}
       series={rate}
       status={status}
@@ -278,6 +291,8 @@ function RetryPart({ sel }: { sel: Selection }) {
       sel={sel}
       range={shaped?.range}
       series={shaped?.view}
+      cols={4}
+      narrower={[4, 6]}
       status={status}
     />
   );
@@ -302,6 +317,8 @@ function LagPart({ sel }: { sel: Selection }) {
       sel={sel}
       range={shaped?.range}
       series={lag}
+      cols={4}
+      narrower={[4, 12]}
       now={rows && rows.length ? Number(rows[0].strict_lag_sec) / 3600 : null}
       status={settled(now, history)}
     />
@@ -379,7 +396,7 @@ function DisabledPart({ sel }: { sel: Selection }) {
   );
   const def = METRICS.disabled;
   return (
-    <Part cols={3} rows={1}>
+    <Part cols={4} rows={1} narrower={[4, 6]}>
       <Card
         title={def.title}
         tip={def.tip}
@@ -562,16 +579,13 @@ export function TrunkSection({ sel }: { sel: Selection }) {
   return (
     <Section id="trunk">
       <CommitsChartPart sel={sel} />
-      <PushCountPart sel={sel} id="commits" />
-      <PushCountPart sel={sel} id="reverts" />
-      <CommitRedPart sel={sel} id="red" />
-      <CommitRedPart sel={sel} id="flaky" />
       <LagPart sel={sel} />
+      <RevertsPart sel={sel} />
+      <RetryPart sel={sel} />
       <LandingPart sel={sel} />
+      <DisabledPart sel={sel} />
       <ForceMergePart sel={sel} id="fm_fail" />
       <ForceMergePart sel={sel} id="fm_imp" />
-      <RetryPart sel={sel} />
-      <DisabledPart sel={sel} />
       <MainPushPart sel={sel} />
       <MeterPart
         id="nightly"

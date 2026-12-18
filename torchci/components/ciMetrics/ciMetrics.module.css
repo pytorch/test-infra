@@ -424,7 +424,12 @@
     grid-column: span 1;
   }
 }
-/* Reserve space for the workflow load legend on narrow cards. */
+/* Reserve space for wrapped headers and legends on stacked charts. */
+@container (max-width: 732px) {
+  .commitPart {
+    grid-row: span 3;
+  }
+}
 @container (max-width: 385px) {
   .loadPart {
     grid-row: span 3;
@@ -508,6 +513,7 @@
 .cardHead:has(> .reading) {
   align-items: flex-start;
 }
+.readHeading,
 .cellName,
 .blockTitle {
   font-size: 13.5px;
@@ -611,6 +617,26 @@
     flex-direction: column;
     align-items: flex-end;
     gap: 0;
+  }
+}
+
+.commitFigures {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: clamp(24px, 3cqi, 42px);
+}
+@container (max-width: 515px) {
+  .cardHead:has(.commitFigures) {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .cardHead:has(.commitFigures) .cardLabel {
+    flex-basis: 100%;
+  }
+  .commitFigures {
+    margin-left: auto;
+    gap: clamp(6px, 4cqi, 20px);
   }
 }
 
@@ -1167,6 +1193,14 @@
   font-size: 12px;
   line-height: 16px;
   color: var(--ink2);
+}
+.commitLegend {
+  margin-top: 12px;
+}
+@container (max-width: 575px) {
+  .commitLegend {
+    gap: 6px 12px;
+  }
 }
 .lk {
   display: inline-flex;
@@ -1921,6 +1955,10 @@
   color: var(--ink);
   font-size: 12.5px;
   font-weight: 600;
+}
+
+.tipTable .sw {
+  margin-right: 6px;
 }
 
 /* The highlighted interval and its quieter full-range comparison. */
