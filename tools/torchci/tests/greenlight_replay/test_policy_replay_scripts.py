@@ -440,6 +440,9 @@ class PlanScriptTest(unittest.TestCase):
             action, checkout_dir / ".github/actions/greenlight-config-check"
         )
         self.assertEqual((action / "../../..").resolve(), checkout_dir.resolve())
+        body = (REPO_ROOT / action.relative_to(checkout_dir) / "action.yml").read_text()
+        self.assertIn('workspace="$(realpath "$GITHUB_WORKSPACE")"', body)
+        self.assertIn('TEST_INFRA="$GITHUB_ACTION_PATH/../../.."', body)
 
     def test_external_refuses_an_occupied_staging_directory(self):
         self.policy_dir.mkdir(parents=True)
