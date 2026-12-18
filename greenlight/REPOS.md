@@ -28,10 +28,10 @@ bullet's wrapped continuation lines count as part of it). A missing or invalid p
 The drift tests that parse the policy read it from `GREENLIGHT_SKILL_PATH` when set,
 else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one; their reason-bullet
 check is the same `check-policy` code. The reusable action
-`.github/actions/greenlight-config-check`, run by pytorch/pytorch's `greenlight-config-check`
-workflow on changes to `.github/greenlight/`, runs them against the PR's policy, and test-infra's
-`greenlight-tests.yml` runs them against pytorch/pytorch main's policy, and in its test step, which
-fails on any drift, against test-infra's own policy. For pytorch/pytorch each side checks against the
+`.github/actions/greenlight-config-check`, run by each repo's `greenlight-config-check` workflow
+(pytorch/pytorch's and test-infra's own) on changes to `.github/greenlight/`, runs them against the
+PR's policy, and test-infra's `greenlight-tests.yml` runs them against pytorch/pytorch main's policy,
+and in its test step, which fails on any drift, against test-infra's own policy. For pytorch/pytorch each side checks against the
 other's `main`, so the checks only bind in the direction that keeps live reviews working:
 
 - Reason codes: the policy may offer only codes GreenLight accepts. A new code lands in test-infra

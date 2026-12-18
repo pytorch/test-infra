@@ -23,9 +23,9 @@ replays nothing.
 `greenlight-config-check.yml`, which checks the policy with the PR's own GreenLight code, and the caller
 `greenlight-policy-replay-request.yml`. Its replay, like any repo's, runs the PR's policy under test-infra
 `main`'s code, so a policy change that needs the same PR's GreenLight change, such as a new time budget
-or reason code, fails the replay's config check and gets no comparison until that code is on `main`. A
-test-infra push also replays changes to its hooks, review workflow and replay machinery, against
-pytorch/pytorch's decisions and policy.
+or reason code, fails the replay's config check and gets no before-and-after comparison of its policy:
+the drift tests make such a PR carry both changes. A test-infra push also replays changes to its hooks,
+review workflow and replay machinery, against pytorch/pytorch's decisions and policy.
 
 A repo needs two GitHub Apps installed:
 

@@ -2,8 +2,8 @@ name: greenlight-policy-replay-request
 
 # Asks for GreenLight's policy replay of a pull request that changes this repo's .github/greenlight/SKILL.md, through
 # HUD, which dispatches greenlight-policy-replay.yml here; the GreenLight App comments the comparison on the PR. Runs
-# from main each time greenlight-config-check passes on a pull request, so every new head of the PR asks again. The
-# replay skips a PR that does not change SKILL.md, and HUD and the replay re-check the PR and its author themselves.
+# from main each time greenlight-config-check passes on a pull request, so every new head of the PR asks again. HUD
+# checks the PR and its author's access; the replay re-checks the PR and skips one that does not change SKILL.md.
 
 on:
   workflow_run:
