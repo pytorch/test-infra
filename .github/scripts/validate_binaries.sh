@@ -384,5 +384,12 @@ run_smoke_tests "${TEST_SUFFIX}"
 # Test CUDA device visibility
 test_cuda_device
 
+# Test NVSHMEM init on Linux CUDA wheels (aarch64 CUDA validation runs on CPU).
+# NVSHMEM aborts the process on a host/device library mismatch, hence torchrun and
+# the timeout. Run from /tmp so the pytorch checkout is not imported as torch.
+if [[ ${TARGET_OS} == 'linux' && ${MATRIX_GPU_ARCH_TYPE:-} == 'cuda' && ${MATRIX_PACKAGE_TYPE} == 'wheel' ]]; then
+    (cd /tmp && timeout 300 torchrun --nproc-per-node=1 "${SCRIPT_DIR}/validate_nvshmem.py")
+fi
+
 # Cleanup
 cleanup_venv
