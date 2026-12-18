@@ -121,6 +121,7 @@ jobs:
       channel: ${{ inputs.channel }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
       with-xpu: enable
+      test-infra-ref: ${{ inputs.test-infra-ref }}
 
   linux:
     needs: generate-linux-matrix
