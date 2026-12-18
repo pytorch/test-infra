@@ -1,9 +1,12 @@
 # Tests for the test_cost view
 
-test_cost_mv (`ci/000005-test-cost-view.sql`, its query replaced by
-`ci/000008-test-cost-pr-trigger.sql`) splits each test job's wall time among
-test files two ways, occupancy and test-time ratio. These tests run its
-committed SQL, 000008's `MODIFY QUERY`, on literal inputs:
+test_cost_mv (`ci/000005-test-cost-view.sql`, its query last replaced by
+`ci/000009-test-cost-job-kind.sql`) splits each test job's wall time among
+test files two ways, occupancy and test-time ratio. A job gets rows if it has
+test reports, or if it is a test job: named `test (...)`, or declared with
+`job-kind: test` (a step named exactly `torchci-job v1 kind=test`, see
+`docs/job_kind.md`). These tests run its committed SQL, 000009's
+`MODIFY QUERY`, on literal inputs:
 `test_cost_harness.py` swaps its sources (`default.workflow_job`,
 `default.workflow_run`, `ci.runs`, `ci.tests`, `ci.owners`) for literal tables
 and its window for fixed dates (`rewritten_view` does the swapping for any

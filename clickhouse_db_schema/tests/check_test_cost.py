@@ -38,6 +38,7 @@ BOUNDS = "max_threads = 8, max_memory_usage = 8000000000, max_execution_time = 1
 REL = 1e-9  # relative tolerance for float sums of the same seconds
 ROUNDING = 0.0005  # seconds: each stored row rounds to the millisecond
 TEST_JOB = r"'(?:^|/ )test \\('"  # cost API's test job pattern, as the view uses it
+DECLARED_TEST_STEP = "'torchci-job v1 kind=test'"  # job-kind: test (docs/job_kind.md), as the view checks it
 # Check 9: the table's trigger against each job's run (000008's rule).
 TABLE_GROUP = "trigger"
 RUN_GROUP = """multiIf(
@@ -177,12 +178,13 @@ class Checker:
             toDate(j.started_at) AS day,
             w.path AS workflow_path,
             {RUN_GROUP} AS trigger_group,
-            match(j.name, {TEST_JOB}) AS is_test_job,
+            (match(j.name, {TEST_JOB}) OR j.declared_test) AS is_test_job,
             dateDiff('millisecond', j.started_at, j.completed_at) / 1000 AS wall,
             toUnixTimestamp64Milli(toDateTime64(j.started_at, 3)) AS job_start,
             toUnixTimestamp64Milli(toDateTime64(j.completed_at, 3)) AS job_end
         FROM (
-            SELECT id, run_id, name, status, conclusion, runner_name, created_at, started_at, completed_at
+            SELECT id, run_id, name, status, conclusion, runner_name, created_at, started_at, completed_at,
+                has(steps.name, {DECLARED_TEST_STEP}) AS declared_test
             FROM default.workflow_job
             WHERE repository_full_name = {self.repo_sql}
                 AND started_at >= toDate('{self.d0}') AND started_at < toDate('{self.d1}') + 1{self.sample}
