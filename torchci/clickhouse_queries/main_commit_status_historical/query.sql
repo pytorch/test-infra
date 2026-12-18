@@ -106,11 +106,12 @@ by_name AS (
 heads AS (
     SELECT
         sha,
+        maxIf(ever_red, counted) AS had_failure,
         multiIf(
             max(pending), 'pending',
             sumIf(jobs, counted) <= 10, 'none',
             maxIf(last_red, counted), 'red',
-            maxIf(ever_red, counted), 'flaky',
+            had_failure, 'flaky',
             'green'
         ) AS outcome
     FROM by_name
@@ -125,6 +126,8 @@ SELECT
     countIf(h.outcome = 'flaky') AS flaky,
     countIf(h.outcome = 'red') AS red,
     countIf(h.outcome = 'pending') AS pending,
+    -- A subset of pending, never a separate outcome.
+    countIf(h.outcome = 'pending' AND h.had_failure) AS pending_with_failures,
     sum(p.n) - green - flaky - red - pending AS no_ci,
     sum(p.n) AS total
 FROM pushes AS p

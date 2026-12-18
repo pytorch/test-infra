@@ -22,6 +22,8 @@ export interface MetricDef {
 }
 
 const HOURS = 3600;
+// pytorch/pytorch's .github/workflows/update-viablestrict.yml, inputs.requires.
+export const BLOCKING_WORKFLOWS = ["lint", "pull", "trunk", "docs-build"];
 export const COMMIT_RATE_LIMIT = 20;
 // A rate or TTS interval needs this many events. Full-range statistics
 // still include all events, including those in sparse intervals.
@@ -32,7 +34,9 @@ export const METRICS = {
     title: "Commits on main",
     unit: "count",
     fills: true,
-    tip: `Every commit pushed to pytorch/pytorch main, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates use only finished heads with more than 10 jobs across lint, pull, trunk, linux-aarch64 and docs-build. Latest rates require three finished commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
+    tip: `All pytorch/pytorch main commits, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates use only finished heads with more than 10 jobs across ${BLOCKING_WORKFLOWS.join(
+      ", "
+    )}. Pending commits can have failed attempts, including timeouts and cancellations. Retries can change the outcome. Latest rates require three finished commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
   },
   reverts: {
     title: "Reverts",

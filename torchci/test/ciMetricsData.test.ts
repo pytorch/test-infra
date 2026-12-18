@@ -124,12 +124,14 @@ describe("query rows as the page's charts", () => {
       flaky: number,
       pending: number,
       green: number,
-      no_ci = 0
+      no_ci = 0,
+      pending_with_failures = 0
     ) => ({
       granularity_bucket: at(hours),
       red,
       flaky,
       pending,
+      pending_with_failures,
       green,
       no_ci,
       total: red + flaky + pending + green + no_ci,
@@ -139,14 +141,17 @@ describe("query rows as the page's charts", () => {
         fate(0, 1, 0, 0, 2),
         fate(2, 0, 1, 0, 1, 2),
         fate(3, 2, 0, 0, 0),
-        fate(47, 0, 0, 4, 1),
-        fate(48, 9, 9, 9, 9), // outside range
+        fate(46, 0, 0, 2, 0, 0, 1),
+        fate(47, 0, 0, 2, 1, 0, 2),
+        fate(48, 9, 9, 9, 9, 0, 9), // outside range
       ],
       range
     );
     expect(fates.series.red.slice(0, 2)).toEqual([1, 2]);
     expect(fates.series.green.slice(0, 2)).toEqual([3, 0]);
     expect(fates.series.pending[15]).toBe(4);
+    expect(fates.pendingWithFailures[15]).toBe(3);
+    expect(fates.series).not.toHaveProperty("pending_with_failures");
     expect(fates.series.none.slice(0, 2)).toEqual([2, 0]);
     expect(fates.latest).toEqual({ all: 5, finished: 1, red: 0, flaky: 0 });
     expect(fates.total).toEqual({ all: 14, finished: 8, red: 3, flaky: 1 });

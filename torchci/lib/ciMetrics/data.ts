@@ -55,6 +55,7 @@ interface CommitFateRow {
   red: number;
   flaky: number;
   pending: number;
+  pending_with_failures: number;
   green: number;
   no_ci: number;
   total: number;
@@ -64,14 +65,19 @@ export const FATES = ["green", "flaky", "red", "none", "pending"] as const;
 export type Fate = (typeof FATES)[number];
 
 export function commitFates(rows: CommitFateRow[], range: MetricsRange) {
-  const { no_ci, total, ...graded } = sumsOf(rows, range, [
-    "green",
-    "flaky",
-    "red",
-    "pending",
-    "no_ci",
-    "total",
-  ]);
+  const { no_ci, total, pending_with_failures, ...graded } = sumsOf(
+    rows,
+    range,
+    [
+      "green",
+      "flaky",
+      "red",
+      "pending",
+      "pending_with_failures",
+      "no_ci",
+      "total",
+    ]
+  );
   // The stack counts every commit. Only finished heads enter either rate.
   const summarize = (read: (_values: number[]) => number) => {
     const red = read(graded.red);
@@ -85,6 +91,8 @@ export function commitFates(rows: CommitFateRow[], range: MetricsRange) {
   };
   return {
     series: { ...graded, none: no_ci },
+    // This overlaps Pending, so it must stay out of the stack.
+    pendingWithFailures: pending_with_failures,
     latest: summarize((values) => values[range.n - 1]),
     total: summarize(sum),
   };

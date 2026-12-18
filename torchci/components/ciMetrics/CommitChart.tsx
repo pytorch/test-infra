@@ -1,5 +1,5 @@
 import { Fate, FATES } from "lib/ciMetrics/data";
-import { int, valueText } from "lib/ciMetrics/format";
+import { counted, int, valueText } from "lib/ciMetrics/format";
 import { sharePaths } from "lib/ciMetrics/paths";
 import { MetricsRange } from "lib/ciMetrics/range";
 import { axisFromZero, Plot, Stack, svgBox, XY } from "./chart";
@@ -45,11 +45,13 @@ const PARTS = {
 export function CommitChart({
   range,
   series,
+  pendingWithFailures,
   unit,
   onUnit,
 }: {
   range: MetricsRange;
   series: Record<Fate, number[]>;
+  pendingWithFailures: number[];
   unit: Unit;
   onUnit: (_unit: Unit) => void;
 }) {
@@ -108,7 +110,12 @@ export function CommitChart({
                 }),
               ],
             },
-            note: filling.note(i),
+            note: pendingWithFailures[i]
+              ? `${counted(
+                  pendingWithFailures[i],
+                  "pending commits"
+                )} had at least one failed attempt.`
+              : filling.note(i),
           })}
         >
           {bands ? (

@@ -23,6 +23,7 @@ import {
   valueText,
 } from "lib/ciMetrics/format";
 import {
+  BLOCKING_WORKFLOWS,
   COMMIT_RATE_LIMIT,
   FRESHNESS,
   METRICS,
@@ -63,14 +64,6 @@ import {
   useRangeQuery,
 } from "../useMetricsQuery";
 
-// Workflows that block viable/strict.
-const BLOCKING_WORKFLOWS = [
-  "lint",
-  "pull",
-  "trunk",
-  "linux-aarch64",
-  "docs-build",
-];
 const MAIN = { head: "refs/heads/main", owner: "pytorch", repo: "pytorch" };
 const DOCS_JOBS = [
   "docs push / build-docs-python-true",
@@ -141,15 +134,28 @@ function CommitFigures({
 
 function commitCaption(
   range: MetricsRange,
-  { latest }: ReturnType<typeof commitFates>
+  { latest, series, pendingWithFailures }: ReturnType<typeof commitFates>
 ) {
-  const sample = counted(latest.finished, "finished commits");
-  return intervalCaption(
+  const summary = intervalCaption(
     range,
     latest.finished < MIN_BUCKET_EVENTS
-      ? { sample, minimum: MIN_BUCKET_EVENTS }
-      : `${int(latest.red)} red and ${int(latest.flaky)} flaky out of ${sample}`
+      ? {
+          sample: counted(latest.finished, "finished commits"),
+          minimum: MIN_BUCKET_EVENTS,
+        }
+      : `${int(latest.red)} red and ${int(latest.flaky)} flaky out of ${int(
+          latest.finished
+        )} finished`
   );
+  const last = range.n - 1;
+  const pending = series.pending[last];
+  if (!pending) return summary;
+  const failed = pendingWithFailures[last];
+  const status = `${summary} · ${int(pending)} pending`;
+  if (!failed) return status;
+  if (pending === 1) return `${status} with a failed attempt`;
+  const affected = failed === pending ? "all" : int(failed);
+  return `${status} (${affected} had failures)`;
 }
 
 function CommitsChartPart({ sel }: { sel: Selection }) {
@@ -177,6 +183,7 @@ function CommitsChartPart({ sel }: { sel: Selection }) {
           <CommitChart
             range={shaped.range}
             series={shaped.view.series}
+            pendingWithFailures={shaped.view.pendingWithFailures}
             unit={unit}
             onUnit={setUnit}
           />

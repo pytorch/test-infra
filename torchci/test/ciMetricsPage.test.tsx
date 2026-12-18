@@ -130,6 +130,7 @@ const ROWS: Record<string, unknown[]> = {
       red: 1,
       no_ci: 2,
       pending: 0,
+      pending_with_failures: 0,
       total: 12,
     },
     {
@@ -139,6 +140,7 @@ const ROWS: Record<string, unknown[]> = {
       red: 2,
       no_ci: 3,
       pending: 2,
+      pending_with_failures: 1,
       total: 10,
     },
   ],
@@ -465,7 +467,7 @@ describe("the /metrics page", () => {
       startTime: START_7D,
       stopTime: STOP_7D,
       granularity: "hour",
-      workflowNames: ["lint", "pull", "trunk", "linux-aarch64", "docs-build"],
+      workflowNames: ["lint", "pull", "trunk", "docs-build"],
     });
     expect(asked("workflow_duration_historical")[0].params).toEqual({
       startTime: START_7D,
@@ -557,7 +559,7 @@ describe("the /metrics page", () => {
     const red = reading(renderer, commits, "Red commit rate");
     const flaky = reading(renderer, commits, "Flaky commit rate");
     expect(captions(renderer, commits)).toEqual([
-      `2 red and 1 flaky out of 5 finished commits in the last 6h · ${workflowNote}`,
+      `2 red and 1 flaky out of 5 finished in the last 6h · 2 pending (1 had failures) · ${workflowNote}`,
     ]);
     expect(readingLines(count)).toEqual(["Commits", "10"]);
     expect(readingLines(red)).toEqual(["Red", "40.0%"]);
@@ -623,6 +625,7 @@ describe("the /metrics page", () => {
                   red: 0,
                   no_ci: 2,
                   pending: 3,
+                  pending_with_failures: finished === 2 ? 2 : 0,
                   total: finished + 5,
                 },
               ],
@@ -634,13 +637,53 @@ describe("the /metrics page", () => {
       const summary =
         finished === 2
           ? "2 finished commits in the last 6h · 3 needed"
-          : "0 red and 0 flaky out of 3 finished commits in the last 6h";
+          : "0 red and 0 flaky out of 3 finished in the last 6h";
+      const pending =
+        finished === 2 ? "3 pending (2 had failures)" : "3 pending";
       expect(captions(renderer, "Commits on main")).toEqual([
-        `${summary} · ${workflowNote}`,
+        `${summary} · ${pending} · ${workflowNote}`,
       ]);
       expect(red.props["aria-label"]).toContain(
         `Last 6h, ${latest}. Full 7d, ${full}`
       );
+    }
+  );
+
+  test.each([
+    [0, ""],
+    [1, " · 1 pending with a failed attempt"],
+    [2, " · 2 pending (all had failures)"],
+  ] as const)(
+    "reports early failures with %i pending and no finished commits",
+    (pending, detail) => {
+      mockAnswer = (query) =>
+        query === "main_commit_status_historical"
+          ? {
+              rows: [
+                {
+                  granularity_bucket: LATEST,
+                  green: 0,
+                  flaky: 0,
+                  red: 0,
+                  no_ci: 1,
+                  pending,
+                  pending_with_failures: pending,
+                  total: pending + 1,
+                },
+              ],
+            }
+          : answered(query);
+      const renderer = render();
+      const title = "Commits on main";
+      expect(captions(renderer, title)).toEqual([
+        `0 finished commits in the last 6h · 3 needed${detail} · ${workflowNote}`,
+      ]);
+      expect(readingLines(reading(renderer, title, "Red commit rate"))).toEqual(
+        ["Red", "—"]
+      );
+      expect(
+        readingLines(reading(renderer, title, "Flaky commit rate"))
+      ).toEqual(["Flaky", "—"]);
     }
   );
 
@@ -669,6 +712,9 @@ describe("the /metrics page", () => {
     const plot = pointer(renderer, title);
     plot.at(27);
     expect(table(renderer)).toEqual(contents);
+    expect(plot.readout()).toContain(
+      "1 pending commit had at least one failed attempt."
+    );
     plot.leave();
     act(() => share.props.onClick());
     expect(share.props["aria-pressed"]).toBe(true);
@@ -681,8 +727,12 @@ describe("the /metrics page", () => {
     // Keyboard focus starts at the newest bucket. The previous one is empty.
     plot.focus();
     expect(table(renderer)).toEqual(contents);
+    expect(plot.readout()).toContain(
+      "1 pending commit had at least one failed attempt."
+    );
     plot.key("ArrowLeft");
     expect(table(renderer)).toContainEqual(["Red", "0", "—"]);
+    expect(plot.readout()).not.toContain("failed attempt");
     plot.key("ArrowRight");
     expect(table(renderer)).toEqual(contents);
     plot.blur();
@@ -985,7 +1035,7 @@ describe("the /metrics page", () => {
       startTime: "2026-11-27T08:00:00.000",
       stopTime: STOP_7D,
       granularity: "hour",
-      workflowNames: ["lint", "pull", "trunk", "linux-aarch64", "docs-build"],
+      workflowNames: ["lint", "pull", "trunk", "docs-build"],
     });
     expect(titles(busy(renderer))).toEqual([...RANGE_PARTS].sort());
     for (const title of NOW_PARTS) {
@@ -1452,7 +1502,7 @@ describe("the /metrics page", () => {
       startTime: "2026-01-01T00:00:00.000",
       stopTime: "2026-12-12T00:00:00.000",
       granularity: "day",
-      workflowNames: ["lint", "pull", "trunk", "linux-aarch64", "docs-build"],
+      workflowNames: ["lint", "pull", "trunk", "docs-build"],
     });
     expect(
       reading(year, "Commits on main", "Commits on main").props["aria-label"]
