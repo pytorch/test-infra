@@ -28,11 +28,15 @@ if rank == 0:
     )
 
 symm_mem.set_backend("NVSHMEM")
+# The first allocation initializes NVSHMEM, which is where the version check aborts.
 t = symm_mem.empty(1024, device="cuda")
-world = dist.group.WORLD
-if world is None:
-    raise AssertionError("default process group is not initialized")
-symm_mem.rendezvous(t, group=world.group_name)
+t.fill_(rank)
+# rendezvous needs at least two ranks, and validation runners have one GPU.
+if dist.get_world_size() > 1:
+    world = dist.group.WORLD
+    if world is None:
+        raise AssertionError("default process group is not initialized")
+    symm_mem.rendezvous(t, group=world.group_name)
 torch.cuda.synchronize()
 dist.barrier()
 print(f"rank {rank}: OK")
