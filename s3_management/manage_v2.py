@@ -599,6 +599,18 @@ PACKAGE_LINKS_ALLOW_LIST = {
 }
 
 
+# Exception for release 2.16, which ships no new torchvision: torchvision 0.29.2 has no
+# wheels for CUDA 13.5 or ROCm 10.1 / 10.2, but the cu134 and rocm10.0 wheels work with
+# their torch (torchvision checks only the CUDA major version, and no ROCm version).
+# The index of each subdir below also lists those wheels, linking to the files where
+# they are instead of copying them. Remove once torchvision ships wheels for them.
+# {subdir: (subdir whose wheels are listed, {package: versions})}
+LINKED_WHEEL_EXCEPTIONS: Dict[str, Tuple[str, Dict[str, Set[str]]]] = {
+    "whl/test/cu135": ("whl/test/cu134", {"torchvision": {"0.29.2"}}),
+    "whl/test/rocm10.1": ("whl/test/rocm10.0", {"torchvision": {"0.29.2"}}),
+    "whl/test/rocm10.2": ("whl/test/rocm10.0", {"torchvision": {"0.29.2"}}),
+}
+
 # How many packages should we keep of a specific package?
 KEEP_THRESHOLD = 60
 
@@ -752,7 +764,10 @@ class S3Index:
         self, subdir: Optional[str] = None, package_name: Optional[str] = None
     ) -> Iterable[S3Object]:
         objects = self.objects
-        subdir = self._resolve_subdir(subdir) + "/"
+        subdir = self._resolve_subdir(subdir)
+        linked_subdir, linked_versions = LINKED_WHEEL_EXCEPTIONS.get(subdir, ("", {}))
+        linked = {f"{pkg}-{v}" for pkg, vs in linked_versions.items() for v in vs}
+        subdir += "/"
         for obj in objects:
             if (
                 package_name is not None
@@ -760,6 +775,11 @@ class S3Index:
             ):
                 continue
             if self.is_obj_at_root(obj) or obj.key.startswith(subdir):
+                yield obj
+            elif (
+                path.dirname(obj.key) == linked_subdir
+                and self.normalize_package_version(obj) in linked
+            ):
                 yield obj
 
     def get_package_names(self, subdir: Optional[str] = None) -> List[str]:
