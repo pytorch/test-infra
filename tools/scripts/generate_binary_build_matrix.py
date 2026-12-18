@@ -36,9 +36,12 @@ PYTHON_ARCHES_DICT = {
 # then validates torch only. 2.16 ships no new torchvision, and torchvision 0.29.2
 # is built for cu132 / cu134 / rocm7.14 / rocm10.0, not for the new CUDA 13.5 and
 # ROCm 10.1 / 10.2.
+# The test channel indexes of these accelerators list the cu134 / rocm10.0
+# torchvision 0.29.2 (LINKED_WHEEL_EXCEPTIONS in s3_management/manage_v2.py), so
+# the test channel installs torch and torchvision from them.
 TORCH_ONLY_DESIRED_CUDA = {
     "nightly": [],
-    "test": ["cu135", "rocm10.1", "rocm10.2"],
+    "test": [],
     "release": ["cu135", "rocm10.1", "rocm10.2"],
 }
 
@@ -51,7 +54,7 @@ TORCH_ONLY_DESIRED_CUDA = {
 # from " && ". Not used for the getting started matrix.
 TORCHVISION_FALLBACK_DESIRED_CUDA = {
     "nightly": {},
-    "test": {"cu135": "cu134", "rocm10.1": "rocm10.0", "rocm10.2": "rocm10.0"},
+    "test": {},
     "release": {"cu135": "cu134", "rocm10.1": "rocm10.0", "rocm10.2": "rocm10.0"},
 }
 

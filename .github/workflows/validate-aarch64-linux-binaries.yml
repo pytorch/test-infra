@@ -112,6 +112,7 @@ jobs:
       with-cpu: enable
       runner-fleet: osdc
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
+      test-infra-ref: ${{ inputs.test-infra-ref }}
 
   linux-aarch64:
     needs: generate-aarch64-linux-matrix

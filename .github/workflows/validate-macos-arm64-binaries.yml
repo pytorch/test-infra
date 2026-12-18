@@ -109,6 +109,7 @@ jobs:
       os: macos-arm64
       channel: ${{ inputs.channel }}
       use-only-dl-pytorch-org: ${{ inputs.use-only-dl-pytorch-org }}
+      test-infra-ref: ${{ inputs.test-infra-ref }}
 
   macos-arm64:
     needs: generate-macos-arm64-matrix
