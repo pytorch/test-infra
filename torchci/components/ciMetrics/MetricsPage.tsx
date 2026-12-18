@@ -5,16 +5,21 @@ import { DateTimePicker, LocalizationProvider } from "@mui/x-date-pickers";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import HubSelect, { HubSelectOption } from "components/tests/HubSelect";
 import dayjs from "dayjs";
-import { clockText, dayText, zoneText } from "lib/ciMetrics/format";
+import { clockText, counted, dayText, zoneText } from "lib/ciMetrics/format";
 import {
+  bucketSeconds,
   CUSTOM_TIME_RANGE,
+  DAY,
   HOUR,
   MetricsRange,
   moveSpanEnd,
+  parseRollup,
   rangeBetween,
   rangeOfLastDays,
   rangeOfYearToDate,
+  rollupSteps,
   Span,
+  spanText,
   YEAR_TO_DATE,
   yearStart,
 } from "lib/ciMetrics/range";
@@ -54,8 +59,51 @@ const STAT_OPTIONS: HubSelectOption<Stat>[] = STATS.map((stat) => ({
   label: stat,
 }));
 
+function RollupSelect({
+  range,
+  onChange,
+}: {
+  range: MetricsRange;
+  onChange: (_step: number | undefined) => void;
+}) {
+  const automatic = bucketSeconds(range.days);
+  const options = rollupSteps(range).map((step) => {
+    const duration =
+      step < DAY ? counted(step / HOUR, "hours") : counted(step / DAY, "days");
+    return {
+      value: spanText(step),
+      label: step === automatic ? `${duration} · Auto` : duration,
+    };
+  });
+  return (
+    <HubSelect
+      label="Rollup"
+      display={spanText(range.step)}
+      options={options}
+      value={spanText(range.step)}
+      onChange={(value) => {
+        const step = parseRollup(value);
+        onChange(step === automatic ? undefined : step);
+      }}
+    />
+  );
+}
+
 // Debounce custom picker edits so typing a date does not refetch each part.
 const CUSTOM_SETTLE_MS = 600;
+
+interface CustomDraft {
+  custom: Span;
+  // Present if the user chose a rollup after editing the dates, including
+  // an explicit return to Auto (undefined).
+  rollup?: number;
+}
+
+function customRange(span: Span, now: number, rollup?: number) {
+  // No further than the hour in progress, which a stop in it runs through.
+  const stop = Math.min(span.stop, now + HOUR);
+  return rangeBetween(Math.min(span.start, stop - HOUR), stop, now, rollup);
+}
 
 // Current epoch hour; null until client mount so SSR and initial render
 // match. Advances the page's range on the hour.
@@ -117,7 +165,7 @@ export default function MetricsPage() {
   const { palette, typography } = useTheme();
   const hour = useHour();
   const { ready, choice, choose } = usePageChoice();
-  const { days, stat } = choice;
+  const { days, stat, rollup } = choice;
   // Stabilize custom span identity across renders with the same endpoints.
   const customStart = choice.custom?.start ?? null;
   const customStop = choice.custom?.stop ?? null;
@@ -129,28 +177,31 @@ export default function MetricsPage() {
     [customStart, customStop]
   );
   // Pending picker span before settle, and URL writes still in flight.
-  const [draft, setDraft] = useState<Span | null>(null);
-  const sent = useRef<Span[]>([]);
+  const [draft, setDraft] = useState<CustomDraft | null>(null);
+  const sent = useRef<CustomDraft[]>([]);
   useEffect(() => {
     if (draft === null) return;
-    const id = setTimeout(() => {
-      const write = choose({ days: CUSTOM_TIME_RANGE, custom: draft });
+    const save = () => {
+      const write = choose({ days: CUSTOM_TIME_RANGE, ...draft });
       if (write === null) return;
       sent.current.push(draft);
       write.then((landed) => {
         if (landed) return;
         // Revert draft if the write failed or was dropped with no newer edit.
-        sent.current = sent.current.filter((span) => span !== draft);
+        sent.current = sent.current.filter((item) => item !== draft);
         setDraft((current) => (current === draft ? null : current));
       });
-    }, CUSTOM_SETTLE_MS);
+    };
+    // A rollup click commits the dates and override in a single URL write.
+    if ("rollup" in draft) return save();
+    const id = setTimeout(save, CUSTOM_SETTLE_MS);
     return () => clearTimeout(id);
   }, [draft, choose]);
   // When the URL's custom range changes: trim `sent` if it was our own write
   // (keeping any newer draft), otherwise clear `draft` for external navigation.
   useEffect(() => {
     const landed = sent.current
-      .map((span) => sameSpan(span, custom))
+      .map((item) => sameSpan(item.custom, custom))
       .lastIndexOf(true);
     if (landed !== -1) {
       sent.current.splice(0, landed + 1);
@@ -164,12 +215,10 @@ export default function MetricsPage() {
   const range = useMemo(() => {
     if (hour === null || !ready) return null;
     const now = hour * HOUR;
-    if (days === YEAR_TO_DATE) return rangeOfYearToDate(now);
-    if (custom === null) return rangeOfLastDays(days, now);
-    // No further than the hour in progress, which a stop in it runs through.
-    const stop = Math.min(custom.stop, now + HOUR);
-    return rangeBetween(Math.min(custom.start, stop - HOUR), stop, now);
-  }, [hour, ready, days, custom]);
+    if (days === YEAR_TO_DATE) return rangeOfYearToDate(now, rollup);
+    if (custom === null) return rangeOfLastDays(days, now, rollup);
+    return customRange(custom, now, rollup);
+  }, [hour, ready, days, custom, rollup]);
 
   // Include yearStart so a YTD rollover into a new year counts as a new choice.
   const choiceKey =
@@ -182,14 +231,19 @@ export default function MetricsPage() {
     () =>
       range === null || hour === null
         ? null
-        : { range, stat, choice: choiceKey, now: hour * HOUR },
+        : {
+            range,
+            stat,
+            choice: `${choiceKey}:${range.step}`,
+            now: hour * HOUR,
+          },
     [range, stat, choiceKey, hour]
   );
 
   const root = useRef<HTMLDivElement>(null);
   const store = useMemo(() => new HoverStore(), []);
   // A plot caches its readout while the pointer stays in the same bucket.
-  useEffect(() => store.clear(), [store, stat]);
+  useEffect(() => store.clear(), [store, stat, choiceKey, range?.step]);
 
   const chooseDays = (value: string) => {
     const next = Number(value);
@@ -206,15 +260,22 @@ export default function MetricsPage() {
       });
     }
   };
-  const held = draft ?? custom;
+  const held = draft?.custom ?? custom;
+  // Offer intervals for the dates in the pickers while queries still use
+  // the committed range.
+  const pending = draft && !sameSpan(draft.custom, custom) ? draft : null;
+  const chooseRollup = (rollup: number | undefined) => {
+    if (pending) setDraft({ ...pending, rollup });
+    else choose({ rollup });
+  };
   const moveEnd = (end: "start" | "stop", value: dayjs.Dayjs | null) => {
     if (value === null || !value.isValid()) return;
     const seconds = value.unix();
     setDraft((current) => {
-      const from = current ?? custom;
+      const from = current?.custom ?? custom;
       return from === null
         ? current
-        : moveSpanEnd(from, end, seconds, Date.now() / 1000);
+        : { custom: moveSpanEnd(from, end, seconds, Date.now() / 1000) };
     });
   };
 
@@ -243,7 +304,7 @@ export default function MetricsPage() {
                 days === CUSTOM_TIME_RANGE &&
                 held !== null && (
                   <LocalizationProvider dateAdapter={AdapterDayjs}>
-                    <div className={s.hubDates}>
+                    <div className={s.hubInputs}>
                       <DateTimePicker
                         label="Start Time"
                         value={dayjs.unix(held.start)}
@@ -262,18 +323,36 @@ export default function MetricsPage() {
                   </LocalizationProvider>
                 )}
               {range !== null && (
-                <>
-                  <HubSelect
-                    label="Time Range"
-                    display={
-                      RANGE_OPTIONS.find(
-                        (option) => option.value === String(days)
-                      )?.label ?? ""
-                    }
-                    options={RANGE_OPTIONS}
-                    value={String(days)}
-                    onChange={chooseDays}
-                  />
+                <div className={s.hubInputs}>
+                  <div
+                    className={s.rangeControls}
+                    role="group"
+                    aria-label="Time range and rollup"
+                  >
+                    <HubSelect
+                      label="Time Range"
+                      display={
+                        RANGE_OPTIONS.find(
+                          (option) => option.value === String(days)
+                        )?.label ?? ""
+                      }
+                      options={RANGE_OPTIONS}
+                      value={String(days)}
+                      onChange={chooseDays}
+                    />
+                    <RollupSelect
+                      range={
+                        pending && hour !== null
+                          ? customRange(
+                              pending.custom,
+                              hour * HOUR,
+                              pending.rollup
+                            )
+                          : range
+                      }
+                      onChange={chooseRollup}
+                    />
+                  </div>
                   <HubSelect
                     label="Percentile"
                     display={stat}
@@ -282,7 +361,7 @@ export default function MetricsPage() {
                     onChange={(next) => choose({ stat: next })}
                     hint="Applies to charts with a percentile badge and to viable/strict lag history"
                   />
-                </>
+                </div>
               )}
             </div>
           </div>

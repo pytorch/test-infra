@@ -231,36 +231,53 @@
   font-size: 12.5px;
   line-height: 17px;
 }
-.hubChoices {
-  margin-left: auto;
+.hubChoices,
+.hubInputs {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
   align-items: center;
   gap: 8px;
 }
+.hubChoices {
+  flex: 1 1 480px;
+  justify-content: flex-end;
+  column-gap: 20px;
+}
+.rangeControls {
+  display: inline-flex;
+}
+.rangeControls > button:first-of-type {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.rangeControls > button + button {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.rangeControls > button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  z-index: 1;
+}
 .hubUpdated {
-  margin-right: 12px;
   color: var(--ink3);
   font-size: 12.5px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.hubDates {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
 @container (max-width: 860px) {
   .hubChoices {
-    margin-left: 0;
     flex-basis: 100%;
     justify-content: flex-start;
   }
   .hubUpdated {
     flex-basis: 100%;
-    margin: 0;
+  }
+}
+@container (max-width: 360px) {
+  .hubChoices button[aria-haspopup="menu"] {
+    padding-inline: 6px 3px;
+    gap: 3px;
+    font-size: 13px;
   }
 }
 
@@ -1040,7 +1057,7 @@
   flex-direction: column-reverse;
   gap: 1.5px;
   width: min(100% - 4px, 22px);
-  min-width: 2px;
+  min-width: min(2px, 100%);
   height: 100%;
 }
 .stackDense .stackCol {
@@ -1118,8 +1135,8 @@
   opacity: 0.5;
 }
 .handSlot {
-  width: calc(100% / var(--n));
-  margin-left: calc(-50% / var(--n));
+  width: max(3px, 100% / var(--n));
+  margin-left: min(-1.5px, -50% / var(--n));
   background: var(--data);
 }
 .handSlot.handOn {
@@ -1724,7 +1741,8 @@
   inset: 1px 0;
   display: grid;
   grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-  gap: 1px;
+  /* Let the gaps close before a fine rollup squeezes the cells away. */
+  column-gap: clamp(0px, 100% / var(--n) - 2px, 1px);
   pointer-events: none;
 }
 .cell {
@@ -1751,6 +1769,7 @@
 }
 .cellOn {
   position: absolute;
+  min-width: 1px;
   top: 1px;
   bottom: 1px;
   z-index: 3;

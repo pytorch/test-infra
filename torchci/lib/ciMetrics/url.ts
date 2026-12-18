@@ -1,10 +1,12 @@
-// URL query encoding for Time Range (timeRange or startTime/stopTime) and
-// Percentile (percentile). Defaults are omitted so the base URL is /metrics.
+// URL query encoding for Time Range, Rollup and Percentile. Defaults are
+// omitted so the base URL is /metrics.
 
 import {
   CUSTOM_TIME_RANGE,
   HOUR,
+  parseRollup,
   Span,
+  spanText,
   YEAR_TO_DATE,
 } from "lib/ciMetrics/range";
 import { Stat, STATS } from "lib/ciMetrics/stats";
@@ -21,6 +23,8 @@ export interface PageChoice {
   // Day count, YEAR_TO_DATE, or CUSTOM_TIME_RANGE (with `custom` set).
   days: number;
   custom: Span | null;
+  // Explicit bucket length in seconds, absent for the automatic rollup.
+  rollup?: number;
   stat: Stat;
 }
 
@@ -53,22 +57,23 @@ export function parseInstant(value: string | undefined): number | null {
 export function choiceOfQuery(query: UrlQuery): PageChoice {
   const percentile = said(query.percentile);
   const stat = STATS.find((each) => each === percentile) ?? DEFAULT_STAT;
+  const options = { stat, rollup: parseRollup(said(query.rollup)) };
   const range = said(query.timeRange);
   if (range === YEAR_TO_DATE_WORD) {
-    return { days: YEAR_TO_DATE, custom: null, stat };
+    return { days: YEAR_TO_DATE, custom: null, ...options };
   }
   const days = RANGE_DAYS.find((each) => String(each) === range);
-  if (days !== undefined) return { days, custom: null, stat };
+  if (days !== undefined) return { days, custom: null, ...options };
   const start = parseInstant(said(query.startTime));
   const stop = parseInstant(said(query.stopTime));
   if (start !== null && stop !== null && start < stop) {
     return {
       days: CUSTOM_TIME_RANGE,
       custom: { start: Math.min(start, stop - HOUR), stop },
-      stat,
+      ...options,
     };
   }
-  return { days: DEFAULT_DAYS, custom: null, stat };
+  return { days: DEFAULT_DAYS, custom: null, ...options };
 }
 
 // Encodes PageChoice as query params; omitted/default keys are undefined so
@@ -86,6 +91,7 @@ export function queryOfChoice(choice: PageChoice): UrlQuery {
         : String(choice.days),
     startTime: byHand === null ? undefined : instantText(byHand.start),
     stopTime: byHand === null ? undefined : instantText(byHand.stop),
+    rollup: choice.rollup === undefined ? undefined : spanText(choice.rollup),
     percentile: choice.stat === DEFAULT_STAT ? undefined : choice.stat,
   };
 }
