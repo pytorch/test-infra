@@ -28,7 +28,7 @@ from torchci.greenlight_replay.checkout import PYTORCH_CHECKOUT_DIRNAME, Worktre
 from torchci.greenlight_replay.emit import append_checkpoint
 from torchci.greenlight_replay.inputs import build_inputs, ReplayInputs
 from torchci.greenlight_replay.policy import Policy
-from torchci.greenlight_replay.policy_declines import layout, Layout, stage
+from torchci.greenlight_replay.policy_declines import Layout, layout, stage
 from torchci.greenlight_replay.policy_prep import prepare_policy
 from torchci.greenlight_replay.preflight import preflight
 from torchci.greenlight_replay.runner import Outcome, run_review, RunResult

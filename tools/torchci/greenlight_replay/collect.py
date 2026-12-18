@@ -57,11 +57,7 @@ from torchci.greenlight_replay.options import build_parser
 from torchci.greenlight_replay.policy import materialize as materialize_policy, Policy
 from torchci.greenlight_replay.policy_prep import POLICY_DIRNAME
 from torchci.greenlight_replay.stopping import RUN_FAILURE_ABORT_RATIO
-from torchci.greenlight_replay.sweep import (
-    pr_number,
-    row_inputs,
-    RUNS_DIRNAME,
-)
+from torchci.greenlight_replay.sweep import pr_number, row_inputs, RUNS_DIRNAME
 
 
 if TYPE_CHECKING:
