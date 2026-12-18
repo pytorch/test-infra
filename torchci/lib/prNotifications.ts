@@ -29,8 +29,6 @@ export interface ManifestPr {
 
 export interface ReviewerEntry {
   pr: number;
-  // The team ("org/team") the reviewer was asked through, when it was a team
-  via?: string;
 }
 
 export interface PrNotificationsManifest {
@@ -52,7 +50,7 @@ type SearchItem = {
 
 type WaitingPr = {
   pr: ManifestPr;
-  reviewers: { login: string; via?: string }[];
+  reviewers: string[];
 };
 
 const CONCURRENCY = 10;
@@ -96,8 +94,8 @@ async function getStageSince(
 }
 
 /**
- * Lists who each open PR in final review is waiting on: its requested
- * reviewers. Teams are expanded so every member except the author gets the PR.
+ * Lists individually requested reviewers for open PRs in final review.
+ * Omits PRs with no individual requests, including those that request only teams.
  */
 export async function buildPrNotificationsManifest(
   octokit: Octokit,
@@ -111,24 +109,6 @@ export async function buildPrNotificationsManifest(
     repo,
     `label:"${PR_STATUS_LABEL_READY_FOR_REVIEW}"`
   );
-
-  const teamMembers = new Map<string, Promise<string[]>>();
-  function getTeamMembers(team: string): Promise<string[]> {
-    if (!teamMembers.has(team)) {
-      const [org, teamSlug] = team.split("/");
-      const members = octokit
-        .paginate(octokit.rest.teams.listMembersInOrg, {
-          org,
-          team_slug: teamSlug,
-          per_page: 100,
-        })
-        .then((list) => list.map((member) => member.login));
-      // Let the next PR retry rather than reuse a transient failure
-      members.catch(() => teamMembers.delete(team));
-      teamMembers.set(team, members);
-    }
-    return teamMembers.get(team)!;
-  }
 
   async function getWaitingPr(pr: SearchItem): Promise<WaitingPr | null> {
     const author = pr.user?.login;
@@ -166,22 +146,12 @@ export async function buildPrNotificationsManifest(
     if (state.reviewerLookupFailed) {
       throw new Error("reviewer lookup failed");
     }
-    const pending = state.requestedReviewers ?? [];
-    if (pending.length === 0) {
+    // A request for an org/team isn't a request to DM every member.
+    const reviewers = (state.requestedReviewers ?? []).filter(
+      (reviewer) => !reviewer.includes("/")
+    );
+    if (reviewers.length === 0) {
       return null;
-    }
-
-    const reviewers: WaitingPr["reviewers"] = [];
-    for (const reviewer of pending) {
-      if (!reviewer.includes("/")) {
-        reviewers.push({ login: reviewer });
-        continue;
-      }
-      for (const member of await getTeamMembers(reviewer)) {
-        if (member !== author) {
-          reviewers.push({ login: member, via: reviewer });
-        }
-      }
     }
     return {
       pr: {
@@ -227,16 +197,12 @@ export async function buildPrNotificationsManifest(
           return;
         }
         manifest.prs[pr.number] = waiting.pr;
-        for (const { login, via } of waiting.reviewers) {
+        for (const login of waiting.reviewers) {
           const key = login.toLowerCase();
           manifest.reviewers[key] ??= { final_review: [] };
           const entries = manifest.reviewers[key][waiting.pr.stage];
-          const existing = entries.find((entry) => entry.pr === pr.number);
-          if (!existing) {
-            entries.push(via ? { pr: pr.number, via } : { pr: pr.number });
-          } else if (!via) {
-            // Asked directly as well as through a team
-            delete existing.via;
+          if (!entries.some((entry) => entry.pr === pr.number)) {
+            entries.push({ pr: pr.number });
           }
         }
       })
