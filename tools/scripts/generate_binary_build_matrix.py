@@ -42,16 +42,17 @@ TORCH_ONLY_DESIRED_CUDA = {
     "release": ["cu135", "rocm10.1", "rocm10.2"],
 }
 
-# Linux validation of these CUDA versions installs torch, then in a second pip command
-# torchvision from the index of the CUDA version given here, instead of validating
+# Linux validation of these CUDA/ROCm versions installs torch, then in a second pip
+# command torchvision from the index of the version given here, instead of validating
 # torch alone. torchvision only needs the same CUDA major version as torch
 # (torchvision/extension.py), so the cu134 torchvision 0.29.2 works with torch cu135.
-# Scripts that install torch alone drop everything from " && ". Not used for the
-# getting started matrix.
+# It does not check the ROCm version (torch.version.cuda is None), so ROCm 10.1 and
+# 10.2 take the rocm10.0 torchvision. Scripts that install torch alone drop everything
+# from " && ". Not used for the getting started matrix.
 TORCHVISION_FALLBACK_DESIRED_CUDA = {
     "nightly": {},
-    "test": {"cu135": "cu134"},
-    "release": {"cu135": "cu134"},
+    "test": {"cu135": "cu134", "rocm10.1": "rocm10.0", "rocm10.2": "rocm10.0"},
+    "release": {"cu135": "cu134", "rocm10.1": "rocm10.0", "rocm10.2": "rocm10.0"},
 }
 
 # Python versions with no torch wheels on PyPI. The release channel normally
