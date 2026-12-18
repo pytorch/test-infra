@@ -3,7 +3,8 @@
 CI hands the model a unified diff at ``/tmp/greenlight-pr.diff`` and, when it can be
 fetched, a small metadata document at ``/tmp/greenlight-pr.json``. This module rebuilds
 both from GitHub for a pull request the reviewer has already judged once, and applies
-the policy's size gate to the diff exactly as the workflow's ``sizecheck`` step does.
+the policy's deterministic declines to the diff as the workflow's steps do
+(:mod:`.policy_declines`).
 For a ghstack PR, :mod:`.stack` reads the body back to the cutoff the comments are
 filtered to, and rebuilds the stack context under a policy that collects it, as it does
 a GitHub stack's under a step that covers those.
@@ -60,6 +61,7 @@ from torchci.greenlight_decisions.loc import _REPO_PATTERN, _SHA_PATTERN
 from torchci.greenlight_decisions.rows import to_utc_naive
 from torchci.greenlight_replay import gh_answers
 from torchci.greenlight_replay.policy import GIT_REF_PATTERN, Policy, StackContext
+from torchci.greenlight_replay.policy_declines import canned_decline, size_gate
 from torchci.greenlight_replay.stack import clear_stack, read_back
 
 
@@ -110,6 +112,7 @@ class ReplayInputs:
 
     ``stack_path`` is the stack JSON when one was written, with the sibling diffs in
     the directory beside it, and ``None`` whenever CI would have written none.
+    ``canned_verdict`` is a repo-aware tree's self-change or no-policy decline.
     """
 
     diff_path: Path
@@ -118,6 +121,7 @@ class ReplayInputs:
     diff_bytes: int
     too_large: bool
     stack_path: Path | None = None
+    canned_verdict: dict[str, str] | None = None
 
 
 def build_inputs(
@@ -128,6 +132,8 @@ def build_inputs(
     comments_before: datetime,
     run_dir: Path,
     policy: Policy,
+    *,
+    policy_missing: bool = False,
 ) -> ReplayInputs:
     """Fetch and write the reviewer's inputs for one pull request into ``run_dir``.
 
@@ -137,12 +143,13 @@ def build_inputs(
     ``comments_before`` is the instant the replayed verdict was recorded. A naive value
     is read as UTC.
 
-    A ``too_large`` result means the caller emits ``policy.too_large_verdict`` and runs
-    no model, exactly as the workflow copies the canned file and skips the action step.
+    A ``too_large`` result means the caller emits ``policy.too_large_verdict``, and a
+    ``canned_verdict`` that verdict, running no model, as the workflow copies the canned
+    verdict in and skips the action step. ``policy_missing`` is the sweep's staging result.
 
     A ghstack PR's body is read back to ``comments_before`` under every policy, and its
     stack context rebuilt under one that collects it, as is a GitHub stack's under a
-    step that covers those, but none of it for a declined diff: the canned verdict reads
+    step that covers those, but none of it for a declined diff: a canned verdict reads
     none of it, and a fault there would fail a free verdict. An earlier sweep's stack is
     removed first, so none survives into a failed run or one that should have no stack.
     """
@@ -153,26 +160,14 @@ def build_inputs(
     diff_path = run_dir / DIFF_FILENAME
     diff_path.write_bytes(diff)
 
-    # `wc -l` counts newlines rather than lines, so a diff whose final line is
-    # unterminated counts one lower than it reads. The gate has to agree with CI on
-    # that, not merely on the caps.
-    diff_lines = diff.count(b"\n")
-    diff_bytes = len(diff)
-    too_large = diff_lines > policy.max_diff_lines or diff_bytes > policy.max_diff_bytes
-    logger.info(
-        "%s#%s diff is %d lines / %d bytes (caps: %d lines, %d bytes); %s",
-        repo,
-        pr_number,
-        diff_lines,
-        diff_bytes,
-        policy.max_diff_lines,
-        policy.max_diff_bytes,
-        "declining automatically" if too_large else "proceeding with review",
-    )
+    gate = size_gate(policy, repo, pr_number, diff)
+    canned = None
+    if not gate.too_large:
+        canned = canned_decline(policy, diff_path, policy_missing=policy_missing)
 
     payload = _fetch_pr(repo, pr_number)
     body_at_cutoff, stack_path = None, None
-    if not too_large:
+    if not gate.too_large and canned is None:
         body_at_cutoff, stack_path = read_back(
             repo,
             pr_number,
@@ -188,10 +183,11 @@ def build_inputs(
     return ReplayInputs(
         diff_path=diff_path,
         metadata_path=metadata_path,
-        diff_lines=diff_lines,
-        diff_bytes=diff_bytes,
-        too_large=too_large,
+        diff_lines=gate.lines,
+        diff_bytes=gate.size,
+        too_large=gate.too_large,
         stack_path=stack_path,
+        canned_verdict=canned,
     )
 
 

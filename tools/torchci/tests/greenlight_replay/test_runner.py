@@ -23,6 +23,7 @@ from replay_runner_fixtures import (
     ScratchTestCase,
 )
 from torchci.greenlight_replay import (
+    policy_declines,
     reviewer_env,
     runner,
     stack as stack_mod,
@@ -148,6 +149,64 @@ class TestEndToEnd(RunnerTestCase):
         self.assertEqual(
             self.last_cli.calls, [], "the model must not run on the decline path"
         )
+
+    def test_a_canned_decline_comes_back_without_a_run_or_a_workspace(self):
+        for verdict in (
+            policy_declines.SELF_CHANGE_VERDICT,
+            {
+                "status": "NO_LAND",
+                "reason": "review_error",
+                "message": policy_declines.NO_POLICY_MESSAGE,
+            },
+        ):
+            with self.subTest(verdict["reason"]):
+                self.inputs = dataclasses.replace(
+                    self.inputs, canned_verdict=dict(verdict)
+                )
+                self.workspace = Path("/nonexistent")
+                result = self.review((0, envelope(result_element()), GOOD_VERDICT))
+                self.assertEqual(result.outcome, runner.Outcome.TOO_LARGE)
+                self.assertEqual(
+                    (result.status, result.reason, result.message),
+                    (verdict["status"], verdict["reason"], verdict["message"]),
+                )
+                self.assertEqual(self.last_cli.calls, [])
+
+    def test_a_repo_aware_review_names_the_repo_and_its_checkout(self):
+        template = (
+            "You are reviewing ${{ steps.target.outputs.repo }} PR "
+            "#${{ steps.target.outputs.pr_number }} at "
+            "${{ steps.target.outputs.head_sha }} under "
+            "./${{ steps.target.outputs.checkout }}.\n"
+        )
+        self.policy = dataclasses.replace(
+            self.policy, prompt_template=template, repo_aware=True
+        )
+        fake = FakeCli((0, envelope(result_element()), GOOD_VERDICT))
+        with mock.patch.object(runner, "_invoke_cli", fake):
+            runner.run_review(
+                self.policy,
+                self.workspace,
+                self.inputs,
+                self.run_dir,
+                pr_number=167890,
+                head_sha="a" * 40,
+                repo="pytorch/test-infra",
+                checkout_dirname="target",
+            )
+        (call,) = fake.calls
+        self.assertEqual(
+            call["prompt"],
+            f"You are reviewing pytorch/test-infra PR #167890 at {'a' * 40} "
+            "under ./target.\n",
+        )
+        written = json.loads((self.run_dir / "settings.json").read_text())
+        commands = [
+            hook["command"]
+            for entry in written["hooks"]["PreToolUse"]
+            for hook in entry["hooks"]
+        ]
+        self.assertTrue(any(c.endswith("restrict-read.py target") for c in commands))
 
     def test_outcome_and_run_result_are_re_exported_for_callers(self):
         # Callers meet these through runner; the split must not move them out from under it.

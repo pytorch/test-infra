@@ -27,6 +27,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from torchci.greenlight_replay.checkout import PYTORCH_CHECKOUT_DIRNAME, require_dirname
 from torchci.greenlight_replay.hooks import remap
 from torchci.greenlight_replay.policy import Policy
 
@@ -117,23 +118,29 @@ def _matcher(
     return {"matcher": matcher, "hooks": [hook]}
 
 
-def write_settings(policy: Policy, run_dir: Path) -> Path:
+def write_settings(
+    policy: Policy, run_dir: Path, checkout_dirname: str = PYTORCH_CHECKOUT_DIRNAME
+) -> Path:
     """Write the settings file for one run and return its path.
 
     The remap is registered alongside the production sandboxes rather than replacing them:
     every PreToolUse hook is handed the ORIGINAL tool input, so ``restrict-read.py`` and
     ``restrict-write.sh`` go on judging the un-remapped ``/tmp/greenlight-*`` paths they
     already permit, and the rewrite is applied afterwards.
+
+    ``restrict-read.py`` gets the checkout directory only from a repo-aware tree, and only
+    when it is not ``pytorch``, which the script defaults to; a legacy tree's script reads
+    no argument and serves ``pytorch`` alone.
     """
     hooks = policy.hooks_dir
+    restrict_read = _script(hooks / "restrict-read.py", interpreter="python3")
+    if policy.repo_aware and checkout_dirname != PYTORCH_CHECKOUT_DIRNAME:
+        restrict_read += " " + shlex.quote(require_dirname(checkout_dirname))
     settings = {
         "hooks": {
             "PreToolUse": [
                 _matcher("Write|Edit", _script(hooks / "restrict-write.sh")),
-                _matcher(
-                    "Read|Glob|Grep",
-                    _script(hooks / "restrict-read.py", interpreter="python3"),
-                ),
+                _matcher("Read|Glob|Grep", restrict_read),
                 _matcher(
                     REMAP_MATCHER,
                     _script(Path(remap.__file__).resolve(), interpreter="python3"),

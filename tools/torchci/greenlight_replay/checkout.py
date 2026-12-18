@@ -1,4 +1,4 @@
-"""Worktree pool that materializes reviewed pytorch/pytorch commits for replay.
+"""Worktree pool that materializes the reviewed repo's commits for replay.
 
 A replay evaluates hundreds of historical PRs, each pinned to a different head SHA, and
 runs several reviewers at once. The naive shape -- one shallow clone per PR -- pays the
@@ -30,14 +30,14 @@ previous PR's deletions forward -- the next PR then gets reviewed against a tree
 never have produced. Every acquisition therefore resets the slot before use.
 
 Each slot is laid out as a reviewer workspace rather than as a bare checkout: the worktree
-is ``<slot>/pytorch`` and ``<slot>`` is what the reviewer is given as ``GITHUB_WORKSPACE``.
-That is not cosmetic. ``restrict-read.py`` computes its allowed roots as
-``<workspace>/pytorch`` and ``<workspace>/.claude/{skills,hooks}``, and ``--restricted``
-confines the file tools to the ``--add-dir`` roots after resolving symlinks -- so a shared
-workspace pointing at a per-run checkout through a symlink would be denied, and a single
-shared ``pytorch`` directory cannot serve concurrent reviews at all. Giving every slot its
-own workspace parent satisfies both with no indirection. The caller populates
-``<slot>/.claude`` from the policy tree.
+is ``<slot>/<checkout dir>`` -- ``pytorch`` unless the caller names another -- and ``<slot>``
+is what the reviewer is given as ``GITHUB_WORKSPACE``. That is not cosmetic.
+``restrict-read.py`` computes its allowed roots as ``<workspace>/<checkout dir>`` and
+``<workspace>/.claude/{skills,hooks}``, and ``--restricted`` confines the file tools to the
+``--add-dir`` roots after resolving symlinks -- so a shared workspace pointing at a per-run
+checkout through a symlink would be denied, and a single shared checkout directory cannot
+serve concurrent reviews at all. Giving every slot its own workspace parent satisfies both
+with no indirection. The caller populates ``<slot>/.claude`` from the policy tree.
 
 Git resolves a repository by walking UP from the working directory, so a subprocess
 launched in a scratch slot acts on whatever repository encloses it -- on a machine where
@@ -64,12 +64,17 @@ __all__ = [
     "SCRUBBED_GIT_VARS",
     "WorktreePool",
     "git_env",
+    "require_dirname",
 ]
 
 PYTORCH_REPO_URL = "https://github.com/pytorch/pytorch.git"
 
-# restrict-read.py hardcodes <workspace>/pytorch as the checkout it will serve reads from.
+# The checkout restrict-read.py serves reads from when it is given no directory.
 PYTORCH_CHECKOUT_DIRNAME = "pytorch"
+
+# What restrict-read.py refuses as its checkout directory, which must be one plain name.
+_UNSAFE_DIRNAMES = frozenset({"", ".", "..", ".git"})
+_UNSAFE_DIRNAME_CHARS = ("/", "\\", "\0")
 
 _SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
@@ -103,6 +108,17 @@ def _require_sha(head_sha: str) -> str:
     if not _SHA_RE.match(head_sha or ""):
         raise GitError(f"not a full 40-character lowercase hex SHA: {head_sha!r}")
     return head_sha
+
+
+def require_dirname(name: str) -> str:
+    """Return ``name`` when it is one directory name ``restrict-read.py`` accepts."""
+    if (
+        name in _UNSAFE_DIRNAMES
+        or name.startswith("-")
+        or any(char in name for char in _UNSAFE_DIRNAME_CHARS)
+    ):
+        raise ValueError(f"not a single safe checkout directory name: {name!r}")
+    return name
 
 
 def _require_url(repo_url: str) -> str:
@@ -168,6 +184,7 @@ class WorktreePool:
         bare_clone: Path,
         slots: int,
         repo_url: str = PYTORCH_REPO_URL,
+        checkout_dirname: str = PYTORCH_CHECKOUT_DIRNAME,
     ) -> None:
         if slots < 1:
             raise ValueError(f"slots must be at least 1, got {slots}")
@@ -175,9 +192,9 @@ class WorktreePool:
         self.repo_url = _require_url(repo_url)
         self.slots = slots
         self.slot_root = self.bare_clone.parent / f"{self.bare_clone.name}-slots"
+        dirname = require_dirname(checkout_dirname)
         self._free = [
-            self.slot_root / f"slot-{index}" / PYTORCH_CHECKOUT_DIRNAME
-            for index in range(slots)
+            self.slot_root / f"slot-{index}" / dirname for index in range(slots)
         ]
         self._in_use: set[Path] = set()
         self._pool_lock = threading.Lock()
@@ -186,7 +203,7 @@ class WorktreePool:
 
     @staticmethod
     def workspace_of(worktree: Path) -> Path:
-        """The ``GITHUB_WORKSPACE`` root that holds ``worktree`` as its ``pytorch`` dir."""
+        """The ``GITHUB_WORKSPACE`` root that holds ``worktree`` as its checkout dir."""
         return Path(worktree).parent
 
     def ensure_clone(self) -> None:

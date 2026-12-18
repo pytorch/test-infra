@@ -1,7 +1,7 @@
-"""Check out the trusted tree of pytorch ``main`` the reviewer slots draw on.
+"""Check out the trusted tree of the reviewed repo's ``main`` the reviewer slots draw on.
 
-``materialize_trusted_skills`` makes a sparse checkout of pytorch ``main`` whose cone is
-``.claude/skills`` and ``.github/greenlight``. It is the second argument of
+``materialize_trusted_skills`` makes a sparse checkout of a repo's ``main`` (pytorch's by
+default) whose cone is ``.claude/skills`` and ``.github/greenlight``. It is the second argument of
 ``sanitize-untrusted-checkout.sh``, and the source ``workspace`` stages the review policy
 from when the policy tree carries none. Its git calls go through ``checkout``'s confined
 helpers.
@@ -32,12 +32,12 @@ def materialize_trusted_skills(
     repo_url: str = PYTORCH_REPO_URL,
     ref: str = "main",
 ) -> Path:
-    """Check out pytorch ``main``'s ``.claude/skills`` and ``.github/greenlight`` once.
+    """Check out ``repo_url``'s ``main``'s ``.claude/skills`` and ``.github/greenlight`` once.
 
     ``sanitize-untrusted-checkout.sh`` takes TWO required arguments -- the untrusted
     checkout and a directory to restore trusted skills FROM -- and exits 1 when given one.
-    CI supplies the second from a separate sparse checkout of pytorch main, and this is the
-    local equivalent, cone included. The second argument must never point at the policy
+    CI supplies the second from a separate sparse checkout of the reviewed repo's main, and
+    this is the local equivalent, cone included. The second argument must never point at the policy
     tree: that would copy greenlight's own reviewer skill into the tree being reviewed.
 
     ``.claude/skills`` can be a symlink whose target lies outside the cone. CI's checkout

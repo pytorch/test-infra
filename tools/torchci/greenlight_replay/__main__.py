@@ -46,15 +46,14 @@ from torchci.greenlight_replay.emit import (
 )
 from torchci.greenlight_replay.options import build_parser
 from torchci.greenlight_replay.preflight import preflight
+from torchci.greenlight_replay.stopping import interrupt_guard, runs_are_trustworthy
 from torchci.greenlight_replay.sweep import (
     ESTIMATED_COST_USD,
     ESTIMATED_MINUTES,
-    interrupt_guard,
     open_sweep,
     pr_number,
     prepare_policy,
     run_sweep,
-    runs_are_trustworthy,
     Sweep,
 )
 

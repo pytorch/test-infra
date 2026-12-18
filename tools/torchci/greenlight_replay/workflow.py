@@ -2,8 +2,8 @@
 
 ``.github/workflows/greenlight-pr-review.yml`` *is* the policy under test. Everything
 the CI job hands the model is read back out of it here -- the prompt, the model and
-effort, the tool allowlist, the two diff-size caps, the three review budgets and
-which stack context it collects -- so that a policy pull request which retunes any of
+effort, the tool allowlist, the diff-size caps, the three review budgets and which
+stack context it collects -- so that a policy pull request which retunes any of
 them is honoured rather than silently replaced by the baseline numbers.
 
 Four properties of that reading are load-bearing.
@@ -19,10 +19,12 @@ other step's ``with:`` block and run the reviewer on a prompt nobody wrote.
 imposes no ceiling at all; ``--tools`` is the hard allowlist. Carrying the flag across
 under its own name would hand the untrusted reviewer Bash and Edit.
 
-**A missing diff cap is fatal rather than absent.** The workflow spells the caps as
-string literals and carries a commented-out ``vars.*`` lookup that returns once the
+**A missing line or byte cap is fatal rather than absent.** The workflow spells the caps
+as string literals and carries a commented-out ``vars.*`` lookup that returns once the
 pinned actionlint is bumped past 1.6.24. Reading that lookup as ``None`` would disable
-the size gate and feed the model a diff it cannot read in full.
+the size gate and feed the model a diff it cannot read in full. The file cap alone is
+optional: the gate gained it after the other two, so a policy ref older than that
+declined on lines and bytes only.
 
 **A missing review budget is equally fatal, and the budgets live on the job's ``env``
 rather than on a step.** ``budget-reminder.sh`` reads absolute epochs
@@ -61,30 +63,36 @@ __all__ = [
     "ALLOWED_TOOLS_FLAG",
     "EFFORT_FLAG",
     "MAX_DIFF_BYTES_KEY",
+    "MAX_DIFF_FILES_KEY",
     "MAX_DIFF_LINES_KEY",
     "MODEL_FLAG",
     "PROMPT_KEY",
     "REVIEW_BUDGET_KEYS",
+    "SELFCHECK_STEP_ID",
     "SIZECHECK_STEP_ID",
     "WORKFLOW_RELPATH",
     "claude_args",
     "diff_caps",
+    "diff_file_cap",
     "load",
     "prompt",
     "review_budgets",
     "stack_context",
+    "step_run",
 ]
 
 WORKFLOW_RELPATH = ".github/workflows/greenlight-pr-review.yml"
 
 ACTION_USES_PREFIX = "anthropics/claude-code-action"
 SIZECHECK_STEP_ID = "sizecheck"
+SELFCHECK_STEP_ID = "selfcheck"
 
 PROMPT_KEY = "prompt"
 CLAUDE_ARGS_KEY = "claude_args"
 
 MAX_DIFF_LINES_KEY = "MAX_DIFF_LINES"
 MAX_DIFF_BYTES_KEY = "MAX_DIFF_BYTES"
+MAX_DIFF_FILES_KEY = "MAX_DIFF_FILES"
 
 # Target, soft, hard -- the order the runner unpacks them in, and the order they
 # must stay in: each tier's nudge is chosen by which deadline has passed.
@@ -144,17 +152,29 @@ def claude_args(document: dict[str, Any], path: Path) -> tuple[str, str, str]:
 
 def diff_caps(document: dict[str, Any], path: Path) -> tuple[int, int]:
     """The line cap and the byte cap the size gate declines on."""
-    step = _only(
-        [step for step in _steps(document) if step.get("id") == SIZECHECK_STEP_ID],
-        f"step with id: {SIZECHECK_STEP_ID}",
-        path,
-    )
-    env = step.get("env") or {}
+    env = _step(document, path, SIZECHECK_STEP_ID).get("env") or {}
     owner = f"the {SIZECHECK_STEP_ID} step"
     return (
         _uint_env(env, MAX_DIFF_LINES_KEY, path, owner, _CAP_CONSEQUENCE),
         _uint_env(env, MAX_DIFF_BYTES_KEY, path, owner, _CAP_CONSEQUENCE),
     )
+
+
+def diff_file_cap(document: dict[str, Any], path: Path) -> int | None:
+    """The file cap the size gate declines on, or None for a gate that has none."""
+    env = _step(document, path, SIZECHECK_STEP_ID).get("env") or {}
+    if MAX_DIFF_FILES_KEY not in env:
+        return None
+    owner = f"the {SIZECHECK_STEP_ID} step"
+    return _uint_env(env, MAX_DIFF_FILES_KEY, path, owner, _CAP_CONSEQUENCE)
+
+
+def step_run(document: dict[str, Any], path: Path, step_id: str) -> str:
+    """The ``run:`` script of the one step whose ``id`` is ``step_id``."""
+    script = _step(document, path, step_id).get("run")
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError(f"{path}: the {step_id} step declares no run:")
+    return script
 
 
 def review_budgets(document: dict[str, Any], path: Path) -> tuple[int, int, int]:
@@ -222,6 +242,14 @@ def _steps(document: dict[str, Any]) -> list[dict[str, Any]]:
         for step in (job.get("steps") or [])
         if isinstance(step, dict)
     ]
+
+
+def _step(document: dict[str, Any], path: Path, step_id: str) -> dict[str, Any]:
+    return _only(
+        [step for step in _steps(document) if step.get("id") == step_id],
+        f"step with id: {step_id}",
+        path,
+    )
 
 
 def _only(

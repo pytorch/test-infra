@@ -29,9 +29,11 @@ from replay_fixtures import (
     run_replay,
     SCRATCH_PREFIX,
     TRUSTED_POLICY_TEXT,
+    VALID_POLICY_TEXT,
 )
 from torchci.greenlight_replay import (
     preflight as preflight_module,
+    stopping as stopping_module,
     sweep as sweep_module,
     workspace as workspace_module,
 )
@@ -173,6 +175,94 @@ class TestWorkspaceLayout(unittest.TestCase):
             workspace_module.check_workspace(workspace)
 
 
+class TestRepoAwareSweep(unittest.TestCase):
+    """A repo-aware policy ref replays the repo it is given where its workflow would:
+    its own checkout directory, caches keyed by the repo, the repo's main's policy
+    staged by the tree's stage-policy.py, and the canned declines CI writes. A legacy
+    ref keeps pytorch/pytorch's layout and policy whatever --repo says."""
+
+    OTHER = ["--repo", "pytorch/test-infra", "--parallelism", "1"]
+
+    def test_another_repo_is_laid_out_under_its_own_name(self):
+        fakes = Fakes(
+            [replay_row(194379)], repo_aware=True, trusted_text=VALID_POLICY_TEXT
+        )
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            (pool,) = fakes.pools
+            self.assertEqual(pool.bare_clone.name, "pytorch-test-infra.git")
+            self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
+            worktree = pool.acquired[0][0]
+            self.assertEqual(worktree.name, "target")
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), VALID_POLICY_TEXT)
+            trusted = fakes.materialized[0].parent / "pytorch-test-infra-main-skills"
+            self.assertTrue(trusted.is_dir())
+        self.assertEqual(
+            fakes.trusted_urls, ["https://github.com/pytorch/test-infra.git"]
+        )
+        self.assertEqual(fakes.review_kwargs[0]["repo"], "pytorch/test-infra")
+        self.assertEqual(fakes.review_kwargs[0]["checkout_dirname"], "target")
+        self.assertEqual(fakes.input_kwargs, [{"policy_missing": False}])
+
+    def test_the_staged_policy_replaces_one_the_tree_carries(self):
+        fakes = Fakes(
+            [replay_row(194379)],
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+            policy_skill="test-infra's own\n",
+        )
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), VALID_POLICY_TEXT)
+        self.assertEqual(fakes.pools[0].bare_clone.name, "pytorch.git")
+        self.assertEqual(fakes.pools[0].acquired[0][0].name, "pytorch")
+
+    def test_another_repo_without_a_valid_policy_is_replayed_as_policy_missing(self):
+        # build_inputs turns policy_missing into the canned verdict; the stand-in says so.
+        canned = {"status": "NO_LAND", "reason": "review_error", "message": "-"}
+        fakes = Fakes([replay_row(194379)], repo_aware=True, canned_verdict=canned)
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.input_kwargs, [{"policy_missing": True}])
+        self.assertEqual(fakes.pools[0].acquired, [])
+
+    def test_pytorch_without_a_valid_policy_stops_before_any_pull_request(self):
+        fakes = Fakes([replay_row(194379)], repo_aware=True)
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_FAILED)
+            self.assertFalse(output.exists())
+        self.assertEqual(fakes.comment_cutoffs, [])
+        self.assertEqual(fakes.pools, [])
+
+    def test_a_canned_decline_takes_no_slot_and_reaches_the_runner(self):
+        canned = {"status": "NO_LAND", "reason": "not_trivial", "message": "-"}
+        fakes = Fakes(
+            [replay_row(194379)],
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+            canned_verdict=canned,
+        )
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.pools[0].acquired, [])
+        self.assertEqual(fakes.workspaces, [fakes.materialized[0]])
+
+    def test_a_legacy_ref_keeps_pytorchs_layout_for_another_repo(self):
+        fakes = Fakes([replay_row(194379)])
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
+        (pool,) = fakes.pools
+        self.assertEqual(pool.bare_clone.name, "pytorch.git")
+        self.assertEqual(pool.acquired[0][0].name, "pytorch")
+        self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
+        self.assertEqual(fakes.trusted_urls, ["https://github.com/pytorch/pytorch.git"])
+        self.assertEqual(fakes.review_kwargs[0]["checkout_dirname"], "pytorch")
+
+
 class TestPolicyStaging(unittest.TestCase):
     """Which review skill a slot gets. A policy tree that carries its own --
     a test-infra ref from before the policy moved to pytorch -- keeps it, since
@@ -220,6 +310,31 @@ class TestPolicyStaging(unittest.TestCase):
     def test_a_policy_tree_without_one_gets_pytorch_mains(self):
         self.install()
         self.assertEqual(self.slot_policy(), "main\n")
+
+    def test_a_staged_policy_replaces_the_trees_own_beside_another_checkout(self):
+        own = self.policy_root / workspace_module.POLICY_SKILL
+        own.parent.mkdir(parents=True)
+        own.write_text("test-infra\n", encoding="utf-8")
+        staged = self.root / "staged" / "SKILL.md"
+        staged.parent.mkdir()
+        staged.write_text("the reviewed repo's\n", encoding="utf-8")
+        self.worktree = self.root / "other-slot" / "target"
+        self.worktree.mkdir(parents=True)
+        workspace_module.install_policy_half(
+            self.policy_root,
+            self.worktree,
+            self.trusted,
+            staged_skill=staged,
+            checkout_dirname="target",
+        )
+        self.assertEqual(self.slot_policy(), "the reviewed repo's\n")
+
+    def test_a_workspace_without_the_named_checkout_is_refused(self):
+        with self.assertRaises(workspace_module.WorkspaceLayoutError) as caught:
+            workspace_module.install_policy_half(
+                self.policy_root, self.worktree, self.trusted, checkout_dirname="target"
+            )
+        self.assertIn("checkout at target", str(caught.exception))
 
     def test_a_missing_policy_on_main_is_refused(self):
         self.trusted_policy.unlink()
@@ -607,7 +722,7 @@ class TestTrustworthiness(unittest.TestCase):
 
     def test_the_ratio_counts_runs_that_never_reached_the_reviewer(self):
         verdict = {"new_decision": "LAND"}
-        trustworthy = sweep_module.runs_are_trustworthy
+        trustworthy = stopping_module.runs_are_trustworthy
         self.assertTrue(trustworthy({}, []))
         self.assertTrue(trustworthy({1: verdict}, []))
         self.assertTrue(trustworthy({1: verdict}, [("2", "GitError")]))
@@ -620,7 +735,7 @@ class TestTrustworthiness(unittest.TestCase):
 
     def test_a_recovered_verdict_counts_as_one(self):
         recovered = {"new_decision": "NO_LAND", "new_decision_reason": "risky"}
-        self.assertTrue(sweep_module.runs_are_trustworthy({1: recovered}, []))
+        self.assertTrue(stopping_module.runs_are_trustworthy({1: recovered}, []))
 
 
 class TestInterrupt(unittest.TestCase):
@@ -650,7 +765,7 @@ class TestInterrupt(unittest.TestCase):
 
     def test_the_guard_restores_the_previous_handler(self):
         before = signal.getsignal(signal.SIGINT)
-        with sweep_module.interrupt_guard() as interrupted:
+        with stopping_module.interrupt_guard() as interrupted:
             self.assertFalse(interrupted.is_set())
             self.assertIsNot(signal.getsignal(signal.SIGINT), before)
         self.assertIs(signal.getsignal(signal.SIGINT), before)

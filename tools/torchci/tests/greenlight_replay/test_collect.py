@@ -65,7 +65,9 @@ class FakeInputs:
         self.policies.append(policy)
         return policy
 
-    def build_inputs(self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol):
+    def build_inputs(
+        self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol, **kwargs
+    ):
         with self.lock:
             self.calls.append(
                 SimpleNamespace(
