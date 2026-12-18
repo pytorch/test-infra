@@ -724,13 +724,6 @@
       "rocm"
     ]
   ],
-  "test_event_record_after_input_mutation_non_escaping_propagated_propagate_via_wait_stream_cuda (__main__.TestStreamsCUDA)": [
-    "204369",
-    "https://github.com/pytorch/pytorch/issues/204369",
-    [
-      "linux"
-    ]
-  ],
   "test_event_record_after_input_mutation_non_escaping_removed_from_container_container_set_cuda (__main__.TestStreamsCUDA)": [
     "204469",
     "https://github.com/pytorch/pytorch/issues/204469",
