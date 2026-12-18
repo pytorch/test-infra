@@ -36,10 +36,11 @@ import {
 import s from "../ciMetrics.module.css";
 import { Block, Card, cx, LegendKey, Part, rowsFit, Section } from "../frame";
 import {
-  fillingOf,
+  Filling,
   StackChart,
   StackSeries,
   Unit,
+  useActivity,
   ZonedCard,
 } from "../MetricChart";
 import { intervalCaption, MetricFigure, sampleNote } from "../MetricFigure";
@@ -57,27 +58,22 @@ function TtrsChart({
   range,
   ttrs,
   stat,
+  filling,
 }: {
   range: MetricsRange;
   ttrs: TtrsEvents;
+  filling: Filling;
   stat: Stat;
 }) {
   const n = range.n;
   const figure = ttrs.figure(stat);
   const { limit, warn } = metricBounds("ttrs", stat);
   const { byBucket } = ttrs;
-  const { sorted, dots } = useMemo(
-    () => ({
-      sorted: ttrs.events.map((event) => event.minutes).sort((a, b) => a - b),
-      dots: ttrs.events.map((event): [number, number] => [
-        event.x,
-        event.minutes,
-      ]),
-    }),
+  const sorted = useMemo(
+    () => ttrs.events.map((event) => event.minutes).sort((a, b) => a - b),
     [ttrs]
   );
   const scale = dotsScale(sorted, figure, limit);
-  const filling = fillingOf(range, true);
   const said = (minutes: number) => valueText(minutes, "min");
   return (
     <XY
@@ -94,7 +90,7 @@ function TtrsChart({
         plotId="ttrs"
         slot
         fill="edge"
-        filling={filling.count}
+        isFilling={filling.isFilling}
         mark={(i) => ({
           chip: byBucket[i].length
             ? counted(byBucket[i].length, METRICS.ttrs.of)
@@ -129,7 +125,11 @@ function TtrsChart({
         }}
       >
         <LimitLines scale={scale} near={warn} n={n} />
-        <Dots events={dots} scale={scale} fillFrom={filling.from / n} />
+        <Dots
+          events={ttrs.events}
+          scale={scale}
+          isFilling={filling.isFilling}
+        />
         {figure !== null && (
           <div
             className={s.statLine}
@@ -151,8 +151,13 @@ function TtrsPart({ sel }: { sel: Selection }) {
   const def = METRICS.ttrs;
   const failures = shaped?.view.byBucket[shaped.range.n - 1] ?? [];
   const latest = ttrsFigure(failures, sel.stat);
-  const filling = fillingOf(shaped?.range ?? sel.range, true).latest;
-  const latestNote = sampleNote(def.of, failures.length, undefined, filling);
+  const filling = useActivity(shaped?.range ?? sel.range, "ttrs");
+  const latestNote = sampleNote(
+    def.of,
+    failures.length,
+    undefined,
+    filling.latest
+  );
   const { limit, warn } = metricBounds("ttrs", sel.stat);
   return (
     <Part cols={3} rows={1} narrower={[4, 12]}>
@@ -171,7 +176,7 @@ function TtrsPart({ sel }: { sel: Selection }) {
               total={shaped.view.figure(sel.stat)}
               stat={sel.stat}
               latestNote={latestNote}
-              definition={filling}
+              definition={filling.latest}
               totalNote={counted(shaped.view.count, def.of)}
             />
           )
@@ -180,7 +185,12 @@ function TtrsPart({ sel }: { sel: Selection }) {
         status={status}
       >
         {shaped && (
-          <TtrsChart range={shaped.range} ttrs={shaped.view} stat={sel.stat} />
+          <TtrsChart
+            range={shaped.range}
+            ttrs={shaped.view}
+            stat={sel.stat}
+            filling={filling}
+          />
         )}
       </Card>
     </Part>
@@ -207,6 +217,7 @@ function TtsPart({
       workflowTts(rows, range, TTS_WORKFLOW[id], sel.stat),
     [id, sel.stat]
   );
+  const filling = useActivity(shaped?.range ?? sel.range, id);
   return (
     <ZonedCard
       id={id}
@@ -214,6 +225,7 @@ function TtsPart({
       range={shaped?.range}
       series={shaped?.view}
       status={status}
+      filling={filling}
       cols={4.5}
       narrower={[4, 6]}
     />
@@ -281,6 +293,7 @@ function LoadPart({ sel }: { sel: Selection }) {
   const view = shaped?.view;
   const def = METRICS.load;
   const range = shaped?.range ?? sel.range;
+  const filling = useActivity(range, "load");
   return (
     <Part cols={12} rows={1} className={s.loadPart}>
       <Card
@@ -299,7 +312,7 @@ function LoadPart({ sel }: { sel: Selection }) {
               )}
               total={view.load.total}
               word="job hours"
-              definition={fillingOf(range, true).latest}
+              definition={filling.latest}
             />
           )
         }
@@ -315,7 +328,7 @@ function LoadPart({ sel }: { sel: Selection }) {
             countSuffix="h"
             unit={unit}
             onUnit={setUnit}
-            fills
+            filling={filling}
             flow
           />
         )}

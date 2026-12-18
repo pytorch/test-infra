@@ -1,5 +1,6 @@
 // Low-level SVG/CSS time-series plot primitives.
 
+import type { TtrsEvents } from "lib/ciMetrics/data";
 import {
   axisLabels,
   bucketText,
@@ -372,22 +373,36 @@ function HoverMarks({
   );
 }
 
-// The trailing `count` of `n` buckets, still filling: "veil" dims them, "edge"
-// only marks where they begin.
+// Keep charts in phase when they load or become visible at different times.
+function syncFill(event: React.AnimationEvent<HTMLDivElement>) {
+  event.currentTarget.style.setProperty(
+    "--fill-delay",
+    `-${event.timeStamp}ms`
+  );
+}
+
+// Both styles mark the unfinished interval. The veil also dims line charts.
 export function FillZone({
   kind,
   count,
   n,
+  end = n,
 }: {
   kind: "veil" | "edge";
   count: number;
   n: number;
+  // Exclusive end of the interval.
+  end?: number;
 }) {
   if (count <= 0) return null;
   return (
     <div
+      onAnimationStart={syncFill}
       className={cx(s.fill, kind === "edge" && s.fillEdge)}
-      style={{ width: percent((Math.min(count, n) / n) * 100) }}
+      style={{
+        right: percent(((n - end) / n) * 100),
+        width: percent((Math.min(count, end) / n) * 100),
+      }}
     />
   );
 }
@@ -399,7 +414,7 @@ export function Plot({
   className,
   under = "weekends",
   fill,
-  filling = 0,
+  isFilling,
   slot = false,
   small = false,
   colKind,
@@ -412,9 +427,8 @@ export function Plot({
   label?: string;
   className?: string;
   under?: "weekends" | "days";
-  // How the trailing `filling` buckets are drawn (see FillZone).
-  fill?: "veil" | "edge";
-  filling?: number;
+  fill: "veil" | "edge";
+  isFilling: (_i: number) => boolean;
   // Highlight the bucket slot (columns, dots) instead of a line crosshair/dot.
   slot?: boolean;
   small?: boolean;
@@ -430,6 +444,23 @@ export function Plot({
     (i) => ({ time: bucketText(range, i), ...readout(i) }),
     label
   );
+  // A slow run or retry can leave a finished bucket between pending ones.
+  // Shade each uninterrupted group once, preserving the gaps.
+  const zones = [];
+  for (let i = 0; i < n; i++) {
+    if (!isFilling(i)) continue;
+    const start = i;
+    while (i + 1 < n && isFilling(i + 1)) i++;
+    zones.push(
+      <FillZone
+        key={start}
+        kind={fill}
+        n={n}
+        end={i + 1}
+        count={i + 1 - start}
+      />
+    );
+  }
   return (
     <div
       className={cx(s.plot, className)}
@@ -438,7 +469,7 @@ export function Plot({
     >
       <Under range={range} kind={under} />
       {children}
-      {fill && <FillZone kind={fill} count={filling} n={n} />}
+      {zones}
       <HoverMarks
         plotId={plotId}
         n={n}
@@ -632,12 +663,12 @@ export function columnHeight(
 export function Columns({
   values,
   top,
-  fillFrom = Infinity,
+  isFilling,
   kind = "plain",
 }: {
   values: (number | null)[];
   top: number;
-  fillFrom?: number;
+  isFilling: (_i: number) => boolean;
   kind?: "tight" | "wide" | "plain";
 }) {
   return (
@@ -655,7 +686,7 @@ export function Columns({
           className={cx(
             s.col,
             !value && s.colNone,
-            i >= fillFrom && s.colFilling
+            isFilling(i) && s.colFilling
           )}
           style={{ height: percent(columnHeight(value, top), 1) }}
         />
@@ -675,14 +706,14 @@ export function Stack({
   top,
   n,
   flow = false,
-  fillFrom = Infinity,
+  isFilling,
 }: {
   parts: StackPart[];
   share: boolean;
   top: number;
   n: number;
   flow?: boolean;
-  fillFrom?: number;
+  isFilling: (_i: number) => boolean;
 }) {
   return (
     <div
@@ -694,7 +725,7 @@ export function Stack({
         if (!total) return <i key={i} />;
         const base = share ? total : top;
         return (
-          <i key={i} className={cx(s.stackCol, i >= fillFrom && s.colFilling)}>
+          <i key={i} className={cx(s.stackCol, isFilling(i) && s.colFilling)}>
             {parts.map((part, k) =>
               part.series[i] ? (
                 <b
@@ -719,23 +750,22 @@ const DOT_LAYERS = 6;
 export function Dots({
   events,
   scale,
-  fillFrom,
+  isFilling,
 }: {
-  // [x in [0, 1], value], oldest first.
-  events: [number, number][];
+  events: TtrsEvents["events"];
   scale: PlotScale;
-  fillFrom: number;
+  isFilling: (_i: number) => boolean;
 }) {
   // First DOT_LAYERS hold settled dots; the second half hold filling dots.
   const layers: string[] = Array.from({ length: 2 * DOT_LAYERS }, () => "");
   const off: number[] = [];
-  events.forEach(([x, value], i) => {
-    if (value > scale.top) {
+  events.forEach(({ x, bucket, minutes }, i) => {
+    if (minutes > scale.top) {
       off.push(x);
       return;
     }
-    const layer = (i % DOT_LAYERS) + (x >= fillFrom ? DOT_LAYERS : 0);
-    layers[layer] += `M${(x * 100).toFixed(2)} ${yOf(scale, value).toFixed(
+    const layer = (i % DOT_LAYERS) + (isFilling(bucket) ? DOT_LAYERS : 0);
+    layers[layer] += `M${(x * 100).toFixed(2)} ${yOf(scale, minutes).toFixed(
       2
     )}h0`;
   });

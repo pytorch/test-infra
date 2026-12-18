@@ -16,8 +16,6 @@ export interface MetricDef {
   // Event noun for readouts (e.g. "merges").
   of?: string;
   followsPercentile?: boolean;
-  // Newest buckets wait for jobs to finish and are veiled.
-  fills?: boolean;
   tip: string;
 }
 
@@ -33,7 +31,6 @@ export const METRICS = {
   commits_chart: {
     title: "Commits on main",
     unit: "count",
-    fills: true,
     tip: `All pytorch/pytorch main commits, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates use only finished heads with more than 10 jobs across ${BLOCKING_WORKFLOWS.join(
       ", "
     )}. Pending commits can have failed attempts, including timeouts and cancellations. Retries can change the outcome. Latest rates require three finished commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
@@ -69,7 +66,6 @@ export const METRICS = {
     of: "merges",
     // Merges are bucketed by request time once landed: forced merges land in
     // minutes while normal ones wait hours, biasing the newest hours upward.
-    fills: true,
     tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with failed checks or -i with ignored checks. The line shows intervals with at least three merges and a rolling trend. The limit is 10%.",
   },
   fm_imp: {
@@ -79,7 +75,6 @@ export const METRICS = {
     warn: 5,
     perBucket: true,
     of: "merges",
-    fills: true,
     tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with pending checks and none failed or ignored. The line shows intervals with at least three merges and a rolling trend. The limit is 10%.",
   },
   retry: {
@@ -99,7 +94,6 @@ export const METRICS = {
   lf: {
     title: "Linux Foundation rollover",
     unit: "pct",
-    fills: true,
     tip: "Share of completed jobs (all repositories) on Linux Foundation (lf./lf-) runners, for normalized job names using them in the range (counted per runner label, excluding self-hosted, .canary, c., c-, lf.c.).",
   },
   ttrs: {
@@ -108,7 +102,6 @@ export const METRICS = {
     limit: (stat) => (stat === "p90" ? 50 : null),
     of: "first failures",
     followsPercentile: true,
-    fills: true,
     tip: "Start-to-failure runtime of the first failing Test step per first-attempt pull run on pytorch/pytorch PRs against main, merged or not (excluding lintrunner and unstable jobs). Each dot is one failure. The solid line shows the selected statistic. At p90 only, a dashed line marks the 50-minute limit.",
   },
   tts_pull: {
@@ -118,7 +111,6 @@ export const METRICS = {
     warn: 1.5 * HOURS,
     of: "runs",
     followsPercentile: true,
-    fills: true,
     tip: "Time from creation to last update for successful first-attempt pull runs in pytorch/pytorch. The line shows the selected statistic for intervals with at least three runs and a rolling trend. The limit is 2 hours.",
   },
   tts_trunk: {
@@ -128,7 +120,6 @@ export const METRICS = {
     warn: 4 * HOURS,
     of: "runs",
     followsPercentile: true,
-    fills: true,
     tip: "Time from creation to last update for successful first-attempt trunk runs in pytorch/pytorch. The line shows the selected statistic for intervals with at least three runs and a rolling trend. The limit is 5 hours.",
   },
   load: {
@@ -139,7 +130,6 @@ export const METRICS = {
   failed: {
     title: "Failed jobs on main",
     unit: "count",
-    fills: true,
     tip: "Jobs on pytorch/pytorch main that failed, were cancelled, or timed out (excluding workflow_run and repository_dispatch), grouped by log-classifier capture. Bars count jobs created per bucket, combined in the top chart and scaled per classification row.",
   },
 } satisfies Record<string, MetricDef>;

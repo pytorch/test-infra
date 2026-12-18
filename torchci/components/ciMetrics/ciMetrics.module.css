@@ -41,6 +41,7 @@
   --warn-fig: #a86400;
   --bad-ink: #b82530;
   --pending: #66728c;
+  --live: #445973;
   --area: 27%;
   --wf2: #f47230;
   --wf3: #00b894;
@@ -112,6 +113,7 @@
   --warn-fig: #f2bd4e;
   --bad-ink: #ff8a90;
   --pending: #8a96b0;
+  --live: #b4c5dc;
   --area: 30%;
   --wf2: #e76624;
   --wf3: #00a888;
@@ -916,18 +918,43 @@
   height: 1px;
   background: var(--zero);
 }
-/* Veil over buckets still filling; edge only over columns and dots. */
+/* A veil dims unfinished lines. Columns and dots are already dimmed. */
 .fill {
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 0;
-  border-left: 1px dotted var(--zero);
+  border-left: 1px dotted color-mix(in srgb, var(--live) 35%, transparent);
   background: color-mix(in srgb, var(--box) 50%, transparent);
   pointer-events: none;
 }
 .fillEdge {
   background: none;
+}
+/* Soft diagonal stripes distinguish pending intervals from flat weekends.
+   Only the opacity pulses, keeping the pattern and data marks still. */
+.fill::after {
+  --wash: color-mix(in srgb, var(--live) 21%, transparent);
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+      135deg,
+      var(--live) 0%,
+      var(--wash) 8% 42%,
+      var(--live) 50%
+    )
+    0 0 / 8px 8px;
+  opacity: 0.125;
+  animation: breathe 3.6s ease-in-out var(--fill-delay, 0ms) infinite;
+}
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  50% {
+    opacity: 0.17;
+  }
 }
 
 .cols,
@@ -1255,10 +1282,6 @@
   border-radius: 50%;
   background: var(--bad);
   opacity: 0.65;
-}
-.swFill {
-  border: 1px dotted var(--ink3);
-  background: color-mix(in srgb, var(--ink3) 14%, transparent);
 }
 .swMain,
 .jbMain {

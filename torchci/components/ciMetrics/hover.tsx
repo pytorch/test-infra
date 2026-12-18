@@ -131,6 +131,15 @@ export class HoverStore {
     );
   }
 
+  // A refresh can change the result under a stationary pointer or keyboard focus.
+  refresh(plot: string, n: number, readout: (_i: number) => ReadoutContent) {
+    const { index, shown } = this;
+    if (plot !== this.plot || index === null || shown?.kind !== "readout")
+      return;
+    if (index >= n) return this.clear();
+    this.set(plot, index, { ...shown, content: readout(index) }, plot);
+  }
+
   define(
     owner: unknown,
     title: string,
@@ -220,6 +229,7 @@ export function usePlotPointer(
 ) {
   const { store } = useHover();
   useRelease(store, plot);
+  useEffect(() => store.refresh(plot, n, readout), [store, plot, n, readout]);
   const focusAt = (el: HTMLElement, index: number) => {
     const box = boxOf(el);
     const i = Math.max(0, Math.min(n - 1, index));

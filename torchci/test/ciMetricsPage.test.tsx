@@ -97,6 +97,7 @@ const DISABLED_START_7D = "2026-12-03T00:00:00.000";
 
 const BUCKET = "2026-12-10T00:00:00Z";
 const LATEST = "2026-12-11T02:00:00Z";
+const LATEST_SECONDS = Date.parse(LATEST) / 1000;
 const JOB = "pull / linux-jammy-py3.10-gcc11 / build";
 
 const statPair = (
@@ -122,6 +123,14 @@ const PULL_STATS = {
 };
 
 const ROWS: Record<string, unknown[]> = {
+  ci_metrics_pending_jobs: [
+    "tts_pull",
+    "tts_trunk",
+    "ttrs",
+    "load",
+    "failed",
+  ].map((metric) => ({ metric, time: LATEST_SECONDS })),
+  ci_metrics_pending_merges: [{ time: LATEST_SECONDS }],
   main_commit_status_historical: [
     {
       granularity_bucket: BUCKET,
@@ -239,8 +248,8 @@ const ROWS: Record<string, unknown[]> = {
     },
   ],
   lf_rollover_historical: [
-    { granularity_bucket: BUCKET, lf_jobs: 30, jobs: 100 },
-    { granularity_bucket: LATEST, lf_jobs: 1, jobs: 10 },
+    { granularity_bucket: BUCKET, lf_jobs: 30, jobs: 100, pending: 0 },
+    { granularity_bucket: LATEST, lf_jobs: 1, jobs: 10, pending: 1 },
   ],
   ttrs_first_failures: [
     { start_time: BUCKET, ttrs_mins: 17 },
@@ -299,6 +308,11 @@ const answered = (query: string): MockAnswer => {
   if (!(query in ROWS)) throw new Error(`No rows for ${query} in this test.`);
   return { rows: ROWS[query] };
 };
+
+function answerWith(rows: Record<string, unknown[]>) {
+  mockAnswer = (query) =>
+    query in rows ? { rows: rows[query] } : answered(query);
+}
 
 const ofRange = (params: Params) => "startTime" in params;
 const opening = (params: Params) =>
@@ -365,6 +379,11 @@ const shimmers = (node: ReactTestInstance) =>
   node.findAll(
     (child) => typeof child.type === "string" && hasClass(child, "shimmer")
   ).length;
+
+const fillZones = (node: ReactTestInstance) =>
+  node
+    .findAll((child) => hasClass(child, "fill"))
+    .map((zone) => zone.props.style);
 
 function reading(renderer: ReactTestRenderer, title: string, metric?: string) {
   return part(renderer, title).find(
@@ -463,6 +482,11 @@ describe("the /metrics page", () => {
     for (const question of mockAsked.filter((q) => ofRange(q.params))) {
       expect(question.params.stopTime).toBe(STOP_7D);
     }
+    expect(asked("ci_metrics_pending_jobs")[0].params).toEqual({
+      startTime: START_7D,
+      stopTime: STOP_7D,
+    });
+    expect(asked("ci_metrics_pending_merges")[0].params).toEqual({});
     expect(asked("main_commit_status_historical")[0].params).toEqual({
       startTime: START_7D,
       stopTime: STOP_7D,
@@ -567,7 +591,7 @@ describe("the /metrics page", () => {
     expect(count.props["aria-label"]).toContain("Full 7d, 22, 15 finished");
     for (const node of [count, red, flaky]) {
       expect(node.props["aria-label"]).toContain(
-        "Still filling: jobs may still be running."
+        "Still filling: jobs are queued or running."
       );
     }
     expect(red.props["aria-label"]).toContain("Last 6h, 40.0%, 2 of 5");
@@ -589,7 +613,7 @@ describe("the /metrics page", () => {
     act(() => red.props.onFocus(event));
     expect(hasClass(tip(renderer), "tipOn")).toBe(true);
     expect(textOf(tip(renderer))).toContain(
-      "Still filling: jobs may still be running."
+      "Still filling: jobs are queued or running."
     );
     expect(rows()).toEqual(["40.0%Last 6h2 of 5", "20.0%Full 7d3 of 15"]);
     act(() => red.props.onBlur());
@@ -733,6 +757,7 @@ describe("the /metrics page", () => {
     plot.key("ArrowLeft");
     expect(table(renderer)).toContainEqual(["Red", "0", "—"]);
     expect(plot.readout()).not.toContain("failed attempt");
+    expect(plot.readout()).not.toContain("Still filling");
     plot.key("ArrowRight");
     expect(table(renderer)).toEqual(contents);
     plot.blur();
@@ -740,6 +765,69 @@ describe("the /metrics page", () => {
     act(() => count.props.onClick());
     expect(columns()).toHaveLength(2);
     expect(bands()).toHaveLength(0);
+  });
+
+  test("only buckets with pending commits are marked, even across gaps and retries", () => {
+    const title = "Commits on main";
+    // Four six-hour buckets. The second to last one has finished even
+    // though it overlaps the six-hour estimate used by other charts.
+    const rows = (counts: number[]) =>
+      counts.map((pending, i) => ({
+        granularity_bucket: new Date(
+          Date.parse(LATEST) - (3 - i) * 6 * HOUR_MS
+        ).toISOString(),
+        green: 3 - pending,
+        flaky: 0,
+        red: 0,
+        no_ci: 0,
+        pending,
+        pending_with_failures: 0,
+        total: 3,
+      }));
+    let commits = rows([1, 2, 0, 1]);
+    mockAnswer = (query) =>
+      query === "main_commit_status_historical"
+        ? { rows: commits }
+        : answered(query);
+    const renderer = render();
+    const card = part(renderer, title);
+    const plot = pointer(renderer, title);
+    const dimmed = () =>
+      card
+        .findAll((node) => hasClass(node, "stackCol"))
+        .map((node) => hasClass(node, "colFilling"));
+    const [count, share] = card
+      .findByProps({ "aria-label": "Commits as" })
+      .findAllByType("button");
+    expect(dimmed()).toEqual([true, true, false, true]);
+    for (const mode of [count, share]) {
+      act(() => mode.props.onClick());
+      expect(fillZones(card)).toEqual([
+        { right: "7.14%", width: "7.14%" },
+        { right: "0.00%", width: "3.57%" },
+      ]);
+      plot.at(26);
+      expect(table(renderer)).toContainEqual(["Pending", "0", "0.0%"]);
+      expect(plot.readout()).not.toContain("Still filling");
+      plot.at(24);
+      expect(plot.readout()).toContain("Still filling");
+      plot.leave();
+    }
+
+    // A refresh can settle the bucket while the pointer is still on it.
+    plot.at(27);
+    expect(plot.readout()).toContain("Still filling");
+    commits = rows([0, 0, 0, 0]);
+    act(() => count.props.onClick());
+    expect(fillZones(card)).toEqual([]);
+    expect(dimmed()).toEqual([false, false, false, false]);
+    expect(plot.readout()).not.toContain("Still filling");
+    expect(table(renderer)).toContainEqual(["Pending", "0", "0.0%"]);
+    for (const metric of [title, "Red commit rate", "Flaky commit rate"]) {
+      expect(
+        reading(renderer, title, metric).props["aria-label"]
+      ).not.toContain("Still filling");
+    }
   });
 
   test("a plot says its bucket under the pointer, and why it draws nothing", () => {
@@ -831,14 +919,18 @@ describe("the /metrics page", () => {
   });
 
   test("open and still-filling intervals do not claim an empty sample", () => {
-    const empty = [
-      "merge_retry_rate_historical",
-      "workflow_duration_historical",
-      "lf_rollover_historical",
-      "ttrs_first_failures",
-    ];
-    mockAnswer = (query) =>
-      empty.includes(query) ? { rows: [] } : answered(query);
+    answerWith({
+      merge_retry_rate_historical: [],
+      workflow_duration_historical: [],
+      ttrs_first_failures: [],
+      lf_rollover_historical: [
+        { granularity_bucket: LATEST, jobs: 0, lf_jobs: 0, pending: 1 },
+      ],
+      ci_metrics_pending_jobs: [
+        { metric: "tts_pull", time: LATEST_SECONDS },
+        { metric: "ttrs", time: LATEST_SECONDS },
+      ],
+    });
     const renderer = render();
     for (const title of [
       "Merge retry rate",
@@ -855,8 +947,12 @@ describe("the /metrics page", () => {
     expect(reading(renderer, "Merge retry rate").props["aria-label"]).toContain(
       "this bucket is in progress"
     );
-    expect(reading(renderer, "pull TTSavg").props["aria-label"]).toContain(
-      "jobs may still be running"
+    // Equally recent, but no active trunk jobs.
+    expect(captions(renderer, "trunk TTSavg")).toEqual([
+      "No runs in the last 6h",
+    ]);
+    expect(reading(renderer, "trunk TTSavg").props["aria-label"]).not.toContain(
+      "Still filling"
     );
     act(() => renderer.unmount());
 
@@ -877,16 +973,21 @@ describe("the /metrics page", () => {
     const renderer = render();
     const label = (title: string) =>
       reading(renderer, title).props["aria-label"];
+    for (const title of ["pull TTSavg", "trunk TTSavg"]) {
+      expect(label(title)).toContain(
+        "Still filling: jobs are queued or running."
+      );
+    }
     for (const title of [
-      "pull TTSavg",
       "Time to Red Signalavg",
       "Workflow load",
       "Linux Foundation rollover",
     ]) {
-      expect(label(title)).toContain(
-        "Still filling: jobs may still be running."
-      );
+      expect(label(title)).toContain("Still filling: jobs are running.");
     }
+    expect(label("% force merges due to failed PR checks")).toContain(
+      "Still filling: a merge is in progress."
+    );
     expect(label("Reverts")).toContain(
       "Still filling: this bucket is in progress."
     );
@@ -1062,79 +1163,143 @@ describe("the /metrics page", () => {
     expect(
       readingLines(reading(renderer, "Commits on main", "Commits on main"))
     ).toEqual(["Commits", "10"]);
+    // 02:00 is still in the last bucket of the plot being kept on screen.
+    expect(fillZones(part(renderer, "pull TTSavg"))).toEqual([
+      { right: "0.00%", width: "3.57%" },
+    ]);
+    // The retained queue counts describe waits at 08:00, now in the past.
+    expect(fillZones(part(renderer, "Queue times historical"))).toEqual([]);
   });
 
-  test("less of a range is still filling as the hours pass, though it asks nothing new", () => {
-    // 02:30 UTC: a 90d range ends with the day in progress, and the day
-    // before ended <6h ago: jobs of both are running.
-    jest.setSystemTime(Date.UTC(2026, 11, 11, 2, 30));
+  test("the new hour requests fresh job status and clears settled windows", () => {
+    const renderer = render();
+    expect(fillZones(part(renderer, "pull TTSavg"))).toHaveLength(1);
+    answerWith({ ci_metrics_pending_jobs: [] });
+    act(() => {
+      jest.advanceTimersByTime(HOUR_MS);
+    });
+    expect(asked("ci_metrics_pending_jobs").at(-1)!.params.stopTime).toBe(
+      "2026-12-11T09:00:00.000"
+    );
+    expect(fillZones(part(renderer, "pull TTSavg"))).toEqual([]);
+    expect(fillZones(part(renderer, "Time to Red Signalavg"))).toEqual([]);
+  });
+
+  test("job evidence marks only the affected hours and workflows, including gaps", () => {
+    const hour = HOUR_MS / 1000;
+    const previous = LATEST_SECONDS - hour;
+    const older = LATEST_SECONDS - 12 * hour;
+    answerWith({
+      ci_metrics_pending_jobs: [
+        { metric: "tts_pull", time: older },
+        { metric: "tts_pull", time: LATEST_SECONDS },
+        { metric: "tts_trunk", time: previous },
+        // An active runner spans the two latest buckets.
+        { metric: "load", time: previous },
+        { metric: "load", time: LATEST_SECONDS },
+        { metric: "load", time: LATEST_SECONDS + hour },
+      ],
+    });
+    const renderer = render();
+    const zones = (title: string) => fillZones(part(renderer, title));
+    expect(zones("pull TTSavg")).toEqual([
+      { right: "7.14%", width: "3.57%" },
+      { right: "0.00%", width: "3.57%" },
+    ]);
+    expect(zones("trunk TTSavg")).toEqual([{ right: "3.57%", width: "3.57%" }]);
+    expect(zones("Workflow load")).toEqual([
+      { right: "0.00%", width: "7.14%" },
+    ]);
+    expect(zones("Time to Red Signalavg")).toEqual([]);
+    expect(zones("Failed Jobs Log Classifications")).toEqual([]);
+    expect(reading(renderer, "trunk TTSavg").props["aria-label"]).not.toContain(
+      "Still filling"
+    );
+    const marked = (title: string) => {
+      const plot = pointer(renderer, title);
+      const hits = [25, 26, 27].filter((i) => {
+        plot.at(i);
+        return plot.readout().includes("Still filling");
+      });
+      plot.leave();
+      return hits;
+    };
+    expect(marked("pull TTSavg")).toEqual([25, 27]);
+    expect(marked("trunk TTSavg")).toEqual([26]);
+  });
+
+  test("both force charts follow a pending request even after its interval closes", () => {
+    answerWith({
+      ci_metrics_pending_merges: [{ time: Date.parse(BUCKET) / 1000 }],
+    });
     const renderer = render();
     choose(renderer, "Time Range", "90");
-    const commits = () => textOf(part(renderer, "Commits on main"));
-    expect(commits()).toContain("still filling");
-    // How much of each plot of a part is veiled, of its 90 days.
-    const veiled = (title: string) =>
-      part(renderer, title)
-        .findAll(
-          (child) => typeof child.type === "string" && hasClass(child, "fill")
-        )
-        .map((zone) => zone.props.style.width);
-    const forced = "% force merges due to failed PR checks";
-    const impatient = "% force merges due to impatience";
-    const [one, two] = ["1.11%", "2.22%"];
-    expect(veiled(forced)).toEqual([two]);
-    expect(veiled(impatient)).toEqual([two]);
-    // No jobs to wait for: only the day that is not over.
-    expect(veiled("Merge retry rate")).toEqual([one]);
-    expect(veiled("Reverts")).toEqual([one]);
-    expect(veiled("Commits on main")).toEqual([two]);
-    const before = asked("main_commit_status_historical").at(-1)!.params;
-
-    act(() => {
-      jest.advanceTimersByTime(4 * HOUR_MS);
-    });
-    expect(asked("main_commit_status_historical").at(-1)!.params).toEqual(
-      before
-    );
-    // The day before has settled; the day in progress never does.
-    expect(commits()).toContain("still filling");
-    expect(veiled("Commits on main")).toEqual([one]);
-    expect(veiled(forced)).toEqual([one]);
-    expect(veiled(impatient)).toEqual([one]);
-    expect(veiled("Merge retry rate")).toEqual([one]);
-  });
-
-  test("a range that runs to now draws its last bucket as still filling, on every chart", () => {
-    const renderer = render();
-    const zones = (title: string) =>
-      part(renderer, title)
-        .findAll(
-          (child) => typeof child.type === "string" && hasClass(child, "fill")
-        )
-        .map((zone) => zone.props.style.width);
-    // 28 buckets of 6 hours, the last to end at 08:00, half an hour away. It
-    // is in progress; jobs of the one before it are still running too.
-    const [inProgress, jobsRunning] = ["3.57%", "7.14%"];
-    const waitsForJobs = [
+    for (const title of [
       "% force merges due to failed PR checks",
       "% force merges due to impatience",
-      "Commits on main",
-      "Failed Jobs Log Classifications",
+    ]) {
+      expect(fillZones(part(renderer, title))).toEqual([
+        { right: "1.11%", width: "1.11%" },
+      ]);
+      expect(reading(renderer, title).props["aria-label"]).not.toContain(
+        "Still filling"
+      );
+    }
+  });
+
+  test("missing activity data never blocks a chart or invents pending work", () => {
+    mockAnswer = (query) => {
+      if (query === "ci_metrics_pending_jobs")
+        return { rows: ROWS[query], error: new Error("HTTP 500") };
+      if (query === "ci_metrics_pending_merges") return undefined;
+      if (query === "lf_rollover_historical") {
+        return {
+          rows: [
+            { granularity_bucket: LATEST, lf_jobs: 1, jobs: 10, pending: 0 },
+          ],
+        };
+      }
+      return answered(query);
+    };
+    const renderer = render();
+    expect(busy(renderer)).toHaveLength(0);
+    expect(
+      elements(renderer, (node) => node.props.role === "alert")
+    ).toHaveLength(0);
+    for (const title of [
+      "% force merges due to failed PR checks",
+      "% force merges due to impatience",
       "Linux Foundation rollover",
       "Time to Red Signalavg",
       "Workflow load",
       "pull TTSavg",
       "trunk TTSavg",
-    ];
+      "Failed Jobs Log Classifications",
+    ]) {
+      expect(fillZones(part(renderer, title))).toEqual([]);
+    }
+    expect(readingLines(reading(renderer, "pull TTSavg"))).toEqual(["1.4h"]);
+    expect(
+      readingLines(reading(renderer, "Linux Foundation rollover"))
+    ).toEqual(["10.0%"]);
+    expect(fillZones(part(renderer, "Commits on main"))).toHaveLength(1);
+  });
+
+  test("a range that runs to now marks unfinished buckets on each chart", () => {
+    const renderer = render();
+    const zones = (title: string) =>
+      fillZones(part(renderer, title)).map((zone) => zone.width);
+    // 28 buckets of 6 hours. Only the last bucket has work in flight.
+    const inProgress = "3.57%";
     const noTimeAxis = ["Job durationavg", "Job time-to-signalavg"];
     for (const title of RANGE_PARTS) {
       if (noTimeAxis.includes(title)) {
         expect([title, zones(title)]).toEqual([title, []]);
-      } else if (title !== "Queue times historical") {
-        expect([title, zones(title)]).toEqual([
-          title,
-          [waitsForJobs.includes(title) ? jobsRunning : inProgress],
-        ]);
+      } else if (title === "Failed Jobs Log Classifications") {
+        // Both the summary and the one inline plot in this fixture.
+        expect(zones(title)).toEqual([inProgress, inProgress]);
+      } else {
+        expect([title, zones(title)]).toEqual([title, [inProgress]]);
       }
     }
     // Bars, dots and cells keep their colours behind a dotted edge; lines
@@ -1154,10 +1319,11 @@ describe("the /metrics page", () => {
       "Time to Red Signalavg",
       "Workflow load",
     ]);
-    // The grid marks it on each machine type's row, and names the mark.
+    const keys = elements(renderer, (node) => hasClass(node, "lk")).map(textOf);
+    expect(keys).toContain("Pending");
+    expect(keys).not.toContain("still filling");
+
     const grid = part(renderer, "Queue times historical");
-    expect(zones("Queue times historical")).toEqual([inProgress]);
-    expect(textOf(grid)).toContain("still filling");
     // Its bucket in progress holds the jobs still waiting (1.5h so far).
     const cells = grid.findAll(
       (child) => typeof child.type === "string" && hasClass(child, "cell")
@@ -1166,11 +1332,7 @@ describe("the /metrics page", () => {
     expect(
       cells.flatMap((cell, i) => (hasClass(cell, "cellWarn") ? [i] : []))
     ).toEqual([22, 27]);
-    for (const title of [
-      "Reverts",
-      "Disabled tests",
-      "Queue times historical",
-    ]) {
+    for (const title of ["Reverts", "Disabled tests"]) {
       const { at, leave, readout } = pointer(renderer, title);
       at(27);
       expect(readout()).toContain("Still filling: this bucket is in progress.");
@@ -1184,6 +1346,7 @@ describe("the /metrics page", () => {
     const head = ["", "Count", "Queue time", "Repo"];
     cell.at(27);
     expect(cell.readout()).toContain("linux.2xlarge1.5h");
+    expect(cell.readout()).toContain("Still filling: jobs are queued.");
     expect(table(renderer)).toEqual([
       head,
       ["Started", "40", "10.0m", "pytorch"],
@@ -1192,6 +1355,7 @@ describe("the /metrics page", () => {
     ]);
     cell.at(22);
     expect(cell.readout()).toContain("linux.2xlarge2.0h");
+    expect(cell.readout()).not.toContain("Still filling");
     expect(table(renderer)).toEqual([
       head,
       ["Started", "12", "2.0h", "pytorch"],
@@ -1207,16 +1371,14 @@ describe("the /metrics page", () => {
       ["Queued", "0", "—", "—"],
     ]);
     cell.leave();
-    // The failures' chart names the mark, and each kind's small plot draws
-    // its two filling buckets as the chart does.
+    // Only the last column is dimmed on the summary and inline plots.
     const failures = part(renderer, "Failed Jobs Log Classifications");
-    expect(textOf(failures)).toContain("still filling");
     expect(
       failures.findAll(
         (child) =>
           typeof child.type === "string" && hasClass(child, "colFilling")
       )
-    ).toHaveLength(4);
+    ).toHaveLength(2);
     const header = () =>
       elements(renderer, (node) => hasClass(node, "hubUpdated"))[0];
     expect(textOf(header())).toContain("series to now");
@@ -1233,7 +1395,6 @@ describe("the /metrics page", () => {
     );
     for (const title of RANGE_PARTS) {
       expect([title, zones(title)]).toEqual([title, []]);
-      expect(textOf(part(renderer, title))).not.toContain("still filling");
     }
     expect(
       elements(renderer, (node) => hasClass(node, "colFilling"))
@@ -1241,6 +1402,27 @@ describe("the /metrics page", () => {
     expect(textOf(header())).toContain("series to ");
     expect(textOf(header())).not.toContain("series to now");
     expect(header().props.title).toContain("every series ends at the second");
+  });
+
+  test("historical queue counts never mark a machine as still waiting", () => {
+    // The jobs queued at 08:00 are now in the previous interval.
+    jest.setSystemTime(NOW + 6 * HOUR_MS);
+    const renderer = render();
+    const title = "Queue times historical";
+    const check = (i: number) => {
+      expect(fillZones(part(renderer, title))).toEqual([]);
+      const cell = pointer(renderer, title);
+      cell.at(i);
+      expect(table(renderer)).toContainEqual(["Queued", "3", "1.5h", "vision"]);
+      expect(cell.readout()).not.toContain("Still filling");
+      cell.leave();
+    };
+    check(26);
+    // The same count is still historical when it ends the selected range.
+    act(() =>
+      mockNavigate({ startTime: START_7D + "Z", stopTime: STOP_7D + "Z" })
+    );
+    check(27);
   });
 
   test("a wait still running in the bucket in progress is measured to the reading", () => {

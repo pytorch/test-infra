@@ -205,10 +205,15 @@ describe("query rows as the page's charts", () => {
     expect(mergeRetry([], range).figure).toBeNull();
 
     const lf = lfRollover(
-      [{ granularity_bucket: at(0), lf_jobs: 3, jobs: 12 }],
+      [
+        { granularity_bucket: at(0), lf_jobs: 3, jobs: 12, pending: 0 },
+        { granularity_bucket: at(3), lf_jobs: 0, jobs: 0, pending: 1 },
+      ],
       range
     );
     expect(lf.figure).toBe(25);
+    expect(lf.of).toBe(12);
+    expect(lf.pending.slice(0, 2)).toEqual([0, 1]);
   });
 
   test("reverts and the longest time without a push to main", () => {

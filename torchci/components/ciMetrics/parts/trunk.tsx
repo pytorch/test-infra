@@ -47,7 +47,9 @@ import {
   CountChart,
   fillingOf,
   LineChart,
+  STILL_FILLING,
   Unit,
+  useActivity,
   ZonedCard,
 } from "../MetricChart";
 import {
@@ -74,12 +76,12 @@ const DOCS_JOBS = [
 
 function CommitFigures({
   range,
-  view: { latest, total },
+  view: { latest, total, series },
 }: {
   range: MetricsRange;
   view: ReturnType<typeof commitFates>;
 }) {
-  const filling = fillingOf(range, true).latest;
+  const filling = series.pending[range.n - 1] ? STILL_FILLING : undefined;
   return (
     <div className={s.commitFigures}>
       <MetricFigure
@@ -217,7 +219,7 @@ function RevertsPart({ sel }: { sel: Selection }) {
               range={shaped.range}
               title={def.title}
               unit="count"
-              definition={fillingOf(shaped.range, false).latest}
+              definition={fillingOf(shaped.range).latest}
               latest={shaped.view.reverts[shaped.range.n - 1]}
               total={shaped.view.totalReverts}
             />
@@ -271,6 +273,7 @@ function ForceMergePart({
     seriesParams(sel.range),
     forceMerges
   );
+  const filling = useActivity(shaped?.range ?? sel.range, "merge");
   const rate = shaped?.view[id === "fm_fail" ? "failures" : "impatience"];
   return (
     <ZonedCard
@@ -280,6 +283,7 @@ function ForceMergePart({
       narrower={[4, 6]}
       range={shaped?.range}
       series={rate}
+      filling={filling}
       status={status}
     />
   );

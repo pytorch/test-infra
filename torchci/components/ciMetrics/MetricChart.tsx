@@ -43,24 +43,42 @@ import {
   MetricFigure,
   sampleNote,
 } from "./MetricFigure";
-import { PartStatus, Selection } from "./useMetricsQuery";
+import {
+  Activity,
+  PartStatus,
+  Selection,
+  usePendingBuckets,
+} from "./useMetricsQuery";
 
-const STILL_FILLING = "Still filling: jobs may still be running.";
-// For a chart with no jobs to wait for: only its last bucket, not yet over.
+export const STILL_FILLING = "Still filling: jobs are queued or running.";
+export const STILL_RUNNING = "Still filling: jobs are running.";
 const STILL_OPEN = "Still filling: this bucket is in progress.";
 
-// The trailing buckets a chart draws as still filling: those whose jobs may
-// be running (`jobs`), else only the one that is not over.
-export function fillingOf(range: MetricsRange, jobs: boolean) {
-  const count = jobs ? range.fill : range.open;
-  const from = range.n - count;
-  const words = jobs ? STILL_FILLING : STILL_OPEN;
+// Event series have one unfinished interval while the clock is advancing.
+// Job and merge series instead supply their actual pending buckets.
+export function fillingOf(
+  range: MetricsRange,
+  isFilling = (i: number) => range.open > 0 && i === range.n - 1,
+  words = STILL_OPEN
+) {
   return {
-    count,
-    from,
-    latest: count ? words : undefined,
-    note: (i: number) => (i >= from ? words : ""),
+    isFilling,
+    latest: isFilling(range.n - 1) ? words : undefined,
+    note: (i: number) => (isFilling(i) ? words : ""),
   };
+}
+
+export type Filling = ReturnType<typeof fillingOf>;
+
+export function useActivity(range: MetricsRange, metric: Activity) {
+  const pending = usePendingBuckets(range, metric);
+  const note =
+    metric === "merge"
+      ? "Still filling: a merge is in progress."
+      : metric === "load" || metric === "ttrs"
+      ? STILL_RUNNING
+      : STILL_FILLING;
+  return fillingOf(range, (i) => pending.has(i), note);
 }
 
 const LEVEL_SWATCH: Record<Level, string> = {
@@ -101,12 +119,14 @@ function ZonedChart({
   stat,
   values,
   counts = null,
+  filling,
 }: {
   id: MetricId;
   range: MetricsRange;
   stat: Selection["stat"];
   values: Series;
   counts?: number[] | null;
+  filling: Filling;
 }) {
   const def: MetricDef = METRICS[id];
   const n = range.n;
@@ -119,7 +139,6 @@ function ZonedChart({
     return { ...lines, scale };
   }, [def, values, counts, limit, range.trendSteps]);
   const { thin, series, trend, scale } = drawn;
-  const filling = fillingOf(range, !!def.fills);
   const levelOf = (i: number) => levelAt(values[i], limit, warn);
 
   const noteAt = (i: number): string => {
@@ -180,7 +199,7 @@ function ZonedChart({
         plotId={id}
         className={s.zoned}
         fill="veil"
-        filling={filling.count}
+        isFilling={filling.isFilling}
         mark={(i) => {
           const value = series[i];
           return value === null || value === undefined
@@ -217,6 +236,7 @@ export function ZonedCard({
   series,
   now,
   status,
+  filling = fillingOf(range ?? sel.range),
   cols = 3,
   narrower,
 }: {
@@ -227,6 +247,7 @@ export function ZonedCard({
   // Live reading shown as the card figure in place of series.figure.
   now?: number | null;
   status: PartStatus;
+  filling?: Filling;
   cols?: number;
   narrower?: [number, number];
 }) {
@@ -239,15 +260,12 @@ export function ZonedCard({
   const bucket = thin ? null : series?.values[last] ?? null;
   const latest = now !== undefined ? now : bucket;
   const rate = series && "hitsByBucket" in series ? series : undefined;
-  const filling =
-    range && now === undefined
-      ? fillingOf(range, !!def.fills).latest
-      : undefined;
+  const latestFilling = now === undefined ? filling.latest : undefined;
   const note = (value: number | null, n: number, hits?: number) => {
     if (!def.of) return undefined;
     if (value === null && n > 0 && n < MIN_BUCKET_EVENTS)
       return { sample: counted(n, def.of), minimum: MIN_BUCKET_EVENTS };
-    return sampleNote(def.of, n, hits, filling);
+    return sampleNote(def.of, n, hits, latestFilling);
   };
   const latestNote = note(latest, count, rate?.hitsByBucket[last]);
   return (
@@ -269,7 +287,7 @@ export function ZonedCard({
               title={def.title}
               unit={def.unit}
               now={now !== undefined}
-              definition={filling}
+              definition={latestFilling}
               latest={latest}
               total={series.figure}
               latestNote={
@@ -292,6 +310,7 @@ export function ZonedCard({
             stat={sel.stat}
             values={series.values}
             counts={series.counts}
+            filling={filling}
           />
         )}
       </Card>
@@ -304,16 +323,17 @@ export function CountChart({
   range,
   values,
   wide = false,
+  filling = fillingOf(range),
 }: {
   id: MetricId;
   range: MetricsRange;
   values: number[];
   wide?: boolean;
+  filling?: Filling;
 }) {
   const def: MetricDef = METRICS[id];
   const n = range.n;
   const scale = scaleOf(values);
-  const filling = fillingOf(range, !!def.fills);
   const kind = n > 40 ? "tight" : wide ? "wide" : "plain";
   return (
     <XY range={range} lines={axisOf(scale, "count")}>
@@ -323,7 +343,7 @@ export function CountChart({
         slot
         colKind={kind}
         fill="edge"
-        filling={filling.count}
+        isFilling={filling.isFilling}
         mark={(i) => ({
           chip: int(values[i]),
           col: columnHeight(values[i], scale.top),
@@ -337,7 +357,7 @@ export function CountChart({
           values={values}
           top={scale.top}
           kind={kind}
-          fillFrom={filling.from}
+          isFilling={filling.isFilling}
         />
       </Plot>
     </XY>
@@ -353,7 +373,7 @@ export function LineChart({
   label,
   said,
   more,
-  fills = false,
+  filling = fillingOf(range),
   step,
   area,
 }: {
@@ -366,19 +386,17 @@ export function LineChart({
   said: (_value: number | null) => string;
   // Extra readout rows, facts, or note per bucket.
   more?: (_i: number) => Partial<ReadoutContent>;
-  // Newest buckets wait for jobs to finish (as MetricDef.fills).
-  fills?: boolean;
+  filling?: Filling;
   step?: boolean;
   area?: "wash" | "flat";
 }) {
-  const filling = fillingOf(range, fills);
   return (
     <XY range={range} lines={lines}>
       <Plot
         range={range}
         plotId={plotId}
         fill="veil"
-        filling={filling.count}
+        isFilling={filling.isFilling}
         mark={(i) => {
           const value = values[i];
           return value === null
@@ -427,7 +445,7 @@ export function StackChart({
   countSuffix = "",
   unit,
   onUnit,
-  fills = false,
+  filling = fillingOf(range),
   flow = false,
 }: {
   range: MetricsRange;
@@ -440,11 +458,10 @@ export function StackChart({
   countSuffix?: string;
   unit: Unit;
   onUnit: (_unit: Unit) => void;
-  fills?: boolean;
+  filling?: Filling;
   flow?: boolean;
 }) {
   const n = range.n;
-  const filling = fillingOf(range, fills);
   const totals = Array.from({ length: n }, (_, i) =>
     parts.reduce((sum, part) => sum + part.series[i], 0)
   );
@@ -461,7 +478,7 @@ export function StackChart({
           plotId={plotId}
           slot
           fill="edge"
-          filling={filling.count}
+          isFilling={filling.isFilling}
           mark={(i) => ({
             chip: totals[i] ? amount(totals[i]) : "",
           })}
@@ -486,7 +503,7 @@ export function StackChart({
             top={top}
             n={n}
             flow={flow}
-            fillFrom={filling.from}
+            isFilling={filling.isFilling}
           />
         </Plot>
       </XY>
@@ -499,9 +516,6 @@ export function StackChart({
             value={amount(part.total)}
           />
         ))}
-        {filling.count > 0 && (
-          <LegendKey swatch={s.swFill} label="still filling" />
-        )}
         <span className={s.legendKeys}>
           <Keys
             label={`${what} as`}

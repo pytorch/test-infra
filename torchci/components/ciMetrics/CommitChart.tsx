@@ -4,8 +4,8 @@ import { sharePaths } from "lib/ciMetrics/paths";
 import { MetricsRange } from "lib/ciMetrics/range";
 import { axisFromZero, Plot, Stack, svgBox, XY } from "./chart";
 import s from "./ciMetrics.module.css";
-import { cx, Keys, LegendKey } from "./frame";
-import { fillingOf, Unit } from "./MetricChart";
+import { cx, Keys } from "./frame";
+import { STILL_FILLING, Unit } from "./MetricChart";
 import { MetricFigure } from "./MetricFigure";
 
 const PARTS = {
@@ -56,7 +56,7 @@ export function CommitChart({
   onUnit: (_unit: Unit) => void;
 }) {
   const { n } = range;
-  const filling = fillingOf(range, true);
+  const isPending = (i: number) => series.pending[i] > 0;
   // Legend and readout follow the stack from the top down. Draw from the
   // bottom up. Both views include pending and no-CI commits in the total.
   const parts = FATES.map((key) => ({ ...PARTS[key], series: series[key] }));
@@ -73,6 +73,14 @@ export function CommitChart({
         )
       : null;
 
+  function note(i: number) {
+    if (!isPending(i)) return;
+    const failed = pendingWithFailures[i];
+    return failed
+      ? `${counted(failed, "pending commits")} had at least one failed attempt.`
+      : STILL_FILLING;
+  }
+
   return (
     <>
       <XY range={range} lines={axisFromZero(top, unit)}>
@@ -82,7 +90,7 @@ export function CommitChart({
           label="Commits on main by bucket. Use the left and right arrows to inspect buckets."
           slot={!bands}
           fill={bands ? "veil" : "edge"}
-          filling={filling.count}
+          isFilling={isPending}
           mark={(i) => ({
             chip: totals[i] ? int(totals[i]) : "",
             dots: bands?.map((band, k) => ({
@@ -110,12 +118,7 @@ export function CommitChart({
                 }),
               ],
             },
-            note: pendingWithFailures[i]
-              ? `${counted(
-                  pendingWithFailures[i],
-                  "pending commits"
-                )} had at least one failed attempt.`
-              : filling.note(i),
+            note: note(i),
           })}
         >
           {bands ? (
@@ -145,7 +148,7 @@ export function CommitChart({
               share={false}
               top={top}
               n={n}
-              fillFrom={filling.from}
+              isFilling={isPending}
             />
           )}
           {!totals.some(Boolean) && (
@@ -169,9 +172,6 @@ export function CommitChart({
             {part.label}
           </MetricFigure>
         ))}
-        {filling.count > 0 && (
-          <LegendKey swatch={s.swFill} label="still filling" />
-        )}
         <div className={s.legendKeys}>
           <Keys
             label="Commits as"

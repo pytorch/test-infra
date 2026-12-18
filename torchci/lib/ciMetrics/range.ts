@@ -18,8 +18,6 @@ export interface MetricsRange {
   // Bucket length (s) and count; aligned to stop, so the first may be short.
   step: number;
   n: number;
-  // Trailing buckets whose jobs may still be running.
-  fill: number;
   // Trailing buckets that are not over yet: the one in progress, if any.
   open: number;
   // Rolling trend window in buckets and as a label.
@@ -29,10 +27,6 @@ export interface MetricsRange {
 
 export const CUSTOM_TIME_RANGE = -1;
 export const YEAR_TO_DATE = -2;
-
-// Trailing hours still filling: trunk runs take the longest, with a third
-// of first-attempt successes taking over 4h and two in a hundred over 6h.
-const FILL_HOURS = 6;
 
 export function bucketSeconds(days: number): number {
   if (days <= 1) return HOUR;
@@ -57,8 +51,6 @@ const unitEnd = (seconds: number, unit: number) =>
 
 // Snaps a range out to query granularity: the start down, and the stop up to
 // the end of the hour (day) it falls in, the one in progress at the latest.
-// `nowSeconds` determines `fill` and `open` (a range that ended hours ago
-// has nothing still filling).
 export function rangeBetween(
   startSeconds: number,
   stopSeconds: number,
@@ -77,7 +69,6 @@ export function rangeBetween(
   const step = bucketSeconds(Math.round(days * 24) / 24);
   const span = trendSpan(days);
   const n = Math.ceil((stop - start) / step);
-  const filling = Math.ceil((stop - (nowSeconds - FILL_HOURS * HOUR)) / step);
   const open = Math.ceil((stop - nowSeconds) / step);
   return {
     start,
@@ -86,7 +77,6 @@ export function rangeBetween(
     granularity,
     step,
     n,
-    fill: Math.max(0, Math.min(n, filling)),
     open: Math.max(0, Math.min(n, open)),
     trendSteps: Math.max(1, Math.round(span.seconds / step)),
     trendWords: span.words,
