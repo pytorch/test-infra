@@ -122,6 +122,15 @@ def test_concurrency_group_keeps_pytorch_and_keys_other_repos() -> None:
     )
 
 
+def test_run_name_names_the_repo_and_pr() -> None:
+    expected = (
+        "GreenLight review ${{ github.event.inputs.repo || 'pytorch/pytorch' }}#${{ github.event.inputs.pr_number }}"
+    )
+    assert DOC.get("run-name") == expected, _target_drift(
+        f"run-name is {DOC.get('run-name')!r}; it must name the reviewed repo (pytorch/pytorch when empty) and PR."
+    )
+
+
 @pytest.mark.parametrize("job", sorted(JOBS))
 def test_every_job_validates_the_target_through_env_before_anything_uses_it(job: str) -> None:
     steps = job_steps(job)
