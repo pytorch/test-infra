@@ -25,8 +25,11 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 REPLAY_WORKFLOW = WORKFLOWS / "greenlight-policy-replay.yml"
 DISPATCH_WORKFLOW = WORKFLOWS / "_greenlight-policy-replay-dispatch.yml"
+CONFIG_CHECK_WORKFLOW = WORKFLOWS / "greenlight-config-check.yml"
+REQUEST_WORKFLOW = WORKFLOWS / "greenlight-policy-replay-request.yml"
 
 R = "pytorch/pytorch"
+TI = "pytorch/test-infra"
 TEST_INFRA_SHA = "a" * 40
 MAIN_SHA = "b" * 40
 MERGE_BASE = "c" * 40
@@ -214,6 +217,55 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotIn("actions/checkout", DISPATCH_WORKFLOW.read_text())
         self.assertTrue(all("uses" not in step for step in job["steps"]))
 
+    def test_this_repos_replay_request_follows_its_config_check(self):
+        check, request = load(CONFIG_CHECK_WORKFLOW), load(REQUEST_WORKFLOW)
+        check_path = CONFIG_CHECK_WORKFLOW.relative_to(REPO_ROOT).as_posix()
+        for event in ("pull_request", "push"):
+            self.assertEqual(
+                triggers(check)[event]["paths"], [".github/greenlight/**", check_path]
+            )
+        self.assertEqual(triggers(check)["push"]["branches"], ["main"])
+        self.assertEqual(check["permissions"], {"contents": "read"})
+        (check_job,) = check["jobs"].values()
+        self.assertNotIn("permissions", check_job)
+        self.assertIn("timeout-minutes", check_job)
+        checkout, config_check = check_job["steps"]
+        self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        self.assertEqual(
+            config_check["uses"], "./.github/actions/greenlight-config-check"
+        )
+
+        self.assertEqual(
+            triggers(request),
+            {"workflow_run": {"workflows": [check["name"]], "types": ["completed"]}},
+        )
+        self.assertEqual(request["permissions"], {})
+        (job,) = request["jobs"].values()
+        self.assertEqual(
+            job["if"].split(" && "),
+            [
+                "github.repository_owner == 'pytorch'",
+                "github.event.workflow_run.event == 'pull_request'",
+                "github.event.workflow_run.conclusion == 'success'",
+                f"github.event.workflow.path == '{check_path}'",
+            ],
+        )
+        self.assertEqual(
+            job["permissions"],
+            {"id-token": "write", "contents": "read", "pull-requests": "read"},
+        )
+        dispatch_path = DISPATCH_WORKFLOW.relative_to(REPO_ROOT).as_posix()
+        self.assertEqual(job["uses"], f"pytorch/test-infra/{dispatch_path}@main")
+        self.assertEqual(
+            job["with"],
+            {
+                "head_sha": "${{ github.event.workflow_run.head_sha }}",
+                "head_owner": "${{ github.event.workflow_run.head_repository.owner.login }}",
+                "head_branch": "${{ github.event.workflow_run.head_branch }}",
+            },
+        )
+
     def test_replay_workflow_external_jobs(self):
         jobs = load(REPLAY_WORKFLOW)["jobs"]
         verify, post = jobs["verify-installation"], jobs["post-external-comment"]
@@ -309,45 +361,50 @@ class PlanScriptTest(unittest.TestCase):
             b"old policy\n",
             b"new policy\n",
         )
+        self.blobs = f"{blob_sha(self.base_skill)}..{blob_sha(self.head_skill)}"
+        self.serve(R)
+
+    def serve(self, repo):
         listing = lambda *entries: [
             {"name": n, "type": "file", "sha": blob_sha(c)} for n, c in entries
         ]
         self.box.responses = {
-            f"repos/{R}": {
+            f"repos/{repo}": {
                 "stdout": {
-                    "full_name": R,
+                    "full_name": repo,
                     "private": False,
                     "archived": False,
                     "default_branch": "main",
                 }
             },
-            f"repos/{R}/git/ref/heads/main": {"stdout": {"object": {"sha": MAIN_SHA}}},
-            f"repos/{R}/pulls/42": {
+            f"repos/{repo}/git/ref/heads/main": {
+                "stdout": {"object": {"sha": MAIN_SHA}}
+            },
+            f"repos/{repo}/pulls/42": {
                 "stdout": {
                     "state": "open",
                     "head": {"sha": PR_HEAD},
                     "base": {"ref": "main"},
                 }
             },
-            f"repos/{R}/compare/main...{PR_HEAD}": {
+            f"repos/{repo}/compare/main...{PR_HEAD}": {
                 "stdout": {"merge_base_commit": {"sha": MERGE_BASE}}
             },
-            f"repos/{R}/contents/.github/greenlight?ref={MAIN_SHA}": {
+            f"repos/{repo}/contents/.github/greenlight?ref={MAIN_SHA}": {
                 "stdout": listing(("config.yml", self.config))
             },
-            f"repos/{R}/contents/.github/greenlight?ref={MERGE_BASE}": {
+            f"repos/{repo}/contents/.github/greenlight?ref={MERGE_BASE}": {
                 "stdout": listing(("SKILL.md", self.base_skill))
             },
-            f"repos/{R}/contents/.github/greenlight?ref={PR_HEAD}": {
+            f"repos/{repo}/contents/.github/greenlight?ref={PR_HEAD}": {
                 "stdout": listing(
                     ("config.yml", self.config), ("SKILL.md", self.head_skill)
                 )
             },
-            f"repos/{R}/issues/42/comments": {"stdout": []},
+            f"repos/{repo}/issues/42/comments": {"stdout": []},
         }
-        self.blobs = f"{blob_sha(self.base_skill)}..{blob_sha(self.head_skill)}"
         for content in (self.config, self.head_skill):
-            self.box.responses[f"repos/{R}/git/blobs/{blob_sha(content)}"] = {
+            self.box.responses[f"repos/{repo}/git/blobs/{blob_sha(content)}"] = {
                 "stdout": {
                     "encoding": "base64",
                     "size": len(content),
@@ -369,35 +426,43 @@ class PlanScriptTest(unittest.TestCase):
         return self.box.run(command, {**base, **env}, cwd=cwd)
 
     def test_external_happy_path(self):
-        result = self.external()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self.box.outputs(),
-            {
-                "mode": "external",
-                "target_repo": R,
-                "target_name": "pytorch",
-                "pr_number": "42",
-                "base_sha": MERGE_BASE,
-                "head_sha": PR_HEAD,
-                "skill_base_sha": MERGE_BASE,
-                "skill_head_sha": PR_HEAD,
-                "trusted_skills_sha": MAIN_SHA,
-                "skill_blobs": self.blobs,
-                "base_policy_sha": TEST_INFRA_SHA,
-                "head_policy_sha": TEST_INFRA_SHA,
-                "replicates": "[1,2,3]",
-            },
-        )
-        self.assertEqual((self.policy_dir / "config.yml").read_bytes(), self.config)
-        self.assertEqual((self.policy_dir / "SKILL.md").read_bytes(), self.head_skill)
+        for repo in (R, TI):
+            with self.subTest(repo):
+                self.serve(repo)
+                self.box.output.write_text("")
+                shutil.rmtree(self.policy_dir, ignore_errors=True)
+                result = self.external(IN_REPO=repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self.box.outputs(),
+                    {
+                        "mode": "external",
+                        "target_repo": repo,
+                        "target_name": repo.split("/")[1],
+                        "pr_number": "42",
+                        "base_sha": MERGE_BASE,
+                        "head_sha": PR_HEAD,
+                        "skill_base_sha": MERGE_BASE,
+                        "skill_head_sha": PR_HEAD,
+                        "trusted_skills_sha": MAIN_SHA,
+                        "skill_blobs": self.blobs,
+                        "base_policy_sha": TEST_INFRA_SHA,
+                        "head_policy_sha": TEST_INFRA_SHA,
+                        "replicates": "[1,2,3]",
+                    },
+                )
+                self.assertEqual(
+                    (self.policy_dir / "config.yml").read_bytes(), self.config
+                )
+                self.assertEqual(
+                    (self.policy_dir / "SKILL.md").read_bytes(), self.head_skill
+                )
 
     def test_external_refusals_fail_before_any_output(self):
         cases = {
             "not main": {"GITHUB_REF": "refs/heads/feature"},
             "other org": {"IN_REPO": "evil/pytorch"},
             "dot name": {"IN_REPO": "pytorch/.."},
-            "test-infra": {"IN_REPO": "pytorch/test-infra"},
             "bad pr": {"IN_PR_NUMBER": "0"},
             "bad sha": {"IN_HEAD_SHA": "main"},
         }
@@ -409,8 +474,15 @@ class PlanScriptTest(unittest.TestCase):
                 self.assertNotIn("pr_number", self.box.outputs())
 
     def test_plan_job_stages_the_pr_pair_beside_test_infras_own_policy(self):
+        for repo in (R, TI):
+            with self.subTest(repo):
+                self.serve(repo)
+                self.box.output.write_text("")
+                self.stage_beside_test_infras_own_policy(repo)
+
+    def stage_beside_test_infras_own_policy(self, repo):
         checkout, resolve, check = load(REPLAY_WORKFLOW)["jobs"]["plan"]["steps"]
-        workspace = self.box.dir / "workspace"
+        workspace = self.box.dir / f"workspace-{repo.split('/')[1]}"
         checkout_dir = workspace / checkout["with"]["path"]
         self.assertNotEqual(checkout_dir, workspace)
         shutil.copytree(SCRIPTS, checkout_dir / ".github" / "scripts")
@@ -424,10 +496,11 @@ class PlanScriptTest(unittest.TestCase):
         policy_dir = Path(policy_dir.replace("${{ github.workspace }}", str(workspace)))
         self.assertFalse(policy_dir.exists())
         result = self.external(
-            resolve["run"], cwd=workspace, POLICY_DIR=str(policy_dir)
+            resolve["run"], cwd=workspace, IN_REPO=repo, POLICY_DIR=str(policy_dir)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.box.outputs()["pr_number"], "42")
+        self.assertEqual(self.box.outputs()["target_repo"], repo)
         self.assertEqual((policy_dir / "config.yml").read_bytes(), self.config)
         self.assertEqual((policy_dir / "SKILL.md").read_bytes(), self.head_skill)
         for name, content in own.items():

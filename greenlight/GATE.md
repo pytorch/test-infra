@@ -61,8 +61,8 @@ without a result). It checks that the workflow defining it is
 it logs), checks out `greenlight/` from that commit, installs Python 3.13 and uv from pinned actions
 with no cache, and runs `gate-check` with the run's `GITHUB_TOKEN` (`contents: read`,
 `pull-requests: read`). Every file it runs is code-owned: the workflow and `/greenlight/`
-(`CODEOWNERS`). `tests/test_gate_workflow.py` keeps these properties. Its `paths` filter limits the
-ordinary run in test-infra to PRs that change the gate; a ruleset ignores filters.
+(`CODEOWNERS`). `tests/test_gate_workflow.py` keeps these properties. In test-infra it also runs on
+every PR as an ordinary workflow that nothing requires.
 
 ## The trigger
 
@@ -81,8 +81,8 @@ How a ruleset workflow behaves (GitHub docs):
 - It blocks direct pushes to the branches it targets, except by its bypass actors.
 - A first-time contributor's fork run waits for a maintainer's approval; a PR with a merge conflict
   has no `pull_request` run until the conflict is resolved.
-- In test-infra the same file also runs as an ordinary workflow on PRs that change the gate; the
-  ruleset counts only its own run.
+- In test-infra the same file also runs as an ordinary workflow on every PR; the ruleset counts only
+  its own run.
 
 **Rejected alternatives:**
 
