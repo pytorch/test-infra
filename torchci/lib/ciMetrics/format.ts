@@ -2,6 +2,7 @@
 
 import { durationDisplay } from "components/common/TimeUtils";
 import { bucketSpan, MetricsRange, rangeOrigin } from "lib/ciMetrics/range";
+import { Stat } from "lib/ciMetrics/stats";
 
 // Storage unit (pct is 0..100; h/min/s are durations formatted via
 // durationText).
@@ -17,6 +18,12 @@ export const int = (x: number) => Math.round(x).toLocaleString("en-US");
 
 export const counted = (count: number, words: string) =>
   `${int(count)} ${count === 1 ? words.replace(/s$/, "") : words}`;
+
+export function withStat(label: string, stat?: Stat): string {
+  if (!stat) return label;
+  const name = stat === "avg" ? "average" : stat === "p100" ? "peak" : stat;
+  return `${label} · ${name}`;
+}
 
 // Range length in words: hours under 24h, days from 24h up.
 export function rangeWords(range: MetricsRange): string {

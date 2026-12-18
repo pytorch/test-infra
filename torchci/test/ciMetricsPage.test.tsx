@@ -96,6 +96,7 @@ const START_7D = "2026-12-04T08:00:00.000";
 const DISABLED_START_7D = "2026-12-03T00:00:00.000";
 
 const BUCKET = "2026-12-10T00:00:00Z";
+const LATEST = "2026-12-11T02:00:00Z";
 const JOB = "pull / linux-jammy-py3.10-gcc11 / build";
 
 const statPair = (
@@ -103,7 +104,7 @@ const statPair = (
   stats: Record<string, number>,
   bucketRuns?: Record<string, unknown>
 ) =>
-  ["1970-01-01T00:00:00Z", "2026-12-10T02:00:00Z"].map((bucket, i) => ({
+  ["1970-01-01T00:00:00Z", LATEST].map((bucket, i) => ({
     ...extra,
     ...(i === 1 ? bucketRuns : {}),
     whole_range: i === 0 ? 1 : 0,
@@ -124,17 +125,31 @@ const ROWS: Record<string, unknown[]> = {
   master_commit_red_historical: [
     {
       granularity_bucket: BUCKET,
-      red: 2,
+      green: 8,
       flaky: 1,
+      red: 1,
       pending: 0,
-      green: 7,
       total: 10,
+    },
+    {
+      granularity_bucket: LATEST,
+      green: 2,
+      flaky: 1,
+      red: 2,
+      pending: 2,
+      total: 7,
     },
   ],
   master_commit_red_avg_historical: [
     {
       granularity_bucket: BUCKET,
       commits: 10,
+      broken_trunk_red: 1,
+      any_red: 2,
+    },
+    {
+      granularity_bucket: LATEST,
+      commits: 5,
       broken_trunk_red: 2,
       any_red: 3,
     },
@@ -162,7 +177,7 @@ const ROWS: Record<string, unknown[]> = {
   ),
   force_merge_stats_historical: [
     {
-      granularity_bucket: BUCKET,
+      granularity_bucket: LATEST,
       total: 10,
       with_failures_cnt: 1,
       impatience_cnt: 2,
@@ -170,6 +185,8 @@ const ROWS: Record<string, unknown[]> = {
   ],
   merge_retry_rate_historical: [
     { granularity_bucket: BUCKET, prs: 10, retried: 3 },
+    // Rounding to the displayed 10.0% before counting would give 1,235.
+    { granularity_bucket: LATEST, prs: 12345, retried: 1237 },
   ],
   disabled_test_historical: [
     { day: "2026-12-09", count: 300, new: 2, deleted: 1 },
@@ -204,7 +221,7 @@ const ROWS: Record<string, unknown[]> = {
       queued_repo: "",
     },
     {
-      bucket: "2026-12-11T02:00:00Z",
+      bucket: LATEST,
       machine_type: "linux.2xlarge",
       started: 40,
       started_s: 600,
@@ -234,8 +251,12 @@ const ROWS: Record<string, unknown[]> = {
   ],
   lf_rollover_historical: [
     { granularity_bucket: BUCKET, lf_jobs: 30, jobs: 100 },
+    { granularity_bucket: LATEST, lf_jobs: 1, jobs: 10 },
   ],
-  ttrs_first_failures: [{ start_time: "2026-12-10T01:00:00Z", ttrs_mins: 17 }],
+  ttrs_first_failures: [
+    { start_time: BUCKET, ttrs_mins: 17 },
+    { start_time: LATEST, ttrs_mins: 61 },
+  ],
   workflow_duration_historical: [
     ...statPair({ name: "pull", runs: 40 }, PULL_STATS, { runs: 5 }),
     // Two runs in bucket 22: too few to draw.
@@ -267,7 +288,7 @@ const ROWS: Record<string, unknown[]> = {
     lint: 30,
     "docs-build": 20,
   }).map(([name, hours]) => ({
-    bucket: "2026-12-10T02:00:00Z",
+    bucket: name === "pull" ? LATEST : "2026-12-10T02:00:00Z",
     name,
     seconds: hours * 3600,
   })),
@@ -356,6 +377,19 @@ const shimmers = (node: ReactTestInstance) =>
     (child) => typeof child.type === "string" && hasClass(child, "shimmer")
   ).length;
 
+function reading(renderer: ReactTestRenderer, title: string) {
+  return part(renderer, title).find(
+    (node) => node.type === "button" && hasClass(node, "reading")
+  );
+}
+
+const captions = (renderer: ReactTestRenderer, title: string) =>
+  part(renderer, title).findByType("hgroup").findAllByType("p").map(textOf);
+const readingLines = (node: ReactTestInstance) => node.children.map(textOf);
+
+const tip = (renderer: ReactTestRenderer) =>
+  elements(renderer, (node) => node.props.role === "status")[0];
+
 function choose(renderer: ReactTestRenderer, label: string, value: string) {
   const menu = renderer.root.find(
     (node) => node.type === HubSelect && node.props.label === label
@@ -368,13 +402,12 @@ const asked = (query: string) =>
 
 const RANGE_PARTS = [
   "# commits",
-  "# disabled tests",
-  "# reverts",
   "% commits red on main (broken trunk)",
   "% commits red on main (flaky)",
   "% force merges due to failed PR checks",
   "% force merges due to impatience",
-  "Commits red on main, by 6 hours",
+  "Commits red on main",
+  "Disabled tests",
   "Failed Jobs Log Classifications",
   "Job durationavg",
   "Job time-to-signalavg",
@@ -383,11 +416,12 @@ const RANGE_PARTS = [
   "Merge retry rate",
   "PR landing timeavg",
   "Queue times historical",
+  "Reverts",
   "Time to Red Signalavg",
-  "Workflow load per 6 hours",
+  "Workflow load",
   "pull TTSavg",
   "trunk TTSavg",
-  "viable/strict lagavg",
+  "viable/strict lag",
 ];
 const NOW_PARTS = [
   "Jobs in Queue",
@@ -414,6 +448,7 @@ describe("the /metrics page", () => {
     );
     expect(titles(parts(renderer))).toEqual(ALL_PARTS);
     expect(titles(busy(renderer))).toEqual(ALL_PARTS);
+    expect(captions(renderer, "Merge retry rate")).toEqual([]);
     for (const node of parts(renderer)) {
       expect(shimmers(node)).toBeGreaterThan(0);
     }
@@ -503,21 +538,105 @@ describe("the /metrics page", () => {
           })
         ),
       leave: () => act(() => plot.props.onPointerLeave()),
-      readout: () =>
-        textOf(elements(renderer, (node) => node.props.role === "status")[0]),
+      readout: () => textOf(tip(renderer)),
     };
   };
+
+  test("focus and hover show the last bucket and full range for each commit reading", () => {
+    const renderer = render();
+    const count = reading(renderer, "Commits red on main");
+    const red = reading(renderer, "% commits red on main (broken trunk)");
+    const flaky = reading(renderer, "% commits red on main (flaky)");
+    expect(captions(renderer, "Commits red on main")).toEqual([
+      "Push heads in the last 6h",
+      "Based on workflows which block viable/strict upgrade",
+    ]);
+    expect(captions(renderer, "% commits red on main (broken trunk)")).toEqual([
+      "2/5 in the last 6h",
+    ]);
+    expect(captions(renderer, "% commits red on main (flaky)")).toEqual([
+      "1/5 in the last 6h",
+    ]);
+    expect(readingLines(count)).toEqual(["7"]);
+    expect(count.props["aria-label"]).toContain("Full 7d, 17");
+    expect(readingLines(red)).toEqual(["40.0%"]);
+    expect(readingLines(flaky)).toEqual(["20.0%"]);
+    expect(red.props["aria-label"]).toContain("Last 6h, 40.0%, 2 of 5");
+    const event = {
+      pointerType: "mouse",
+      currentTarget: {
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          width: 60,
+          height: 40,
+        }),
+      },
+    };
+    const rows = () =>
+      tip(renderer)
+        .findAll((child) => hasClass(child, "readRow"))
+        .map(textOf);
+    act(() => red.props.onFocus(event));
+    expect(hasClass(tip(renderer), "tipOn")).toBe(true);
+    expect(textOf(tip(renderer))).toContain(
+      "Still filling: jobs may still be running."
+    );
+    expect(rows()).toEqual(["40.0%Last 6h2 of 5", "20.0%Full 7d3 of 15"]);
+    act(() => red.props.onBlur());
+    expect(hasClass(tip(renderer), "tipOn")).toBe(false);
+    act(() => flaky.props.onPointerEnter(event));
+    expect(hasClass(tip(renderer), "tipOn")).toBe(true);
+    expect(rows()).toEqual(["20.0%Last 6h1 of 5", "13.3%Full 7d2 of 15"]);
+    act(() => flaky.props.onPointerLeave(event));
+    expect(hasClass(tip(renderer), "tipOn")).toBe(false);
+  });
+
+  test.each([
+    [2, ["—"], "unavailable, 2 finished commits · 3 needed", "8.3%, 1 of 12"],
+    [3, ["0.0%"], "0.0%, 0 of 3", "7.7%, 1 of 13"],
+  ] as const)(
+    "zero red commits with %i finished commits in the last bucket",
+    (finished, headline, latest, full) => {
+      mockAnswer = (query) =>
+        query === "master_commit_red_avg_historical"
+          ? {
+              rows: [
+                ROWS[query][0],
+                {
+                  granularity_bucket: LATEST,
+                  commits: finished,
+                  broken_trunk_red: 0,
+                  any_red: 0,
+                },
+              ],
+            }
+          : answered(query);
+      const renderer = render();
+      const red = reading(renderer, "% commits red on main (broken trunk)");
+      expect(readingLines(red)).toEqual(headline);
+      expect(
+        captions(renderer, "% commits red on main (broken trunk)")[0]
+      ).toBe(
+        finished === 2
+          ? "2 finished commits in the last 6h · 3 needed"
+          : "0/3 in the last 6h"
+      );
+      expect(red.props["aria-label"]).toContain(
+        `Last 6h, ${latest}. Full 7d, ${full}`
+      );
+    }
+  );
 
   test("a plot says its bucket under the pointer, and why it draws nothing", () => {
     const renderer = render();
     const { at, leave, readout } = pointer(renderer, "pull TTSavg");
-    // 2026-12-10T02:00Z is bucket 23 of the 7 days ending 2026-12-11T08:00Z.
-    at(23);
-    expect(readout()).toContain("pull TTS1.4h");
+    at(27);
+    expect(readout()).toContain("pull TTS · average1.4h");
     expect(readout()).toContain("5 runs");
     expect(readout()).not.toContain("too few");
     at(22);
-    expect(readout()).toContain("pull TTS—");
+    expect(readout()).toContain("pull TTS · average—");
     expect(readout()).toContain("Only 2 runs in this bucket: too few to draw.");
     at(3);
     expect(readout()).toContain("No runs in this bucket.");
@@ -544,13 +663,22 @@ describe("the /metrics page", () => {
                 prs: 2,
                 retried: 2,
               },
+              {
+                granularity_bucket: LATEST,
+                prs: 2,
+                retried: 1,
+              },
             ],
           }
         : answered(query);
     const renderer = render();
-    expect(textOf(part(renderer, "Merge retry rate"))).toContain(
-      "Merge retry rate41.7%5 of 12 merges"
-    );
+    const retry = reading(renderer, "Merge retry rate");
+    expect(readingLines(retry)).toEqual(["—"]);
+    expect(captions(renderer, "Merge retry rate")).toEqual([
+      "2 merges in the last 6h · 3 needed",
+    ]);
+    expect(retry.props["aria-label"]).toContain("2 merges · 3 needed");
+    expect(retry.props["aria-label"]).toContain("Full 7d, 42.9%, 6 of 14");
     const { at, leave, readout } = pointer(renderer, "Merge retry rate");
     at(22);
     expect(readout()).toContain("Merge retry rate30.0%");
@@ -567,6 +695,92 @@ describe("the /metrics page", () => {
     leave();
   });
 
+  test("the phrase under each title describes the headline's sample and interval", () => {
+    const renderer = render();
+    const phrases = {
+      "# commits": "Total in the last 6h",
+      Reverts: "Total in the last 6h",
+      "Workflow load": "Total in the last 6h",
+      "PR landing timeavg": "4 merges in the last 6h",
+      "% force merges due to failed PR checks": "1/10 in the last 6h",
+      "% force merges due to impatience": "2/10 in the last 6h",
+      "Merge retry rate": "1,237/12,345 in the last 6h",
+      "viable/strict lag": "As of the last update",
+      "Disabled tests": "As of the last update",
+      "Linux Foundation rollover": "1/10 in the last 6h",
+      "Time to Red Signalavg": "1 first failure in the last 6h",
+      "pull TTSavg": "5 runs in the last 6h",
+      "trunk TTSavg": "4 runs in the last 6h",
+    };
+    for (const [title, phrase] of Object.entries(phrases)) {
+      expect(captions(renderer, title)).toEqual([phrase]);
+    }
+  });
+
+  test("open and still-filling intervals do not claim an empty sample", () => {
+    const empty = [
+      "merge_retry_rate_historical",
+      "workflow_duration_historical",
+      "lf_rollover_historical",
+      "ttrs_first_failures",
+    ];
+    mockAnswer = (query) =>
+      empty.includes(query) ? { rows: [] } : answered(query);
+    const renderer = render();
+    for (const title of [
+      "Merge retry rate",
+      "pull TTSavg",
+      "Linux Foundation rollover",
+      "Time to Red Signalavg",
+    ]) {
+      expect(captions(renderer, title)).toEqual(["Last 6h · Still filling"]);
+      const stat = title.endsWith("avg") ? " · average" : "";
+      expect(reading(renderer, title).props["aria-label"]).toContain(
+        `Last 6h${stat}, unavailable. Full 7d${stat}`
+      );
+    }
+    expect(reading(renderer, "Merge retry rate").props["aria-label"]).toContain(
+      "this bucket is in progress"
+    );
+    expect(reading(renderer, "pull TTSavg").props["aria-label"]).toContain(
+      "jobs may still be running"
+    );
+    act(() => renderer.unmount());
+
+    const past = render({
+      startTime: "2026-12-05T20:30Z",
+      stopTime: "2026-12-09T20:30Z",
+    });
+    expect(captions(past, "pull TTSavg")).toEqual(["No runs in the final 6h"]);
+    expect(reading(past, "pull TTSavg").props["aria-label"]).toContain(
+      "Final 6h · average, unavailable, No runs"
+    );
+    expect(reading(past, "pull TTSavg").props["aria-label"]).not.toContain(
+      "Still filling"
+    );
+  });
+
+  test("comparison notes distinguish unfinished intervals from current snapshots", () => {
+    const renderer = render();
+    const label = (title: string) =>
+      reading(renderer, title).props["aria-label"];
+    for (const title of [
+      "pull TTSavg",
+      "Time to Red Signalavg",
+      "Workflow load",
+      "Linux Foundation rollover",
+    ]) {
+      expect(label(title)).toContain(
+        "Still filling: jobs may still be running."
+      );
+    }
+    expect(label("Reverts")).toContain(
+      "Still filling: this bucket is in progress."
+    );
+    expect(label("Disabled tests")).not.toContain("Still filling");
+    expect(label("viable/strict lag")).not.toContain("Still filling");
+  });
+
   test("draws every part once its answer is in", () => {
     const renderer = render();
     expect(titles(busy(renderer))).toEqual([]);
@@ -575,42 +789,63 @@ describe("the /metrics page", () => {
       elements(renderer, (node) => node.type === "h2").map(textOf)
     ).toEqual(["Trunk health", "Queue", "Time to signal", "Failures"]);
 
-    const commits = textOf(part(renderer, "# commits"));
-    expect(commits).toContain("12");
-    expect(commits).toContain("in 10 pushes");
-    const red = textOf(part(renderer, "% commits red on main (broken trunk)"));
-    expect(red).toContain("20.0%");
-    expect(red).toContain("2 of 10 commits");
-    expect(textOf(part(renderer, "% commits red on main (flaky)"))).toContain(
-      "10.0%"
+    expect(readingLines(reading(renderer, "# commits"))).toEqual(["0"]);
+    expect(reading(renderer, "# commits").props["aria-label"]).toContain(
+      "Full 7d, 12, in 10 pushes"
+    );
+    expect(readingLines(reading(renderer, "Reverts"))).toEqual(["0"]);
+    expect(reading(renderer, "Reverts").props["aria-label"]).toContain(
+      "Full 7d, 1"
     );
     expect(
-      textOf(part(renderer, "% force merges due to impatience"))
-    ).toContain("20.0%");
-    const lag = textOf(part(renderer, "viable/strict lagavg"));
-    expect(lag).toContain("2.0h now");
-    expect(lag).toContain("avg 1.0h · peak 1.5h");
-    const disabled = textOf(part(renderer, "# disabled tests"));
-    expect(disabled).toContain("301 now");
-    expect(disabled).toContain("+5 new, −3 removed");
+      readingLines(reading(renderer, "% force merges due to failed PR checks"))
+    ).toEqual(["10.0%"]);
+    expect(
+      readingLines(reading(renderer, "% force merges due to impatience"))
+    ).toEqual(["20.0%"]);
+    const retry = reading(renderer, "Merge retry rate");
+    expect(readingLines(retry)).toEqual(["10.0%"]);
+    expect(retry.props["aria-label"]).toContain(
+      "Last 6h, 10.0%, 1,237 of 12,345"
+    );
+    const lag = reading(renderer, "viable/strict lag");
+    expect(readingLines(lag)).toEqual(["2.0h"]);
+    expect(lag.props["aria-label"]).toContain("Now, 2.0h");
+    expect(lag.props["aria-label"]).toContain("Full 7d · average, 1.0h");
+    const disabled = reading(renderer, "Disabled tests");
+    expect(readingLines(disabled)).toEqual(["301"]);
+    expect(disabled.props["aria-label"]).toContain("Now, 301");
+    expect(disabled.props["aria-label"]).toContain("+5 new · −3 removed");
+    const lf = reading(renderer, "Linux Foundation rollover");
+    expect(readingLines(lf)).toEqual(["10.0%"]);
+    expect(lf.props["aria-label"]).toContain(
+      "Last 6h, 10.0%, 1 of 10. Full 7d, 28.2%, 31 of 110"
+    );
+    const ttrs = reading(renderer, "Time to Red Signalavg");
+    expect(readingLines(ttrs)).toEqual(["1.0h"]);
+    expect(ttrs.props["aria-label"]).toContain(
+      "Last 6h · average, 1.0h, 1 first failure. Full 7d · average, 39.0m, 2 first failures"
+    );
     expect(textOf(part(renderer, "Queued Jobs by Machine Type"))).toContain(
       "linux.2xlarge31.5h"
     );
     expect(textOf(part(renderer, "Jobs in Queue"))).toContain(
       "linux-jammy-py3.10-gcc11 / build"
     );
-    const tts = textOf(part(renderer, "pull TTSavg"));
-    expect(tts).toContain("1.4h");
-    expect(tts).toContain("40 runs");
-    const trunk = textOf(part(renderer, "trunk TTSavg"));
-    expect(trunk).toContain("3.8h");
-    expect(trunk).toContain("12 runs");
+    expect(reading(renderer, "pull TTSavg").props["aria-label"]).toContain(
+      "Last 6h · average, 1.4h, 5 runs. Full 7d · average, 1.4h, 40 runs"
+    );
+    expect(reading(renderer, "trunk TTSavg").props["aria-label"]).toContain(
+      "Last 6h · average, 3.8h, 4 runs. Full 7d · average, 3.8h, 12 runs"
+    );
   });
 
   test("workflow load names a workflow with 5% of the job hours, and folds the rest", () => {
-    const load = textOf(part(render(), "Workflow load per 6 hours"));
-    expect(load).toContain("1,000 job hours");
-    expect(load).toContain("in 7 days");
+    const renderer = render();
+    const load = textOf(part(renderer, "Workflow load"));
+    const figure = reading(renderer, "Workflow load");
+    expect(readingLines(figure)).toEqual(["600job hours"]);
+    expect(figure.props["aria-label"]).toContain("Full 7d, 1,000, job hours");
     // slow takes the color inductor leaves free, and its place in the stack.
     expect(load).toContain("pull600hslow50htrunk300hother workflows50h");
     expect(load).not.toContain("lint");
@@ -625,14 +860,14 @@ describe("the /metrics page", () => {
       query === "workflow_job_hours_historical"
         ? {
             rows: Object.entries(hours).map(([name, count]) => ({
-              bucket: "2026-12-10T02:00:00Z",
+              bucket: LATEST,
               name,
               seconds: count * 3600,
             })),
           }
         : answered(query);
-    const load = textOf(part(render(), "Workflow load per 6 hours"));
-    expect(load).toContain("280 job hours");
+    const load = textOf(part(render(), "Workflow load"));
+    expect(load).toContain("280job hours");
     expect(load).toContain("a70hb60hc50hd40he30hother workflows30h");
   });
 
@@ -657,7 +892,7 @@ describe("the /metrics page", () => {
     expect(textOf(failed[0])).toContain(
       "Could not load this. The query failed (HTTP 500)."
     );
-    expect(textOf(part(renderer, "# commits"))).toContain("in 10 pushes");
+    expect(readingLines(reading(renderer, "# commits"))).toEqual(["0"]);
 
     const retry = failed[0].findByType("button");
     expect(textOf(retry)).toBe("Try again");
@@ -669,7 +904,7 @@ describe("the /metrics page", () => {
     mockAnswer = (query) =>
       query === "strict_lag_sec_historical" ? undefined : answered(query);
     let renderer = render();
-    expect(titles(busy(renderer))).toEqual(["viable/strict lagavg"]);
+    expect(titles(busy(renderer))).toEqual(["viable/strict lag"]);
     act(() => renderer.unmount());
 
     mockAnswer = (query) =>
@@ -678,7 +913,7 @@ describe("the /metrics page", () => {
         : answered(query);
     renderer = render();
     expect(titles(busy(renderer))).toEqual([]);
-    expect(textOf(part(renderer, "viable/strict lagavg"))).toContain(
+    expect(textOf(part(renderer, "viable/strict lag"))).toContain(
       "Could not load this."
     );
   });
@@ -695,16 +930,7 @@ describe("the /metrics page", () => {
       stopTime: STOP_7D,
       granularity: "hour",
     });
-    expect(titles(busy(renderer))).toEqual(
-      RANGE_PARTS.map((title) =>
-        title
-          .replace(
-            "Commits red on main, by 6 hours",
-            "Commits red on main, by 12 hours"
-          )
-          .replace("Workflow load per 6 hours", "Workflow load per 12 hours")
-      ).sort()
-    );
+    expect(titles(busy(renderer))).toEqual([...RANGE_PARTS].sort());
     for (const title of NOW_PARTS) {
       expect(shimmers(part(renderer, title))).toBe(0);
     }
@@ -726,7 +952,9 @@ describe("the /metrics page", () => {
       "2026-12-11T09:00:00.000"
     );
     expect(titles(busy(renderer))).toEqual([]);
-    expect(textOf(part(renderer, "# commits"))).toContain("in 10 pushes");
+    expect(readingLines(reading(renderer, "Commits red on main"))).toEqual([
+      "7",
+    ]);
   });
 
   test("less of a range is still filling as the hours pass, though it asks nothing new", () => {
@@ -735,7 +963,7 @@ describe("the /metrics page", () => {
     jest.setSystemTime(Date.UTC(2026, 11, 11, 2, 30));
     const renderer = render();
     choose(renderer, "Time Range", "90");
-    const commits = () => textOf(part(renderer, "Commits red on main, by day"));
+    const commits = () => textOf(part(renderer, "Commits red on main"));
     expect(commits()).toContain("still filling");
     // How much of each plot of a part is veiled, of its 90 days.
     const veiled = (title: string) =>
@@ -752,6 +980,8 @@ describe("the /metrics page", () => {
     // No jobs to wait for: only the day that is not over.
     expect(veiled("Merge retry rate")).toEqual([one]);
     expect(veiled("# commits")).toEqual([one]);
+    expect(veiled("Reverts")).toEqual([one]);
+    expect(veiled("Commits red on main")).toEqual([two]);
     const before = asked("master_commit_red_historical").at(-1)!.params;
 
     act(() => {
@@ -762,6 +992,7 @@ describe("the /metrics page", () => {
     );
     // The day before has settled; the day in progress never does.
     expect(commits()).toContain("still filling");
+    expect(veiled("Commits red on main")).toEqual([one]);
     expect(veiled(forced)).toEqual([one]);
     expect(veiled(impatient)).toEqual([one]);
     expect(veiled("Merge retry rate")).toEqual([one]);
@@ -783,11 +1014,11 @@ describe("the /metrics page", () => {
       "% commits red on main (flaky)",
       "% force merges due to failed PR checks",
       "% force merges due to impatience",
-      "Commits red on main, by 6 hours",
+      "Commits red on main",
       "Failed Jobs Log Classifications",
       "Linux Foundation rollover",
       "Time to Red Signalavg",
-      "Workflow load per 6 hours",
+      "Workflow load",
       "pull TTSavg",
       "trunk TTSavg",
     ];
@@ -813,12 +1044,12 @@ describe("the /metrics page", () => {
     );
     expect(edged).toEqual([
       "# commits",
-      "# reverts",
-      "Commits red on main, by 6 hours",
+      "Commits red on main",
       "Failed Jobs Log Classifications",
       "Queue times historical",
+      "Reverts",
       "Time to Red Signalavg",
-      "Workflow load per 6 hours",
+      "Workflow load",
     ]);
     // The grid marks it on each machine type's row, and names the mark.
     const grid = part(renderer, "Queue times historical");
@@ -834,7 +1065,8 @@ describe("the /metrics page", () => {
     ).toEqual([22, 27]);
     for (const title of [
       "# commits",
-      "# disabled tests",
+      "Reverts",
+      "Disabled tests",
       "Queue times historical",
     ]) {
       const { at, leave, readout } = pointer(renderer, title);
@@ -848,7 +1080,7 @@ describe("the /metrics page", () => {
     // three rows on every cell, a row with no job included.
     const cell = pointer(renderer, "Queue times historical");
     const table = () =>
-      elements(renderer, (node) => node.props.role === "status")[0]
+      tip(renderer)
         .findAll((node) => node.type === "tr")
         .map((row) =>
           row
@@ -944,6 +1176,65 @@ describe("the /metrics page", () => {
     leave();
   });
 
+  test("lag labels the selected statistic even when the pointer stays in one bucket", () => {
+    const renderer = render();
+    const title = "viable/strict lag";
+    const plot = pointer(renderer, title);
+    for (const [stat, label, value] of [
+      ["avg", "average", "1.0h"],
+      ["p50", "p50", "1.1h"],
+      ["p90", "p90", "1.3h"],
+      ["p95", "p95", "1.4h"],
+      ["p99", "p99", "1.5h"],
+      ["p100", "peak", "1.5h"],
+    ]) {
+      choose(renderer, "Percentile", stat);
+      plot.at(27);
+      expect(plot.readout()).toContain(`${title} · ${label}${value}`);
+      expect(reading(renderer, title).props["aria-label"]).toContain(
+        `Now, 2.0h, 6h limit. Full 7d · ${label}, ${value}`
+      );
+    }
+    plot.leave();
+  });
+
+  test("duration plots and comparisons name the same statistic without relabeling rates", () => {
+    mockAnswer = (query) =>
+      query === "ttrs_first_failures"
+        ? {
+            rows: [10, 20, 30].map((ttrs_mins) => ({
+              start_time: LATEST,
+              ttrs_mins,
+            })),
+          }
+        : answered(query);
+    const renderer = render();
+    const red = pointer(renderer, "Time to Red Signalavg");
+    red.at(27);
+    expect(red.readout()).toContain("Time to Red Signal · average20.0m");
+    expect(red.readout()).toContain("First failures3");
+    red.leave();
+    choose(renderer, "Percentile", "p90");
+    for (const [title, value] of [
+      ["PR landing time", "3.0h"],
+      ["Time to Red Signal", "30.0m"],
+      ["pull TTS", "1.9h"],
+      ["trunk TTS", "4.2h"],
+    ]) {
+      const plot = pointer(renderer, title + "p90");
+      plot.at(27);
+      expect(plot.readout()).toContain(`${title} · p90${value}`);
+      const comparison = reading(renderer, title + "p90").props["aria-label"];
+      expect(comparison).toContain(`Last 6h · p90, ${value}`);
+      expect(comparison).toContain("Full 7d · p90");
+      plot.leave();
+    }
+    const retry = pointer(renderer, "Merge retry rate");
+    retry.at(27);
+    expect(retry.readout()).not.toContain("p90");
+    retry.leave();
+  });
+
   test("another percentile asks only for the job charts", () => {
     mockAnswer = (query, params) =>
       params.percentile === undefined || params.percentile === 0.5
@@ -953,17 +1244,19 @@ describe("the /metrics page", () => {
     expect(titles(busy(renderer))).toEqual([]);
     const landing = (stat: string) => part(renderer, `PR landing time${stat}`);
     expect(textOf(landing("avg"))).toContain("2.0h");
-    expect(textOf(landing("avg"))).toContain("of 4 merges");
+    expect(
+      reading(renderer, "PR landing timeavg").props["aria-label"]
+    ).toContain("Full 7d · average, 2.0h, 4 merges");
     expect(hasClass(landing("avg"), "near")).toBe(false);
     const landingQuestions = () =>
       new Set(
         asked("pr_landing_time_historical").map((q) => JSON.stringify(q.params))
       ).size;
     expect(landingQuestions()).toBe(1);
-    // The lag's corner is the lag now: its caption says the range's figure.
-    const lag = (stat: string) =>
-      textOf(part(renderer, `viable/strict lag${stat}`));
-    expect(lag("avg")).toContain("avg 1.0h · peak 1.5h");
+    // The selected statistic changes historical lag while the live value stays put.
+    const lag = () =>
+      reading(renderer, "viable/strict lag").props["aria-label"];
+    expect(lag()).toContain("Full 7d · average, 1.0h");
     mockAsked = [];
 
     choose(renderer, "Percentile", "p90");
@@ -973,11 +1266,11 @@ describe("the /metrics page", () => {
     ]);
     expect(textOf(part(renderer, "pull TTSp90"))).toContain("1.9h");
     expect(textOf(landing("p90"))).toContain("3.0h");
-    expect(lag("p90")).toContain("2.0h now");
-    expect(lag("p90")).toContain("p90 1.3h · peak 1.5h");
-    const lagPlot = pointer(renderer, "viable/strict lagp90");
-    lagPlot.at(23);
-    expect(lagPlot.readout()).toContain("viable/strict lag1.3h");
+    expect(lag()).toContain("Now, 2.0h");
+    expect(lag()).toContain("Full 7d · p90, 1.3h");
+    const lagPlot = pointer(renderer, "viable/strict lag");
+    lagPlot.at(27);
+    expect(lagPlot.readout()).toContain("viable/strict lag · p901.3h");
     lagPlot.leave();
     const again = new Set(
       mockAsked.map((question) => JSON.stringify(question))
@@ -997,8 +1290,8 @@ describe("the /metrics page", () => {
     expect(textOf(landing("p100"))).toContain("13.0h");
     expect(hasClass(landing("p100"), "near")).toBe(true);
     // The lag's p100 is its peak, said once.
-    expect(lag("p100")).toContain("peak 1.5h");
-    expect(lag("p100")).not.toContain("p100 1.5h");
+    expect(lag()).toContain("Full 7d · peak, 1.5h");
+    expect(lag()).not.toContain("p100");
 
     choose(renderer, "Percentile", "p50");
     for (const query of ["tts_percentile", "job_duration_percentile"]) {
@@ -1008,7 +1301,7 @@ describe("the /metrics page", () => {
     expect(textOf(part(renderer, "pull TTSp50"))).toContain("1.3h");
     expect(textOf(landing("p50"))).toContain("1.5h");
     expect(landingQuestions()).toBe(1);
-    expect(lag("p50")).toContain("p50 1.1h · peak 1.5h");
+    expect(lag()).toContain("Full 7d · p50, 1.1h");
     // Its rows hold every statistic: the menu asks nothing new of it.
     expect(
       new Set(
@@ -1095,6 +1388,10 @@ describe("the /metrics page", () => {
     ]);
     expect(rangeAsked()).toEqual(["2026-11-11T08:00:00.000", STOP_7D]);
     expect(startsAsked()).toEqual(["2026-11-11T08:00:00.000"]);
+    expect(reading(renderer, "# commits").props["aria-label"]).toContain(
+      "Last 12h"
+    );
+    expect(captions(renderer, "Reverts")).toEqual(["Total in the last 12h"]);
     expect(titles(parts(renderer))).toContain("PR landing timep90");
     expect(titles(parts(renderer))).not.toContain("PR landing timeavg");
     expect(mockReplace).not.toHaveBeenCalled();
@@ -1111,6 +1408,8 @@ describe("the /metrics page", () => {
       stopTime: "2026-12-12T00:00:00.000",
       granularity: "day",
     });
+    expect(reading(year, "# commits").props["aria-label"]).toContain("Last 7d");
+    expect(captions(year, "Reverts")).toEqual(["Total in the last 7d"]);
     act(() => year.unmount());
 
     mockAsked = [];
@@ -1141,6 +1440,16 @@ describe("the /metrics page", () => {
     ]);
     expect(startsAsked()).toEqual(["2026-12-05T20:00:00.000"]);
     expect(mockReplace).not.toHaveBeenCalled();
+    expect(reading(custom, "Reverts").props["aria-label"]).toContain(
+      "Full 4d 1h"
+    );
+    expect(captions(custom, "Reverts")).toEqual(["Total in the final 6h"]);
+    expect(reading(custom, "Reverts").props["aria-label"]).toContain(
+      "Final 6h"
+    );
+    expect(captions(custom, "Disabled tests")).toEqual([
+      "As of the last update",
+    ]);
     act(() => custom.unmount());
 
     // A stop on the hour is that hour.
@@ -1294,7 +1603,7 @@ describe("the /metrics page", () => {
         .sort()
         .map((question) => JSON.parse(question));
     expect(disabledAsked()).toEqual([[DISABLED_START_7D, STOP_7D]]);
-    expect(textOf(part(renderer, "# disabled tests"))).toContain("301 now");
+    expect(readingLines(reading(renderer, "Disabled tests"))).toEqual(["301"]);
 
     // A historical range cannot carry today's count, so a second recent window is fetched.
     choose(renderer, "Time Range", "-1");
@@ -1306,6 +1615,6 @@ describe("the /metrics page", () => {
       [DISABLED_START_7D, "2026-12-09T08:00:00.000"],
       ["2026-12-06T00:00:00.000", "2026-12-11T00:00:00.000"],
     ]);
-    expect(textOf(part(renderer, "# disabled tests"))).toContain("301 now");
+    expect(readingLines(reading(renderer, "Disabled tests"))).toEqual(["301"]);
   });
 });

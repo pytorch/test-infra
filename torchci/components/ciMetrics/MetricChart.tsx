@@ -1,12 +1,13 @@
 // Shared metric charts: ZonedCard, CountChart, LineChart, StackChart.
 
-import { StatSeries } from "lib/ciMetrics/data";
-import { counted, figureParts, int, valueText } from "lib/ciMetrics/format";
+import { RateSeries, StatSeries } from "lib/ciMetrics/data";
+import { counted, int, valueText, withStat } from "lib/ciMetrics/format";
 import {
   metricBounds,
   MetricDef,
   MetricId,
   METRICS,
+  MIN_BUCKET_EVENTS,
 } from "lib/ciMetrics/metrics";
 import { yOf } from "lib/ciMetrics/paths";
 import { MetricsRange } from "lib/ciMetrics/range";
@@ -18,7 +19,7 @@ import {
   Series,
 } from "lib/ciMetrics/scale";
 import { trendOf } from "lib/ciMetrics/stats";
-import { ReactNode, useMemo } from "react";
+import { useMemo } from "react";
 import {
   axisFromZero,
   AxisLine,
@@ -34,14 +35,17 @@ import {
   ZonedMarks,
 } from "./chart";
 import s from "./ciMetrics.module.css";
-import { Card, Figure, Keys, LegendKey, Part } from "./frame";
+import { Card, Keys, LegendKey, Part } from "./frame";
 import { ReadoutContent, ReadoutRow } from "./hover";
+import {
+  CURRENT_CAPTION,
+  intervalCaption,
+  MetricFigure,
+  sampleNote,
+} from "./MetricFigure";
 import { PartStatus, Selection } from "./useMetricsQuery";
 
-// Minimum events per bucket for perBucket metrics.
-const FEW = 3;
-
-const STILL_FILLING = "Still filling: jobs from these hours are running.";
+const STILL_FILLING = "Still filling: jobs may still be running.";
 // For a chart with no jobs to wait for: only its last bucket, not yet over.
 const STILL_OPEN = "Still filling: this bucket is in progress.";
 
@@ -51,7 +55,12 @@ export function fillingOf(range: MetricsRange, jobs: boolean) {
   const count = jobs ? range.fill : range.open;
   const from = range.n - count;
   const words = jobs ? STILL_FILLING : STILL_OPEN;
-  return { count, from, note: (i: number) => (i >= from ? words : "") };
+  return {
+    count,
+    from,
+    latest: count ? words : undefined,
+    note: (i: number) => (i >= from ? words : ""),
+  };
 }
 
 const LEVEL_SWATCH: Record<Level, string> = {
@@ -61,10 +70,8 @@ const LEVEL_SWATCH: Record<Level, string> = {
   "": s.swLine,
 };
 
-// Computes drawn series and rolling trend for a zoned chart. For `perBucket`
-// metrics, buckets with < FEW events are hidden from the line but still
-// included weighted in the trend; trend points with < FEW total events are
-// hidden too.
+// Hide sparse rate buckets from the line but include their events in
+// the weighted trend. The trend itself needs the same minimum sample.
 export function zonedLines(
   values: Series,
   counts: number[] | null,
@@ -72,13 +79,16 @@ export function zonedLines(
   trendSteps: number
 ): { thin: (_i: number) => boolean; series: Series; trend: Series | null } {
   const thin = (i: number) =>
-    perBucket && counts !== null && counts[i] > 0 && counts[i] < FEW;
+    perBucket &&
+    counts !== null &&
+    counts[i] > 0 &&
+    counts[i] < MIN_BUCKET_EVENTS;
   const series = values.map((value, i) => (thin(i) ? null : value));
   const all = trendOf(
     values,
     counts,
     trendSteps,
-    perBucket && counts !== null ? FEW : 0
+    perBucket && counts !== null ? MIN_BUCKET_EVENTS : 0
   );
   // A trend line needs at least two points.
   const trend = all.filter((value) => value !== null).length >= 2 ? all : null;
@@ -100,7 +110,7 @@ function ZonedChart({
 }) {
   const def: MetricDef = METRICS[id];
   const n = range.n;
-  const { limit, warn } = metricBounds(id, range, stat);
+  const { limit, warn } = metricBounds(id, stat);
   const drawn = useMemo(() => {
     const lines = zonedLines(values, counts, !!def.perBucket, range.trendSteps);
     const scale = scaleOf([...lines.series, ...(lines.trend ?? [])], {
@@ -140,7 +150,7 @@ function ZonedChart({
       rows: [
         {
           swatch: LEVEL_SWATCH[said === null ? "" : levelOf(i)],
-          label: def.title,
+          label: def.followsPercentile ? withStat(def.title, stat) : def.title,
           value: valueText(said, def.unit),
         },
         ...(trend
@@ -206,7 +216,6 @@ export function ZonedCard({
   range,
   series,
   now,
-  caption,
   status,
   cols = 3,
   narrower,
@@ -214,36 +223,66 @@ export function ZonedCard({
   id: MetricId;
   sel: Selection;
   range: MetricsRange | undefined;
-  series:
-    | (Pick<StatSeries, "values" | "counts"> & { figure?: number | null })
-    | null
-    | undefined;
+  series: StatSeries | RateSeries | null | undefined;
   // Live reading shown as the card figure in place of series.figure.
   now?: number | null;
-  caption: ReactNode;
   status: PartStatus;
   cols?: number;
   narrower?: [number, number];
 }) {
   const def: MetricDef = METRICS[id];
-  const { limit, warn } = metricBounds(id, range ?? sel.range, sel.stat);
-  const figure = now !== undefined ? now : series?.figure;
+  const { limit, warn } = metricBounds(id, sel.stat);
+  const stat = def.followsPercentile ? sel.stat : undefined;
+  const last = (range ?? sel.range).n - 1;
+  const count = series?.counts[last] ?? 0;
+  const thin = def.perBucket && count < MIN_BUCKET_EVENTS;
+  const bucket = thin ? null : series?.values[last] ?? null;
+  const latest = now !== undefined ? now : bucket;
+  const rate = series && "hitsByBucket" in series ? series : undefined;
+  const filling =
+    range && now === undefined
+      ? fillingOf(range, !!def.fills).latest
+      : undefined;
+  const note = (value: number | null, n: number, hits?: number) => {
+    if (!def.of) return undefined;
+    if (value === null && n > 0 && n < MIN_BUCKET_EVENTS)
+      return { sample: counted(n, def.of), minimum: MIN_BUCKET_EVENTS };
+    return sampleNote(def.of, n, hits, filling);
+  };
+  const latestNote = note(latest, count, rate?.hitsByBucket[last]);
   return (
     <Part cols={cols} rows={1} narrower={narrower}>
       <Card
         title={def.title}
         tip={def.tip}
-        badge={def.followsPercentile ? sel.stat : undefined}
-        caption={caption}
+        caption={
+          now !== undefined
+            ? CURRENT_CAPTION
+            : range && intervalCaption(range, latestNote)
+        }
+        badge={now === undefined ? stat : undefined}
         figure={
-          (now !== undefined || series) && (
-            <Figure
-              parts={figureParts(figure, def.unit)}
-              word={now !== undefined ? "now" : undefined}
+          series &&
+          range && (
+            <MetricFigure
+              range={range}
+              title={def.title}
+              unit={def.unit}
+              now={now !== undefined}
+              definition={filling}
+              latest={latest}
+              total={series.figure}
+              latestNote={
+                now !== undefined && limit !== null
+                  ? `${limit}h limit`
+                  : latestNote
+              }
+              totalNote={note(series.figure, series.of, rate?.hits)}
+              stat={stat}
             />
           )
         }
-        level={figure === undefined ? "" : levelAt(figure, limit, warn)}
+        level={levelAt(latest, limit, warn)}
         status={status}
       >
         {series && range && (

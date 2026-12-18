@@ -15,6 +15,7 @@ import {
   queueGrid,
   strictLag,
   ttrsEvents,
+  ttrsFigure,
   workflowLoad,
   workflowTts,
 } from "lib/ciMetrics/data";
@@ -225,6 +226,7 @@ describe("query rows as the page's charts", () => {
     expect(retry.hits).toBe(7);
     expect(retry.of).toBe(20);
     expect(retry.values[0]).toBeCloseTo(50);
+    expect(retry.hitsByBucket[0]).toBe(4);
     expect(retry.counts[0]).toBe(8);
     expect(retry.values[10]).toBeCloseTo(25);
     expect(retry.values[1]).toBeNull();
@@ -296,7 +298,7 @@ describe("query rows as the page's charts", () => {
     ).toBe(0);
   });
 
-  test("viable/strict lag is read at the page's Percentile, beside the range's peak", () => {
+  test("viable/strict lag converts the selected statistic from seconds to hours", () => {
     // Seconds, as the query says them; the chart is in hours.
     const read = (
       bucket: string | null,
@@ -316,13 +318,10 @@ describe("query rows as the page's charts", () => {
     expect(mean.values[15]).toBe(2);
     expect(mean.counts.slice(0, 3)).toEqual([18, 18, 0]);
     expect(mean.of).toBe(54);
-    expect(mean.peak).toBe(4.5);
 
     const p90 = strictLag(rows, range, "p90");
     expect(p90.figure).toBe(3);
     expect(p90.values.slice(0, 2)).toEqual([2, 4]);
-    // The peak is the range's, whatever the Percentile.
-    expect(p90.peak).toBe(4.5);
     const most = strictLag(rows, range, "p100");
     expect(most.figure).toBe(4.5);
     expect(most.values.slice(0, 2)).toEqual([2.5, 4.5]);
@@ -346,7 +345,6 @@ describe("query rows as the page's charts", () => {
         stat
       );
       expect(none.figure).toBeNull();
-      expect(none.peak).toBeNull();
       expect(none.of).toBe(0);
       expect(none.values.every((value) => value === null)).toBe(true);
     }
@@ -453,6 +451,23 @@ describe("query rows as the page's charts", () => {
     expect(ttrs.figure("p100")).toBe(34);
     expect(ttrs.figure("avg")).toBe(20);
     expect(ttrsEvents([], range).figure("p50")).toBeNull();
+  });
+
+  test("Time to Red Signal uses only the last bucket for the headline", () => {
+    const ttrs = ttrsEvents(
+      [
+        { start_time: at(44), ttrs_mins: 80 },
+        { start_time: at(45), ttrs_mins: 19 },
+        { start_time: at(46), ttrs_mins: 14 },
+      ],
+      range
+    );
+    const latest = ttrs.byBucket[range.n - 1];
+    expect(latest).toEqual([14, 19]);
+    expect(ttrsFigure(latest, "avg")).toBe(16);
+    expect(ttrsFigure(latest, "p90")).toBe(19);
+    expect(ttrs.figure("p90")).toBe(80);
+    expect(ttrsFigure(ttrs.byBucket[0], "avg")).toBeNull();
   });
 
   const ttsRow = (

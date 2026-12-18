@@ -1,5 +1,4 @@
 import { metricBounds, MetricId, METRICS } from "lib/ciMetrics/metrics";
-import { rangeOfLastDays } from "lib/ciMetrics/range";
 import {
   dotsScale,
   gridOf,
@@ -200,10 +199,8 @@ describe("a table's order", () => {
 });
 
 describe("the page's limits and warnings", () => {
-  const week = rangeOfLastDays(7, 1_765_000_000);
-  const month = rangeOfLastDays(30, 1_765_000_000);
   const marks = (id: MetricId, stat: (typeof STATS)[number] = "p50") => {
-    const { warn, limit } = metricBounds(id, week, stat);
+    const { warn, limit } = metricBounds(id, stat);
     return [warn, limit];
   };
 
@@ -215,10 +212,8 @@ describe("the page's limits and warnings", () => {
     // Time to Red Signal has a limit at p90 alone.
     expect(marks("ttrs", "p90")).toEqual([37.5, 50]);
     expect(marks("ttrs", "p50")).toEqual([null, null]);
-    // Reverts: 10/week scaled to range length.
-    expect(marks("reverts")).toEqual([7.5, 10]);
-    expect(metricBounds("reverts", month, "p50").limit).toBeCloseTo(300 / 7, 9);
-    expect(metricBounds("reverts", month, "p50").warn).toBeCloseTo(225 / 7, 9);
+    // A weekly limit cannot be applied to a single interval.
+    expect(marks("reverts")).toEqual([null, null]);
     expect(marks("commits")).toEqual([null, null]);
     expect(marks("disabled")).toEqual([null, null]);
   });
@@ -227,18 +222,16 @@ describe("the page's limits and warnings", () => {
     const ids = Object.keys(METRICS) as MetricId[];
     let limited = 0;
     for (const id of ids) {
-      for (const range of [week, month]) {
-        for (const stat of STATS) {
-          const { limit, warn } = metricBounds(id, range, stat);
-          if (limit === null) {
-            expect(warn).toBeNull();
-            continue;
-          }
-          limited += 1;
-          expect(warn).not.toBeNull();
-          expect(warn!).toBeGreaterThan(0);
-          expect(warn!).toBeLessThan(limit);
+      for (const stat of STATS) {
+        const { limit, warn } = metricBounds(id, stat);
+        if (limit === null) {
+          expect(warn).toBeNull();
+          continue;
         }
+        limited += 1;
+        expect(warn).not.toBeNull();
+        expect(warn!).toBeGreaterThan(0);
+        expect(warn!).toBeLessThan(limit);
       }
     }
     expect(limited).toBeGreaterThan(0);

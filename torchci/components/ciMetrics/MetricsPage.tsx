@@ -22,7 +22,7 @@ import { Stat, STATS } from "lib/ciMetrics/stats";
 import { RANGE_DAYS, sameSpan } from "lib/ciMetrics/url";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import s from "./ciMetrics.module.css";
-import { cx } from "./frame";
+import { cx, vars } from "./frame";
 import { HoverProvider, HoverStore, Readout } from "./hover";
 import { FailSection } from "./parts/fail";
 import { QueueSection } from "./parts/queue";
@@ -114,7 +114,7 @@ const Sections = memo(function Sections({ sel }: { sel: Selection }) {
 });
 
 export default function MetricsPage() {
-  const dark = useTheme().palette.mode === "dark";
+  const { palette, typography } = useTheme();
   const hour = useHour();
   const { ready, choice, choose } = usePageChoice();
   const { days, stat } = choice;
@@ -188,6 +188,8 @@ export default function MetricsPage() {
 
   const root = useRef<HTMLDivElement>(null);
   const store = useMemo(() => new HoverStore(), []);
+  // A plot caches its readout while the pointer stays in the same bucket.
+  useEffect(() => store.clear(), [store, stat]);
 
   const chooseDays = (value: string) => {
     const next = Number(value);
@@ -217,11 +219,20 @@ export default function MetricsPage() {
   };
 
   return (
-    <div ref={root} className={cx(s.hud, dark && s.dark)}>
+    <div
+      ref={root}
+      className={cx(s.hud, palette.mode === "dark" && s.dark)}
+      style={vars({ "--text-font": typography.fontFamily ?? "sans-serif" })}
+    >
       <HoverProvider store={store} root={root}>
         <div className={s.page}>
           <div className={s.hubRow}>
-            <h1 className={s.hubTitle}>CI Metrics</h1>
+            <div>
+              <h1 className={s.hubTitle}>CI Metrics</h1>
+              <p className={s.hubHint}>
+                Hover or tap a number to compare it with the full range.
+              </p>
+            </div>
             <div
               className={s.hubChoices}
               role="group"
@@ -269,7 +280,7 @@ export default function MetricsPage() {
                     options={STAT_OPTIONS}
                     value={stat}
                     onChange={(next) => choose({ stat: next })}
-                    hint="Applies to charts with a badge for the selected statistic"
+                    hint="Applies to charts with a percentile badge and to viable/strict lag history"
                   />
                 </>
               )}

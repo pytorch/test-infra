@@ -4,6 +4,7 @@ import {
   JobFigures,
   ttrsEvents,
   TtrsEvents,
+  ttrsFigure,
   WorkflowDurationRow,
   workflowLoad,
   WorkflowLoad,
@@ -13,10 +14,9 @@ import {
 import {
   counted,
   durationText,
-  figureParts,
   int,
-  rangeWords,
   valueText,
+  withStat,
 } from "lib/ciMetrics/format";
 import { metricBounds, METRICS } from "lib/ciMetrics/metrics";
 import { splitJobName } from "lib/ciMetrics/queue";
@@ -34,16 +34,7 @@ import {
   XY,
 } from "../chart";
 import s from "../ciMetrics.module.css";
-import {
-  Block,
-  Card,
-  cx,
-  Figure,
-  LegendKey,
-  Part,
-  rowsFit,
-  Section,
-} from "../frame";
+import { Block, Card, cx, LegendKey, Part, rowsFit, Section } from "../frame";
 import {
   fillingOf,
   StackChart,
@@ -51,6 +42,7 @@ import {
   Unit,
   ZonedCard,
 } from "../MetricChart";
+import { intervalCaption, MetricFigure, sampleNote } from "../MetricFigure";
 import {
   bucketParams,
   Selection,
@@ -72,20 +64,18 @@ function TtrsChart({
 }) {
   const n = range.n;
   const figure = ttrs.figure(stat);
-  const { limit, warn } = metricBounds("ttrs", range, stat);
-  const { sorted, byBucket, dots } = useMemo(() => {
-    const lists: number[][] = Array.from({ length: n }, () => []);
-    for (const event of ttrs.events) lists[event.bucket]?.push(event.minutes);
-    lists.forEach((list) => list.sort((a, b) => a - b));
-    return {
+  const { limit, warn } = metricBounds("ttrs", stat);
+  const { byBucket } = ttrs;
+  const { sorted, dots } = useMemo(
+    () => ({
       sorted: ttrs.events.map((event) => event.minutes).sort((a, b) => a - b),
-      byBucket: lists,
       dots: ttrs.events.map((event): [number, number] => [
         event.x,
         event.minutes,
       ]),
-    };
-  }, [ttrs, n]);
+    }),
+    [ttrs]
+  );
   const scale = dotsScale(sorted, figure, limit);
   const filling = fillingOf(range, true);
   const said = (minutes: number) => valueText(minutes, "min");
@@ -112,8 +102,13 @@ function TtrsChart({
         })}
         readout={(i) => {
           const list = byBucket[i];
+          const duration = valueText(ttrsFigure(list, stat), "min");
           return {
             rows: [
+              {
+                label: withStat(METRICS.ttrs.title, stat),
+                value: duration,
+              },
               {
                 swatch: s.swDot,
                 label: "First failures",
@@ -121,7 +116,7 @@ function TtrsChart({
               },
             ],
             facts:
-              list.length === 1
+              list.length === 1 && said(list[0]) !== duration
                 ? [`took ${said(list[0])}`]
                 : list.length > 1
                 ? [
@@ -154,17 +149,34 @@ function TtrsPart({ sel }: { sel: Selection }) {
     ttrsEvents
   );
   const def = METRICS.ttrs;
-  const figure = shaped ? shaped.view.figure(sel.stat) : null;
-  const { limit, warn } = metricBounds("ttrs", sel.range, sel.stat);
+  const failures = shaped?.view.byBucket[shaped.range.n - 1] ?? [];
+  const latest = ttrsFigure(failures, sel.stat);
+  const filling = fillingOf(shaped?.range ?? sel.range, true).latest;
+  const latestNote = sampleNote(def.of, failures.length, undefined, filling);
+  const { limit, warn } = metricBounds("ttrs", sel.stat);
   return (
     <Part cols={3} rows={1} narrower={[4, 12]}>
       <Card
         title={def.title}
         tip={def.tip}
         badge={sel.stat}
-        caption={shaped && counted(shaped.view.count, def.of)}
-        figure={<Figure parts={figureParts(figure, "min")} />}
-        level={levelAt(figure, limit, warn)}
+        caption={shaped && intervalCaption(shaped.range, latestNote)}
+        figure={
+          shaped && (
+            <MetricFigure
+              range={shaped.range}
+              title={def.title}
+              unit={def.unit}
+              latest={latest}
+              total={shaped.view.figure(sel.stat)}
+              stat={sel.stat}
+              latestNote={latestNote}
+              definition={filling}
+              totalNote={counted(shaped.view.count, def.of)}
+            />
+          )
+        }
+        level={levelAt(latest, limit, warn)}
         status={status}
       >
         {shaped && (
@@ -201,7 +213,6 @@ function TtsPart({
       sel={sel}
       range={shaped?.range}
       series={shaped?.view}
-      caption={shaped && counted(shaped.view.of, "runs")}
       status={status}
       cols={4.5}
       narrower={[4, 6]}
@@ -271,16 +282,24 @@ function LoadPart({ sel }: { sel: Selection }) {
   const def = METRICS.load;
   const range = shaped?.range ?? sel.range;
   return (
-    <Part cols={12} rows={1}>
+    <Part cols={12} rows={1} className={s.loadPart}>
       <Card
-        title={`${def.title} per ${range.word}`}
+        title={def.title}
         tip={def.tip}
-        caption={view && `in ${rangeWords(range)}`}
+        caption={intervalCaption(range)}
         figure={
           view && (
-            <Figure
-              parts={figureParts(view.load.total, "count")}
+            <MetricFigure
+              range={range}
+              title={def.title}
+              unit={def.unit}
+              latest={view.parts.reduce(
+                (sum, part) => sum + part.series[range.n - 1],
+                0
+              )}
+              total={view.load.total}
               word="job hours"
+              definition={fillingOf(range, true).latest}
             />
           )
         }

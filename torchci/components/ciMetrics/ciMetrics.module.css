@@ -63,6 +63,7 @@
   --unit: 275px;
 
   position: relative;
+  font-family: "Metrics Geist Digits", var(--text-font);
   font-size: 13px;
   line-height: 18px;
   letter-spacing: 0;
@@ -169,7 +170,6 @@
 .page {
   --fig: 30px;
   --fig-line: 32px;
-  --fig-sym: 23px;
   max-width: 1680px;
   margin: 0 auto;
   padding: 24px 32px 56px;
@@ -198,7 +198,6 @@
     --pad: 12px;
     --fig: 22px;
     --fig-line: 24px;
-    --fig-sym: 17px;
     padding-left: 10px;
     padding-right: 10px;
   }
@@ -223,6 +222,12 @@
   line-height: 26px;
   letter-spacing: -0.02em;
   white-space: nowrap;
+}
+.hubHint {
+  margin: 3px 0 0;
+  color: var(--ink2);
+  font-size: 12.5px;
+  line-height: 17px;
 }
 .hubChoices {
   margin-left: auto;
@@ -419,6 +424,12 @@
     grid-column: span 1;
   }
 }
+/* Reserve space for the workflow load legend on narrow cards. */
+@container (max-width: 385px) {
+  .loadPart {
+    grid-row: span 3;
+  }
+}
 @container (max-width: 700px) {
   .sec {
     padding: 12px;
@@ -454,52 +465,85 @@
   flex: none;
 }
 
-/* Card header: title and caption on the left, figure on the right. */
-.cardHead {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto 16px;
-  column-gap: 12px;
-  align-items: center;
+@font-face {
+  font-family: "Metrics Geist";
+  src: url("./fonts/geist-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
 }
-.cellName {
-  grid-column: 1;
-  grid-row: 1;
-  min-width: 0;
-  margin: 0;
+
+/* Give new charts and mixed text like captions Geist digits by default.
+   The rest of the text keeps the theme font. Both faces share one file. */
+@font-face {
+  font-family: "Metrics Geist Digits";
+  src: url("./fonts/geist-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0030-0039;
+}
+
+/* Keep units, punctuation and the entire tooltip in the same face. */
+.fig,
+.valueLine,
+.tip,
+.chip,
+.meterLimit,
+.yLabel,
+.xAxis,
+.lkValue,
+.jbar,
+.tv td.r {
+  font-family: "Metrics Geist", Helvetica, Arial, sans-serif;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.cardHead:has(.reading) {
+  --fig-line: calc(var(--fig) * 1.27);
+}
+.cardHead:has(> .reading) {
+  align-items: flex-start;
+}
+.cellName,
+.blockTitle {
   font-size: 13.5px;
   font-weight: 500;
   line-height: 18px;
   letter-spacing: -0.006em;
-  color: var(--ink);
+}
+.cardLabel {
+  min-width: 0;
+}
+.cellName {
+  margin: 0;
   text-wrap: balance;
+}
+.caption {
+  margin: 2px 0 0;
+  color: var(--ink3);
+  font-size: 12px;
+  line-height: 16px;
+  text-wrap: pretty;
+}
+.cardHead:has(> .reading) .cardLabel {
+  /* Center short titles on the value, leaving longer titles room to wrap. */
+  min-height: var(--fig-line);
+  align-content: center;
 }
 .tipped {
   cursor: help;
 }
-.cap {
-  grid-column: 1;
-  grid-row: 2;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--ink3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
 .fig {
-  grid-column: 2;
-  grid-row: 1 / 3;
-  justify-self: end;
-  align-self: start;
   font-size: var(--fig);
-  font-weight: 600;
+  font-weight: 570;
   line-height: var(--fig-line);
-  letter-spacing: -0.03em;
+  letter-spacing: -0.035em;
   white-space: nowrap;
-  font-variant-numeric: tabular-nums lining-nums;
+  font-variant-numeric: proportional-nums lining-nums;
 }
 /* Suffixes beside a figure: word ("now", "ago"), unit ("7.5h"), sign ("%"). */
 .figWord {
@@ -510,16 +554,14 @@
   white-space: pre;
   color: var(--ink3);
 }
+.figSym,
 .figUnit {
-  margin-left: 2px;
-}
-.figSym {
-  margin-left: 1px;
-  font-size: var(--fig-sym);
-  font-weight: 500;
+  margin-left: 0.08em;
+  font-size: 0.69em;
+  font-weight: 505;
   line-height: 1;
-  letter-spacing: -0.01em;
-  color: var(--ink2);
+  letter-spacing: -0.02em;
+  color: inherit;
 }
 .figNone {
   color: var(--ink3);
@@ -538,18 +580,47 @@
   opacity: 0.85;
 }
 
+.reading {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  cursor: help;
+  text-align: right;
+}
+.valueLine {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.readWord {
+  font-size: 12.5px;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+@container (max-width: 355px) {
+  .cardHead:has(.reading) {
+    gap: 10px;
+  }
+}
+@container (max-width: 300px) {
+  .cardHead:has(.reading) {
+    gap: 8px;
+  }
+  .valueLine:has(.readWord) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+}
+
 /* Half-row "time since" card. */
 .since {
   justify-content: space-between;
 }
 .since .cardHead {
-  grid-template-rows: 32px;
-}
-.since .cellName {
-  align-self: start;
-}
-.since .fig {
-  grid-row: 1;
+  min-height: 32px;
+  align-items: flex-start;
 }
 .since .xy {
   flex: 1 1 22px;
@@ -1173,10 +1244,6 @@
 .blockTitle {
   align-self: flex-start;
   margin: 8px auto 0 0;
-  font-size: 13.5px;
-  font-weight: 500;
-  line-height: 18px;
-  letter-spacing: -0.006em;
   white-space: nowrap;
 }
 .blockKeys {
@@ -1856,6 +1923,87 @@
   font-weight: 600;
 }
 
+/* The highlighted interval and its quieter full-range comparison. */
+.tip.comparison {
+  width: max-content;
+  min-width: 160px;
+  max-width: min(244px, calc(100cqw - 16px));
+  overflow: hidden;
+  padding: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.readRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 11px 13px;
+}
+.readValue {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+.readSide {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--ink2);
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  text-wrap: balance;
+}
+.readNote {
+  color: var(--ink3);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 15px;
+}
+.readRow + .readRow {
+  background: color-mix(in srgb, var(--ink) 4.8%, var(--raised));
+  padding-block: 7px;
+  gap: 13px;
+}
+.readRow + .readRow .readValue {
+  font-size: 15px;
+  line-height: 16px;
+  letter-spacing: -0.015em;
+  font-weight: 500;
+  color: var(--ink2);
+}
+.readRow + .readRow .readNote {
+  font-size: 10.5px;
+  line-height: 14px;
+}
+.readRow + .readRow .readSide {
+  font-weight: 400;
+  color: var(--ink3);
+}
+.activity {
+  width: 195px;
+}
+.activity .readRow + .readRow {
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 2px;
+}
+.activity .readRow + .readRow .readValue {
+  white-space: normal;
+  font-size: 12px;
+}
+.comparison .tipNote {
+  width: 188px;
+  margin: 0;
+  padding: 7px 13px;
+  color: var(--ink2);
+  text-wrap: pretty;
+}
+
 /* ── A part still loading, or one that could not load ── */
 .shimmer {
   position: relative;
@@ -1882,19 +2030,9 @@
   }
 }
 .shimmerFig {
-  grid-column: 2;
-  grid-row: 1 / 3;
-  justify-self: end;
-  align-self: start;
+  align-self: flex-start;
   width: 84px;
   height: 30px;
-}
-.shimmerCap {
-  grid-column: 1;
-  grid-row: 2;
-  width: min(140px, 70%);
-  height: 10px;
-  margin-top: 3px;
 }
 .shimmerPlot {
   flex: 1 1 var(--h);

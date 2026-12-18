@@ -1,7 +1,6 @@
 // Metric, freshness, and section definitions for /metrics.
 
 import { MetricUnit } from "lib/ciMetrics/format";
-import { MetricsRange } from "lib/ciMetrics/range";
 import { nearOf } from "lib/ciMetrics/scale";
 import { Stat } from "lib/ciMetrics/stats";
 
@@ -9,7 +8,7 @@ export interface MetricDef {
   title: string;
   unit: MetricUnit;
   // Value >= limit is red; null means no limit.
-  limit?: (_range: MetricsRange, _stat: Stat) => number | null;
+  limit?: (_stat: Stat) => number | null;
   // Custom yellow threshold; defaults to three quarters of the limit.
   warn?: number;
   // Bucket values come from bucket events; buckets with < 3 are not drawn.
@@ -23,24 +22,26 @@ export interface MetricDef {
 }
 
 const HOURS = 3600;
+// A rate or TTS interval needs this many events. Full-range statistics
+// still include all events, including those in sparse intervals.
+export const MIN_BUCKET_EVENTS = 3;
 
 export const METRICS = {
   commits_chart: {
     title: "Commits red on main",
     unit: "count",
     fills: true,
-    tip: "Push head commits on pytorch/pytorch main (Lint, pull, trunk, linux-aarch64, docs-build). Stacked bars show each bucket: pending (job in flight), else red (a job failed, timed out, was cancelled, or stalled >36h on all attempts), flaky (on some), or green. The corner figure is the total.",
+    tip: "Push head commits on pytorch/pytorch main (Lint, pull, trunk, linux-aarch64, docs-build). Stacked bars group commits into pending (job in flight), red (a job failed, timed out, was cancelled, or stalled >36h on all attempts), flaky (on some), or green.",
   },
   commits: {
     title: "# commits",
     unit: "count",
-    tip: "Individual commits pushed to pytorch/pytorch main, counting every commit in multi-commit pushes (grouped by each push's head commit time). The corner figure is the range total, and each bar counts one time bucket.",
+    tip: "Individual commits pushed to pytorch/pytorch main, counting every commit in multi-commit pushes (grouped by each push's head commit time).",
   },
   reverts: {
-    title: "# reverts",
+    title: "Reverts",
     unit: "count",
-    limit: (range) => (10 * range.days) / 7,
-    tip: 'Pushes to pytorch/pytorch main whose head commit message starts with "Revert " or "Back out" (case-sensitive). The corner figure is the range total, coloured against a 10-per-week limit scaled to the range; each bar counts one bucket.',
+    tip: 'Pushes to pytorch/pytorch main whose head commit message starts with "Revert " or "Back out" (case-sensitive). Each bar counts one interval. The weekly limit is 10 reverts.',
   },
   red: {
     title: "% commits red on main (broken trunk)",
@@ -49,7 +50,7 @@ export const METRICS = {
     perBucket: true,
     of: "finished commits",
     fills: true,
-    tip: "Finished pytorch/pytorch main head commits (Lint, pull, trunk, linux-aarch64, docs-build) that had a failure, timeout, or cancellation on a job's latest attempt. The corner figure is the overall share; the line plots buckets (3+ commits) with a rolling trend. The limit is 20%.",
+    tip: "Finished pytorch/pytorch main head commits (Lint, pull, trunk, linux-aarch64, docs-build) that had a failure, timeout, or cancellation on a job's latest attempt. The line shows intervals with at least three finished commits and a rolling trend. The limit is 20%.",
   },
   flaky: {
     title: "% commits red on main (flaky)",
@@ -58,7 +59,7 @@ export const METRICS = {
     perBucket: true,
     of: "finished commits",
     fills: true,
-    tip: "Finished pytorch/pytorch main head commits (Lint, pull, trunk, linux-aarch64, docs-build) that had a failure, timeout, or cancellation only on earlier attempts. The corner figure is the overall share; the line plots buckets (3+ commits) with a rolling trend. The limit is 20%.",
+    tip: "Finished pytorch/pytorch main head commits (Lint, pull, trunk, linux-aarch64, docs-build) that had a failure, timeout, or cancellation only on earlier attempts. The line shows intervals with at least three finished commits and a rolling trend. The limit is 20%.",
   },
   lag: {
     title: "viable/strict lag",
@@ -66,7 +67,7 @@ export const METRICS = {
     limit: () => 6,
     warn: 4,
     followsPercentile: true,
-    tip: "Commit-time gap in pytorch/pytorch between the latest commits pushed to main and viable/strict. The corner figure is the current lag; the line plots each bucket's selected statistic of 10-minute samples with a rolling trend, and the caption shows it over the range. The limit is 6 hours.",
+    tip: "Commit-time gap between main and viable/strict on pytorch/pytorch. The headline shows the current gap. The chart and full range use the selected statistic of 10-minute samples. The limit is 6 hours.",
   },
   landing: {
     title: "PR landing time",
@@ -75,7 +76,7 @@ export const METRICS = {
     warn: 12,
     of: "merges",
     followsPercentile: true,
-    tip: 'Time from each landing\'s first pytorchmergebot "Merge started" comment to landing on pytorch/pytorch main in the range (under 1 week; reverted and re-landed PRs count each time). The corner figure shows the selected statistic; the line plots each bucket by landing time with a rolling trend. The limit is 1 day.',
+    tip: "Time from the first pytorchmergebot “Merge started” comment to landing on pytorch/pytorch main. Each landing counts separately, including re-landed PRs. Durations of a week or more are excluded. The limit is 1 day.",
   },
   fm_fail: {
     title: "% force merges due to failed PR checks",
@@ -87,7 +88,7 @@ export const METRICS = {
     // Merges are bucketed by request time once landed: forced merges land in
     // minutes while normal ones wait hours, biasing the newest hours upward.
     fills: true,
-    tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with failed checks or -i with ignored checks. The corner figure is the overall share; the line plots buckets with a rolling trend. The limit is 10%.",
+    tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with failed checks or -i with ignored checks. The line shows intervals with at least three merges and a rolling trend. The limit is 10%.",
   },
   fm_imp: {
     title: "% force merges due to impatience",
@@ -97,7 +98,7 @@ export const METRICS = {
     perBucket: true,
     of: "merges",
     fills: true,
-    tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with pending checks and none failed or ignored. The corner figure is the overall share; the line plots buckets with a rolling trend. The limit is 10%.",
+    tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with pending checks and none failed or ignored. The line shows intervals with at least three merges and a rolling trend. The limit is 10%.",
   },
   retry: {
     title: "Merge retry rate",
@@ -106,27 +107,27 @@ export const METRICS = {
     warn: 35,
     perBucket: true,
     of: "merges",
-    tip: 'Among pytorch/pytorch main landings in the range (excluding pytorchupdatebot PRs) with their own pytorchmergebot "Merge started" comment, the share with >1; reverted and re-landed PRs count each time. The corner figure is the overall share; the line plots buckets (3+ landings) with a rolling trend. The limit is 50%.',
+    tip: "Share of pytorch/pytorch main landings with more than one pytorchmergebot “Merge started” comment. Each landing counts separately. Excludes pytorchupdatebot PRs and landings without a merge comment. The limit is 50%.",
   },
   disabled: {
-    title: "# disabled tests",
+    title: "Disabled tests",
     unit: "count",
-    tip: "Distinct pytorch/pytorch tests disabled by open issues, recorded per UTC day. The corner figure is the latest count; the step line plots the newest daily total at each bucket's end on a zoomed axis (caption tallies added and removed tests).",
+    tip: "Distinct pytorch/pytorch tests disabled by open issues, recorded per UTC day. The headline shows the latest count. Hover for additions and removals over the range. The line shows the last daily total at each interval’s end.",
   },
   lf: {
     title: "Linux Foundation rollover",
     unit: "pct",
     fills: true,
-    tip: "Share of completed jobs (all repositories) on Linux Foundation (lf./lf-) runners, for normalized job names using them in the range (counted per runner label, excluding self-hosted, .canary, c., c-, lf.c.). The corner figure is the overall share; the line plots each bucket.",
+    tip: "Share of completed jobs (all repositories) on Linux Foundation (lf./lf-) runners, for normalized job names using them in the range (counted per runner label, excluding self-hosted, .canary, c., c-, lf.c.).",
   },
   ttrs: {
     title: "Time to Red Signal",
     unit: "min",
-    limit: (_range, stat) => (stat === "p90" ? 50 : null),
+    limit: (stat) => (stat === "p90" ? 50 : null),
     of: "first failures",
     followsPercentile: true,
     fills: true,
-    tip: "Start-to-failure runtime of the first failing Test step per first-attempt pull run on pytorch/pytorch PRs against main, merged or not (excluding lintrunner and unstable jobs). Each dot is one failure; the corner figure and solid line show the selected statistic. At p90 only, a dashed line marks the 50-minute limit.",
+    tip: "Start-to-failure runtime of the first failing Test step per first-attempt pull run on pytorch/pytorch PRs against main, merged or not (excluding lintrunner and unstable jobs). Each dot is one failure. The solid line shows the selected statistic. At p90 only, a dashed line marks the 50-minute limit.",
   },
   tts_pull: {
     title: "pull TTS",
@@ -136,7 +137,7 @@ export const METRICS = {
     of: "runs",
     followsPercentile: true,
     fills: true,
-    tip: "Time from creation to last update for successful first-attempt pull runs in pytorch/pytorch. The corner figure shows the selected statistic over the range; the line plots each bucket (3+ runs) with a rolling trend. The limit is 2 hours.",
+    tip: "Time from creation to last update for successful first-attempt pull runs in pytorch/pytorch. The line shows the selected statistic for intervals with at least three runs and a rolling trend. The limit is 2 hours.",
   },
   tts_trunk: {
     title: "trunk TTS",
@@ -146,12 +147,12 @@ export const METRICS = {
     of: "runs",
     followsPercentile: true,
     fills: true,
-    tip: "Time from creation to last update for successful first-attempt trunk runs in pytorch/pytorch. The corner figure shows the selected statistic over the range; the line plots each bucket (3+ runs) with a rolling trend. The limit is 5 hours.",
+    tip: "Time from creation to last update for successful first-attempt trunk runs in pytorch/pytorch. The line shows the selected statistic for intervals with at least three runs and a rolling trend. The limit is 5 hours.",
   },
   load: {
     title: "Workflow load",
     unit: "count",
-    tip: "Start-to-completion hours on runners for finished jobs across all pytorch/pytorch workflows, split across the buckets they ran in and clipped to the range. The corner figure is the range total; stacked bars separate up to five workflows (5%+ of range hours) from other workflows, in hours or %.",
+    tip: "Runner hours for finished jobs across all pytorch/pytorch workflows, split across the intervals they ran in. Stacked bars show up to five workflows with at least 5% of total hours, plus other workflows.",
   },
   failed: {
     title: "Failed jobs on main",
@@ -165,11 +166,10 @@ export type MetricId = keyof typeof METRICS;
 
 export function metricBounds(
   id: MetricId,
-  range: MetricsRange,
   stat: Stat
 ): { limit: number | null; warn: number | null } {
   const def: MetricDef = METRICS[id];
-  const limit = def.limit ? def.limit(range, stat) : null;
+  const limit = def.limit?.(stat) ?? null;
   return { limit, warn: limit === null ? null : def.warn ?? nearOf(limit) };
 }
 

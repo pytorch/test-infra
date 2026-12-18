@@ -89,12 +89,14 @@ export function Part({
   cols,
   rows,
   narrower,
+  className,
   children,
 }: {
   cols: number;
   rows: number;
   // [medium, small] column overrides where default sizing would leave gaps.
   narrower?: [number, number];
+  className?: string;
   children: ReactNode;
 }) {
   const size = narrower
@@ -106,7 +108,7 @@ export function Part({
     : undefined;
   return (
     <div
-      className={cx(s.it, size)}
+      className={cx(s.it, size, className)}
       style={vars({
         "--w": cols * TRACKS,
         "--rs": Math.round(rows * 2),
@@ -192,6 +194,7 @@ export function Card({
   tip,
   badge,
   caption,
+  context,
   figure,
   level = "",
   status,
@@ -203,7 +206,8 @@ export function Card({
   title: string;
   tip: string;
   badge?: Stat;
-  caption?: ReactNode;
+  caption?: string | null;
+  context?: string;
   figure?: ReactNode;
   level?: Level;
   status: PartStatus;
@@ -227,18 +231,20 @@ export function Card({
       onPointerLeave={state === "ready" ? onPointerLeave : undefined}
     >
       <div className={s.cardHead}>
-        <h3 className={s.cellName}>
-          <Tipped title={title} words={tip}>
-            {title}
-          </Tipped>
-          {badge && <PercentileBadge stat={badge} />}
-        </h3>
+        <hgroup className={s.cardLabel}>
+          <h3 className={s.cellName}>
+            <Tipped title={title} words={tip}>
+              {title}
+            </Tipped>
+            {badge && <PercentileBadge stat={badge} />}
+          </h3>
+          {state === "ready" && caption && (
+            <p className={s.caption}>{caption}</p>
+          )}
+          {context && <p className={s.caption}>{context}</p>}
+        </hgroup>
         {state === "ready" && figure}
         {state === "loading" && <Shimmer className={s.shimmerFig} />}
-        {!since && state === "ready" && (
-          <span className={s.cap}>{caption}</span>
-        )}
-        {!since && state === "loading" && <Shimmer className={s.shimmerCap} />}
       </div>
       {state === "ready" && children}
       {state === "loading" && <Shimmer className={s.shimmerPlot} />}
