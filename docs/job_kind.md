@@ -40,7 +40,9 @@ jobs:
 ## What it does
 
 The workflow's first step is a no-op named `torchci-job v1 kind=<kind>`. It only records the kind;
-nothing else in the job changes. HUD's cost tables will read it from the job's steps (follow-up work).
+nothing else in the job changes. The tests cost page's table (`ci.test_cost`, from
+`clickhouse_db_schema/ci/000009-test-cost-job-kind.sql`) counts jobs declared `test`, with or without
+test reports; the other kinds are recorded for later use.
 A job that fails or is cancelled during GitHub's own "Set up job", before any workflow step, has no
 declaration and counts as undeclared. `v1` is the format version: new values may be added, while
 renaming or removing one would mean a new version.

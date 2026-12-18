@@ -1,5 +1,5 @@
 """Run test_cost_mv's query (its latest version, the MODIFY QUERY of
-ci/000008-test-cost-pr-trigger.sql) on literal inputs, so tests can check its
+ci/000009-test-cost-job-kind.sql) on literal inputs, so tests can check its
 occupancy and test-time-ratio arithmetic.
 
 The committed view SQL is read as is; its sources are swapped for literal
@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Sequence
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE.parent
 # The file holding test_cost_mv's current query, after its MODIFY QUERY header.
-VIEW_SQL = SCHEMA / "ci" / "000008-test-cost-pr-trigger.sql"
+VIEW_SQL = SCHEMA / "ci" / "000009-test-cost-job-kind.sql"
 VIEW_HEADER = "\nALTER TABLE test_cost_mv MODIFY QUERY\n"
 TABLE_SQL = SCHEMA / "ci" / "000004-test-cost-table.sql"
 sys.path.insert(0, str(SCHEMA))
@@ -67,6 +67,8 @@ class Job:
     created: Optional[float] = None
     # Higher wins when a job id appears more than once (newer version).
     version: int = 0
+    # Its steps' names, e.g. "torchci-job v1 kind=test" (docs/job_kind.md).
+    steps: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -146,6 +148,7 @@ def sources(scenario: Scenario) -> Dict[str, str]:
             _ts_s(j.start),
             _ts_s(j.end),
             _ts(j.version),
+            list(j.steps),
         )
         for j in scenario.jobs
     ]
@@ -170,13 +173,14 @@ def sources(scenario: Scenario) -> Dict[str, str]:
     }
     owners = [(REPO, f, o) for f, o in scenario.owners.items()]
     return {
+        # The view reads only steps.name, workflow_job's subcolumn of step names.
         "workflow_job": _values(
             "id Int64, run_id Int64, repository_full_name String, labels Array(String), "
             "name String, status String, "
             "conclusion String, runner_name String, created_at DateTime, started_at DateTime, "
-            "completed_at DateTime, _inserted_at DateTime64(3)",
+            "completed_at DateTime, _inserted_at DateTime64(3), `steps.name` Array(String)",
             jobs,
-            (0, 0, "", [], "", "", "", "", _ts_s(0), _ts_s(0), _ts_s(0), _ts(0)),
+            (0, 0, "", [], "", "", "", "", _ts_s(0), _ts_s(0), _ts_s(0), _ts(0), []),
         ),
         "workflow_run": _values(
             "id Int64, path String, event String, head_branch String",
@@ -207,13 +211,13 @@ REWRITES = [
         "toDate('{retention_floor}')",
         1,
     ),
-    ("FROM default.workflow_job\n", "FROM ({workflow_job})\n", 2),
+    ("FROM default.workflow_job\n", "FROM ({workflow_job})\n", 3),
     ("FROM default.workflow_run\n", "FROM ({workflow_run})\n", 1),
     ("FROM ci.runs AS r FINAL\n", "FROM ({runs}) AS r\n", 1),
     ("FROM ci.tests FINAL)", "FROM ({tests}))", 1),
     ("FROM ci.owners FINAL\n", "FROM ({owners})\n", 1),
-    ("today() - 3", "toDate('{day_from}')", 3),
-    ("today() + 1", "toDate('{day_to}')", 3),
+    ("today() - 3", "toDate('{day_from}')", 4),
+    ("today() + 1", "toDate('{day_to}')", 4),
 ]
 
 

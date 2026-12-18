@@ -1,4 +1,4 @@
-"""Toy scenarios for test_cost_mv (its query in ci/000008-test-cost-pr-trigger.sql).
+"""Toy scenarios for test_cost_mv (its query in ci/000009-test-cost-job-kind.sql).
 
 Each test is a timeline small enough to check with pencil and paper; its
 docstring shows the timeline and the arithmetic, and the test asserts the
@@ -698,6 +698,107 @@ class Jobs(ToyCase):
         )
         self.assertInvariants(rows, wall=120, busy=10)
 
+    def test_declared_test_jobs_get_rows(self):
+        """A job declared with job-kind: test, by a step named exactly
+        "torchci-job v1 kind=test" (docs/job_kind.md), is a test job whatever
+        its name; another kind, a step only starting like it, or another
+        version of the format is not.
+
+            job 1  "test-cpu / ...", declared test, no reports    0-100   -> '' row: 100 / 100
+            job 2  build job, declared build, no reports          0-50    -> no row
+            job 3  lint job, step "torchci-job v1 kind=tests"     0-20    -> no row
+            job 4  build job, step "torchci-job v2 kind=test"     0-30    -> no row
+        """
+        rows = run_view(
+            [
+                Job(
+                    1,
+                    0,
+                    100,
+                    name="test-cpu / linux-py3.11-cpu",
+                    steps=["Set up job", "torchci-job v1 kind=test", "Run script"],
+                ),
+                Job(2, 0, 50, name=BUILD, steps=["torchci-job v1 kind=build"]),
+                Job(3, 0, 20, name=LINT, steps=["torchci-job v1 kind=tests"]),
+                Job(4, 0, 30, name=BUILD, steps=["torchci-job v2 kind=test"]),
+            ],
+        )
+        r = by_file(rows)
+        self.assertEqual(sorted(r), [""])
+        self.assertRow(
+            r[""],
+            environments_id=0,
+            held_seconds=0.0,
+            occupancy_runner_seconds=100.0,
+            test_ratio_runner_seconds=100.0,
+        )
+        self.assertInvariants(rows, wall=100, busy=0)
+
+    def test_declaration_is_read_from_the_latest_version(self):
+        """Like every other field, the declaration counts only in the job's
+        latest version, the one deduplication picks.
+
+            job 1  build, declared test in version 0 only, no reports   0-60  -> no row
+            job 2  build, declared test in version 1 only, no reports   0-40  -> '' row: 40 / 40
+        """
+        declared = ["Set up job", "torchci-job v1 kind=test"]
+        rows = run_view(
+            [
+                Job(1, 0, 60, name=BUILD, version=0, steps=declared),
+                Job(1, 0, 60, name=BUILD, version=1),
+                Job(2, 0, 40, name=BUILD, version=0),
+                Job(2, 0, 40, name=BUILD, version=1, steps=declared),
+            ],
+        )
+        r = by_file(rows)
+        self.assertEqual(sorted(r), [""])
+        self.assertRow(
+            r[""], occupancy_runner_seconds=40.0, test_ratio_runner_seconds=40.0
+        )
+        self.assertInvariants(rows, wall=40, busy=0)
+
+    def test_declared_job_with_reports_gets_only_file_rows(self):
+        """A declared test job with reports is attributed like any job with
+        reports: file rows only, no '' row.
+
+            job 1  "test-cpu / ...", declared test, a.py 0-50     0-100   -> a.py: held 50, charged 100
+        """
+        rows = run_view(
+            [
+                Job(
+                    1,
+                    0,
+                    100,
+                    name="test-cpu / linux-py3.11-cpu",
+                    steps=["torchci-job v1 kind=test"],
+                )
+            ],
+            [Run(1, "A", "a.py", 0, 50)],
+        )
+        r = by_file(rows)
+        self.assertEqual(sorted(r), ["a.py"])
+        self.assertRow(
+            r["a.py"],
+            held_seconds=50.0,
+            occupancy_runner_seconds=100.0,
+            test_ratio_runner_seconds=100.0,
+        )
+        self.assertInvariants(rows, wall=100, busy=50)
+
+    def test_name_rule_holds_whatever_the_declared_kind(self):
+        """The rules add up: a job named "test (...)" without reports is a test
+        job even if it declares another kind.
+
+            job 1  "... / test (...)", declared build, no reports   0-70  -> '' row: 70 / 70
+        """
+        rows = run_view([Job(1, 0, 70, steps=["torchci-job v1 kind=build"])])
+        r = by_file(rows)
+        self.assertEqual(sorted(r), [""])
+        self.assertRow(
+            r[""], occupancy_runner_seconds=70.0, test_ratio_runner_seconds=70.0
+        )
+        self.assertInvariants(rows, wall=70, busy=0)
+
     def test_runner_labels_split_rows(self):
         """Every row carries its jobs' runner labels, sorted (so their order in
         a workflow file does not matter): the same file
@@ -941,11 +1042,12 @@ class Triggers(ToyCase):
         the triggers TRIGGERS records and keeps 000004's values at their
         numbers, so rows written before 000008 read back unchanged."""
         enum = r"Enum8\([^)]*\)"
-        view_sql = VIEW_SQL.read_text()
+        # The column's type is 000008's; the view's CAST is in its latest query.
+        column_sql = (VIEW_SQL.parent / "000008-test-cost-pr-trigger.sql").read_text()
         table = re.search(
-            rf"ALTER TABLE test_cost MODIFY COLUMN trigger ({enum});", view_sql
+            rf"ALTER TABLE test_cost MODIFY COLUMN trigger ({enum});", column_sql
         ).group(1)
-        view = re.search(rf"CAST\(g\.trigger AS ({enum})\)", view_sql)
+        view = re.search(rf"CAST\(g\.trigger AS ({enum})\)", VIEW_SQL.read_text())
         self.assertEqual(view.group(1), table)
         values = dict(re.findall(r"'([^']*)' = (\d+)", table))
         self.assertEqual(set(values), {t for _, _, t in TRIGGERS})
@@ -985,18 +1087,18 @@ class Rewrites(unittest.TestCase):
 
     def test_only_the_given_keys_are_replaced(self):
         sql = rewritten_view({"day_from": "2026-11-05", "day_to": "2026-11-06"})
-        self.assertEqual(sql.count("toDate('2026-11-05')"), 3)
-        self.assertEqual(sql.count("toDate('2026-11-06')"), 3)
+        self.assertEqual(sql.count("toDate('2026-11-05')"), 4)
+        self.assertEqual(sql.count("toDate('2026-11-06')"), 4)
         self.assertNotIn("today()", sql)
-        self.assertEqual(sql.count("FROM default.workflow_job\n"), 2)
+        self.assertEqual(sql.count("FROM default.workflow_job\n"), 3)
         self.assertIn("FROM ci.runs AS r FINAL\n", sql)
         self.assertIn("(SELECT toDate(min(started_at)) + 1 FROM ci.runs)", sql)
 
     def test_replacement_sql_is_not_rewritten_again(self):
         source = "SELECT * FROM default.workflow_job\nWHERE started_at >= today() - 3"
         sql = rewritten_view({"workflow_job": source, "day_from": "2026-11-05"})
-        self.assertEqual(sql.count(f"FROM ({source})\n"), 2)
-        self.assertEqual(sql.count("today() - 3"), 2)
+        self.assertEqual(sql.count(f"FROM ({source})\n"), 3)
+        self.assertEqual(sql.count("today() - 3"), 3)
 
     def test_unknown_keys_are_refused(self):
         with self.assertRaises(ValueError):
