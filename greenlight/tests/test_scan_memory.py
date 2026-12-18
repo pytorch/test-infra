@@ -11,12 +11,14 @@ from typing import Any
 
 import pytest
 
-from greenlight import repo_config
+from greenlight import repo_config, scan_memory
+from greenlight.backing_memory import BackingKey, BackingMemory
 from greenlight.constants import DEFAULT_FULL_TICK_MINUTES, FINGERPRINT_QUIET
+from greenlight.drain_pass import DrainPass
 from greenlight.fingerprint_cache import FingerprintCache, FingerprintEntry, FingerprintKey
 from greenlight.guards import IterationTimeout
 from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
-from greenlight.scan_memory import DrainPass, ScanMemory
+from greenlight.scan_memory import ScanMemory
 
 _EPOCH_NAIVE = datetime(1970, 1, 1)
 
@@ -918,3 +920,145 @@ def test_has_drain_holds_while_any_drain_state_is_held():
     assert completed.has_drain()
     seen_off.clear_drain()
     assert not seen_off.has_drain()
+
+
+_FORM_KEYS = {
+    "version",
+    "last_full_tick_started",
+    "digests",
+    "fingerprints",
+    "bases",
+    "off_since",
+    "drain_passes",
+    "drain_pass",
+    "drain_completed_by",
+    "last_settings",
+    "last_settings_etag",
+    "last_settings_raw",
+}
+
+
+def _backed() -> ScanMemory:
+    memory = _full()
+    memory.backing = BackingMemory(
+        keys={7: BackingKey(_MICRO, "headsha7", "main", None, ("LAND", 4, _MICRO), True)},
+        approval_bases={7: {41: "main"}},
+        checked_at=_MICRO,
+        waiting=frozenset({9}),
+    )
+    memory.backing.attempts.record(7)
+    memory.backing.start_sweep(_MICRO, recorded=frozenset({7})).checked.add(7)
+    return memory
+
+
+def test_a_cold_backing_memory_is_left_out_so_the_blob_keeps_its_bytes_without_backing():
+    memory = _full()
+    expected = json.loads(gzip.decompress(memory.to_bytes()))
+    golden = gzip.compress(json.dumps(expected, separators=(",", ":")).encode(), mtime=0)
+
+    assert set(expected) == _FORM_KEYS
+    assert memory.to_bytes() == golden
+    warm = _backed()
+    assert warm.to_bytes() != golden
+    warm.clear_backing()
+    assert warm.to_bytes() == golden
+
+
+def test_a_backing_memory_round_trips_with_the_rest():
+    original = _backed()
+
+    form = json.loads(gzip.decompress(original.to_bytes()))
+    decoded = _round_trip(original)
+
+    assert set(form) == _FORM_KEYS | {"backing"}
+    assert form["version"] == scan_memory.MEMORY_FORMAT_VERSION
+    assert vars(decoded) == vars(original)
+    assert decoded.backing.keys[7].gate_row == ("LAND", 4, _MICRO)
+
+
+def test_a_backing_memory_that_does_not_decode_starts_cold_alone_and_is_noted(caplog):
+    form = json.loads(gzip.decompress(_backed().to_bytes()))
+    del form["backing"]["sweep"]
+
+    with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
+        decoded = ScanMemory.from_bytes(_blob(form))
+
+    assert decoded.backing == BackingMemory(
+        decode_error="its stored approval-backing memory did not decode (KeyError('sweep')); it started cold"
+    )
+    decoded.backing = BackingMemory()
+    assert vars(decoded) == vars(_full())
+    (record,) = [r for r in caplog.records if r.name == "greenlight.scan_memory"]
+    assert (record.levelno, record.exc_info is not None) == (logging.ERROR, True)
+
+
+def test_a_backing_memory_of_another_version_starts_cold_alone_with_a_warning(caplog):
+    form = json.loads(gzip.decompress(_backed().to_bytes()))
+    form["backing"]["version"] = 1
+
+    with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
+        decoded = ScanMemory.from_bytes(_blob(form))
+
+    assert vars(decoded) == vars(_full())
+    (record,) = [r for r in caplog.records if r.name == "greenlight.scan_memory"]
+    assert record.levelno == logging.WARNING
+    assert "stored approval-backing memory has version 1, not 2; starting it cold" in record.getMessage()
+
+
+def test_a_noted_cold_backing_memory_is_stored_so_the_next_run_reports_it():
+    memory = ScanMemory()
+    memory.backing = BackingMemory(decode_error="it started cold")
+
+    assert _round_trip(memory).backing == BackingMemory(decode_error="it started cold")
+
+
+def test_clear_drain_keeps_the_backing_memory_and_clear_backing_forgets_it():
+    memory = _backed()
+    backing = memory.backing
+
+    memory.clear_drain()
+    assert memory.backing is backing
+    memory.clear_backing()
+    assert memory.backing == BackingMemory()
+
+
+def test_an_iteration_timeout_while_reading_the_backing_memory_propagates(monkeypatch):
+    def timeout(_form: object) -> BackingMemory:
+        raise IterationTimeout("iteration exceeded")
+
+    monkeypatch.setattr(scan_memory, "backing_from_form", timeout)
+
+    with pytest.raises(IterationTimeout):
+        ScanMemory.from_bytes(_backed().to_bytes())
+
+
+def test_bounded_bytes_drops_the_fingerprints_then_the_accepted_bases_and_keeps_the_backing(caplog):
+    memory = _backed()
+    for number in range(2000):
+        memory.remember_base(number, (f"{number:040x}", "main", f"head-{number}"))
+    whole = memory.to_bytes()
+    without_fingerprints = len(memory.to_bytes(include_fingerprints=False))
+
+    with caplog.at_level("WARNING", logger="greenlight"):
+        data = memory.bounded_bytes(without_fingerprints - 1, name="o/r")
+
+    restored = ScanMemory.from_bytes(data)
+    assert len(data) < len(whole)
+    assert restored.fingerprints() == {}
+    assert not restored.base_accepted(1, (f"{1:040x}", "main", "head-1"))
+    assert restored.backing == memory.backing
+    assert "Scan memory of o/r" in caplog.text
+    assert "without its kept fingerprints and accepted bases" in caplog.text
+    # The running tick keeps its caches: only the encoding drops them.
+    assert memory.to_bytes() == whole
+    assert memory.base_accepted(1, (f"{1:040x}", "main", "head-1"))
+
+
+def test_bounded_bytes_under_the_limit_drops_nothing(caplog):
+    memory = _backed()
+
+    with caplog.at_level("WARNING", logger="greenlight"):
+        data = memory.bounded_bytes(10**9, name="o/r")
+
+    assert data == memory.to_bytes()
+    assert caplog.text == ""

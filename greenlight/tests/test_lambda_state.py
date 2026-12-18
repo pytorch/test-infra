@@ -52,7 +52,7 @@ def big_memory(count: int) -> ScanMemory:
 def test_a_memory_under_the_cap_is_encoded_whole(caplog):
     memory = big_memory(10)
 
-    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_state"):
+    with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
         data = lambda_state.serialize_memory(_REPO, memory)
 
     assert data == memory.to_bytes()
@@ -76,7 +76,7 @@ def test_an_oversized_memory_is_encoded_without_its_fingerprints_and_left_untouc
     memory.last_settings_etag = "kept"
     assert len(memory.to_bytes()) > lambda_state.MAX_MEMORY_BYTES
 
-    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_state"):
+    with caplog.at_level(logging.WARNING, logger="greenlight.scan_memory"):
         data = lambda_state.serialize_memory(_REPO, memory, mark_full_tick_at=_MARK)
 
     assert len(data) < lambda_state.MAX_MEMORY_BYTES

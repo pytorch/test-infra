@@ -8,14 +8,16 @@ reverted only by its recorded row; a PR whose place in GitHub's updated order la
 cancelled or stuck one is retried at the first full listing after its timeout, and an in-flight one
 whose fingerprint changed without bumping ``updated_at`` is re-dispatched there. Every source keeps
 a PR only when its author is in the evaluation cohort and it is not a draft, and every listing comes
-back de-duplicated and sorted by number. A PR from the pulls endpoint also carries whether
-``merge_authz.accepts_base``, trymerge's base rule matched by branch names, accepts it, judged from
-the listing's own payload.
+back de-duplicated and sorted by number. A PR from the pulls endpoint also carries its base branch, the
+trunk of the GitHub-native stack its payload names, and whether ``merge_authz.accepts_base``, trymerge's
+base rule matched by branch names, accepts it, judged from the listing's own payload (``pr_bases``).
 
 ``select_listing`` picks each tick's source: a full GitHub listing, the GitHub fast listing, or, for
-``change_source: clickhouse``, the change feed (``change_feed.read_changes``), whose PRs on a base it
-cannot judge are judged on the live PR before the scan sees them; only an accepted base is kept for the
-next feed tick, and a refused one is read live again on each.
+``change_source: clickhouse``, the change feed (``change_feed.read_changes``). On a ``pytorchbot`` repo a
+feed PR on a base it cannot judge is judged on the live PR before the scan sees it; only an accepted base
+is kept for the next feed tick, and a refused one is read live again on each. A ``safety: gate`` repo
+reads no base here: ``candidate_numbers`` hands the scan the PRs whose listed base the strict rule
+proves, and ``authority.Authority`` reads every other one live.
 """
 
 from __future__ import annotations
@@ -24,12 +26,11 @@ import dataclasses
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from greenlight.constants import REVERTED_LABELS
-from greenlight.github_client import is_rate_limit_error
-from greenlight.guards import IterationTimeout
-from greenlight.merge_authz import accepts_base
+from greenlight.merge_authz import extract_stack_trunk
+from greenlight.pr_bases import base_proven, base_refused, listed_base_accepted, resolve_unknown_bases
 from greenlight.state import naive_utc
 
 if TYPE_CHECKING:
@@ -40,15 +41,7 @@ if TYPE_CHECKING:
     from github import Github
 
     from greenlight.change_feed import ChangeFeed
-    from greenlight.github_types import (
-        _BasedPR,
-        _IssueClient,
-        _ListedPR,
-        _PRHead,
-        _PRRef,
-        _PullRequest,
-        _RepoClient,
-    )
+    from greenlight.github_types import _BasedPR, _IssueClient, _ListedPR, _PullRequest, _RepoClient
     from greenlight.repo_config import RepoEntry
     from greenlight.scan_memory import ScanMemory
     from greenlight.stack_lookup import ResolveTrunkForPR
@@ -62,11 +55,14 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class OpenPR:
-    """One listed PR; ``head_sha`` and ``base_accepted`` are None when it came from the issues endpoint.
+    """One listed PR; ``head_sha``, ``base_accepted``, ``base_ref`` and ``stack_trunk`` are None from the issues
+    endpoint.
 
-    That endpoint carries no head and no base; the scan's files read checks the base of such a PR
-    whose author no catch-all rule names, and a catch-all author's is judged by the author alone.
-    ``base_ref`` and ``head_ref`` are set only by the change feed, which keys its resolved bases on them.
+    That endpoint carries no head and no base; on a ``pytorchbot`` repo the scan's files read checks the
+    base of such a PR whose author no catch-all rule names, and a catch-all author's is judged by the
+    author alone; on a ``gate`` repo its base is unproven, so the scan reads it live. ``stack_trunk`` is
+    the trunk of the GitHub-native stack the listing's payload names (None: none named). ``head_ref`` is
+    set only by the change feed, which keys its resolved bases on ``head_sha``, ``base_ref`` and ``head_ref``.
     """
 
     repo: str
@@ -80,21 +76,11 @@ class OpenPR:
     labels: tuple[str, ...] = ()
     base_ref: str | None = None
     head_ref: str | None = None
-
-
-class _ListedRefs(NamedTuple):
-    head: _PRHead
-    base: _PRRef
-    raw_data: Mapping[str, object]
+    stack_trunk: str | None = None
 
 
 def _lowered(authors: Iterable[str]) -> frozenset[str]:
     return frozenset(author.lower() for author in authors)
-
-
-def _listed_base_accepted(pr: _PullRequest) -> bool:
-    # PyGithub's raw_data completes a listed PR with one GET each; _rawData is the list payload as received.
-    return accepts_base(_ListedRefs(pr.head, pr.base, pr._rawData))
 
 
 def _to_open_pr(pr: _ListedPR, repo: str, cohort: frozenset[str], pull: _PullRequest | None) -> OpenPR | None:
@@ -114,8 +100,10 @@ def _to_open_pr(pr: _ListedPR, repo: str, cohort: frozenset[str], pull: _PullReq
         url=pr.html_url,
         head_sha=pull.head.sha if pull is not None else None,
         updated_at=naive_utc(updated_at) if updated_at is not None else None,
-        base_accepted=_listed_base_accepted(pull) if pull is not None else None,
+        base_accepted=listed_base_accepted(pull) if pull is not None else None,
         labels=tuple(label.name for label in pr.labels),
+        base_ref=pull.base.ref if pull is not None else None,
+        stack_trunk=extract_stack_trunk(pull._rawData) if pull is not None else None,
     )
 
 
@@ -156,7 +144,7 @@ def list_reverted_prs(client: _IssueClient, repo: str, authors: Iterable[str]) -
 
     One issues-endpoint listing per label in ``REVERTED_LABELS``. The endpoint matches a label
     case-insensitively, as the guard does. Its payload carries each PR's author, labels,
-    ``updated_at`` and draft flag but no head or base, so ``head_sha`` and ``base_accepted`` are None.
+    ``updated_at`` and draft flag but no head or base, so ``head_sha``, ``base_accepted`` and ``base_ref`` are None.
     """
     cohort = _lowered(authors)
     repo_obj = client.get_repo(repo)
@@ -221,8 +209,9 @@ def select_listing(
     also takes GitHub's open ``Reverted`` PRs (``fetch_reverted``, read before any base read so a rate
     limit there cannot stop it, as a GitHub fast tick does), so a label whose webhook never reached the
     feed still reaches the revert guard this tick; only the feed's own unknown bases are resolved
-    (``resolve_unknown_bases``). A full listing forgets every accepted base kept, so each is read live
-    again at least once per full tick.
+    (``pr_bases.resolve_unknown_bases``), and none on a ``gate`` repo (``strict_base``), whose unproven bases
+    the scan's ``Authority`` reads live. A full listing forgets every accepted base kept, so each is read
+    live again at least once per full tick.
     """
     if memory is None:
         return TickListing(full_tick=True)
@@ -236,13 +225,17 @@ def select_listing(
         feed = read_feed(entry.repo, authors, listed_at - window)
         if feed is not None:
             reverted = fetch_reverted()
-            prs = resolve_unknown_bases(
-                feed.prs,
-                memory=memory,
-                fetch_pr=fetch_pr,
-                failed=failed,
-                cancel_event=cancel_event,
-                resolve_trunk_for_pr=resolve_trunk_for_pr,
+            prs = (
+                feed.prs
+                if entry.strict_base
+                else resolve_unknown_bases(
+                    feed.prs,
+                    memory=memory,
+                    fetch_pr=fetch_pr,
+                    failed=failed,
+                    cancel_event=cancel_event,
+                    resolve_trunk_for_pr=resolve_trunk_for_pr,
+                )
             )
             return TickListing(full_tick=False, feed=_with_reverted(prs, reverted), event_counts=feed.event_counts)
         full_tick = memory.full_tick_due(listed_at)
@@ -274,72 +267,6 @@ def _kind(full_tick: bool) -> str:
     return "full tick" if full_tick else "fast tick"
 
 
-def resolve_unknown_bases(
-    prs: list[OpenPR],
-    *,
-    memory: ScanMemory,
-    fetch_pr: Callable[[int], _BasedPR],
-    failed: list[int],
-    cancel_event: threading.Event,
-    resolve_trunk_for_pr: ResolveTrunkForPR | None = None,
-) -> list[OpenPR]:
-    """``prs`` with each unknown ``base_accepted`` judged on the live PR by ``merge_authz.accepts_base``.
-
-    A PR whose read fails, or is skipped once a rate limit tripped ``cancel_event``, is dropped from the
-    listing and recorded in ``failed``: kept with its author and an unknown base, a catch-all author
-    would be dispatched with its base never checked, and kept without its author it would read as
-    revocable on a transient error. A rate limit also trips ``cancel_event``.
-
-    A PR listed with the head SHA, base ref and head ref of an earlier accepted read reuses that answer
-    from ``memory`` without a read. Only an accepted base is kept, and only when the live PR's head SHA,
-    base ref and head ref are the ones listed: a refusal is read live again on every feed tick, since a
-    native stack's trunk can move onto main without changing the PR's own key, and a live PR that moved
-    since the feed listed it is not kept under the listing's lagging key; a cache miss drops the
-    PR's earlier answer. ``memory`` keeps answers only for the PRs in ``prs`` whose base the feed left
-    unknown. ``resolve_trunk_for_pr`` finds a native stack's trunk the live PR's payload lacks; a lookup
-    that raises counts as a failed read.
-    """
-    resolved: list[OpenPR] = []
-    for open_pr in prs:
-        if open_pr.base_accepted is not None:
-            resolved.append(open_pr)
-            continue
-        key = _base_key(open_pr)
-        if key is not None and memory.base_accepted(open_pr.number, key):
-            resolved.append(dataclasses.replace(open_pr, base_accepted=True))
-            continue
-        memory.forget_base(open_pr.number)
-        if cancel_event.is_set():
-            logger.warning("PR #%d: base read skipped after a rate limit; not listed this tick", open_pr.number)
-            failed.append(open_pr.number)
-            continue
-        try:
-            live = fetch_pr(open_pr.number)
-            resolve = None if resolve_trunk_for_pr is None else resolve_trunk_for_pr(open_pr.number)
-            accepted = accepts_base(live, resolve)
-        except IterationTimeout:
-            raise
-        except Exception as exc:
-            if is_rate_limit_error(exc):
-                cancel_event.set()
-            logger.error(
-                "failed to read the base of PR #%d; not listed this tick: %s", open_pr.number, exc, exc_info=True
-            )
-            failed.append(open_pr.number)
-            continue
-        if accepted and key is not None and key == (live.head.sha, live.base.ref, live.head.ref):
-            memory.remember_base(open_pr.number, key)
-        resolved.append(dataclasses.replace(open_pr, base_accepted=accepted))
-    memory.keep_bases({open_pr.number for open_pr in prs if open_pr.base_accepted is None})
-    return resolved
-
-
-def _base_key(open_pr: OpenPR) -> tuple[str, str, str] | None:
-    if open_pr.head_sha is None or open_pr.base_ref is None or open_pr.head_ref is None:
-        return None
-    return open_pr.head_sha, open_pr.base_ref, open_pr.head_ref
-
-
 def candidate_numbers(
     client: Github,
     *,
@@ -350,19 +277,34 @@ def candidate_numbers(
     cutoff: datetime | None,
     fetch_updated: FetchUpdatedFn,
     listed: list[OpenPR] | None = None,
-) -> tuple[list[int], dict[int, datetime | None], dict[int, tuple[str, ...]], dict[int, str], dict[int, str | None]]:
-    """Return the candidate PR numbers with their ``updated_at``, labels, author, and head.
+    strict_base: bool = False,
+) -> tuple[
+    list[int],
+    dict[int, datetime | None],
+    dict[int, tuple[str, ...]],
+    dict[int, str],
+    dict[int, str | None],
+    frozenset[int],
+]:
+    """Return the candidate PR numbers with their ``updated_at``, labels, author, head, and proven bases.
 
     ``listed``, the change feed's PRs, is used as it is; otherwise with no ``cutoff`` the listing is full
     (``fetch``) and with one it is fast (``fetch_updated``). The ``--pr`` path has no listing to read
     labels, an author or a head from, so it returns none: the one caller that needs labels
-    (``revert_guard``) fetches that single PR's, and the PR's author and authority come from its gate. A
-    PR listed on a base ``merge_authz.accepts_base`` refuses is still a candidate but gets no author, so
-    the scan treats it as shadow.
+    (``revert_guard``) fetches that single PR's, and the PR's author and authority come from its gate.
+
+    On a ``pytorchbot`` repo a PR listed on a base ``merge_authz.accepts_base`` refuses is still a
+    candidate but gets no author, so the scan treats it as shadow; a PR listed with no base (the issues
+    endpoint) keeps its author, as its base is judged on a live read: the scan's files read, and the
+    verdict's eligibility check before any approval. The proven set is empty there.
+
+    Under ``strict_base`` (a ``gate`` repo) every listed PR keeps its author, and the proven set holds the
+    PRs listed on ``main`` or in a GitHub-native stack whose trunk is ``main`` (``pr_bases.base_proven``);
+    ``authority.Authority`` reads every other PR's base live before it judges the author.
     """
     if pr is not None:
         logger.info("targeting single PR #%d in %s", pr, repo)
-        return [pr], {}, {}, {}, {}
+        return [pr], {}, {}, {}, {}, frozenset()
     if listed is not None:
         open_prs = listed
         tick = "ClickHouse fast tick"
@@ -373,14 +315,19 @@ def candidate_numbers(
         open_prs = fetch_updated(client, repo, authors, cutoff)
         tick = f"fast tick, updated since {cutoff:%Y-%m-%d %H:%M:%S} UTC"
     logger.info("found %d open PR(s) from %d author(s) in %s (%s)", len(open_prs), len(authors), repo, tick)
+    refused = {open_pr.number for open_pr in open_prs if base_refused(open_pr, strict_base=strict_base)}
+    proven = frozenset(open_pr.number for open_pr in open_prs if strict_base and base_proven(open_pr))
     for open_pr in open_prs:
         logger.debug("open PR #%d by %s: %s (%s)", open_pr.number, open_pr.author, open_pr.title, open_pr.url)
-        if open_pr.base_accepted is False:
+        if open_pr.number in refused:
             logger.info("PR #%d by %s: base not accepted", open_pr.number, open_pr.author)
+        elif strict_base and open_pr.number not in proven:
+            logger.info("PR #%d by %s: listed base unproven; read live", open_pr.number, open_pr.author)
     return (
         [open_pr.number for open_pr in open_prs],
         {open_pr.number: open_pr.updated_at for open_pr in open_prs},
         {open_pr.number: open_pr.labels for open_pr in open_prs},
-        {open_pr.number: open_pr.author for open_pr in open_prs if open_pr.base_accepted is not False},
+        {open_pr.number: open_pr.author for open_pr in open_prs if open_pr.number not in refused},
         {open_pr.number: open_pr.head_sha for open_pr in open_prs},
+        proven,
     )

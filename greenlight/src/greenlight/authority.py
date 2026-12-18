@@ -2,11 +2,13 @@
 
 ``eligible_rule`` asks ``cohort.assess_coverage`` about one PR and logs the answer. ``Authority``
 answers eligibility and ``shadow_for_pr`` for one pass, lazily and at most once per PR: a listed PR
-is eligible when the listing did not show a base trymerge refuses and one valid merge rule naming its
-author covers every file it changes. ``eligible`` picks who is fingerprinted; ``revocable`` picks
-conclusively ineligible PRs whose live approval may be dismissed; ``shadow`` is the stamp, which a
-repo in shadow mode (``forced_shadow``) puts on every PR. A catch-all author and a PR nobody asks
-about cost no GitHub call; any other author costs one files read. The scan therefore never dispatches
+is eligible when its base passes the repo's rule and one valid merge rule naming its author covers every
+file it changes. ``eligible`` picks who is fingerprinted; ``revocable`` picks conclusively ineligible PRs
+whose live approval may be dismissed; ``shadow`` is the stamp, which a repo in shadow mode
+(``forced_shadow``) puts on every PR. On a ``pytorchbot`` repo the listing judges the base, and on a
+``safety: gate`` repo a base the listing did not prove (``pr_bases.base_proven``) is read live first, for
+every author. A catch-all author on a judged or proven base and a PR nobody asks about cost no GitHub
+call; any other author costs one PR read, which its files read reuses. The scan therefore never dispatches
 a review the verdict would record as shadow, though the verdict (``author_eligibility.has_eligible_author``)
 still decides authority at the reviewed head. ``Authority`` also answers the stamp for a REVERTED
 row, the one row that denies, keeping it visible on every recorded PR, and it defers a candidate
@@ -23,7 +25,7 @@ from greenlight import cohort
 from greenlight.constants import MAX_DIFF_FILES
 from greenlight.github_client import is_rate_limit_error
 from greenlight.guards import IterationTimeout
-from greenlight.merge_authz import accepts_base, changed_files
+from greenlight.merge_authz import accepts_base_for, changed_files
 
 if TYPE_CHECKING:
     import threading
@@ -74,16 +76,21 @@ def eligible_rule(
 class Authority:
     """The scan's eligibility and ``shadow_for_pr``: a PR is shadow when forced or when its author is not eligible.
 
-    ``authors`` maps each listed PR to its author, except a PR listed on a base trymerge refuses
-    (``pr_listing.candidate_numbers``); a number outside it is not eligible. ``target`` seeds the
+    ``authors`` maps each listed PR to its author, except a PR listed on a base the repo's rule refuses
+    (``pr_listing.candidate_numbers``); a number outside it is not eligible. ``strict_base`` (a ``gate``
+    repo) holds every PR to the strict rule (``merge_authz.accepts_base_for``: ``main``, or a GitHub-native
+    stack whose trunk is ``main``, on a repo whose default branch is ``main``). A PR outside
+    ``proven_bases`` (the listing proved its base) is read live before its coverage is assessed, whatever
+    its author, and the same read serves its files; a refused base makes it firmly ineligible and
+    ``refused_for_base``. ``target`` seeds the
     ``--pr`` gate's answer, which is never re-judged. A PR whose files read fails is ineligible and
     undetermined, and recorded in ``failed`` so the pass still fails; a rate limit also trips
     ``cancel_event``, after which reads are skipped and the PR is undetermined and ``abandoned``
     instead. An empty listing, or one whose count disagrees with the PR's, is ineligible but
     inconclusive. Ineligibility keeps a PR out of fingerprint and dispatch; only ``revocable`` lets
     the caller dismiss its approval, and ``forced_shadow`` never makes an eligible PR revocable.
-    ``resolve_trunk_for_pr`` finds a native stack's trunk the PR's payload lacks; a lookup that
-    raises fails the files read.
+    ``resolve_trunk_for_pr`` finds a native stack's trunk the PR's payload lacks; a read or lookup that
+    raises leaves the PR undetermined, as a failed files read does.
     """
 
     def __init__(
@@ -97,11 +104,16 @@ class Authority:
         recorded: Collection[int],
         target: Target | None = None,
         forced_shadow: bool = False,
+        strict_base: bool = False,
         resolve_trunk_for_pr: ResolveTrunkForPR | None = None,
+        proven_bases: Collection[int] = (),
     ) -> None:
         self._rules = rules
+        self._proven = frozenset(proven_bases)
+        self._base_refused: set[int] = set()
         self._resolve_trunk_for_pr = resolve_trunk_for_pr
         self._forced_shadow = forced_shadow
+        self._strict_base = strict_base
         self._authors = dict(authors)
         self._fetch_pr = fetch_pr
         self._failed = failed
@@ -140,6 +152,10 @@ class Authority:
         """
         return not self.eligible(number) and number not in self._unrevocable
 
+    def refused_for_base(self, number: int) -> bool:
+        """Whether a live read under ``strict_base`` found the PR on a base the strict rule refuses."""
+        return number in self._base_refused
+
     def assessed_head(self, number: int) -> str | None:
         """The head the PR's files were judged at, or None when no files decided it."""
         return self._heads.get(number)
@@ -177,25 +193,43 @@ class Authority:
         return kept
 
     def _decide(self, number: int) -> bool:
+        read: list[_FilesPR] = []
+        resolve = None if self._resolve_trunk_for_pr is None else self._resolve_trunk_for_pr(number)
+
+        def live() -> _FilesPR:
+            if not read:
+                if self._cancel_event.is_set():
+                    raise _ReadSkipped
+                pr = self._fetch_pr(number)
+                self._heads[number] = pr.head.sha
+                read.append(pr)
+            return read[0]
+
         def files() -> tuple[str, ...] | None:
-            if self._cancel_event.is_set():
-                raise _ReadSkipped
-            pr = self._fetch_pr(number)
-            self._heads[number] = pr.head.sha
-            resolve = None if self._resolve_trunk_for_pr is None else self._resolve_trunk_for_pr(number)
-            changed = changed_files(pr, resolve)
+            pr = live()
+            changed = changed_files(pr, resolve, strict=self._strict_base)
             # Past MAX_DIFF_FILES or on a refused base the PR is firmly ineligible; only an empty
             # listing or one that disagrees with GitHub's own count leaves its files unknown.
-            if changed is None and pr.changed_files <= MAX_DIFF_FILES and accepts_base(pr, resolve):
-                self._unrevocable.add(number)
+            if changed is None:
+                accepted = accepts_base_for(pr, strict=self._strict_base, resolve_trunk=resolve)
+                if not accepted and self._strict_base:
+                    self._base_refused.add(number)
+                if accepted and pr.changed_files <= MAX_DIFF_FILES:
+                    self._unrevocable.add(number)
             return changed
 
         try:
+            if self._strict_base and number not in self._proven:
+                pr = live()
+                if not accepts_base_for(pr, strict=True, resolve_trunk=resolve):
+                    logger.info("PR #%d: its base %r is not accepted", number, pr.base.ref)
+                    self._base_refused.add(number)
+                    return True
             rule = eligible_rule(number, self._authors[number], self._rules, files)
         except IterationTimeout:
             raise
         except _ReadSkipped:
-            logger.info("PR #%d: files read skipped after a rate limit; not dispatched this pass", number)
+            logger.info("PR #%d: PR read skipped after a rate limit; not dispatched this pass", number)
             self._abandoned.add(number)
         except Exception as exc:
             if is_rate_limit_error(exc):

@@ -159,6 +159,8 @@ jobs:
       contents: read
       pull-requests: read
       id-token: write
+    outputs:
+      base_ref: ${{ steps.diff.outputs.base_ref }}
     env:
       # Wall-clock budget the budget-reminder hook paces the model against, in minutes.
       # The hook itself only ever reads the absolute epochs derived below, so the step
@@ -220,6 +222,7 @@ jobs:
           role-duration-seconds: 3600
 
       - name: Produce PR diff pinned to head_sha
+        id: diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
@@ -239,6 +242,8 @@ jobs:
             exit 1
           fi
           echo "Base ref: $base_ref   Head SHA: $HEAD_SHA"
+          # The record job compares it with the live base (the verdict command's --base-ref).
+          echo "base_ref=$base_ref" >>"$GITHUB_OUTPUT"
           # gh >= 2.97.0 refuses a non-JSON body containing ESC (0x1B) even when stdout is
           # redirected (CVE-2026-64654). The sink here is a file read by the model as data,
           # so the sequences it guards against reach no interactive terminal.
@@ -899,6 +904,7 @@ jobs:
         env:
           PYTORCH_GREENLIGHT_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          BASE_REF: ${{ needs.review.outputs.base_ref }}
         run: |
           set -euo pipefail
           uv run --project greenlight greenlight verdict \
@@ -906,6 +912,7 @@ jobs:
             --pr "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" \
             --eval-hash "$EVAL_HASH" \
+            --base-ref "$BASE_REF" \
             --verdict-file /tmp/greenlight-verdict.json \
             --bot-login "$BOT_LOGIN" \
             --agent-job-url "$RUN_URL" \

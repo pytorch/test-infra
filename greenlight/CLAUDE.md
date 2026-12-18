@@ -114,10 +114,12 @@ One valid merge rule must name the author and cover every file the PR changes (o
 `write_permission` repo, the author must be a User with write access, or maintain with
 `minimum_role: maintain`, modelled as one catch-all rule so it covers every file with no files read),
 and the PR must be on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a
-GitHub-native stack's whose trunk is `main`, matched by branch names. The `--pr` gate and the verdict
+GitHub-native stack's whose trunk is `main`, matched by branch names; on a `safety: gate` repo, `main`
+or a GitHub-native stack on it, never ghstack (`merge_authz.accepts_base_for`, GATE.md). The `--pr` gate and the verdict
 (`author_eligibility.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
 scan checks the same rule before it dispatches (`authority.Authority`): the base from the listing
-(`pr_listing`) and, for an author no catch-all rule names, one files read per PR per pass. A review it
+(`pr_listing`, `pr_bases`; on a gate repo a base the listing cannot prove gets one live read first) and,
+for an author no catch-all rule names, one files read per PR per pass. A review it
 dispatches is still recorded shadow after a retarget, a push past that head or a `--pr` race. A failed
 read leaves the PR undetermined and an inconclusive listing (empty, or a count mismatch) decides
 nothing: neither is dispatched or dismissed. Over 200 files is ineligible. A dismissal also needs the PR
@@ -125,7 +127,8 @@ still at the head its files were judged at. Any other non-draft PR the scan list
 revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a
 `LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** when the repo's config is not served and `active` (`mode: shadow`,
-`mode: off`, or safety-only), by the verdict's record-time downgrade, `verdict --shadow`, a local
+`mode: off`, or safety-only), by the verdict's record-time downgrade (eligibility, and on a `gate` repo its
+rules check and App login: GATE.md), `verdict --shadow`, a local
 `--allow-untrusted-author` run, or the revert guard: a `REVERTED` row, which can only deny, is
 non-shadow on a PR that already has a recorded row and follows the PR's eligibility otherwise. A
 shadow verdict is never approved and always dismisses any prior greenlight approval; every shadow
@@ -157,7 +160,10 @@ back over HTTP through `https://hud.pytorch.org/api/greenlight/pr_state` and gat
 comments and reviews, and from scheme 7 the PR description normalized by `pr_hash.normalize_pr_body`
 (ghstack's stack list, `ghstack-source-id:` and `Differential Revision:` lines, pytorchbot's
 `cc @...` line and the `@diff-train-skip-merge` marker line removed), so an edited description is
-reviewed again.
+reviewed again; on a `safety: gate` repo it also covers the PR's base branch, so a retarget is.
+A repo without pytorchbot (`safety: gate`) is guarded instead by a required workflow pinned by an org
+ruleset (`greenlight-gate.yml`, `gate_check.py`) and the scan's approval-backing check, which runs before
+`review.run()` (`approval_backing.py`, GATE.md).
 
 Add new logic inside `review.run()`, which **must keep raising on
 failure** (it does not catch). The CLI runs the `review` phase
@@ -190,7 +196,8 @@ token scoped to the repo and the dispatch repo, and run one scan on the one-shot
 single-instance lock and both hang-guard layers off (`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`;
 the watchdog's `os._exit` is wrong under Lambda), under a soft deadline (`guards.ScanDeadline`)
 and a capped scan's per-PR pipeline (`scan_pipeline`) instead: README "Deployment". Each repo's
-tick memory (kept fingerprints, a drain's progress), config ETag and eligibility snapshot live in
+tick memory (kept fingerprints, a drain's progress, a gate repo's approval-backing memory), config ETag
+and eligibility snapshot live in
 the DynamoDB table `PYTORCH_GREENLIGHT_STATE_TABLE` between invocations, and one rate limit seen
 by any worker latches every repo's GitHub requests until it resets (`quota`). A CLI one-shot keeps
 nothing between runs and always lists in full.

@@ -7,11 +7,12 @@ import dataclasses
 import functools
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from greenlight import drci_poke, repo_config, repo_scan, verdict
+from greenlight import drci_poke, gate_check, repo_config, repo_scan, verdict
 from greenlight.config import Config
 from greenlight.constants import (
     BOT_LOGIN_SUFFIX,
@@ -41,6 +42,16 @@ logger = logging.getLogger(__name__)
 _SCAN_MEMORY: dict[str, ScanMemory] = {}
 _ELIGIBILITY_CACHES: repo_scan.EligibilityCaches = {}
 _STACK_RESOLVER = NativeStackResolver()
+# The review workflow's own check on the base branch name it diffs against.
+_REF_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+_BASE_REF_RE = re.compile(f"[{_REF_CHARS}][{_REF_CHARS}./-]*")
+
+
+def _base_ref(value: str) -> str:
+    """``--base-ref``: empty, or a plain ref name as the review workflow accepts it."""
+    if value and (_BASE_REF_RE.fullmatch(value) is None or ".." in value):
+        raise argparse.ArgumentTypeError(f"not a plain ref name: {value!r}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,8 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
             "minus bots and greenlight itself), read each PR's latest recorded state, and dispatch "
             "the review workflow for new or changed PRs whose author is eligible under the repo's "
             "configured eligibility source (one valid merge_rules.yaml rule covering every changed "
-            "file, or a write_permission minimum_role holder) on a base trymerge accepts, the same "
-            "rule a verdict needs to carry authority. Requires PYTORCH_GREENLIGHT_GITHUB_TOKEN and "
+            "file, or a write_permission minimum_role holder) on a base the repo's rule accepts (on a "
+            "safety: gate repo, main or a GitHub-native stack whose trunk is main, never ghstack), the "
+            "same rule a verdict needs to carry authority. Requires "
+            "PYTORCH_GREENLIGHT_GITHUB_TOKEN and "
             f"CLICKHOUSE_* read credentials. The repo must have a GreenLight config at {REPO_CONFIG_PATH} "
             "(pytorch/pytorch has a built-in one), read from its default branch every scan; its mode "
             "decides what the scan does (REPOS.md)."
@@ -117,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "LOCAL USE ONLY: waive the eligibility requirement on the --pr target, reviewing it even "
             "when the author is not eligible under the repo's configured eligibility source "
-            "(merge_rules.yaml or write_permission), or trymerge refuses its base. Eligibility is still "
+            "(merge_rules.yaml or write_permission), or its base is not accepted. Eligibility is still "
             "resolved and still decides shadow, so such a PR is reviewed in shadow and never approved "
             "(never exposed as a workflow input)"
         ),
@@ -139,6 +152,15 @@ def build_parser() -> argparse.ArgumentParser:
     verdict_parser.add_argument("--pr", type=int, required=True, help="pull-request number")
     verdict_parser.add_argument("--head-sha", required=True, help="expected PR head SHA at evaluation time")
     verdict_parser.add_argument("--eval-hash", default="", help="land-guard fingerprint to store verbatim")
+    verdict_parser.add_argument(
+        "--base-ref",
+        type=_base_ref,
+        default="",
+        help=(
+            "base branch the review diffed against; a safety: gate repo's LAND requires it and approves only "
+            "while the PR's base is still it"
+        ),
+    )
     verdict_parser.add_argument(
         "--status",
         choices=sorted(verdict.VERDICT_STATUSES),
@@ -200,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument(
         "--repo", type=validate_repo, required=True, help="owner/name of the repository the file belongs to"
     )
+    gate_check.add_parser(subparsers)
     return parser
 
 
@@ -276,6 +299,7 @@ def _run_verdict(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
         run_id=args.run_id,
         shadow=args.shadow,
         dry_run=args.dry_run,
+        base_ref=args.base_ref or None,
     )
     try:
         verdict.run(request, config)
@@ -294,6 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_drci_poke(args, parser)
     if args.command == "check-config":
         return _run_check_config(args)
+    if args.command == "gate-check":
+        return gate_check.run(args)
     try:
         config = _config_from_args(args)
         configure_logging(config.log_level)

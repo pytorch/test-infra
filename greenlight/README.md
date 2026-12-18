@@ -217,7 +217,8 @@ it into `misc.greenlight_pr_state` — the command never writes ClickHouse direc
 repo's `.github/greenlight/config.yml` and checks its live GitHub identity ([REPOS.md](REPOS.md)),
 failing closed with no row if either check fails; unless `--shadow` or non-active/safety-only,
 [the record-time eligibility check](TRUSTED_AUTHORS.md) decides shadow next (failing closed too);
-after the row, a `LAND` approves, or dismisses if shadow, and a non-shadow verdict sets its
+after the row, a `LAND` approves (pinned to the reviewed head, and on a gate repo re-read: [GATE.md](GATE.md)), or
+dismisses if shadow, and a non-shadow verdict sets its
 [`GL/*` label](STATUS_LABELS.md). Markers (`CANCELLED`, `FAILED`, `AI_REVIEW_STARTED`) emit the row
 without failing closed on config reads. The model's message is asked for as a short markdown outline
 (see "How the verdict message is rendered") and secret-scrubbed once before reaching the row and
@@ -703,7 +704,15 @@ drops rows.
 
 ### Land-time verification
 
-The land-time gate lives on `pytorch/pytorch`, not in this repo. `.github/scripts/greenlight_guard.py`,
+Two enforcement paths exist, one per `safety` value ([REPOS.md](REPOS.md)). A `safety: gate` repo,
+which has no pytorchbot, merges on GitHub's own required approvals: there a required workflow kept in
+this repo (`.github/workflows/greenlight-gate.yml`, `greenlight gate-check`), pinned by an organization
+ruleset, holds the merge while GreenLight's approval stands on a commit other than the PR's head, and the
+scan's approval-backing check dismisses any approval neither the ledger backs nor the gate holds on.
+[GATE.md](GATE.md) describes it, its activation checks and its onboarding. The rest of this section is
+the `pytorchbot` path.
+
+The `pytorchbot` land-time gate lives on `pytorch/pytorch`, not in this repo. `.github/scripts/greenlight_guard.py`,
 called from `trymerge.py`, decides on every merge whether the commit about to land is one
 greenlight actually reviewed; `.github/scripts/greenlight_ledger.py` is the client that reads the
 recorded state, and `.github/scripts/greenlight_preflight.py` refuses early on PRs greenlight
@@ -760,7 +769,7 @@ All gates must pass before a change is complete.
 src/greenlight/
   __init__.py      # package exports (Config, __version__)
   __main__.py      # `python -m greenlight` entry point
-  cli.py           # CLI parsing (review + verdict + drci-poke + check-config subcommands), dispatch, exit codes
+  cli.py           # CLI parsing (review + verdict + drci-poke + check-config + gate-check subcommands), dispatch, exit codes
   lambda_handler.py # AWS Lambda entry point: the scheduled planner and the per-repo worker scan (see REPOS.md)
   lambda_state.py  # the Lambda worker's scan memory and eligibility snapshot save and seed
   discovery.py     # the Lambda planner's configured-repo discovery: installation repos whose config gives them work
@@ -768,9 +777,9 @@ src/greenlight/
   stack_lookup.py  # a live PR's native-stack trunk when GET /pulls/{n} lacks `stack`: GraphQL, then the head-branch listing, sticky for 3h
   quota.py         # the shared GitHub rate-limit guard every Lambda worker client goes through
   runner.py        # run_forever(): resilient daemon loop; execute_once(): one-shot phase run
-  review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke; review_finish.py fingerprints, dispatches, labels and posts recheck refusals; raises on failure
+  review.py        # scan evaluation-cohort PRs: list, read state, revert guard, ineligible revoke (+ review_support.py); review_finish.py fingerprints, dispatches, labels, posts recheck refusals; raises on failure
   repo_config.py, repo_scan.py, review_finish.py, drain.py, snapshot_cache.py # per-repo config, scan and drain: see REPOS.md's "Modules"
-  pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed
+  pr_listing.py    # pick and run a tick's listing: full, fast from GitHub (recently updated, plus open Reverted-labelled PRs), or the ClickHouse change feed; pr_bases.py: their bases
   change_feed.py   # a change_source: clickhouse repo's fast-tick candidates from HUD's webhook tables, or None to fall back to GitHub
   scan_memory.py   # per-repo tick state: last full tick start, kept fingerprint results, resolved feed bases, last readable settings and their ETag, and `off` drain progress; serializable for the Lambda
   fingerprint_cache.py # one listing tick's view of the kept fingerprint results: lookup, keep, store, flush, commit
@@ -784,7 +793,7 @@ src/greenlight/
   review_gate.py   # detect PRs a human already decided, so the scan skips fingerprint + dispatch
   revert_guard.py  # permanently exclude reverted PRs: revoke greenlight's approval, record the REVERTED row
   ineligible_approvals.py # revoke greenlight's approval on a listed PR that is no longer eligible
-  merge_authz.py   # resolve merge_rules.yaml: the authorized-login set (the fingerprint comment allowlist) and each rule's approvers and trymerge file patterns; test a PR's base as trymerge does; list a PR's changed files
+  merge_authz.py   # resolve merge_rules.yaml: the authorized-login set (the fingerprint comment allowlist) and each rule's approvers and trymerge file patterns; test a PR's base as trymerge does, or as a gate repo's rule; list a PR's changed files
   state.py         # read a PR's latest recorded state from misc.greenlight_pr_state (deliberately shadow-unfiltered), and, for the GL/* labels, the non-shadow rows pytorch's land gate reads
   state_emit.py    # build and emit a state row to S3 for replicator ingestion; single source of the row schema and object key
   decision.py      # decide which scanned PRs need a (re-)dispatch (new/changed vs. in-flight AI_REVIEW_STARTED)
@@ -799,6 +808,11 @@ src/greenlight/
   drci_poke.py     # ask Dr. CI to rebuild one PR's comment (drci-poke subcommand and the scan's dispatch poke); swallows its own failures
   github_client.py # GitHub PR access: build clients, read fingerprint inputs + post verdict actions
   github_types.py  # structural (Protocol) contracts the GitHub client speaks
+  approvals.py     # greenlight's own reviews: live approvals, the gate's predicate, the conditional review reader, dismissals
+  gate_check.py    # `greenlight gate-check`: the poll the gate workflow runs (GATE.md)
+  gate_rules.py    # whether a gate repo's branch rules enforce the gate
+  land_approval.py # the record job's approval: pinned to the reviewed head; on a gate repo re-read and re-given after a push (GATE.md)
+  approval_backing.py # a gate repo's scan check: dismiss approvals neither the ledger backs nor the gate holds on (backing_judge.py, backing_reads.py, backing_memory.py)
   clickhouse_client.py # ClickHouse connection helper for the service's read (SELECT) queries
   pr_hash.py       # eval_hash land-guard: deterministic PR fingerprint hash
   config.py        # PYTORCH_GREENLIGHT_* environment configuration

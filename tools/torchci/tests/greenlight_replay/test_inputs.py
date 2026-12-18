@@ -474,6 +474,7 @@ class DiffStepBaseRefTest(unittest.TestCase):
             gh.write_text(FAKE_GH)
             gh.chmod(0o755)
             calls = root / "calls"
+            outputs = root / "github_output"
             script = self.script.replace(CI_DIFF_PATH, str(root / "pr.diff"))
             completed_run = subprocess.run(
                 ["bash", "-e", "-c", script],
@@ -484,11 +485,13 @@ class DiffStepBaseRefTest(unittest.TestCase):
                     "GH_CALLS": str(calls),
                     "PR_NUMBER": str(PR_NUMBER),
                     "HEAD_SHA": HEAD_SHA,
+                    "GITHUB_OUTPUT": str(outputs),
                 },
                 capture_output=True,
                 check=False,
             )
             made = calls.read_text().splitlines() if calls.exists() else []
+            self.outputs = outputs.read_text().splitlines() if outputs.exists() else []
             return completed_run, made
 
     def test_a_plain_ref_name_reaches_the_compare_url(self):
@@ -498,6 +501,7 @@ class DiffStepBaseRefTest(unittest.TestCase):
                 self.assertEqual(completed_run.returncode, 0, completed_run.stderr)
                 endpoint = f"repos/pytorch/pytorch/compare/{name}...{HEAD_SHA}"
                 self.assertEqual(calls, [endpoint])
+                self.assertEqual(self.outputs, [f"base_ref={name}"])
 
     def test_any_other_name_fails_the_step_before_the_compare_unechoed(self):
         for locale in self.LOCALES:
@@ -508,6 +512,7 @@ class DiffStepBaseRefTest(unittest.TestCase):
                     self.assertEqual(calls, [])
                     self.assertIn(b"::error::", completed_run.stdout)
                     self.assertNotIn(b"Base ref:", completed_run.stdout)
+                    self.assertEqual(self.outputs, [])
 
     def test_the_step_accepts_exactly_what_git_ref_pattern_accepts(self):
         for name in self.ACCEPTED + self.REFUSED + ("A9_x.y-z/w", "x.", "x//y"):

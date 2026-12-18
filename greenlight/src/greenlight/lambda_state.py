@@ -24,21 +24,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# A DynamoDB item holds at most 400 KB; a memory encoding above this is saved without its fingerprints.
+# A DynamoDB item holds at most 400 KB; a memory encoding above this drops its caches (ScanMemory.bounded_bytes).
 MAX_MEMORY_BYTES = 350_000
 
 
 def serialize_memory(repo: str, memory: ScanMemory, *, mark_full_tick_at: datetime | None = None) -> bytes:
-    """``memory``'s encoding for ``repo``'s state item, without its kept fingerprints when too large.
+    """``memory``'s encoding for ``repo``'s state item, without its caches when too large (``bounded_bytes``).
 
     ``mark_full_tick_at`` is stored as the last full tick's start instead of the memory's; ``memory`` itself
     is never changed, so the running tick keeps its fingerprint results either way.
     """
-    data = memory.to_bytes(mark_full_tick_at=mark_full_tick_at)
-    if len(data) > MAX_MEMORY_BYTES:
-        logger.warning("Scan memory of %s is %d bytes; saving it without its kept fingerprints", repo, len(data))
-        data = memory.to_bytes(include_fingerprints=False, mark_full_tick_at=mark_full_tick_at)
-    return data
+    return memory.bounded_bytes(MAX_MEMORY_BYTES, name=repo, mark_full_tick_at=mark_full_tick_at)
 
 
 def seed_eligibility(

@@ -9,7 +9,12 @@ reports for the repo
 (the exact canonical name, public, default branch ``main``: ``accepts_base`` judges bases against
 ``main``, so a repo on another default branch would get no reviews), and then drains it when its mode
 is ``off`` or runs ``review.run`` on it otherwise: whole when served, only its safety work when
-safety-only. A repo whose settings give no entry (no file, a refused file, an unreadable one), or one
+safety-only. With a ``ScanMemory``, a ``gate`` entry that is not off first runs the approval-backing check
+(``backs_approvals``, ``approval_backing``, with the scan's ``stack_resolver``, which the review gets too), its errors
+the scan's, and checkpoints the memory after it; an
+``active`` one whose check could not read its branch rules, or found GreenLight's gate not enforced, gets only
+its safety work (``dispatch_refusal``), the refusal an error. Every other entry forgets the check's memory
+(``ScanMemory.clear_backing``). A repo whose settings give no entry (no file, a refused file, an unreadable one), or one
 that fails a live check, gets no work at all. Every problem the settings carry fails the scan, after
 the work they still allow ran.
 """
@@ -18,10 +23,12 @@ from __future__ import annotations
 
 import functools
 import logging
+import time
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, assert_never
 
-from greenlight import drain, github_client, merge_authz, review, writers
-from greenlight.constants import REPO_CONFIG_PATH, TARGET_BRANCH, validate_repo
+from greenlight import approval_backing, drain, github_client, merge_authz, review, writers
+from greenlight.constants import BACKING_DEADLINE, REPO_CONFIG_PATH, TARGET_BRANCH, validate_repo
+from greenlight.guards import IterationTimeout
 from greenlight.repo_config import is_primary, read_settings, read_settings_cached
 from greenlight.scan_memory import ScanMemory
 from greenlight.snapshot_cache import SnapshotCache
@@ -31,12 +38,14 @@ if TYPE_CHECKING:
 
     from github import Github
 
+    from greenlight.approval_backing import BackingReport
     from greenlight.config import Config
     from greenlight.github_types import IdentityClient
     from greenlight.guards import ScanDeadline
     from greenlight.merge_authz import MergeRulesSnapshot
     from greenlight.repo_config import Eligibility, MinimumRole, RepoEntry, Settings
     from greenlight.review_finish import BuildClient
+    from greenlight.stack_lookup import NativeStackResolver
 
     EligibilityKey = tuple[str, Eligibility, MinimumRole]
     EligibilityCaches = dict[EligibilityKey, SnapshotCache[Github, MergeRulesSnapshot]]
@@ -159,6 +168,61 @@ def _raise_any(repo: str, errors: list[str]) -> None:
         _raise(repo, errors)
 
 
+def backs_approvals(entry: RepoEntry) -> bool:
+    """Whether ``entry`` runs the approval-backing check as safety work: a ``gate`` entry that is not off."""
+    return entry.safety == "gate" and entry.mode != "off"
+
+
+def dispatch_refusal(entry: RepoEntry, report: BackingReport | None) -> str | None:
+    """Why ``entry`` gets only its safety work this scan, or None.
+
+    Only an ``active`` gate entry is refused: when its backing ``report`` (None: the check did not finish) has no
+    rules answer, or says GreenLight's gate is not enforced on it.
+    """
+    if entry.safety != "gate" or entry.mode != "active":
+        return None
+    rules = None if report is None else report.rules
+    if rules is None:
+        return "only the safety work runs this scan: GreenLight's gate rules could not be read"
+    if not rules.enforced:
+        return (
+            f"only the safety work runs this scan: GreenLight's gate is not enforced on {entry.repo}: "
+            f"{'; '.join(rules.problems)}"
+        )
+    return None
+
+
+def _check_backing(
+    config: Config,
+    entry: RepoEntry,
+    memory: ScanMemory,
+    errors: list[str],
+    *,
+    run_backing: Callable[..., BackingReport],
+    deadline: ScanDeadline | None,
+    **check_kwargs: Any,
+) -> BackingReport | None:
+    """Run ``entry``'s approval-backing check, its report's errors added to ``errors``; None when it raised.
+
+    It starts no read ``BACKING_DEADLINE`` from now, nor past ``deadline``'s eligibility cutoff (None: no soft
+    deadline), on that deadline's clock.
+    """
+    monotonic = time.monotonic if deadline is None else deadline.monotonic
+    limit = monotonic() + BACKING_DEADLINE.total_seconds()
+    if deadline is not None:
+        limit = min(limit, deadline.authority_at)
+    try:
+        report = run_backing(config, entry=entry, memory=memory, deadline=limit, monotonic=monotonic, **check_kwargs)
+    except IterationTimeout:
+        raise
+    except Exception as exc:
+        logger.error("%s: the approval-backing check failed: %s", entry.repo, exc, exc_info=True)
+        errors.append(f"the approval-backing check failed: {exc}")
+        return None
+    errors.extend(report.errors)
+    return report
+
+
 def _read_settings(client: Github, repo: str, memory: ScanMemory | None) -> Settings:
     """``repo``'s settings; with ``memory``, read on its cached ETag and bytes. The new ones are stored back,
     and the settings too unless unreadable."""
@@ -189,10 +253,12 @@ def scan_repo(
     get_identity: Callable[[Github, str], RepoIdentity] = fetch_identity,
     run_review: Callable[..., None] = review.run,
     run_drain: Callable[..., drain.DrainReport] = drain.drain,
+    run_backing: Callable[..., BackingReport] = approval_backing.check,
     build_eligibility_github: Callable[[str], Github] | None = None,
     on_memory_checkpoint: Callable[[ScanMemory], None] | None = None,
     deadline: ScanDeadline | None = None,
     on_eligibility_checkpoint: Callable[[], None] | None = None,
+    stack_resolver: NativeStackResolver | None = None,
     **review_kwargs: Any,
 ) -> None:
     """Scan ``repo`` once as its config says.
@@ -200,9 +266,11 @@ def scan_repo(
     ``memories`` is None for ``--pr``; ``review_kwargs`` go to ``review.run``. ``build_eligibility_github``,
     when given, builds every eligibility refresh's client from the token, the primary's included; without it
     ``eligibility_client`` picks. ``on_memory_checkpoint`` gets the memory once a drain it held is cleared,
-    before any review: what it raises stops the scan. ``deadline`` is the scan's soft deadline, handed to the
-    review and the drain (None: no deadline). ``on_eligibility_checkpoint`` is called each time the review
-    has resolved its eligibility snapshot, so the caller can persist a refreshed one early.
+    and after an approval-backing check, before any review: what it raises stops the scan. ``deadline`` is the
+    scan's soft deadline, handed to the review and the drain and bounding the backing check (None: no deadline).
+    ``on_eligibility_checkpoint`` is called each time the review has resolved its eligibility snapshot, so the
+    caller can persist a refreshed one early. ``stack_resolver`` looks up native stacks for both the backing
+    check and the review.
     """
     validate_repo(repo)
     token = config.github_token
@@ -228,6 +296,7 @@ def scan_repo(
         if memory is None:
             logger.warning("%s is off: --pr reviews nothing", repo)
         else:
+            memory.clear_backing()
             report = run_drain(
                 config, repo=repo, memory=memory, bot_login=bot_login, build_github=build_github, deadline=deadline
             )
@@ -240,6 +309,27 @@ def scan_repo(
         memory.clear_drain()
         if drained and on_memory_checkpoint is not None:
             on_memory_checkpoint(memory)
+    optional = settings.served
+    if memory is not None and backs_approvals(entry):
+        backing = _check_backing(
+            config,
+            entry,
+            memory,
+            errors,
+            run_backing=run_backing,
+            deadline=deadline,
+            bot_login=bot_login,
+            build_github=build_github,
+            stack_resolver=stack_resolver,
+        )
+        if on_memory_checkpoint is not None:
+            on_memory_checkpoint(memory)
+        if (refusal := dispatch_refusal(entry, backing)) is not None:
+            logger.error("%s: %s", repo, refusal)
+            errors.append(refusal)
+            optional = False
+    elif memory is not None:
+        memory.clear_backing()
     cache = eligibility_cache(eligibility_caches, entry, config.merge_rules_ttl_seconds)
     if build_eligibility_github is None:
         build_eligibility_client = eligibility_client(entry, token)
@@ -255,13 +345,14 @@ def scan_repo(
     run_review(
         config,
         entry=entry,
-        optional=settings.served,
+        optional=optional,
         pr=pr,
         bot_login=bot_login,
         build_github=build_github,
         resolve_merge_rules=resolve_merge_rules,
         memory=memory,
         deadline=deadline,
+        stack_resolver=stack_resolver,
         **review_kwargs,
     )
     _raise_any(repo, errors)

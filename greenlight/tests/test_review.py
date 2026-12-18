@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 import queue
@@ -40,6 +41,7 @@ from greenlight.constants import (
     STATUS_LAND,
     STATUS_NO_LAND,
     STATUS_REVERTED,
+    TARGET_BRANCH,
     TARGET_REPO,
 )
 from greenlight.guards import IterationTimeout, ScanDeadline
@@ -107,6 +109,7 @@ def _open_pr(
     labels: tuple[str, ...] = (),
     author: str = "albanD",
     base_accepted: bool | None = True,
+    base_ref: str | None = TARGET_BRANCH,
 ) -> OpenPR:
     return OpenPR(
         repo=TARGET_REPO,
@@ -118,6 +121,7 @@ def _open_pr(
         updated_at=updated_at,
         base_accepted=base_accepted,
         labels=labels,
+        base_ref=base_ref,
     )
 
 
@@ -140,8 +144,14 @@ class _FakeHead:
 
 
 @dataclass(frozen=True)
+class _FakeBaseRepo:
+    default_branch: str = "main"
+
+
+@dataclass(frozen=True)
 class _FakeRef:
     ref: str
+    repo: _FakeBaseRepo = field(default_factory=_FakeBaseRepo)
 
 
 @dataclass(frozen=True)
@@ -280,6 +290,8 @@ def _run_scan(
     head_refs: dict[int, str] | None = None,
     base_refs: dict[int, str] | None = None,
     stack_trunks: dict[int, str] | None = None,
+    reread_base_refs: dict[int, str] | None = None,
+    stack_resolver: Any = None,
     bot_login: str = "",
     config_kwargs: dict[str, object] | None = None,
     reverted: frozenset[int] = frozenset(),
@@ -398,6 +410,9 @@ def _run_scan(
         if error is not None:
             raise error
         trunk = stack_trunks.get(number)
+        base_ref = base_refs.get(number, "main")
+        if reread_base_refs is not None and number in reread_base_refs and pr_fetches.count(number) > 1:
+            base_ref = reread_base_refs[number]
         return _FakePR(
             number,
             _FakeHead(f"headsha{number}", head_refs.get(number, "feature-branch")),
@@ -405,7 +420,7 @@ def _run_scan(
             files=files.get(number, ()),
             files_error=files_errors.get(number),
             files_read=files_fetched,
-            base=_FakeRef(base_refs.get(number, "main")),
+            base=_FakeRef(base_ref),
             raw_data={} if trunk is None else {"stack": {"base": {"ref": trunk}}},
             labels=tuple(_FakeLabel(name) for name in live_labels.get(number, ())),
         )
@@ -481,6 +496,7 @@ def _run_scan(
             resolve_merge_rules=fake_resolve_merge_rules,
             now=clock or (lambda: now),
             memory=memory,
+            stack_resolver=stack_resolver,
             deadline=deadline,
         )
 
@@ -2229,7 +2245,8 @@ def test_run_resolves_the_rules_once_and_threads_the_authorized_set_to_fingerpri
 def test_default_fingerprint_forwards_to_fingerprint_pr(monkeypatch):
     captured: dict[str, object] = {}
 
-    def fake_fingerprint_pr(client, repo, pr_number, *, authorized_logins, allow_skip, skip_on_approval):
+    def fake_fingerprint_pr(client, repo, pr_number, *, authorized_logins, allow_skip, skip_on_approval, include_base):
+        captured["include_base"] = include_base
         captured["client"] = client
         captured["repo"] = repo
         captured["pr_number"] = pr_number
@@ -2250,6 +2267,17 @@ def test_default_fingerprint_forwards_to_fingerprint_pr(monkeypatch):
     # allow_skip is always True; skip_on_approval is forwarded verbatim from the caller.
     assert captured["allow_skip"] is True
     assert captured["skip_on_approval"] is True
+    assert captured["include_base"] is False
+
+
+def test_a_gate_repo_fingerprints_the_base_and_a_pytorchbot_repo_does_not():
+    gate = review.fingerprint_for(_VISION, review._default_fingerprint)
+    assert isinstance(gate, functools.partial)
+    assert gate.func is review._default_fingerprint
+    assert gate.keywords == {"include_base": True}
+    assert review.fingerprint_for(BUILTIN_PYTORCH, review._default_fingerprint) is review._default_fingerprint
+    custom = lambda *_args: ("h", _HASH_A)  # noqa: E731
+    assert review.fingerprint_for(_VISION, custom) is custom
 
 
 def test_utcnow_is_naive_utc():
@@ -2549,7 +2577,7 @@ def test_pr_target_gate_refuses_any_author_on_a_base_trymerge_refuses(make_confi
     assert scan.files_fetched == []
     assert scan.fingerprinted == []
     assert scan.dispatched == []
-    assert f"--pr 5 by {author}: trymerge refuses its base" in caplog.text
+    assert f"--pr 5 by {author}: its base {pr_refs['base_refs'][5]!r} is not accepted" in caplog.text
 
 
 @pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
@@ -3984,6 +4012,215 @@ def test_a_repo_whose_status_comment_is_greenlights_is_never_poked(make_config):
     assert scan.poked == []
     assert scan.repos_seen == {"pytorch/vision"}
     assert [row[0] for row in scan.emitted] == ["pytorch/vision"]
+
+
+@pytest.mark.parametrize(
+    "pr_refs",
+    [
+        pytest.param({"head_refs": {5: "gh/carol/7/head"}, "base_refs": {5: "gh/carol/7/base"}}, id="ghstack"),
+        pytest.param(
+            {"base_refs": {5: "carol/part-1"}, "stack_trunks": {5: "release/2.9"}}, id="native-stack-on-another-trunk"
+        ),
+    ],
+)
+def test_a_gate_repos_pr_target_gate_refuses_a_ghstack_or_a_stack_on_another_trunk(make_config, caplog, pr_refs):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_VISION,
+            pr=5,
+            fingerprints={5: ("headsha5", _HASH_A)},
+            author=_SCOPED_AUTHOR,
+            files={5: (_DOCS_FILE,)},
+            **pr_refs,
+        )
+
+    # GitHub lands a native stack onto its trunk, and nothing on a gate repo lands a ghstack.
+    assert (scan.files_fetched, scan.fingerprinted, scan.dispatched) == ([], [], [])
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: its base {pr_refs['base_refs'][5]!r} is not accepted" in caplog.text
+
+
+def test_a_gate_repos_pr_target_gate_admits_a_pr_in_a_native_stack_on_main(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+        base_refs={5: "carol/part-1"},
+        stack_trunks={5: "main"},
+    )
+
+    assert scan.files_fetched == [5]
+    assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_a_gate_repos_pr_target_gate_admits_a_pr_on_main(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+    )
+
+    assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_a_gate_repos_listing_reads_each_unproven_base_live_whatever_the_author(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[
+            _open_pr(1),
+            _open_pr(2, base_ref="gh/albanD/1/base"),
+            _open_pr(3, base_accepted=None, base_ref=None),
+            replace(_open_pr(4, base_ref="albanD/part-1"), stack_trunk="main"),
+            _open_pr(5, base_ref="albanD/part-1"),
+        ],
+        fingerprints={n: (f"headsha{n}", _HASH_A) for n in range(1, 6)},
+        base_refs={2: "gh/albanD/1/base", 4: "albanD/part-1", 5: "albanD/part-1"},
+        stack_trunks={4: "main", 5: "main"},
+    )
+
+    # The catch-all author's PRs listed on main (1) or in a native stack on main (4) cost no read; every
+    # other base is read live before the author is judged: a ghstack (2) is refused, the issues-endpoint
+    # PR on main (3) and the stack whose trunk only the live read shows on main (5) are accepted.
+    assert sorted(set(scan.pr_fetches)) == [2, 3, 5]
+    assert sorted(scan.fingerprinted) == [1, 3, 4, 5]
+    assert sorted(scan.dispatch_shadow) == [(1, False), (3, False), (4, False), (5, False)]
+
+
+def test_a_gate_repos_catch_all_author_on_a_refused_live_base_loses_greenlights_approval(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, base_ref="albanD/part-1", updated_at=_FRESH)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        base_refs={1: "albanD/part-1"},
+        stack_trunks={1: "release/2.9"},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.fingerprinted == []
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_gate_repos_failed_live_base_read_is_undetermined_and_keeps_greenlights_approval(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, base_ref="albanD/part-1", updated_at=_FRESH)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        get_pr_errors={1: RuntimeError("boom")},
+        bot_login=_APP_BOT,
+        raises=RuntimeError,
+    )
+
+    assert scan.dismissals == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
+
+
+def test_a_gate_repos_base_refused_pr_whose_base_is_accepted_on_the_fresh_read_keeps_its_approval(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, base_ref="albanD/part-1", updated_at=_FRESH)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        base_refs={1: "albanD/part-1"},
+        reread_base_refs={1: "main"},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.pr_fetches == [1, 1]
+    assert scan.dismissals == []
+
+
+class _SpyResolver:
+    """Records which lookup the scan builds per PR: ``for_pr`` (pytorchbot) or ``gate.for_pr`` (gate)."""
+
+    def __init__(self, trunk: str | None, asked: list[tuple[str, int]], name: str = "parent") -> None:
+        self._trunk = trunk
+        self._asked = asked
+        self._name = name
+        self.gate = self if name == "gate" else _SpyResolver(trunk, asked, "gate")
+
+    def for_pr(self, _client: object, _repo: str, number: int) -> Callable[[object], str | None]:
+        self._asked.append((self._name, number))
+        return lambda _pr: self._trunk
+
+
+@pytest.mark.parametrize(("entry", "lookup"), [(_VISION, "gate"), (BUILTIN_PYTORCH, "parent")])
+def test_the_scan_looks_up_a_native_stacks_trunk_through_the_resolver_its_repos_rule_needs(make_config, entry, lookup):
+    asked: list[tuple[str, int]] = []
+    scan = _run_scan(
+        make_config,
+        entry=entry,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR, base_ref="carol/part-1", base_accepted=True)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,)},
+        base_refs={1: "carol/part-1"},
+        stack_resolver=_SpyResolver("main", asked),
+    )
+
+    assert {name for name, _number in asked} == {lookup}
+    assert scan.dispatch_shadow == [(1, False)]
+
+
+def test_a_gate_repos_file_ineligible_pr_is_dismissed_without_a_base_recheck(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR, updated_at=_FRESH)],
+        fingerprints={},
+        author=_SCOPED_AUTHOR,
+        files={1: (_TORCH_FILE,)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        reread_base_refs={1: "release/2.9"},
+        bot_login=_APP_BOT,
+    )
+
+    # Only a PR refused on its base is re-judged before its dismissal; a file-ineligible one is not.
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_pytorchbot_repos_base_refused_pr_is_dismissed_without_a_base_recheck(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR, updated_at=_FRESH)],
+        fingerprints={},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        base_refs={1: _REFUSED_BASE},
+        reread_base_refs={1: "main"},
+        bot_login=_APP_BOT,
+    )
+
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_gate_repos_files_read_refuses_a_pr_retargeted_off_main_after_the_listing(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR), _open_pr(2, author=_SCOPED_AUTHOR)],
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,), 2: (_DOCS_FILE,)},
+        head_refs={2: "gh/carol/7/head"},
+        base_refs={2: "gh/carol/7/base"},
+    )
+
+    assert scan.files_fetched == [1]
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, False)]
 
 
 def test_safety_only_runs_the_revert_guard_and_the_revoke_and_nothing_optional(make_config):

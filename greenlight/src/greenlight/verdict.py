@@ -11,28 +11,33 @@ command emits a gzipped single-line JSONEachRow row to a fixed local path (the r
 uploads it to ``s3://gha-artifacts/``, where the clickhouse-replicator-s3 path ingests it into
 ``misc.greenlight_pr_state``) and then updates GitHub with a defanged copy of the message. Both LAND
 and NO_LAND upsert one canonical verdict comment -- edited in place across runs, found by a hidden
-marker and restricted to greenlight's own account (``bot_login``); LAND additionally posts an
-approving review unless the verdict is shadow or greenlight already holds a live approval on the PR,
-and NO_LAND additionally dismisses greenlight's own prior approval (both matched by ``bot_login``).
-A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's settings read from its own
-``.github/greenlight/config.yml`` on its default branch (``repo_config``) are safety-only or not
-``active``, or ``author_eligibility.has_eligible_author`` finds that the entry's eligibility source
-(a valid merge rule covering every changed file, or write permission) does not qualify its author,
-or finds the PR off the reviewed head or on a base trymerge refuses; a failed check fails the
-command before the row is written, after a NO_LAND has already dismissed. A shadow verdict carries
-no authority, and that is absolute rather than forward-looking: no approving review is ever posted
-for one, any prior greenlight approval is dismissed on the LAND path as well as the NO_LAND one,
-and the row is stamped ``shadow`` so neither Dr. CI nor the merge gate reads it.
+marker and restricted to greenlight's own account (``bot_login``); a LAND that is not shadow
+additionally approves the PR through ``land_approval`` (pinned to the reviewed head, on a ``pytorchbot``
+repo left as it is when greenlight's counted review is already an approval, on a ``gate`` repo withdrawn when a
+re-read finds the PR moved), and NO_LAND additionally dismisses greenlight's own prior approval
+(both matched by ``bot_login``). A LAND or NO_LAND is shadow when ``--shadow`` is passed, the repo's
+settings read from its own ``.github/greenlight/config.yml`` on its default branch (``repo_config``) are
+safety-only or not ``active``, on a ``gate`` repo a LAND that ``land_approval.gate_backs`` refuses (a
+``bot_login`` other than ``approvals.GREENLIGHT_LOGIN``, the account the merge gate judges, or branch
+rules that do not enforce the gate), or when ``author_eligibility.has_eligible_author`` finds that the
+entry's eligibility source (a valid merge rule covering every changed file, or write permission) does
+not qualify its author, or finds the PR off the reviewed head or on a base the entry's safety refuses;
+a failed check fails the command before the row is written, after a NO_LAND has already dismissed. An
+authoritative LAND on a ``gate`` repo fails there too, with nothing posted, when the record job names no reviewed
+base (``--base-ref``) or the PR's base is no longer it: with no row recorded, the scan reviews the PR again. A
+shadow verdict carries no authority, and that is absolute rather than forward-looking: no approving
+review is ever posted for one, any prior greenlight approval is dismissed on the LAND path as well as
+the NO_LAND one, and the row is stamped ``shadow`` so neither Dr. CI nor the merge gate reads it.
 Withholding a new approval would not take back one collected while the PR was eligible, and a live
 approval is authority whatever the row says. The row is authoritative, so the comment upsert is
 best-effort on every path (a failed write is logged and swallowed); the LAND approving review and
 the NO_LAND dismissal are the merge gate and stay load-bearing -- they raise on failure. An
 authoritative LAND or NO_LAND also makes that verdict's ``GL/*`` label the PR's only one
 (``verdict_labels``), best-effort too, unless the PR is closed, has moved off the reviewed head or
-carries ``Reverted``. MARKER statuses (CANCELLED / FAILED / AI_REVIEW_STARTED) always emit the row
-and, when a ``bot_login`` and token are both present, best-effort upsert that same canonical comment
-to show the run as in-progress (AI_REVIEW_STARTED) or not-completed (CANCELLED / FAILED). The
-command never writes to ClickHouse directly.
+carries ``Reverted``, or ``land_approval`` withdrew the LAND's approval. MARKER statuses (CANCELLED /
+FAILED / AI_REVIEW_STARTED) always emit the row and, when a ``bot_login`` and token are both present,
+best-effort upsert that same canonical comment to show the run as in-progress (AI_REVIEW_STARTED) or
+not-completed (CANCELLED / FAILED). The command never writes to ClickHouse directly.
 
 A LAND or NO_LAND on a repo with no valid settings, or whose file cannot be read, fails the command
 with no row (a NO_LAND still dismisses first); a marker never fails on that read (``repo_config.marker_entry``).
@@ -54,6 +59,7 @@ from greenlight import (
     comment_format,
     constants,
     github_client,
+    land_approval,
     redact,
     repo_config,
     repo_scan,
@@ -61,6 +67,7 @@ from greenlight import (
     verdict_input,
     verdict_labels,
 )
+from greenlight.author_eligibility import STACK_RESOLVER
 from greenlight.author_eligibility import has_eligible_author as has_eligible_author
 from greenlight.constants import ALLOWED_REASONS, STATUS_LAND, STATUS_NO_LAND, TERMINAL_STATUSES, VERDICT_STATUSES
 
@@ -75,12 +82,6 @@ if TYPE_CHECKING:
 __all__ = ["ALLOWED_REASONS", "VERDICT_STATUSES", "VerdictRequest", "run"]
 
 logger = logging.getLogger(__name__)
-
-_SUPERSEDED_MESSAGE = "Superseded by a newer greenlight verdict."
-
-# The APPROVE review is the merge gate; its body is intentionally empty so it adds no text on
-# top of the canonical verdict comment, which already states the outcome.
-_LAND_REVIEW_BODY = ""
 
 # Fixed paths are the contract with the record workflow, which `aws s3 cp`s the row file
 # to the bucket-relative key. Constant on purpose; tests inject a fake emit instead.
@@ -102,6 +103,7 @@ class VerdictRequest:
     run_id: int | None = None
     shadow: bool = False
     dry_run: bool = False
+    base_ref: str | None = None
 
 
 def _utcnow() -> datetime:
@@ -225,15 +227,18 @@ def _run_marker(
 
 
 def _dismiss_prior_approvals(request: VerdictRequest, pr: VerdictPR) -> None:
-    dismissed = github_client.dismiss_prior_greenlight_approvals(
-        pr, bot_login=request.bot_login, message=_SUPERSEDED_MESSAGE
-    )
-    if dismissed:
-        logger.info(
-            "dismissed %d prior greenlight approval(s) on %s#%d", len(dismissed), request.repo, request.pr_number
+    land_approval.dismiss_prior(pr, repo=request.repo, number=request.pr_number, bot_login=request.bot_login)
+
+
+def _require_reviewed_base(request: VerdictRequest, pr: VerdictPR) -> None:
+    """Raise unless ``pr`` is on the reviewed base: a recorded LAND matches its eval hash, so no review would rerun."""
+    where = f"{request.repo}#{request.pr_number}"
+    if not request.base_ref:
+        raise ValueError(f"{where}: a gate repo's LAND needs the reviewed base (--base-ref); no row is recorded")
+    if pr.base.ref != request.base_ref:
+        raise RuntimeError(
+            f"{where}: the base moved after the review, {request.base_ref!r} -> {pr.base.ref!r}; no row is recorded"
         )
-    else:
-        logger.info("no prior greenlight approval to dismiss on %s#%d", request.repo, request.pr_number)
 
 
 def _run_full(
@@ -279,17 +284,30 @@ def _run_full(
     # keeps a shadow request, or a repo not served and active, from resolving eligibility at all. The
     # lookup is handed the reviewed head, not the live one, but its file listing is not pinned to a
     # SHA: a push and a push-back (A->B->A) inside the listing window, seconds for a large PR, pass
-    # both head checks while the listing may reflect B.
-    shadow = not _authoritative(request, entry, served) or not has_eligible_author(
-        token,
-        request.repo,
-        request.pr_number,
-        request.head_sha,
-        author,
-        eligibility=entry.eligibility,
-        minimum_role=entry.minimum_role,
-        author_type=author_type,
+    # both head checks while the listing may reflect B. A gate repo's login and rules are checked before
+    # it, so nothing slow sits between the lookup's PR read and the approval.
+    shadow = (
+        not _authoritative(request, entry, served)
+        or (
+            status == STATUS_LAND
+            and entry.safety == "gate"
+            and not land_approval.gate_backs(token, request.repo, bot_login=request.bot_login)
+        )
+        or not has_eligible_author(
+            token,
+            request.repo,
+            request.pr_number,
+            request.head_sha,
+            author,
+            eligibility=entry.eligibility,
+            minimum_role=entry.minimum_role,
+            author_type=author_type,
+            strict_base=entry.strict_base,
+        )
     )
+    if status == STATUS_LAND and entry.safety == "gate" and not shadow:
+        pr = github_client.get_pr(client, request.repo, request.pr_number)
+        _require_reviewed_base(request, pr)
     key = _emit_payload(request, status, reason, message, shadow=shadow, now=now, emit=emit, new_emit_id=new_emit_id)
     logger.info("emitted %s verdict payload for %s#%d -> %s", status, request.repo, request.pr_number, key)
     job_url = request.agent_job_url or request.eval_job_url
@@ -301,6 +319,7 @@ def _run_full(
         request.run_id,
         comment_format.report_url(request.repo, request.pr_number, request.head_sha),
     )
+    labelled = not shadow
     if status == STATUS_LAND:
         if shadow:
             logger.info(
@@ -315,12 +334,22 @@ def _run_full(
             # the repo, so an approval collected while the PR was eligible is still authority --
             # withholding a new one does not take the old one back.
             _dismiss_prior_approvals(request, pr)
-        elif github_client.has_live_greenlight_approval(pr, bot_login=request.bot_login):
-            logger.info("already approved %s#%d; skipping re-approval", request.repo, request.pr_number)
-        else:
-            github_client.post_review(pr, event=github_client.REVIEW_EVENT_APPROVE, body=_LAND_REVIEW_BODY)
-            logger.info("approved %s#%d", request.repo, request.pr_number)
-    if not shadow:
+        elif not land_approval.approve(
+            client,
+            pr,
+            repo=request.repo,
+            number=request.pr_number,
+            head_sha=request.head_sha,
+            bot_login=request.bot_login,
+            gate=entry.safety == "gate",
+            reviewed_base=request.base_ref,
+            stack_resolver=STACK_RESOLVER,
+        ):
+            labelled = False
+            logger.warning(
+                "greenlight withdrew its approval of %s#%d; not labelling it", request.repo, request.pr_number
+            )
+    if labelled:
         verdict_labels.label_verdict(pr, status, reviewed_head=request.head_sha, number=request.pr_number)
     _best_effort_upsert(request, config, body, entry=entry, shadow=shadow, build_github=build_github, pr=pr)
 

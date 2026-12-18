@@ -365,6 +365,17 @@ def test_base_accepted_is_known_only_for_main_ghstack_heads_and_native_stacks_on
     assert feed is not None
     assert feed.prs[0].base_accepted is expected
     assert (feed.prs[0].base_ref, feed.prs[0].head_ref) == (base_ref, head_ref)
+    assert feed.prs[0].stack_trunk == (stack_base_ref or None)
+
+
+@pytest.mark.parametrize(("stack_base_ref", "trunk"), [("main", "main"), ("release/2.11", "release/2.11"), ("", None)])
+def test_each_pr_carries_its_stack_trunk_with_an_empty_one_read_as_none(stack_base_ref, trunk):
+    client = _client(open=[_pr(7, base_ref="feature-1", head_ref="feature-2", stack_base_ref=stack_base_ref)])
+
+    feed = _read(client)
+
+    assert feed is not None
+    assert feed.prs[0].stack_trunk == trunk
 
 
 def test_event_counts_cover_listed_prs_and_default_to_zero():

@@ -44,7 +44,9 @@ mode: shadow                  # shadow | active | off
   row); `greenlight` has GreenLight post its own comment. Shadow rows get no GreenLight comment on
   any repo.
 - `safety`: `pytorchbot` relies on pytorchbot's trymerge reading the ledger at land time
-  (`greenlight_guard.py`); `gate` is for repos without pytorchbot.
+  (`greenlight_guard.py`); `gate` is for repos without pytorchbot: a required workflow and the
+  scan's approval-backing check keep GreenLight's approval to the commit it reviewed
+  ([GATE.md](GATE.md), which also holds the onboarding steps).
 - `eligibility`: whose PRs carry authority. `merge_rules` reads the repo's own
   `.github/merge_rules.yaml`; a missing or broken file fails that repo's scan, never falling back
   to anything else. `write_permission` counts every User account with push access to the repo
@@ -91,7 +93,8 @@ Every problem is logged and reported by the scan.
   a verbatim `!<...>` tag): no valid config needs one. A bare `<<` is a plain, unknown key. For any repo but
   `pytorch/pytorch` also: a field missing or outside its values; `pytorchbot` outside
   `constants.PYTORCHBOT_GUARDED_REPOS`; `drci` outside `constants.DRCI_STATUS_COMMENT_REPOS`;
-  `safety: gate` with `mode: active`, which this release cannot serve safely; `minimum_role` with
+  `safety: gate` with `mode: active` outside `constants.GATE_ACTIVE_REPOS` (a test-infra change under
+  GreenLight's code owners: [GATE.md](GATE.md)); `minimum_role` with
   any `eligibility` but `write_permission`; `change_source` outside its values; `full_tick_minutes`
   not an integer from 60 to 1440, or with any `change_source` but `clickhouse`. Only
   `minimum_role`, `change_source` and `full_tick_minutes` may be absent.
@@ -150,8 +153,8 @@ To make a repo `drci`, in this order:
 Before any work on the scan, and before recording a `LAND` or `NO_LAND` in `verdict` (after a
 `NO_LAND` has already dismissed prior approvals), GreenLight checks what GitHub reports for the repo
 (`GET /repos/{repo}`): the name must match the canonical `full_name` exactly, the repo must be
-public, and its default branch must be `main`, the base `merge_authz.accepts_base` judges PRs
-against. A repo failing one gets no work on that scan and no row from `verdict`, and the command
+public, and its default branch must be `main`, the base every repo's rule judges PRs against
+(`merge_authz.accepts_base_for`: on a `gate` repo, `main` or a GitHub-native stack on it). A repo failing one gets no work on that scan and no row from `verdict`, and the command
 fails.
 
 ## Where the config is read
@@ -195,8 +198,9 @@ limit any worker hits stops every repo's GitHub requests until it resets.
 - **shadow**: the scan reviews the same PRs, but every dispatch and marker row is shadow, and the
   verdict is shadow whatever the eligibility check says: no approval, any prior GreenLight approval
   dismissed, nothing Dr. CI or the land gate reads, no GreenLight comment. Existing approvals stay
-  until a PR is re-reviewed; draining them is `off`'s job. A safety-only repo makes the verdict
-  shadow too.
+  until a PR is re-reviewed; draining them is `off`'s job. On a `gate` repo the approval-backing check
+  also keeps running on the PRs with a ledger row ([GATE.md](GATE.md)). A safety-only repo makes the
+  verdict shadow too.
 - **off**: the scan dispatches nothing and drains (`drain.py`), below.
 
 ### Switching from shadow to active
@@ -262,7 +266,9 @@ eligibility source, one cache per repo, `eligibility` and `minimum_role`, kept f
 `PYTORCH_GREENLIGHT_MERGE_RULES_TTL_SECONDS` (600 s). A transient failure (a GitHub 5xx, a network
 error or timeout) serves the last eligibility snapshot for at most three TTLs; a broken or missing
 source, or a rate limit, fails the repo's scan at once. `--pr` rechecks share the caches but never
-the tick memory.
+the tick memory. A `gate` repo's approval-backing check keeps its own part of the repo's stored memory
+(`backing_memory.py`: what each PR was last read at, when each was last tried, the sweep and the waiting
+PRs); its rules are read on every scan, never cached.
 
 So a change to `merge_rules.yaml`, or to who holds a write_permission repo's minimum role, reaches
 the scan within the TTL rather than on the next tick. The record job's eligibility check reads the
@@ -274,15 +280,18 @@ cohort keeps an approval already given until it is dismissed by hand.
 
 - `repo_config.py`: reads and judges a repo's config file (`Settings`), for the scan, the verdict,
   the markers and `check-config`.
-- `repo_scan.py`: one repo's scan: its settings, the live checks, its eligibility cache, then a
-  review or a drain.
+- `repo_scan.py`: one repo's scan: its settings, the live checks, its eligibility cache, a gate
+  repo's approval-backing check, then a review or a drain.
 - `pr_listing.py`: which listing a tick runs (full, fast from GitHub, or the change feed) and the
-  listings themselves; `change_feed.py`: the ClickHouse change feed.
-- `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke);
+  listings themselves; `pr_bases.py`: each listed PR's base (accepted, proven on a gate repo, or read
+  live); `change_feed.py`: the ClickHouse change feed.
+- `review.py`: the scan's safety work (listing, state read, revert guard, ineligible revoke), with
+  `review_support.py` (its Dr. CI poke pool and LAND-tier stop);
   `review_finish.py`: its optional work (fingerprint fan-out, dispatch, label pass, refusals) and
   its error aggregation; `scan_pipeline.py`: a capped listing scan's per-PR pipeline (eligibility
   checks feeding the fingerprint pool, one dispatch thread dispatching as decisions come).
-- `drain.py`: the `off` drain; `scan_memory.py` keeps its progress between ticks.
+- `drain.py`: the `off` drain; `drain_pass.py`: one pass of it, its stored form and the stored-form
+  helpers; `scan_memory.py` keeps its progress between ticks.
 - `snapshot_cache.py`: the TTL cache each repo's eligibility source is read through.
 - `lambda_handler.py`: the scheduled planner and the per-repo worker, its lease and soft deadline
   sized from the invocation's remaining time; `lambda_state.py` saves and seeds its scan memory and
@@ -296,3 +305,10 @@ cohort keeps an approval already given until it is dismissed by hand.
   for the scan, and one author's role for the verdict.
 - `author_eligibility.py`: the verdict's live eligibility check (`has_eligible_author`), from either
   source.
+- The gate ([GATE.md](GATE.md)): `approvals.py`, GreenLight's review logic (live approvals, the
+  gate's predicate, the review reader, dismissals); `gate_check.py`, `greenlight gate-check`, the poll
+  the gate workflow runs; `gate_rules.py`, whether a gate repo's branch rules enforce the gate;
+  `land_approval.py`, the record job's approval (pinned, and on a gate repo re-read and re-given after a push) and its gate
+  check; `approval_backing.py`, a gate repo's scan check that dismisses every live approval neither the
+  ledger backs nor the gate holds on; `backing_judge.py`, its rules for one approval; `backing_reads.py`,
+  its reads in one scan; `backing_memory.py`, what it keeps between scans.

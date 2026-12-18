@@ -3,12 +3,15 @@
 Each scan lists the open PRs from ``cohort.evaluation_cohort`` (the merge_rules approvers), reads
 their latest recorded state from ClickHouse, fingerprints each PR whose author is eligible for it,
 and asks ``decision.decide`` whether to dispatch a review, skip it, or wait. A PR is eligible when
-it is based on ``main``, is a ghstack PR or is in a GitHub-native stack whose trunk is ``main``, and
-one valid merge rule naming its author covers every file it changes: the rule the verdict and the
-``--pr`` gate apply (see ``authority`` and TRUSTED_AUTHORS.md). The scan never fingerprints or
-dispatches any other PR; when a recent one is determined ineligible and its latest recorded row is a
-LAND, the scan dismisses greenlight's approval on it instead, writing no row. A PR whose files read
-failed or was skipped stays undetermined: never dismissed, never dispatched. The ``shadow`` stamp
+it is based on ``main``, is a ghstack PR or is in a GitHub-native stack whose trunk is ``main`` (on a
+``safety: gate`` repo: based on ``main`` or in a GitHub-native stack whose trunk is ``main``, its trunk
+looked up through ``stack_lookup.NativeStackResolver.gate``), and one valid merge rule naming its author
+covers every file it changes: the rule the verdict and the ``--pr`` gate apply (see ``authority`` and
+TRUSTED_AUTHORS.md). The scan never fingerprints or dispatches any other PR; when a recent one is
+determined ineligible and its latest recorded row is a LAND, the scan dismisses greenlight's approval
+on it instead, writing no row; on a ``gate`` repo a PR refused on its base is re-judged on the fresh
+read before the dismissal (``ineligible_approvals.base_recheck``). A PR whose files read failed or was
+skipped stays undetermined: never dismissed, never dispatched. The ``shadow`` stamp
 marks an ineligible ``--pr`` target reviewed under the local-only ``--allow-untrusted-author`` --
 never approved, never rendered, no Dr. CI poke -- and the REVERTED row of an ineligible PR with no
 recorded row; on a recorded PR the REVERTED row is always non-shadow, since it can only deny. A repo
@@ -48,7 +51,6 @@ one its files were read at is deferred to the next pass.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import functools
 import logging
 import threading
@@ -56,6 +58,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from greenlight import (
+    approvals,
     candidate_filter,
     change_feed,
     cohort,
@@ -63,6 +66,7 @@ from greenlight import (
     github_client,
     revert_guard,
     review_finish,
+    review_support,
     scan_pipeline,
     state,
     state_emit,
@@ -72,7 +76,7 @@ from greenlight import dispatch as dispatch_module
 from greenlight.authority import Authority, Target
 from greenlight.authz_gates import admit_target, requester_allowed
 from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, EXCLUDED_LABELS
-from greenlight.ineligible_approvals import revoke_ineligible_approvals
+from greenlight.ineligible_approvals import base_recheck, revoke_ineligible_approvals
 from greenlight.pr_listing import (
     candidate_numbers,
     default_fetch,
@@ -113,7 +117,13 @@ def _utcnow() -> datetime:
 
 
 def _default_fingerprint(
-    client: Github, repo: str, pr_number: int, authorized_logins: frozenset[str], skip_on_approval: bool
+    client: Github,
+    repo: str,
+    pr_number: int,
+    authorized_logins: frozenset[str],
+    skip_on_approval: bool,
+    *,
+    include_base: bool = False,
 ) -> FingerprintResult:
     # allow_skip is unconditional: a human-decided PR always short-circuits the fingerprint.
     # skip_on_approval varies by path so an approval skips the listing but never the recheck.
@@ -124,11 +134,15 @@ def _default_fingerprint(
         authorized_logins=authorized_logins,
         allow_skip=True,
         skip_on_approval=skip_on_approval,
+        include_base=include_base,
     )
 
 
-def _no_poke(_pr_number: int) -> None:
-    return None
+def fingerprint_for(entry: RepoEntry, fingerprint: FingerprintFn) -> FingerprintFn:
+    """``fingerprint``, covering the PR's base on a ``gate`` repo when it is the default one."""
+    if entry.strict_base and fingerprint is _default_fingerprint:
+        return functools.partial(_default_fingerprint, include_base=True)
+    return fingerprint
 
 
 def run(
@@ -158,7 +172,7 @@ def run(
     emit_reverted: Callable[..., None] = state_emit.emit_reverted,
     poke_drci: Callable[..., None] = drci_poke.poke,
     get_pr: Callable[[Github, str, int], VerdictPR] = github_client.get_pr,
-    dismiss_approvals: Callable[..., list[int]] = github_client.dismiss_prior_greenlight_approvals,
+    dismiss_approvals: Callable[..., list[int]] = approvals.dismiss_prior_greenlight_approvals,
     upsert_comment: Callable[..., None] = github_client.upsert_issue_comment,
     label_prs: Callable[[verdict_labels.LabelPass], None] = verdict_labels.label_listed_prs,
     resolve_merge_rules: Callable[[], MergeRulesSnapshot],
@@ -170,9 +184,10 @@ def run(
 ) -> None:
     """Run ``entry``'s safety work and, when ``optional`` is True, its optional work, raising on failure.
 
-    ``stack_resolver`` finds a native stack's trunk wherever a live PR's payload lacks it; without it
-    only the payload is read. ``deadline`` is the scan's soft deadline (None: none), and
-    ``on_progress_checkpoint`` saves a listing tick's memory during and after its fingerprints.
+    ``stack_resolver`` finds a native stack's trunk wherever a live PR's payload lacks it, through its
+    confirmed-answer ``gate`` child on a ``safety: gate`` repo; without it only the payload is read.
+    ``deadline`` is the scan's soft deadline (None: none), and ``on_progress_checkpoint`` saves a listing
+    tick's memory during and after its fingerprints.
     """
     repo = entry.repo
     if entry.mode == "off":
@@ -192,15 +207,16 @@ def run(
     with contextlib.ExitStack() as stack:
         client = build_github(token)
         stack.callback(github_client.close_client, client)
+        resolver = stack_resolver.gate if stack_resolver is not None and entry.strict_base else stack_resolver
         resolve_trunk_for_pr: ResolveTrunkForPR | None = (
-            None if stack_resolver is None else functools.partial(stack_resolver.for_pr, client, repo)
+            None if resolver is None else functools.partial(resolver.for_pr, client, repo)
         )
         target: Target | None = None
         if pr is not None:
             target = admit_target(
                 client,
                 pr,
-                repo=repo,
+                entry=entry,
                 rules=snapshot.rules,
                 get_pr=get_pr,
                 allow_untrusted_author=allow_untrusted_author,
@@ -232,15 +248,18 @@ def run(
             resolve_trunk_for_pr=resolve_trunk_for_pr,
         )
         full_tick = listing.full_tick
-        pr_numbers, updated_at_by_number, labels_by_number, authors_by_number, head_sha_by_number = candidate_numbers(
-            client,
-            repo=repo,
-            pr=pr,
-            authors=evaluable,
-            fetch=fetch,
-            cutoff=None if full_tick else listed_at - window,
-            fetch_updated=fetch_updated,
-            listed=listing.feed,
+        pr_numbers, updated_at_by_number, labels_by_number, authors_by_number, head_sha_by_number, proven = (
+            candidate_numbers(
+                client,
+                repo=repo,
+                pr=pr,
+                authors=evaluable,
+                fetch=fetch,
+                cutoff=None if full_tick else listed_at - window,
+                fetch_updated=fetch_updated,
+                listed=listing.feed,
+                strict_base=entry.strict_base,
+            )
         )
         states = read_state(repo, pr_numbers)
         evaluated_at = now()
@@ -253,9 +272,11 @@ def run(
             recorded=states.keys(),
             target=target,
             forced_shadow=entry.mode == "shadow",
+            strict_base=entry.strict_base,
             resolve_trunk_for_pr=resolve_trunk_for_pr,
+            proven_bases=proven,
         )
-        poke = _poke_submitter(entry, config, stack, poke_drci, deadline)
+        poke = review_support.poke_submitter(entry, config, stack, poke_drci, deadline)
         excluded = revert_guard.exclude_reverted(
             client,
             pr_numbers,
@@ -301,6 +322,9 @@ def run(
                 failed=failed,
                 cancel_event=cancel_event,
                 assessed_head=authority.assessed_head,
+                still_refused=base_recheck(authority.refused_for_base, resolve_trunk_for_pr)
+                if entry.strict_base
+                else None,
             )
             if optional and max_dispatches is None:
                 fingerprint_numbers = [number for number in recent if authority.eligible(number)]
@@ -311,7 +335,7 @@ def run(
                     recent,
                     states,
                     authority,
-                    stop=_land_tier_stop(deadline, optional=optional),
+                    stop=review_support.land_tier_stop(deadline, optional=optional),
                     listed_at=listed_at,
                     revoke=lambda number: revoke([number]),
                 )
@@ -347,7 +371,7 @@ def run(
             event_counts=listing.event_counts,
             cancel_event=cancel_event,
             poke=poke,
-            fingerprint=fingerprint,
+            fingerprint=fingerprint_for(entry, fingerprint),
             dispatch=dispatch,
             emit_dispatched=emit_dispatched,
             label_prs=label_prs,
@@ -360,33 +384,3 @@ def run(
             land_checked=land_checked,
         )
         review_finish.finish(prepared, optional=optional)
-
-
-def _land_tier_stop(deadline: ScanDeadline | None, *, optional: bool) -> Callable[[], bool] | None:
-    """When the LAND tier stops: a capped scan at the dispatch cutoff, a safety-only one at the poke cutoff."""
-    if deadline is None:
-        return None
-    if optional:
-        return deadline.dispatch_expired
-    return lambda: deadline.remaining_poke() <= 0.0
-
-
-def _poke_submitter(
-    entry: RepoEntry,
-    config: Config,
-    stack: contextlib.ExitStack,
-    poke_drci: Callable[..., None],
-    deadline: ScanDeadline | None,
-) -> Callable[[int], None]:
-    """The scan's Dr. CI poke for ``entry``: a no-op unless its status comment is Dr. CI's."""
-    if entry.status_comment != "drci":
-        return _no_poke
-    # drci_poke's configured delay covers the verdict path's gap between writing the row to /tmp
-    # and a later workflow step uploading it. Both emits have already PUT the object to S3
-    # before returning, so the wait buys nothing here and one such sleep per PR would multiply
-    # into the Lambda's function timeout.
-    poke_config = dataclasses.replace(config, drci_poke_delay_seconds=0.0)
-    # Entered on the ExitStack so the drain is __exit__-driven. AWS Lambda freezes the execution
-    # environment the instant the handler returns, so an unjoined poke thread would not finish
-    # here -- it would thaw and log its outcome inside some later invocation instead.
-    return stack.enter_context(drci_poke.poke_pool(entry.repo, poke_config, poke_drci, deadline=deadline))

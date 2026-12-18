@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/greenlight-tests.yml
       - .github/workflows/greenlight-pr-review.yml
+      - .github/workflows/greenlight-gate.yml
       - greenlight/**
       - .claude/hooks/greenlight/**
       # Holds the other side of the greenlight_pr_state column contract
@@ -28,6 +29,7 @@ on:
     paths:
       - .github/workflows/greenlight-tests.yml
       - .github/workflows/greenlight-pr-review.yml
+      - .github/workflows/greenlight-gate.yml
       - greenlight/**
       - .claude/hooks/greenlight/**
       - aws/lambda/clickhouse-replicator-s3/**

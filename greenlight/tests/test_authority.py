@@ -21,9 +21,15 @@ _TORCH_FILE = "torch/nn/functional.py"
 
 
 @dataclass(frozen=True)
+class _BaseRepo:
+    default_branch: str = "main"
+
+
+@dataclass(frozen=True)
 class _Ref:
     ref: str
     sha: str = ""
+    repo: _BaseRepo = field(default_factory=_BaseRepo)
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,11 @@ def _authority(
     reads: list[int] | None = None,
     counts: dict[int, int] | None = None,
     forced_shadow: bool = False,
+    bases: dict[int, str] | None = None,
+    strict_base: bool = False,
+    trunks: dict[int, str] | None = None,
+    proven: frozenset[int] = frozenset(),
+    resolve_trunk_for_pr: Any = None,
 ) -> authority.Authority:
     def fetch_pr(number: int) -> Any:
         if reads is not None:
@@ -95,7 +106,11 @@ def _authority(
         if error is not None:
             raise error
         return _PR(
-            (files or {}).get(number, ()), head=_Ref("feature", f"headsha{number}"), count=(counts or {}).get(number)
+            (files or {}).get(number, ()),
+            head=_Ref("feature", f"headsha{number}"),
+            base=_Ref((bases or {}).get(number, "main")),
+            raw_data={"stack": {"base": {"ref": trunk}}} if (trunk := (trunks or {}).get(number)) else {},
+            count=(counts or {}).get(number),
         )
 
     return authority.Authority(
@@ -107,6 +122,9 @@ def _authority(
         recorded=recorded,
         target=target,
         forced_shadow=forced_shadow,
+        strict_base=strict_base,
+        proven_bases=proven,
+        resolve_trunk_for_pr=resolve_trunk_for_pr,
     )
 
 
@@ -305,6 +323,41 @@ def test_forced_shadow_reverted_shadow_short_circuits_on_unrecorded_prs_without_
     assert reads == []
 
 
+def test_under_strict_base_a_files_read_on_a_base_other_than_main_is_firmly_ineligible(caplog):
+    reads: list[int] = []
+    judge = _authority(
+        {1: _SCOPED_AUTHOR, 2: _SCOPED_AUTHOR},
+        files={1: (_DOCS_FILE,), 2: (_DOCS_FILE,)},
+        bases={2: "gh/carol/1/base"},
+        reads=reads,
+        strict_base=True,
+    )
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert [judge.shadow(number) for number in (1, 2)] == [False, True]
+
+    assert reads == [1, 2]
+    assert judge.revocable(2) is True
+    assert judge.assessed_head(2) == "headsha2"
+    assert "PR #2: its base 'gh/carol/1/base' is not accepted" in caplog.text
+
+
+@pytest.mark.parametrize(("strict_base", "shadow"), [(False, False), (True, True)])
+def test_a_ghstack_pr_trymerge_lands_is_eligible_only_without_strict_base(strict_base, shadow):
+    ghstack = _PR((_DOCS_FILE,), head=_Ref("gh/carol/1/head", "headsha1"), base=_Ref("gh/carol/1/base"))
+    judge = authority.Authority(
+        rules=_RULES,
+        authors={1: _SCOPED_AUTHOR},
+        fetch_pr=lambda number: ghstack,
+        failed=[],
+        cancel_event=threading.Event(),
+        recorded=frozenset(),
+        strict_base=strict_base,
+    )
+
+    assert judge.shadow(1) is shadow
+
+
 def _stacked_authority(resolve: Any, failed: list[int]) -> authority.Authority:
     return authority.Authority(
         rules=_RULES,
@@ -341,3 +394,119 @@ def test_a_failed_native_stack_lookup_is_undetermined_never_revocable():
     assert judge.shadow(1) is True
     assert judge.revocable(1) is False
     assert failed == [1]
+
+
+def test_under_strict_base_a_proven_catch_all_pr_costs_no_read():
+    reads: list[int] = []
+    judge = _authority({1: _CATCH_ALL_AUTHOR}, reads=reads, strict_base=True, proven=frozenset({1}))
+
+    assert judge.eligible(1) is True
+    assert reads == []
+    assert judge.refused_for_base(1) is False
+
+
+@pytest.mark.parametrize("author", [_CATCH_ALL_AUTHOR, _SCOPED_AUTHOR])
+def test_under_strict_base_an_unproven_base_is_read_before_coverage_and_refused_for_any_author(caplog, author):
+    reads: list[int] = []
+    judge = _authority(
+        {1: author},
+        files={1: (_DOCS_FILE,)},
+        bases={1: "part-1"},
+        trunks={1: "release/2.9"},
+        reads=reads,
+        strict_base=True,
+    )
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        assert judge.eligible(1) is False
+
+    assert reads == [1]
+    assert judge.revocable(1) is True
+    assert judge.refused_for_base(1) is True
+    assert judge.assessed_head(1) == "headsha1"
+    assert "PR #1: its base 'part-1' is not accepted" in caplog.text
+    assert f"PR #1 by {author}" not in caplog.text
+
+
+@pytest.mark.parametrize("author", [_CATCH_ALL_AUTHOR, _SCOPED_AUTHOR])
+def test_under_strict_base_an_unproven_native_stack_on_main_is_eligible_with_one_read(author):
+    reads: list[int] = []
+    judge = _authority(
+        {1: author}, files={1: (_DOCS_FILE,)}, bases={1: "part-1"}, trunks={1: "main"}, reads=reads, strict_base=True
+    )
+
+    assert judge.eligible(1) is True
+    assert reads == [1]
+    assert judge.refused_for_base(1) is False
+
+
+def test_under_strict_base_the_gate_resolver_finds_the_trunk_the_payload_lacks():
+    asked: list[int] = []
+
+    def resolve_for(number: int) -> Any:
+        asked.append(number)
+        return lambda pr: "main"
+
+    judge = _authority({1: _CATCH_ALL_AUTHOR}, bases={1: "part-1"}, strict_base=True, resolve_trunk_for_pr=resolve_for)
+
+    assert judge.eligible(1) is True
+    assert asked == [1]
+
+
+def test_under_strict_base_a_failed_base_lookup_is_undetermined_never_revocable(caplog):
+    failed: list[int] = []
+
+    def resolve(pr: object) -> str | None:
+        raise RuntimeError("every stack lookup failed")
+
+    judge = _authority(
+        {1: _CATCH_ALL_AUTHOR},
+        bases={1: "part-1"},
+        strict_base=True,
+        failed=failed,
+        resolve_trunk_for_pr=lambda number: resolve,
+    )
+
+    assert judge.shadow(1) is True
+    assert judge.revocable(1) is False
+    assert judge.refused_for_base(1) is False
+    assert failed == [1]
+
+
+def test_under_strict_base_a_failed_base_read_is_undetermined_and_a_rate_limit_abandons_the_rest():
+    failed: list[int] = []
+    cancel = threading.Event()
+    reads: list[int] = []
+    judge = _authority(
+        {1: _CATCH_ALL_AUTHOR, 2: _CATCH_ALL_AUTHOR},
+        errors={1: RateLimitExceededException(403)},
+        failed=failed,
+        cancel_event=cancel,
+        reads=reads,
+        strict_base=True,
+    )
+
+    assert [judge.eligible(n) for n in (1, 2)] == [False, False]
+    assert (failed, judge.abandoned, reads) == ([1], frozenset({2}), [1])
+    assert not judge.revocable(1)
+    assert not judge.revocable(2)
+
+
+def test_under_strict_base_a_proven_pr_retargeted_before_its_files_read_is_refused_for_base():
+    judge = _authority(
+        {1: _SCOPED_AUTHOR}, files={1: (_DOCS_FILE,)}, bases={1: "release/2.9"}, strict_base=True, proven=frozenset({1})
+    )
+
+    assert judge.eligible(1) is False
+    assert judge.revocable(1) is True
+    assert judge.refused_for_base(1) is True
+
+
+def test_without_strict_base_a_catch_all_author_costs_no_read_and_nothing_is_refused_for_base():
+    reads: list[int] = []
+    judge = _authority({1: _CATCH_ALL_AUTHOR, 2: _SCOPED_AUTHOR}, bases={2: "release/2.9"}, reads=reads)
+
+    assert [judge.eligible(n) for n in (1, 2)] == [True, False]
+    assert reads == [2]
+    assert judge.revocable(2) is True
+    assert judge.refused_for_base(2) is False

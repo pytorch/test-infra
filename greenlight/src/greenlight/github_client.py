@@ -1,7 +1,7 @@
 """GitHub pull-request access for the greenlight service.
 
 Builds the GitHub clients, reads the PR-fingerprint inputs, and performs the verdict write
-actions: post an approving review, comment, and dismiss greenlight's own prior approvals.
+actions: post a review pinned to a commit and comment. Greenlight's own approvals live in ``approvals``.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
     from github import Github
+    from github.Commit import Commit
     from urllib3.util.retry import Retry
 
     from greenlight.github_types import (
+        PostedReview,
         ScanClient,
         VerdictClient,
         VerdictPR,
@@ -28,7 +30,6 @@ if TYPE_CHECKING:
         _PRActor,
         _PRComment,
         _PRReview,
-        _VerdictReview,
     )
 
 logger = logging.getLogger(__name__)
@@ -215,6 +216,7 @@ def build_pr_fingerprint(
     reviews: Iterable[_PRReview],
     self_login: str | None = None,
     authorized_logins: frozenset[str] | None = None,
+    include_base: bool = False,
 ) -> PRFingerprint:
     """Build the deterministic fingerprint for a PR.
 
@@ -230,11 +232,16 @@ def build_pr_fingerprint(
     (see ``merge_authz``); ``None`` keeps every non-bot, non-self human. The writer and
     the verifier MUST pass the identically-resolved set or their digests diverge.
 
+    ``include_base`` adds the PR's base branch name (``pr.base.ref``), so a retarget changes
+    the digest; ``safety: gate`` repos set it. Left False, the digest is byte-identical to one
+    computed without the base.
+
     Coverage: the fingerprint covers ``head_sha``, the PR body after ``normalize_pr_body``,
-    and the ``id`` and ``body`` of non-bot, non-self human events (issue comments, review
-    comments, and reviews), EXCLUDING any whose body is a bot command (contains a bot-command
-    @-mention such as ``@pytorchbot merge``; see ``is_bot_command``). It also deliberately
-    EXCLUDES the changed files, event kind/author/state/timestamp, and the PR title.
+    the base branch name when ``include_base`` is set, and the ``id`` and ``body`` of non-bot,
+    non-self human events (issue comments, review comments, and reviews), EXCLUDING any whose
+    body is a bot command (contains a bot-command @-mention such as ``@pytorchbot merge``; see
+    ``is_bot_command``). It also deliberately EXCLUDES the changed files, event
+    kind/author/state/timestamp, the PR title, and, unless ``include_base`` is set, the base.
     """
     human_events: list[HumanEvent] = []
     human_events.extend(_fingerprint_events(pr.get_issue_comments(), self_login, authorized_logins))
@@ -245,6 +252,7 @@ def build_pr_fingerprint(
         head_sha=pr.head.sha,
         human_events=tuple(human_events),
         body=normalize_pr_body(pr.body),
+        base_ref=pr.base.ref if include_base else None,
     )
 
 
@@ -256,6 +264,7 @@ def fingerprint_pr(
     authorized_logins: frozenset[str] | None = None,
     allow_skip: bool = False,
     skip_on_approval: bool = False,
+    include_base: bool = False,
 ) -> tuple[str, str] | ReviewSkip:
     """Return the PR's ``(head_sha, eval_hash)``, or a ``ReviewSkip`` when it is human-decided.
 
@@ -264,7 +273,8 @@ def fingerprint_pr(
     reading ``head_sha`` or fetching comments -- so a skip costs only the one reviews call.
     Otherwise the full fingerprint is built (issue comments, review comments, and the same
     reviews list), costing ~3 paginated calls. ``authorized_logins`` is the merge-authorized
-    filter threaded into both the skip check and ``build_pr_fingerprint``.
+    filter threaded into both the skip check and ``build_pr_fingerprint``. ``include_base``
+    is passed through to ``build_pr_fingerprint``.
     """
     pr = client.get_repo(repo).get_pull(pr_number)
     reviews = list(pr.get_reviews())
@@ -273,7 +283,9 @@ def fingerprint_pr(
         if skip is not None:
             return skip
     head_sha = pr.head.sha
-    eval_hash = compute_pr_hash(build_pr_fingerprint(pr, reviews=reviews, authorized_logins=authorized_logins))
+    eval_hash = compute_pr_hash(
+        build_pr_fingerprint(pr, reviews=reviews, authorized_logins=authorized_logins, include_base=include_base)
+    )
     constants.validate_eval_hash(eval_hash)
     return head_sha, eval_hash
 
@@ -282,18 +294,17 @@ REVIEW_EVENT_APPROVE = "APPROVE"
 REVIEW_EVENT_REQUEST_CHANGES = "REQUEST_CHANGES"
 REVIEW_EVENT_COMMENT = "COMMENT"
 _REVIEW_EVENTS: frozenset[str] = frozenset({REVIEW_EVENT_APPROVE, REVIEW_EVENT_REQUEST_CHANGES, REVIEW_EVENT_COMMENT})
-_REVIEW_STATE_APPROVED = "APPROVED"
-_REVIEW_STATE_COMMENTED = "COMMENTED"
 
 
 def get_pr(client: VerdictClient, repo: str, number: int) -> VerdictPR:
     return client.get_repo(repo).get_pull(number)
 
 
-def post_review(pr: VerdictPR, *, event: str, body: str) -> None:
+def post_review(pr: VerdictPR, *, event: str, body: str, commit: Commit) -> PostedReview:
+    """Post a review pinned to ``commit``, so it stands on that commit whatever the PR's head is by then."""
     if event not in _REVIEW_EVENTS:
         raise ValueError(f"unsupported review event {event!r}; expected one of {sorted(_REVIEW_EVENTS)}")
-    pr.create_review(body=body, event=event)
+    return pr.create_review(commit=commit, body=body, event=event)
 
 
 _RUN_MARKER_RE = re.compile(r"<!-- greenlight-run: (\d+) -->")
@@ -339,36 +350,3 @@ def upsert_issue_comment(
         comment.edit(body)
         return
     pr.create_issue_comment(body)
-
-
-def _iter_greenlight_reviews(pr: VerdictPR, bot_login: str) -> Iterator[_VerdictReview]:
-    """Yield every review authored by ``bot_login`` (any state) -- greenlight's own reviews.
-
-    The login is passed in (the greenlight App's ``<slug>[bot]`` account) since an App token
-    cannot call ``get_user``. Null-user and empty-login reviews are skipped; match is case-insensitive.
-    """
-    target = bot_login.lower()
-    for review in pr.get_reviews():
-        user = review.user
-        if user is not None and user.login and user.login.lower() == target:
-            yield review
-
-
-def has_live_greenlight_approval(pr: VerdictPR, *, bot_login: str) -> bool:
-    """Return True iff greenlight's latest non-COMMENTED review on ``pr`` is APPROVED.
-
-    Mirrors trymerge's approver rule (latest non-COMMENTED state per login wins), so a stale
-    APPROVED behind a newer DISMISSED never reads as approved. Assumes ``get_reviews()`` is oldest-first.
-    """
-    states = [r.state for r in _iter_greenlight_reviews(pr, bot_login) if r.state != _REVIEW_STATE_COMMENTED]
-    return bool(states) and states[-1] == _REVIEW_STATE_APPROVED
-
-
-def dismiss_prior_greenlight_approvals(pr: VerdictPR, *, bot_login: str, message: str) -> list[int]:
-    """Dismiss every prior APPROVED review authored by ``bot_login`` (see ``_iter_greenlight_reviews``)."""
-    dismissed: list[int] = []
-    for review in _iter_greenlight_reviews(pr, bot_login):
-        if review.state == _REVIEW_STATE_APPROVED:
-            review.dismiss(message)
-            dismissed.append(review.id)
-    return dismissed

@@ -20,7 +20,10 @@ offboarding, and the risks this design accepts.
 A PR is authoritative only when one rule in its repo's `merge_rules.yaml` both names its
 author and covers every file the PR changes (`cohort.assess_coverage`), and trymerge accepts its base
 (`merge_authz.accepts_base`): a PR based on `main`, a ghstack PR, one whose head branch is named
-`gh/<user>/<N>/head`, or a PR in a GitHub-native stack whose trunk is `main`. Team refs are expanded
+`gh/<user>/<N>/head`, or a PR in a GitHub-native stack whose trunk is `main`. On a `safety: gate`
+repo ([GATE.md](GATE.md)) the repo's default branch must be `main` and the base `main` or a
+GitHub-native stack whose trunk is `main` (`merge_authz.accepts_base_for`): ghstack bases count only
+where pytorchbot's trymerge lands the PR. Team refs are expanded
 to their members, approver membership is exact-case against the author's login as GitHub reports it,
 and file patterns keep trymerge's own semantics (`merge_authz.MergeRule.covers`, compiled once by
 `merge_authz.compile_rule`). This is the merge-authority boundary: the "Greenlight Review Bot" rule
@@ -85,14 +88,14 @@ Where it is checked:
   dispatched, but one with an author login still goes through the revert guard.
 - **The verdict** (`author_eligibility.has_eligible_author`) runs the full check again for every `LAND` or
   `NO_LAND` recorded without `--shadow`: once the author qualifies, one fresh read of the PR
-  must find the reviewed head on a base trymerge accepts. On a `merge_rules` repo, for an author only
+  must find the reviewed head on a base the repo's rule accepts. On a `merge_rules` repo, for an author only
   path-scoped rules name, the files are listed from that read, and a second read after the listing
-  must find the same head and base branch, on a base trymerge still accepts; on a `write_permission`
+  must find the same head and base branch, on a base the repo's rule still accepts; on a `write_permission`
   repo no files are listed. Any failure fails the command before the row is written.
 
 All three log their answer with a reason that names no rule, team or file: the scan
 `PR #<n> by <login>: <reason>` and the `--pr` gate `--pr <n> by <login>: <reason>` for every PR they
-check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: trymerge refuses its base`
+check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: its base '<ref>' is not accepted`
 for a refused base), the verdict `merge-rule eligibility on <repo>#<n>: author '<login>' is eligible`
 (`write-permission eligibility` on a write_permission repo, `maintain-permission eligibility` with
 `minimum_role: maintain`) or `... is not eligible: <reason>`. Besides `eligible`, a reason is one of

@@ -100,13 +100,14 @@ class _FakeLivePR:
         head_ref: str,
         base_ref: str,
         trunk: str | None,
+        default_branch: str,
         rest_stack: bool = True,
     ) -> None:
         self._client = client
         listed = client.files if isinstance(client.files, Sequence) else ()
         self.changed_files = len(listed) if client.changed_files is None else client.changed_files
         self.head = SimpleNamespace(sha=live_head, ref=head_ref)
-        self.base = SimpleNamespace(ref=base_ref)
+        self.base = SimpleNamespace(ref=base_ref, repo=SimpleNamespace(default_branch=default_branch))
         self.raw_data: dict[str, object] = {"head": {"label": f"pytorch:{head_ref}", "ref": head_ref}}
         if trunk is not None and rest_stack:
             self.raw_data["stack"] = {"base": {"ref": trunk}}
@@ -144,6 +145,7 @@ class FakeRulesClient:
         head_ref: str = "feature",
         base_ref: str = constants.TARGET_BRANCH,
         trunk: str | None = None,
+        default_branch: str = constants.TARGET_BRANCH,
         then: dict[str, str | None] | None = None,
         permission: str | Exception = "write",
         maintain: bool = False,
@@ -160,6 +162,7 @@ class FakeRulesClient:
             "head_ref": head_ref,
             "base_ref": base_ref,
             "trunk": trunk,
+            "default_branch": default_branch,
         }
         self.then = then or {}
         data: object = (
@@ -201,6 +204,7 @@ class FakeRulesClient:
             head_ref=str(state["head_ref"]),
             base_ref=str(state["base_ref"]),
             trunk=state["trunk"],
+            default_branch=str(state["default_branch"]),
             rest_stack=self.rest_stack,
         )
 

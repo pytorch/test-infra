@@ -36,9 +36,15 @@ def _skip(detail: str = "changes requested by bob") -> ReviewSkip:
 
 
 @dataclass(frozen=True)
+class _BaseRepo:
+    default_branch: str = "main"
+
+
+@dataclass(frozen=True)
 class _Ref:
     ref: str
     sha: str = ""
+    repo: _BaseRepo = field(default_factory=_BaseRepo)
 
 
 @dataclass(frozen=True)

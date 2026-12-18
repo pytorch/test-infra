@@ -430,3 +430,110 @@ def test_a_graphql_rate_limit_falls_back_to_the_rest_listing_through_the_guard(m
     assert calls[0] == ("POST", "/graphql")
     assert calls[1][0] == "GET"
     assert calls[1][1].startswith("/repos/pytorch/pytorch/pulls?")
+
+
+# --- the gate child: confirmed answers ---
+
+
+def test_the_gate_child_is_created_once_per_parent_and_is_confirmed() -> None:
+    parent = _resolver(_Clock(), MemoryScanStore())
+
+    assert parent.gate is parent.gate
+    assert parent.gate is not _resolver(_Clock()).gate
+    assert parent.gate is not parent
+
+
+def test_the_gate_child_takes_graphqls_explicit_null_stack_as_in_no_stack() -> None:
+    client, requester = _client(graphql=_graphql(None), listing=AssertionError("listed"))
+
+    assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) is None
+    assert requester.list_calls == []
+
+
+def test_the_gate_child_reads_a_graphql_answer_without_stack_as_undetermined_and_asks_the_head_listing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, requester = _client(graphql={"data": {"repository": {"pullRequest": {}}}}, listing=[_listed(7, "main")])
+
+    with caplog.at_level(logging.WARNING, logger="greenlight.stack_lookup"):
+        assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) == "main"
+
+    assert len(requester.list_calls) == 1
+    assert "GraphQL pullRequest carries no stack field" in caplog.text
+
+
+def test_the_parent_reads_a_graphql_answer_without_stack_as_in_no_stack() -> None:
+    client, requester = _client(graphql={"data": {"repository": {"pullRequest": {}}}}, listing=AssertionError("listed"))
+
+    assert _resolver(_Clock()).trunk(client, REPO, 7, _pr()) is None
+    assert requester.list_calls == []
+
+
+def test_the_gate_child_raises_when_the_head_listing_does_not_list_the_pr() -> None:
+    client, _ = _client(graphql={"data": {"repository": {"pullRequest": {}}}}, listing=[_listed(6, "main")])
+
+    with pytest.raises(ValueError, match="does not list PR #7"):
+        _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr())
+
+
+def test_the_gate_child_reads_a_listed_pr_without_stack_as_in_no_stack() -> None:
+    client, _ = _client(graphql=GithubException(502), listing=[_listed(7, None)])
+
+    assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) is None
+
+
+@pytest.mark.parametrize("stack", [{}, {"base": {}}, {"base": {"ref": 7}}, {"base": {"ref": ""}}, "main"])
+def test_the_gate_child_raises_on_a_listed_stack_without_a_trunk(stack: object) -> None:
+    item = {**_listed(7, None), "stack": stack}
+    client, _ = _client(graphql=GithubException(502), listing=[item])
+
+    with pytest.raises(ValueError, match="stack without a trunk for PR #7"):
+        _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr())
+
+
+def test_the_gate_child_reads_a_listed_pr_with_a_null_stack_as_in_no_stack() -> None:
+    item = {**_listed(7, None), "stack": None}
+    client, _ = _client(graphql=GithubException(502), listing=[item])
+
+    assert _resolver(_Clock()).gate.trunk(client, REPO, 7, _pr()) is None
+
+
+def test_the_parent_reads_a_listed_stack_without_a_trunk_as_in_no_stack() -> None:
+    item = {**_listed(7, None), "stack": {"base": {}}}
+    client, _ = _client(graphql=GithubException(502), listing=[item])
+
+    assert _resolver(_Clock()).trunk(client, REPO, 7, _pr()) is None
+
+
+def test_the_gate_childs_latch_never_touches_the_parents_record_or_the_store() -> None:
+    clock, store = _Clock(), MemoryScanStore()
+    parent = _resolver(clock, store)
+    client, requester = _client(graphql=GithubException(502), listing=[_listed(7, "main")])
+
+    assert parent.gate.trunk(client, REPO, 7, _pr()) == "main"
+    assert store.load_stack_fallback() is None
+
+    requester.graphql = _graphql("release/2.9")
+    assert parent.trunk(client, REPO, 7, _pr(native="main")) == "main"
+    assert parent.gate.trunk(client, REPO, 7, _pr(native="main")) == "main"
+    assert len(requester.graphql_calls) == 1
+    assert len(requester.list_calls) == 2
+
+
+def test_the_gate_child_never_reads_the_parents_shared_window() -> None:
+    store = MemoryScanStore()
+    store.save_stack_fallback(StackFallbackRecord("head_list", NOW + 600))
+    parent = _resolver(_Clock(), store)
+    client, requester = _client(graphql=AssertionError("asked GraphQL"), listing=AssertionError("listed"))
+
+    assert parent.gate.trunk(client, REPO, 7, _pr(native="main")) == "main"
+    assert requester.list_calls == []
+
+
+def test_the_gate_childs_for_pr_looks_up_through_the_child() -> None:
+    client, requester = _client(graphql={"data": {"repository": {"pullRequest": {}}}}, listing=[_listed(6, None)])
+    resolve = _resolver(_Clock()).gate.for_pr(client, REPO, 7)
+
+    with pytest.raises(ValueError, match="does not list PR #7"):
+        resolve(_pr())
+    assert len(requester.graphql_calls) == 1
