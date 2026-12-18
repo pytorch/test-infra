@@ -184,9 +184,8 @@ on it). The replay then needs the GreenLight App installed on the repo to commen
 Other PRs, fork PRs from non-writers among them, are skipped with a notice. The replay workflow
 itself only runs from `main`, re-checks the repo, the PR and the policy change (not the author, so a
 test-infra writer can start one by hand, below), and runs the repo's config check on the PR's files
-before any replay. The replay of the PR's current head cancels older heads' runs unless one of them already
-compares the same `SKILL.md` change, and a push that changes neither the PR's `SKILL.md` nor `main`'s since
-the GreenLight App's last comparison replays nothing.
+before any replay. A newer dispatch for the PR cancels an older run, and a push that changes neither the
+PR's `SKILL.md` nor `main`'s since the GreenLight App's last finished comparison replays nothing.
 
 Recommended caller, after the repo's `greenlight-config-check` workflow passes. A PR can change or add
 a workflow of that name, so the condition is a filter, not a check: HUD and the replay check the PR

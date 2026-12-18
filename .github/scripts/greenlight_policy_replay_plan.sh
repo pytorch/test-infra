@@ -7,8 +7,6 @@ set -euo pipefail
 # The login the GreenLight App comments as (greenlight-pr-review.yml allows the same one).
 GREENLIGHT_BOT="pytorchgreenlight[bot]"
 SCRIPTS=$(dirname "${BASH_SOURCE[0]}")
-# A run past this step of its plan job compares its pair; the workflow's step of that name must keep it.
-CONFIG_CHECK_STEP="Check the PR's GreenLight config and policy at its head"
 
 fail() { echo "$1" >&2; exit 1; }
 
@@ -105,46 +103,6 @@ policy_pair() {
   if [[ -n "$base_skill" && -n "$head_skill" ]]; then echo "$base_skill..$head_skill"; fi
 }
 
-# Succeeds when run $1 of this workflow got past its plan with a PR to compare.
-passed_plan() {
-  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" |
-    jq -se --arg step "$CONFIG_CHECK_STEP" 'any(.[].jobs[]; .name == "plan" and .conclusion == "success"
-      and any(.steps[]?; .name == $step and .conclusion == "success"))' >/dev/null
-}
-
-# Runs of IN_REPO#IN_PR_NUMBER at an older head are superseded: cancels each, unless one already compares this pair
-# (and has passed its plan), when this run leaves the comparison to it. Only older runs count, so two runs never
-# cancel or defer to each other; a newer one does this to this run instead.
-settle_active_runs() {
-  local prefix="GreenLight policy replay for $IN_REPO#$IN_PR_NUMBER at " runs id at other covered=
-  [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]] || fail "invalid run id: '$GITHUB_RUN_ID'"
-  # Settling only saves work, so a failure to list the runs leaves them be rather than stopping this comparison.
-  if ! runs=$(for status in queued in_progress waiting; do
-    gh api --paginate \
-      "repos/$GITHUB_REPOSITORY/actions/workflows/greenlight-policy-replay.yml/runs?event=workflow_dispatch&status=$status&per_page=100" ||
-      exit 1
-  done | jq -rs --arg prefix "$prefix" --arg head "$head" --argjson own "$GITHUB_RUN_ID" '[.[].workflow_runs[]]
-    | unique_by(.id)[] | select(.id < $own and (.display_title | startswith($prefix)))
-    | (.display_title | ltrimstr($prefix)) as $at | select(($at | test("^[0-9a-f]{40}$")) and $at != $head) | "\(.id) \($at)"');
-  then
-    echo "::warning::could not list this workflow's active runs; leaving them be."
-    return 0
-  fi
-  while read -r id at <&3; do
-    [ -n "$id" ] || continue
-    other=$(policy_pair "$at") || other=
-    if [ "$other" = "$policy" ] && passed_plan "$id"; then
-      covered=$id
-    else
-      echo "Cancelling run $id of $IN_REPO#$IN_PR_NUMBER at $at, superseded by $head."
-      gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null ||
-        echo "::warning::could not cancel run $id of $IN_REPO#$IN_PR_NUMBER"
-    fi
-  done 3<<<"$runs"
-  [ -z "$covered" ] ||
-    { echo "::notice::run $covered already compares this SKILL.md change of $IN_REPO#$IN_PR_NUMBER; nothing to compare."; exit 0; }
-}
-
 plan_external() {
   echo "mode=external" >>"$GITHUB_OUTPUT"
   # The HUD endpoint and the bedrock environment both trust only main's copy of this workflow.
@@ -191,7 +149,6 @@ plan_external() {
   read -r _ _ compared <<<"$compared" || true
   [ "${compared:-}" != "$policy" ] ||
     { echo "::notice::$IN_REPO#$IN_PR_NUMBER already has the comparison of this SKILL.md change; nothing to compare."; exit 0; }
-  settle_active_runs
   head_config=$(listing_blob "${head_listing:-[]}" config.yml)
   [ -n "$head_config" ] || fail "$IN_REPO#$IN_PR_NUMBER has no .github/greenlight/config.yml at its head to check"
 

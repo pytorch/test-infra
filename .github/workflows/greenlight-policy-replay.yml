@@ -46,13 +46,13 @@ on:
         description: The PR head to compare (empty for its current head)
         type: string
 
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('GreenLight policy replay for {0}#{1} at {2}', inputs.repo, inputs.pr_number, inputs.head_sha || 'its current head') || '' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('GreenLight policy replay for {0}#{1}', inputs.repo, inputs.pr_number) || '' }}
 
 permissions: {}
 
 concurrency:
-  # A dispatch's group names its head, so a stale dispatch never cancels the run of a newer head; plan settles older heads' runs.
-  group: ${{ github.event_name == 'workflow_dispatch' && format('greenlight-policy-replay-{0}-{1}-{2}', inputs.repo, inputs.pr_number, inputs.head_sha) || format('greenlight-policy-replay-{0}', github.ref) }}
+  # One group per PR: a newer dispatch cancels the older run, and the PR's runs never overlap.
+  group: ${{ github.event_name == 'workflow_dispatch' && format('greenlight-policy-replay-{0}-{1}', inputs.repo, inputs.pr_number) || format('greenlight-policy-replay-{0}', github.ref) }}
   cancel-in-progress: true
 
 env:
@@ -76,7 +76,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      actions: write  # Cancels this workflow's superseded runs (plan reads them by their run-name).
       contents: read
       pull-requests: read
     outputs:

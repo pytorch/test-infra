@@ -31,8 +31,6 @@ MAIN_SHA = "b" * 40
 MERGE_BASE = "c" * 40
 PR_HEAD = "d" * 40
 RUN_ID = "1000"
-RUNS = "repos/pytorch/test-infra/actions/workflows/greenlight-policy-replay.yml/runs?event=workflow_dispatch&status={}&per_page=100"
-ACTIVE = ("queued", "in_progress", "waiting")
 
 # Answers each `gh api <endpoint>` from responses.json ({endpoint: {stdout, stderr, rc}}), applying --jq
 # with the real jq, and logs every call to calls.jsonl. A PATCH or POST logs the body file's content.
@@ -248,29 +246,22 @@ class WorkflowContractTest(unittest.TestCase):
         group = workflow["concurrency"]["group"]
         self.assertIn("format('greenlight-policy-replay-{0}', github.ref)", group)
         self.assertIn(
-            "format('greenlight-policy-replay-{0}-{1}-{2}', inputs.repo, inputs.pr_number, inputs.head_sha)",
+            "format('greenlight-policy-replay-{0}-{1}', inputs.repo, inputs.pr_number)",
             group,
         )
+        self.assertNotIn("head_sha", group)
         self.assertIs(workflow["concurrency"]["cancel-in-progress"], True)
 
-    def test_run_name_and_plan_permissions_serve_settling_runs(self):
+    def test_run_name_plan_permissions_and_post_env(self):
         workflow = load(REPLAY_WORKFLOW)
         self.assertIn(
-            "format('GreenLight policy replay for {0}#{1} at {2}', inputs.repo, inputs.pr_number, inputs.head_sha",
+            "format('GreenLight policy replay for {0}#{1}', inputs.repo, inputs.pr_number)",
             workflow["run-name"],
         )
-        plan_script = (SCRIPTS / "greenlight_policy_replay_plan.sh").read_text()
-        self.assertIn(
-            'prefix="GreenLight policy replay for $IN_REPO#$IN_PR_NUMBER at "',
-            plan_script,
-        )
-        plan = workflow["jobs"]["plan"]
         self.assertEqual(
-            plan["permissions"],
-            {"actions": "write", "contents": "read", "pull-requests": "read"},
+            workflow["jobs"]["plan"]["permissions"],
+            {"contents": "read", "pull-requests": "read"},
         )
-        (step,) = re.findall(r'^CONFIG_CHECK_STEP="(.*)"$', plan_script, re.M)
-        self.assertIn(step, [s.get("name") for s in plan["steps"]])
         post_env = workflow["jobs"]["post-external-comment"]["steps"][-1]["env"]
         self.assertEqual(post_env["REPLAY_RESULT"], "${{ needs.replay.result }}")
         self.assertEqual(
@@ -338,7 +329,6 @@ class PlanScriptTest(unittest.TestCase):
                 )
             },
             f"repos/{R}/issues/42/comments": {"stdout": []},
-            **{RUNS.format(s): {"stdout": {"workflow_runs": []}} for s in ACTIVE},
         }
         self.blobs = f"{blob_sha(self.base_skill)}..{blob_sha(self.head_skill)}"
         for content in (self.config, self.head_skill):
@@ -482,106 +472,6 @@ class PlanScriptTest(unittest.TestCase):
                 result = self.external()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.box.outputs()["pr_number"], "42")
-
-    def active(self, status, *runs):
-        self.box.responses[RUNS.format(status)] = {
-            "stdout": {
-                "workflow_runs": [
-                    {"id": rid, "display_title": f"GreenLight policy replay for {t}"}
-                    for rid, t in runs
-                ]
-            }
-        }
-
-    def older_head(self, head, skill, plan_passed):
-        self.box.responses[f"repos/{R}/compare/main...{head}"] = {
-            "stdout": {"merge_base_commit": {"sha": MERGE_BASE}}
-        }
-        self.box.responses[f"repos/{R}/contents/.github/greenlight?ref={head}"] = {
-            "stdout": [{"name": "SKILL.md", "type": "file", "sha": blob_sha(skill)}]
-        }
-        step = "Check the PR's GreenLight config and policy at its head"
-        self.box.responses[
-            "repos/pytorch/test-infra/actions/runs/900/jobs?per_page=100"
-        ] = {
-            "stdout": {
-                "jobs": [
-                    {
-                        "name": "plan",
-                        "conclusion": "success" if plan_passed else None,
-                        "steps": [
-                            {
-                                "name": step,
-                                "conclusion": "success" if plan_passed else None,
-                            }
-                        ],
-                    }
-                ]
-            }
-        }
-
-    def cancels(self):
-        return [
-            c["endpoint"]
-            for c in self.box.calls()
-            if c["method"] == "POST" and c["endpoint"].endswith("/cancel")
-        ]
-
-    def test_external_cancels_older_heads_runs_and_ignores_the_rest(self):
-        old = "1" * 40
-        self.older_head(old, b"older policy\n", plan_passed=True)
-        self.active(
-            "in_progress",
-            (900, f"{R}#42 at {old}"),
-            (901, f"{R}#42 at its current head"),
-            (902, f"{R}#42 at {PR_HEAD}"),
-            (903, f"{R}#43 at {old}"),
-            (int(RUN_ID), f"{R}#42 at {'2' * 40}"),
-            (1001, f"{R}#42 at {'3' * 40}"),
-        )
-        self.active("queued", (900, f"{R}#42 at {old}"))
-        result = self.external()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self.cancels(), ["repos/pytorch/test-infra/actions/runs/900/cancel"]
-        )
-        self.assertEqual(self.box.outputs()["pr_number"], "42")
-        compared = [
-            c["endpoint"] for c in self.box.calls() if "/compare/" in c["endpoint"]
-        ]
-        self.assertEqual(
-            compared,
-            [f"repos/{R}/compare/main...{PR_HEAD}", f"repos/{R}/compare/main...{old}"],
-        )
-
-    def test_external_leaves_the_pair_to_an_older_run_past_its_plan(self):
-        old = "1" * 40
-        self.older_head(old, self.head_skill, plan_passed=True)
-        self.active("waiting", (900, f"{R}#42 at {old}"))
-        result = self.external()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("::notice::run 900 already compares", result.stdout)
-        self.assertEqual(self.cancels(), [])
-        self.assertNotIn("pr_number", self.box.outputs())
-        self.assertFalse(self.policy_dir.exists())
-
-    def test_external_cancels_a_same_pair_run_still_in_its_plan(self):
-        old = "1" * 40
-        self.older_head(old, self.head_skill, plan_passed=False)
-        self.active("in_progress", (900, f"{R}#42 at {old}"))
-        result = self.external()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self.cancels(), ["repos/pytorch/test-infra/actions/runs/900/cancel"]
-        )
-        self.assertEqual(self.box.outputs()["pr_number"], "42")
-
-    def test_external_compares_when_the_runs_cannot_be_listed(self):
-        self.box.responses[RUNS.format("queued")] = {"stderr": "HTTP 502", "rc": 1}
-        result = self.external()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("::warning::could not list", result.stdout)
-        self.assertEqual(self.box.outputs()["pr_number"], "42")
 
     def test_pair_mode_prints_the_skill_pair_of_a_head(self):
         env = {"IN_REPO": R}
