@@ -104,9 +104,9 @@ source, its CI, services and tooling, gets no exemption.
   writes to or deletes from (new names inside the same one are not); a `uses:` pointed outside the
   `pytorch` org or unpinned from a SHA. A new workflow counts when it can reach any of these.
 - Shared CI: a step, default or behavior change in a reusable workflow (`workflow_call`), an
-  action under `.github/actions/`, or a script either runs. Their callers, often other repos at
-  `@main` with their own secrets, are outside your checkout. Inputs a caller passes and matrix
-  values are not steps.
+  action under `.github/actions/`, or a script or dependency either installs or runs. Their
+  callers, often other repos at `@main` with their own secrets, are outside your checkout. Inputs a
+  caller passes and matrix values are not steps.
 - Security, authentication, secrets, tokens, permissions and trust boundaries (runner trust
   included); release or publish plumbing: what builds, promotes, uploads or publishes PyTorch
   artifacts, images or indexes; and anything that deletes data, artifacts or cloud resources.
