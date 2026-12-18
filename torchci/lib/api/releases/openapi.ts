@@ -37,8 +37,10 @@ function publicErrors(
   };
 }
 
+// Public, but a program is refused by the Vercel bot challenge on the public path
+// (app/api/README.md); the /api/authed/ shim lets it through with a GitHub token.
 const CACHE_NOTE =
-  "Public, no token needed; the answer may be cached for a few minutes. The collector that fills the data runs twice a day.";
+  "Public: a browser needs no token. A program gets the bot challenge here (429 with an HTML page) and calls the same path under `/api/authed/` instead, for example `/api/authed/releases`, with a GitHub token as for the tests API. The answer may be cached for a few minutes. The collector that fills the data runs twice a day.";
 
 export const releasesApiOpenApi: ApiResource = {
   schemas: {
