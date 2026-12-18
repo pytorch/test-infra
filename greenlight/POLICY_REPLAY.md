@@ -27,11 +27,11 @@ A repo needs two GitHub Apps installed:
 - The GreenLight App. The replay checks it is installed on the repo before collecting anything,
   and comments the comparison as it.
 
-The result is commented only while the PR is open against `main`. A comparison that compared at
-least one PR, and any result for a head the PR has since moved from, is commented only while the
-current head's `SKILL.md` pair (its blobs at the merge base with `main` and at the head) is still the
-pair compared. A comparison that compared at least one PR records that pair in its comment, and can
-replace a newer run's comment that recorded none.
+The result is commented only while the PR is open against `main` and the current head's `SKILL.md`
+pair (its blobs at the merge base with `main` and at the head) is still the pair the run compared,
+even when the head has not moved: the merge base can move under it. A comparison that compared at
+least one PR records that pair in its comment, and can replace a newer run's comment that recorded
+another pair or none.
 
 Recommended caller, after the repo's `greenlight-config-check` workflow passes. A PR can change or add
 a workflow of that name, so the condition is a filter, not a check: HUD and the replay check the PR
