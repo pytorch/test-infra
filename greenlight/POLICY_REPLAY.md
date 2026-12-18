@@ -19,6 +19,10 @@ before any replay. A newer dispatch for the PR cancels an older run, and a push 
 PR's `SKILL.md` nor `main`'s since the GreenLight App's last comparison that compared at least one PR
 replays nothing.
 
+`pytorch/test-infra` is the exception: its own `.github/greenlight/SKILL.md` gets no replay, and the
+replay refuses a dispatch for it, so it needs no caller. A test-infra push replays only changes to its
+hooks, review workflow and replay machinery, against pytorch/pytorch's decisions and policy.
+
 A repo needs two GitHub Apps installed:
 
 - PyTorchBot. HUD reads the repo and the PR, and the author's permission, with it, and its
@@ -86,9 +90,7 @@ jobs:
 
 A test-infra writer can also start a replay by hand: run `greenlight-policy-replay.yml` on `main`
 with `repo` (`pytorch/<name>`), `pr_number` and, optionally, `head_sha`. Run from any other branch it
-refuses. It also refuses `pytorch/test-infra`, whose own `.github/greenlight/SKILL.md` gets no replay
-at all: a test-infra push replays only changes to its hooks, review workflow and replay machinery,
-against pytorch/pytorch's decisions and policy. The corpus is the repo's recorded GreenLight decisions whose PRs landed; landing is detected
+refuses. The corpus is the repo's recorded GreenLight decisions whose PRs landed; landing is detected
 from the commit trailers pytorchmergebot writes or from GitHub's merge button. A repo with no replayable
 decisions gets a "no replayable GreenLight decisions" comment, before any replay runs. Reverts and
 re-landings are detected only from pytorchmergebot's trailers, so on a repo merged with GitHub's merge

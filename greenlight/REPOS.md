@@ -30,14 +30,15 @@ else from `.claude/skills/greenlight-review/SKILL.md`, and skip without one; the
 check is the same `check-policy` code. The reusable action
 `.github/actions/greenlight-config-check`, run by pytorch/pytorch's `greenlight-config-check`
 workflow on changes to `.github/greenlight/`, runs them against the PR's policy, and test-infra's
-`greenlight-tests.yml` runs them against pytorch/pytorch main's policy. Each side checks against the
+`greenlight-tests.yml` runs them against pytorch/pytorch main's policy, and in its test step, which
+fails on any drift, against test-infra's own policy. For pytorch/pytorch each side checks against the
 other's `main`, so the checks only bind in the direction that keeps live reviews working:
 
 - Reason codes: the policy may offer only codes GreenLight accepts. A new code lands in test-infra
   first, then in the policy; a retired code leaves the policy first, then test-infra.
 - Budget figures and the final-tier wording (`test_budget_reminder.py`): pytorch/pytorch's check
   enforces them, test-infra CI only warns. A budget change lands in test-infra first, then in the
-  policy.
+  policy; test-infra's own policy changes in the same PR.
 
 A PR checked before the other side's change reached `main` needs its check re-run.
 

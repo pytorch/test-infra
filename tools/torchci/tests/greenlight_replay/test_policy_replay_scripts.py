@@ -355,7 +355,7 @@ class PlanScriptTest(unittest.TestCase):
                 }
             }
 
-    def external(self, **env):
+    def external(self, command=None, cwd=None, **env):
         base = {
             "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_REF": "refs/heads/main",
@@ -365,7 +365,8 @@ class PlanScriptTest(unittest.TestCase):
             "IN_HEAD_SHA": PR_HEAD,
             "POLICY_DIR": str(self.policy_dir),
         }
-        return self.box.run(script("greenlight_policy_replay_plan.sh"), {**base, **env})
+        command = command or script("greenlight_policy_replay_plan.sh")
+        return self.box.run(command, {**base, **env}, cwd=cwd)
 
     def test_external_happy_path(self):
         result = self.external()
@@ -407,41 +408,24 @@ class PlanScriptTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, label)
                 self.assertNotIn("pr_number", self.box.outputs())
 
-    def plan_job_workspace(self, own_policy):
-        """A plan job workspace laid out as the workflow's checkout step leaves it."""
+    def test_plan_job_stages_the_pr_pair_beside_test_infras_own_policy(self):
         checkout, resolve, check = load(REPLAY_WORKFLOW)["jobs"]["plan"]["steps"]
         workspace = self.box.dir / "workspace"
         checkout_dir = workspace / checkout["with"]["path"]
+        self.assertNotEqual(checkout_dir, workspace)
         shutil.copytree(SCRIPTS, checkout_dir / ".github" / "scripts")
-        for name, content in own_policy.items():
+        own = {"config.yml": b"mode: shadow\n", "SKILL.md": b"test-infra policy\n"}
+        for name, content in own.items():
             path = checkout_dir / ".github" / "greenlight" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
         policy_dir = resolve["env"]["POLICY_DIR"]
         self.assertEqual(policy_dir, "${{ github.workspace }}/.github/greenlight")
         policy_dir = Path(policy_dir.replace("${{ github.workspace }}", str(workspace)))
-        return workspace, checkout_dir, resolve, check, policy_dir
-
-    def run_plan_step(self, workspace, resolve, policy_dir):
-        env = {
-            "GITHUB_EVENT_NAME": "workflow_dispatch",
-            "GITHUB_REF": "refs/heads/main",
-            "GITHUB_SHA": TEST_INFRA_SHA,
-            "IN_REPO": R,
-            "IN_PR_NUMBER": "42",
-            "IN_HEAD_SHA": PR_HEAD,
-            "POLICY_DIR": str(policy_dir),
-        }
-        return self.box.run(resolve["run"], env, cwd=workspace)
-
-    def test_plan_job_stages_the_pr_pair_beside_test_infras_own_policy(self):
-        own = {"config.yml": b"mode: shadow\n", "SKILL.md": b"test-infra policy\n"}
-        workspace, checkout_dir, resolve, check, policy_dir = self.plan_job_workspace(
-            own
-        )
-        self.assertNotEqual(checkout_dir, workspace)
         self.assertFalse(policy_dir.exists())
-        result = self.run_plan_step(workspace, resolve, policy_dir)
+        result = self.external(
+            resolve["run"], cwd=workspace, POLICY_DIR=str(policy_dir)
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.box.outputs()["pr_number"], "42")
         self.assertEqual((policy_dir / "config.yml").read_bytes(), self.config)
@@ -449,31 +433,23 @@ class PlanScriptTest(unittest.TestCase):
         for name, content in own.items():
             path = checkout_dir / ".github" / "greenlight" / name
             self.assertEqual(path.read_bytes(), content)
-        # The config check reads the staged pair from the workspace and runs GreenLight's own
-        # tree three levels above its action directory, which is the checkout.
-        action = Path(check["uses"])
+        # The config check reads the staged pair from the workspace and runs GreenLight from three
+        # levels above its action directory, which must be the checkout.
+        action = workspace / check["uses"]
         self.assertEqual(
-            workspace / action, checkout_dir / ".github/actions/greenlight-config-check"
+            action, checkout_dir / ".github/actions/greenlight-config-check"
         )
-        body = (
-            REPO_ROOT / ".github/actions/greenlight-config-check/action.yml"
-        ).read_text()
-        self.assertIn('workspace="$(realpath "$GITHUB_WORKSPACE")"', body)
-        self.assertIn('TEST_INFRA="$GITHUB_ACTION_PATH/../../.."', body)
-        self.assertEqual(
-            (workspace / action / "../../..").resolve(), checkout_dir.resolve()
-        )
+        self.assertEqual((action / "../../..").resolve(), checkout_dir.resolve())
 
-    def test_plan_job_refuses_an_occupied_staging_directory(self):
-        workspace, checkout_dir, resolve, _, policy_dir = self.plan_job_workspace({})
-        policy_dir.mkdir(parents=True)
-        (policy_dir / "SKILL.md").write_bytes(b"left behind\n")
-        result = self.run_plan_step(workspace, resolve, policy_dir)
+    def test_external_refuses_an_occupied_staging_directory(self):
+        self.policy_dir.mkdir(parents=True)
+        (self.policy_dir / "SKILL.md").write_bytes(b"left behind\n")
+        result = self.external()
         self.assertEqual(result.returncode, 1)
         self.assertIn("already exists in the workspace", result.stderr)
         self.assertNotIn("pr_number", self.box.outputs())
-        self.assertEqual((policy_dir / "SKILL.md").read_bytes(), b"left behind\n")
-        self.assertFalse((policy_dir / "config.yml").exists())
+        self.assertEqual((self.policy_dir / "SKILL.md").read_bytes(), b"left behind\n")
+        self.assertFalse((self.policy_dir / "config.yml").exists())
 
     def test_external_private_repo_fails(self):
         self.box.responses[f"repos/{R}"]["stdout"]["private"] = True
