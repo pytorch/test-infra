@@ -295,8 +295,13 @@ describe("the /metrics page's sibling queries keep their originals' rules", () =
     expect(parts.get("by_name")).toContain(
       "argmaxmerge(last_attempt) as last_red from attempts group by sha, name"
     );
-    expect(parts.get("heads")).toContain(
-      "multiif(max(pending), 'pending', sumif(jobs, counted) <= 10, 'none', maxif(last_red, counted), 'red', maxif(ever_red, counted), 'flaky', 'green')"
+    const heads = parts.get("heads");
+    expect(heads).toContain("maxif(ever_red, counted) as had_failure");
+    expect(heads).toContain(
+      "multiif(max(pending), 'pending', sumif(jobs, counted) <= 10, 'none', maxif(last_red, counted), 'red', had_failure, 'flaky', 'green')"
+    );
+    expect(normalize(read("main_commit_status_historical"))).toContain(
+      "countif(h.outcome = 'pending' and h.had_failure) as pending_with_failures"
     );
   });
 
