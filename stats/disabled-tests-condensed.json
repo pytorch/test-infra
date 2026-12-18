@@ -1477,6 +1477,13 @@
       "dynamo"
     ]
   ],
+  "test_type_promotion_clamp_max_xpu (__main__.TestBinaryUfuncsDeviceXPU)": [
+    "210165",
+    "https://github.com/pytorch/pytorch/issues/210165",
+    [
+      "xpu"
+    ]
+  ],
   "test_upper_bound_i64_cuda (__main__.AOTInductorTestDualWrapper)": [
     "187000",
     "https://github.com/pytorch/pytorch/issues/187000",
