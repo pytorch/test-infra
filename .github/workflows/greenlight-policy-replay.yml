@@ -1,30 +1,27 @@
 name: GreenLight policy replay
 
 # Replays past GreenLight reviews under the policy before and after a pull request (PR) and comments the
-# comparison on the PR. A push changing the policy (the hooks and the review workflow; the review skill
-# itself comes from pytorch/pytorch main) or the replay machinery (this workflow, its scripts, the replay
-# harness and the decisions export it runs) starts it; plan compares only when the branch's open PR
-# itself changes one of them, and a PR changing only the machinery runs the same policy in both arms.
-# Every job runs code from the pushed commit's history (this workflow, its scripts, tools/, both arms'
-# policy). Jobs naming `bedrock` deploy the pushed branch, so its deployment branch policy, and who may
-# push the branches it admits, decide which code runs with the Bedrock role; gate names it first, so a PR
-# from another branch fails there.
+# comparison on the PR. A push changing the policy (the hooks and the review workflow; the review skill itself
+# comes from pytorch/pytorch main) or the replay machinery (this workflow, its scripts, the replay harness and
+# the decisions export it runs) starts it; plan compares only when the branch's open PR itself changes one of
+# them, and a PR changing only the machinery runs the same policy in both arms. Every job runs code from the
+# pushed commit's history (this workflow, its scripts, tools/, both arms' policy). Jobs naming `bedrock` deploy
+# the pushed branch, so its deployment branch policy, and who may push the branches it admits, decide which code
+# runs with the Bedrock role; gate names it first, so a PR from another branch fails there.
 #
 # A dispatch from main (from HUD, which a repo's call of _greenlight-policy-replay-dispatch.yml asks, or by hand)
 # compares an open PR's .github/greenlight/SKILL.md in another pytorch repo instead: both arms run main's policy
 # here, with the skill at the PR's merge base and at its head, and the GreenLight App comments the result there.
 #
-# Both arms are pinned by SHA, the base arm to the merge base so later policy on main is not credited to
-# the PR. collect draws the sample and records both arms' GitHub reads once, and each replay job reads
-# only that, so all judge the same inputs. Credentials last an hour and are rewritten every 15 minutes, so
-# while that works a reviewer (at most 37 minutes) never outlives them. Cost: replicates x 2 arms x the
-# sample reviewer runs, each at the harness's estimate; the sample is GREENLIGHT_REPLAY_SAMPLE_FRACTION of
-# the decisions the frame keeps, at most GREENLIGHT_REPLAY_SAMPLE_CAP.
+# Both arms are pinned by SHA, the base arm to the merge base so later main policy is not credited to the PR.
+# collect draws the sample and records both arms' GitHub reads once, and every replay job judges only those.
+# Credentials last an hour and are rewritten every 15 minutes, so while that works no reviewer (at most 37
+# minutes) outlives them. Cost: replicates x 2 arms x sample reviewer runs, each at the harness's estimate; the
+# sample is GREENLIGHT_REPLAY_SAMPLE_FRACTION of the frame's decisions, at most GREENLIGHT_REPLAY_SAMPLE_CAP.
 
 on:
   push:
-    # Naming branches also keeps tag pushes, which skip path filters, from starting it.
-    branches-ignore: [main]
+    branches-ignore: [main]  # Naming branches also keeps tag pushes, which skip path filters, from starting it.
     paths:
       - .claude/hooks/greenlight/**
       - .github/workflows/greenlight-pr-review.yml
@@ -264,6 +261,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+    outputs:
+      comparable: ${{ steps.compare.outputs.comparable }}
     steps:
       - name: Checkout test-infra
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -283,6 +282,7 @@ jobs:
           path: ${{ runner.temp }}/runs
 
       - name: Compare and comment
+        id: compare
         working-directory: tools
         env:
           GH_TOKEN: ${{ github.token }}
@@ -380,6 +380,7 @@ jobs:
           NO_CORPUS: ${{ needs.collect.outputs.no_corpus }}
           REPORT_RESULT: ${{ needs.report.result }}
           REPLAY_RESULT: ${{ needs.replay.result }}
+          COMPARABLE: ${{ needs.report.outputs.comparable }}
           EXPECTED_PAIR: ${{ needs.plan.outputs.skill_blobs }}
         run: |
           set -euo pipefail
@@ -388,7 +389,7 @@ jobs:
             [[ -f "$report" && ! -L "$report" && $(stat -c %s "$report") -le 262144 ]] ||
               { echo "the comparison is not a regular file of at most 256 KiB" >&2; exit 1; }
             cp "$report" "$body"
-            [ "$REPLAY_RESULT" != success ] || export POLICY_BLOBS=$EXPECTED_PAIR
+            [[ "$REPLAY_RESULT" != success || ! "$COMPARABLE" =~ ^[1-9][0-9]*$ ]] || export POLICY_BLOBS=$EXPECTED_PAIR
           elif [ "$COLLECT_RESULT" = success ] && [ "$NO_CORPUS" = true ]; then
             echo "No GreenLight policy comparison for $HEAD_SHA: $TARGET_REPO has no recorded GreenLight decisions to replay. $run" >"$body"
           elif [ "$COLLECT_RESULT" != success ]; then

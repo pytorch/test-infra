@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import logging
 import os
 import re
@@ -232,7 +233,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-url", type=run_url, required=True, help="the workflow run to link to"
     )
     parser.add_argument("--output", required=True, help="markdown destination")
+    parser.add_argument(
+        "--summary",
+        help='JSON destination for {"comparable": <PRs with results in both arms>}',
+    )
     return parser
+
+
+def write_file(path: str, text: str) -> bool:
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError as exc:
+        logger.error("could not write %s: %s", path, exc, exc_info=True)
+        return False
+    return True
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -251,11 +266,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         policy_repo=args.policy_repo,
         harness_sha=args.harness_sha,
     )
-    try:
-        with open(args.output, "w", encoding="utf-8") as handle:
-            handle.write(markdown)
-    except OSError as exc:
-        logger.error("could not write %s: %s", args.output, exc, exc_info=True)
+    if not write_file(args.output, markdown):
+        return EXIT_FAILED
+    summary = json.dumps({"comparable": len(comparison.comparable)})
+    if args.summary is not None and not write_file(args.summary, summary + "\n"):
         return EXIT_FAILED
     logger.info(
         "wrote %d characters to %s: %d PRs, %d comparable, %d true and %d non-true "

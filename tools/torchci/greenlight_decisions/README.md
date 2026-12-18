@@ -186,6 +186,9 @@ got.
   `main` carries the PR's `Pull Request resolved:` trailer (normal, ghstack and
   GitHub-native stack landings, where mergebot rebases and pushes rather than
   pressing merge).
+  The export refuses a corpus with closed PRs but no trailer match on
+  `pytorch/pytorch` only, which lands through mergebot; other repos may land by
+  merge button alone, so no match is normal there.
   Neither branch alone is complete. `closed-merged` holds exactly when
   `landed AND NOT open`.
 - `base_ref` — the branch the PR targets: `main`, a `release/*` branch, a

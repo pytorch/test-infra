@@ -11,6 +11,7 @@ one, which runs the module the way the workflow does.
 
 import contextlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -1032,6 +1033,34 @@ class TestCli(ReplayCase):
             status = self.main(self.argv(output))
         self.assertEqual(status, compare.EXIT_FAILED)
         self.assertIn("could not write", logs.output[-1])
+
+    def summary(self, base, change):
+        output, summary = Path(self.root) / "comment.md", Path(self.root) / "s.json"
+        argv = cli_argv(base, change, str(output), summary=str(summary))
+        with self.assertLogs(compare.logger, "INFO"):
+            self.assertEqual(self.main(argv), compare.EXIT_OK)
+        return json.loads(summary.read_text(encoding="utf-8")), output.read_text()
+
+    def test_the_summary_counts_the_comparable_prs(self):
+        self.assertEqual(self.summary(self.base, self.change)[0], {"comparable": 2})
+
+    def test_the_summary_is_0_when_nothing_is_comparable(self):
+        root = Path(self.root) / "disjoint"
+        root.mkdir()
+        base = arm_dirs(root, "base", {1: "LL-", 2: "---"})
+        change = arm_dirs(root, "change", {1: "---", 2: "NN-"})
+        summary, comment = self.summary(base, change)
+        self.assertEqual(summary, {"comparable": 0})
+        self.assertIn("Nothing is comparable", comment)
+
+    def test_an_unwritable_summary_exits_1_after_the_comment(self):
+        output = Path(self.root) / "comment.md"
+        summary = str(Path(self.root) / "no-such-dir" / "s.json")
+        with self.assertLogs(compare.logger, "ERROR") as logs:
+            status = self.main(self.argv(str(output), summary=summary))
+        self.assertEqual(status, compare.EXIT_FAILED)
+        self.assertIn("could not write", logs.output[-1])
+        self.assertTrue(output.read_text(encoding="utf-8"))
 
 
 BLOCK_AND_RUN = textwrap.dedent(

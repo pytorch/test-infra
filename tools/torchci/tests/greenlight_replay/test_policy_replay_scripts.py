@@ -74,7 +74,8 @@ sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
 """
 
-# Logs its argv; exits with the code python3_rc.json maps the module (-m) to.
+# Logs its argv; exits with the code python3_rc.json maps the module (-m) to. On success it writes
+# --output, and --summary from compare_summary ({{"comparable": 1}} without that file).
 PYTHON_STUB = """#!{python}
 import json, os, sys
 d = os.environ["STUB_DIR"]
@@ -86,6 +87,10 @@ if "--output" in sys.argv and codes.get(module, 0) == 0:
     path = sys.argv[sys.argv.index("--output") + 1]
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     open(path, "w").write("rendered comparison\\n")
+if "--summary" in sys.argv and codes.get(module, 0) == 0:
+    summary = os.path.join(d, "compare_summary")
+    text = open(summary).read() if os.path.exists(summary) else '{{"comparable": 1}}'
+    open(sys.argv[sys.argv.index("--summary") + 1], "w").write(text)
 sys.exit(codes.get(module, 0))
 """
 
@@ -264,6 +269,15 @@ class WorkflowContractTest(unittest.TestCase):
         )
         post_env = workflow["jobs"]["post-external-comment"]["steps"][-1]["env"]
         self.assertEqual(post_env["REPLAY_RESULT"], "${{ needs.replay.result }}")
+        self.assertEqual(
+            post_env["COMPARABLE"], "${{ needs.report.outputs.comparable }}"
+        )
+        report = workflow["jobs"]["report"]
+        self.assertEqual(
+            report["outputs"], {"comparable": "${{ steps.compare.outputs.comparable }}"}
+        )
+        (compare,) = [step for step in report["steps"] if step.get("id") == "compare"]
+        self.assertIn("greenlight_policy_replay_report.sh", compare["run"])
         self.assertEqual(
             post_env["EXPECTED_PAIR"], "${{ needs.plan.outputs.skill_blobs }}"
         )
@@ -755,7 +769,7 @@ class PostExternalCommentStepTest(unittest.TestCase):
         }
         self.pair = f"{'1' * 40}..{'2' * 40}"
 
-    def post(self, report, replay):
+    def post(self, report, replay, comparable="1"):
         temp = self.box.dir / "temp"
         (temp / "greenlight-report").mkdir(parents=True, exist_ok=True)
         (temp / "greenlight-report" / "comment.md").write_text("the comparison\n")
@@ -769,6 +783,7 @@ class PostExternalCommentStepTest(unittest.TestCase):
             "NO_CORPUS": "false",
             "REPORT_RESULT": report,
             "REPLAY_RESULT": replay,
+            "COMPARABLE": comparable,
             "EXPECTED_PAIR": self.pair,
         }
         self.assertEqual(set(env), set(self.step["env"]) - {"GH_TOKEN"})
@@ -784,9 +799,18 @@ class PostExternalCommentStepTest(unittest.TestCase):
         self.assertNotIn("policy=", body)
         self.assertIn("the comparison", body)
         (self.box.dir / "calls.jsonl").unlink()
-        body = self.post("failure", "failure")
+        body = self.post("failure", "failure", comparable="")
         self.assertNotIn("policy=", body)
         self.assertIn("replaying or comparing failed", body)
+
+    def test_records_the_pair_only_when_some_pr_is_comparable(self):
+        self.assertIn(f"policy={self.pair} -->", self.post("success", "success", "12"))
+        for comparable in ("0", "", "01", "1x"):
+            with self.subTest(comparable=comparable):
+                (self.box.dir / "calls.jsonl").unlink()
+                body = self.post("success", "success", comparable)
+                self.assertNotIn("policy=", body)
+                self.assertIn("the comparison", body)
 
 
 class CollectAndReportScriptTest(unittest.TestCase):
@@ -839,8 +863,7 @@ class CollectAndReportScriptTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(all("--repo" not in argv for argv in calls))
 
-    def test_external_report_leaves_the_comment_for_the_app(self):
-        report_dir = self.box.dir / "report"
+    def report(self):
         env = {
             "PR_NUMBER": "42",
             "BASE_SHA": MERGE_BASE,
@@ -848,17 +871,44 @@ class CollectAndReportScriptTest(unittest.TestCase):
             "REPLICATES": "[1]",
             "TARGET_REPO": R,
             "HARNESS_SHA": TEST_INFRA_SHA,
-            "REPORT_DIR": str(report_dir),
+            "REPORT_DIR": str(self.box.dir / "report"),
         }
-        result = self.box.run(script("greenlight_policy_replay_report.sh"), env)
+        return self.box.run(script("greenlight_policy_replay_report.sh"), env)
+
+    def test_external_report_leaves_the_comment_for_the_app(self):
+        result = self.report()
         self.assertEqual(result.returncode, 0, result.stderr)
         (argv,) = self.box.python_calls()
         self.assertEqual(argv[argv.index("--policy-repo") + 1], R)
         self.assertEqual(argv[argv.index("--harness-sha") + 1], TEST_INFRA_SHA)
+        self.assertIn("--summary", argv)
+        self.assertEqual(self.box.outputs(), {"comparable": "1"})
         self.assertEqual(
-            (report_dir / "comment.md").read_text(), "rendered comparison\n"
+            (self.box.dir / "report" / "comment.md").read_text(),
+            "rendered comparison\n",
         )
         self.assertEqual(self.box.calls(), [])
+
+    def test_external_report_outputs_the_comparable_count(self):
+        for summary, expected in (
+            ('{"comparable": 0}', "0"),
+            ('{"comparable": 37}', "37"),
+            ('{"comparable": -1}', None),
+            ('{"comparable": 1.5}', None),
+            ('{"comparable": "2"}', None),
+            ("{}", None),
+            ("not json", None),
+        ):
+            with self.subTest(summary=summary):
+                self.box.output.write_text("")
+                (self.box.dir / "compare_summary").write_text(summary)
+                result = self.report()
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.box.outputs(), {})
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.box.outputs(), {"comparable": expected})
 
 
 class DispatchWorkflowTest(unittest.TestCase):
