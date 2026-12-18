@@ -1,4 +1,9 @@
-import { CUSTOM_TIME_RANGE, YEAR_TO_DATE } from "lib/ciMetrics/range";
+import {
+  CUSTOM_TIME_RANGE,
+  DAY,
+  HOUR,
+  YEAR_TO_DATE,
+} from "lib/ciMetrics/range";
 import { STATS } from "lib/ciMetrics/stats";
 import {
   choiceOfQuery,
@@ -14,7 +19,7 @@ import {
 const at = (text: string) => Date.parse(text) / 1000;
 
 describe("the /metrics page's choices in its URL", () => {
-  test("every choice of the two menus reads back as it was written", () => {
+  test("each time range and percentile reads back as it was written", () => {
     expect(choiceOfQuery({})).toEqual({ days: 7, custom: null, stat: "avg" });
     expect([DEFAULT_DAYS, DEFAULT_STAT]).toEqual([7, "avg"]);
 
@@ -48,6 +53,17 @@ describe("the /metrics page's choices in its URL", () => {
       stopTime: undefined,
       percentile: "p50",
     });
+  });
+
+  test("rollup links use the same units as the button and ignore unknown intervals", () => {
+    for (const step of [HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 7 * DAY]) {
+      const choice = { ...choiceOfQuery({ timeRange: "14" }), rollup: step };
+      expect(choiceOfQuery(queryOfChoice(choice))).toEqual(choice);
+    }
+    expect(choiceOfQuery({ rollup: "1d" }).rollup).toBe(DAY);
+    for (const rollup of ["", "0h", "2h", "3600", "1m"]) {
+      expect(choiceOfQuery({ rollup }).rollup).toBeUndefined();
+    }
   });
 
   test("a range set by hand is its two times, in UTC to the minute", () => {

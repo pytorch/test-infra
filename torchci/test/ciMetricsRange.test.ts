@@ -14,6 +14,7 @@ import {
   rangeOfYearToDate,
   rangeOrigin,
   rangeParams,
+  rollupSteps,
   yearStart,
 } from "lib/ciMetrics/range";
 
@@ -35,6 +36,43 @@ describe("the /metrics page's ranges", () => {
       expect(bucketSeconds(days)).toBe(step);
       expect(rangeOfLastDays(days, NOW).step).toBe(step);
     }
+  });
+
+  test("rollups keep the range endpoints and use whole query rows", () => {
+    const week = rangeOfLastDays(7, NOW);
+    const daily = rangeOfLastDays(7, NOW, DAY);
+    expect(daily).toMatchObject({
+      start: week.start,
+      stop: week.stop,
+      step: DAY,
+      n: 7,
+      open: 1,
+      trendSteps: 2,
+      trendWords: "2d",
+    });
+    expect(bucketSpan(daily, 6)).toEqual({
+      from: week.stop - DAY,
+      to: week.stop,
+    });
+    const year = rangeOfYearToDate(NOW, DAY);
+    expect(rollupSteps(year)).toEqual([DAY, 7 * DAY]);
+    expect(year.n).toBe(345);
+    expect(rangeOfYearToDate(NOW, HOUR)).toEqual(rangeOfYearToDate(NOW));
+    const short = rangeBetween(NOON - 5 * HOUR, NOON, NOW, DAY);
+    expect(rollupSteps(short)).toEqual([HOUR, 3 * HOUR]);
+    expect(short.step).toBe(HOUR);
+  });
+
+  test("manual rollups allow 400 buckets and always leave the automatic choice", () => {
+    const hours = (n: number) => rangeBetween(NOON - n * HOUR, NOON, NOW, HOUR);
+    expect(hours(400).n).toBe(400);
+    expect(rollupSteps(hours(401))).not.toContain(HOUR);
+    expect(hours(401).step).toBe(12 * HOUR);
+    expect(rangeOfLastDays(14, NOW, HOUR).n).toBe(336);
+    expect(rangeOfLastDays(365, NOW, DAY).n).toBe(365);
+    const long = rangeOfLastDays(3000, NOW, DAY);
+    expect(rollupSteps(long)).toEqual([7 * DAY]);
+    expect(long.step).toBe(7 * DAY);
   });
 
   test("the last 7 days end with the hour in progress, in 6-hour buckets", () => {

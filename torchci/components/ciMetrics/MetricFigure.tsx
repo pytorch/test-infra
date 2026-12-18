@@ -6,7 +6,7 @@ import {
   valueText,
   withStat,
 } from "lib/ciMetrics/format";
-import { DAY, HOUR, MetricsRange } from "lib/ciMetrics/range";
+import { MetricsRange, spanText } from "lib/ciMetrics/range";
 import { Stat } from "lib/ciMetrics/stats";
 import { ReactNode } from "react";
 import s from "./ciMetrics.module.css";
@@ -33,12 +33,6 @@ function noteText(note?: ReadingNote) {
   if (!note || typeof note !== "object") return note;
   if ("sample" in note) return `${note.sample} · ${note.minimum} needed`;
   return `${int(note.hits)} of ${int(note.of)}`;
-}
-
-function spanText(seconds: number) {
-  const days = Math.floor(seconds / DAY);
-  const hours = (seconds % DAY) / HOUR;
-  return [days && `${days}d`, hours && `${hours}h`].filter(Boolean).join(" ");
 }
 
 function intervalLabel(range: MetricsRange) {

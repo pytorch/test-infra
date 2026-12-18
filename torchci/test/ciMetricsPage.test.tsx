@@ -1655,10 +1655,100 @@ describe("the /metrics page", () => {
     ),
   ];
 
+  test("rollup regroups local rows and requests matching buckets without changing the range", () => {
+    const renderer = render();
+    const commits = () =>
+      reading(renderer, "Commits on main", "Commits on main").props[
+        "aria-label"
+      ];
+    expect(commits()).toContain("Last 6h, 10");
+    // The latest commit in the fixture falls outside the last 3h.
+    mockAnswer = (query, params) =>
+      params.bucketSeconds === 3 * 3600 ? undefined : answered(query);
+    choose(renderer, "Rollup", "3h");
+    expect(written()).toEqual({ rollup: "3h" });
+    expect(rangeAsked()).toEqual([START_7D, STOP_7D]);
+    expect(commits()).toContain("Last 3h, 0");
+    expect(commits()).toContain("Full 7d, 22");
+    expect(captions(renderer, "Reverts")).toEqual(["Total in the last 3h"]);
+    expect(
+      asked("workflow_duration_historical").at(-1)!.params.bucketSeconds
+    ).toBe(3 * 3600);
+    expect(titles(busy(renderer))).toContain("pull TTSavg");
+
+    choose(renderer, "Percentile", "p90");
+    expect(written()).toEqual({ rollup: "3h", percentile: "p90" });
+    choose(renderer, "Time Range", "14");
+    expect(written()).toEqual({ timeRange: "14", percentile: "p90" });
+    expect(displays(renderer)[1]).toBe("Rollup: 12h");
+    expect(commits()).toContain("Last 12h, 10");
+  });
+
+  test("a dense shared rollup falls back to Auto before any queries run", () => {
+    const renderer = render({ timeRange: "30", rollup: "1h" });
+    const menu = renderer.root.find(
+      (node) => node.type === HubSelect && node.props.label === "Rollup"
+    );
+    expect(menu.props.display).toBe("12h");
+    expect(menu.props.options).not.toContainEqual(
+      expect.objectContaining({ value: "1h" })
+    );
+    expect(asked("queue_waits_historical")[0].params.bucketSeconds).toBe(
+      12 * 3600
+    );
+  });
+
+  test.each(["1h", "6h", "3h"])(
+    "choosing %s while dates settle writes the new range and rollup together",
+    (step) => {
+      const renderer = render({
+        startTime: "2026-12-05T08:00Z",
+        stopTime: "2026-12-09T08:00Z",
+        rollup: "12h",
+      });
+      pick(renderer, "Start Time", "2026-12-07T08:00Z");
+      expect(displays(renderer)[1]).toBe("Rollup: 3h");
+      expect(writes()).toBe(0);
+      choose(renderer, "Rollup", step);
+      expect(writes()).toBe(1);
+      expect(written()).toEqual({
+        startTime: "2026-12-07T08:00Z",
+        stopTime: "2026-12-09T08:00Z",
+        ...(step === "3h" ? {} : { rollup: step }),
+      });
+      settle();
+      expect(writes()).toBe(1);
+      expect(displays(renderer)[1]).toBe(`Rollup: ${step}`);
+      expect(captions(renderer, "Reverts")).toEqual([
+        `Total in the final ${step}`,
+      ]);
+    }
+  );
+
+  test("a shared rollup can be reset to automatic or changed after editing a custom range", () => {
+    const renderer = render({
+      startTime: "2026-12-05T08:00Z",
+      stopTime: "2026-12-09T08:00Z",
+      rollup: "12h",
+    });
+    expect(displays(renderer)[1]).toBe("Rollup: 12h");
+    expect(captions(renderer, "Reverts")).toEqual(["Total in the final 12h"]);
+    choose(renderer, "Rollup", "6h");
+    expect(written()).not.toHaveProperty("rollup");
+    choose(renderer, "Rollup", "1h");
+    pick(renderer, "Start Time", "2026-12-07T08:00Z");
+    settle();
+    expect(displays(renderer)[1]).toBe("Rollup: 3h");
+    expect(written()).not.toHaveProperty("rollup");
+    choose(renderer, "Rollup", "1h");
+    expect(captions(renderer, "Reverts")).toEqual(["Total in the final 1h"]);
+  });
+
   test("the page opens on what its URL says", () => {
     const renderer = render({ timeRange: "30", percentile: "p90" });
     expect(displays(renderer)).toEqual([
       "Time Range: Last Month",
+      "Rollup: 12h",
       "Percentile: p90",
     ]);
     expect(rangeAsked()).toEqual(["2026-11-11T08:00:00.000", STOP_7D]);
@@ -1678,6 +1768,7 @@ describe("the /metrics page", () => {
     const year = render({ timeRange: "ytd" });
     expect(displays(year)).toEqual([
       "Time Range: Year to Date",
+      "Rollup: 7d",
       "Percentile: avg",
     ]);
     expect(asked("main_commit_status_historical").at(-1)!.params).toEqual({
@@ -1696,6 +1787,7 @@ describe("the /metrics page", () => {
     const odd = render({ timeRange: "180", percentile: "0.9" });
     expect(displays(odd)).toEqual([
       "Time Range: Last 7 Days",
+      "Rollup: 6h",
       "Percentile: avg",
     ]);
     expect(rangeAsked()).toEqual([START_7D, STOP_7D]);
@@ -1804,11 +1896,13 @@ describe("the /metrics page", () => {
     const renderer = render({ timeRange: "90", percentile: "p99" });
     expect(displays(renderer)).toEqual([
       "Time Range: Last Quarter",
+      "Rollup: 1d",
       "Percentile: p99",
     ]);
     act(() => mockNavigate({}));
     expect(displays(renderer)).toEqual([
       "Time Range: Last 7 Days",
+      "Rollup: 6h",
       "Percentile: avg",
     ]);
     expect(rangeAsked()).toEqual([START_7D, STOP_7D]);
@@ -1860,6 +1954,7 @@ describe("the /metrics page", () => {
     act(() => mockNavigate({ timeRange: "30", percentile: "p50" }));
     expect(displays(renderer)).toEqual([
       "Time Range: Last Month",
+      "Rollup: 12h",
       "Percentile: p50",
     ]);
     expect(startsAsked()).toEqual(["2026-11-11T08:00:00.000"]);

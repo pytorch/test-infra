@@ -28,21 +28,58 @@ export interface MetricsRange {
 export const CUSTOM_TIME_RANGE = -1;
 export const YEAR_TO_DATE = -2;
 
+export function spanText(seconds: number) {
+  const days = Math.floor(seconds / DAY);
+  const hours = (seconds % DAY) / HOUR;
+  return [days && `${days}d`, hours && `${hours}h`].filter(Boolean).join(" ");
+}
+
+// The menu and automatic defaults share the same ordered set of intervals.
+const ROLLUPS = [
+  { step: HOUR, maxDays: 1 },
+  { step: 3 * HOUR, maxDays: 3 },
+  { step: 6 * HOUR, maxDays: 7 },
+  { step: 12 * HOUR, maxDays: 30 },
+  { step: DAY, maxDays: 90 },
+  { step: 7 * DAY, maxDays: Infinity },
+];
+
 export function bucketSeconds(days: number): number {
-  if (days <= 1) return HOUR;
-  if (days <= 3) return 3 * HOUR;
-  if (days <= 7) return 6 * HOUR;
-  if (days <= 30) return 12 * HOUR;
-  if (days <= 90) return DAY;
-  return 7 * DAY;
+  return ROLLUPS.find(({ maxDays }) => days <= maxDays)!.step;
+}
+
+export function parseRollup(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  return ROLLUPS.find(({ step }) => spanText(step) === value)?.step;
+}
+
+// The queue grid draws one cell per machine type per bucket. Keep manual
+// rollups bounded while still allowing a year by day or two weeks by hour.
+const MAX_MANUAL_BUCKETS = 400;
+
+// The menu and shared links must agree. Always keep the automatic step,
+// even for multi-year custom ranges, and never split a query row.
+export function rollupSteps(
+  range: Pick<MetricsRange, "start" | "stop" | "granularity">
+) {
+  const unit = range.granularity === "day" ? DAY : HOUR;
+  const duration = range.stop - range.start;
+  const automatic = bucketSeconds(duration / DAY);
+  return ROLLUPS.map(({ step }) => step).filter(
+    (step) =>
+      step === automatic ||
+      (step % unit === 0 &&
+        step <= duration &&
+        duration / step <= MAX_MANUAL_BUCKETS)
+  );
 }
 
 // Smoothing span: evens out day/night swings (<=7d) and weekends (<=90d).
-function trendSpan(days: number): { seconds: number; words: string } {
-  if (days <= 1) return { seconds: 6 * HOUR, words: "6h" };
-  if (days <= 7) return { seconds: DAY, words: "1d" };
-  if (days <= 90) return { seconds: 7 * DAY, words: "7d" };
-  return { seconds: 28 * DAY, words: "28d" };
+function trendSpan(days: number): number {
+  if (days <= 1) return 6 * HOUR;
+  if (days <= 7) return DAY;
+  if (days <= 90) return 7 * DAY;
+  return 28 * DAY;
 }
 
 // The end of the hour (UTC day) that `seconds` falls in.
@@ -54,7 +91,8 @@ const unitEnd = (seconds: number, unit: number) =>
 export function rangeBetween(
   startSeconds: number,
   stopSeconds: number,
-  nowSeconds: number = stopSeconds
+  nowSeconds: number = stopSeconds,
+  rollup?: number
 ): MetricsRange {
   const asked = Math.max(0, stopSeconds - startSeconds) / DAY;
   const granularity: QueryGranularity = asked > 31 ? "day" : "hour";
@@ -66,8 +104,13 @@ export function rangeBetween(
   // A range holds a bucket at least.
   const start = Math.min(Math.floor(startSeconds / unit) * unit, stop - unit);
   const days = (stop - start) / DAY;
-  const step = bucketSeconds(Math.round(days * 24) / 24);
-  const span = trendSpan(days);
+  const step =
+    rollup !== undefined &&
+    rollupSteps({ start, stop, granularity }).includes(rollup)
+      ? rollup
+      : bucketSeconds(days);
+  // A one-bucket trend would just trace the data line.
+  const trendSteps = Math.max(2, Math.round(trendSpan(days) / step));
   const n = Math.ceil((stop - start) / step);
   const open = Math.ceil((stop - nowSeconds) / step);
   return {
@@ -78,18 +121,19 @@ export function rangeBetween(
     step,
     n,
     open: Math.max(0, Math.min(n, open)),
-    trendSteps: Math.max(1, Math.round(span.seconds / step)),
-    trendWords: span.words,
+    trendSteps,
+    trendWords: spanText(trendSteps * step),
   };
 }
 
 // The last `days` days, through the hour (day) in progress.
 export function rangeOfLastDays(
   days: number,
-  nowSeconds: number
+  nowSeconds: number,
+  rollup?: number
 ): MetricsRange {
   const stop = unitEnd(nowSeconds, days > 30 ? DAY : HOUR);
-  return rangeBetween(stop - days * DAY, stop, nowSeconds);
+  return rangeBetween(stop - days * DAY, stop, nowSeconds, rollup);
 }
 
 // Start of the UTC year containing `nowSeconds` (epoch seconds).
@@ -98,11 +142,15 @@ export function yearStart(nowSeconds: number): number {
 }
 
 // From the UTC year's start through the hour (day) in progress.
-export function rangeOfYearToDate(nowSeconds: number): MetricsRange {
+export function rangeOfYearToDate(
+  nowSeconds: number,
+  rollup?: number
+): MetricsRange {
   return rangeBetween(
     yearStart(nowSeconds),
     unitEnd(nowSeconds, HOUR),
-    nowSeconds
+    nowSeconds,
+    rollup
   );
 }
 

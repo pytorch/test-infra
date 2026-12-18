@@ -1,6 +1,11 @@
 // Reads and writes /metrics page choices in the Next.js router query.
 
-import { choiceOfQuery, PageChoice, queryOfChoice } from "lib/ciMetrics/url";
+import {
+  choiceOfQuery,
+  PageChoice,
+  queryOfChoice,
+  sameSpan,
+} from "lib/ciMetrics/url";
 import { sameQuery } from "lib/helpers/urlQuery";
 import { mergedUrlQuery, UrlQuery } from "lib/tests/url";
 import { useRouter } from "next/router";
@@ -26,10 +31,17 @@ export function usePageChoice(): PageChoices {
   const choose = useCallback((change: Partial<PageChoice>) => {
     const { pathname, query } = latest.current;
     const base = inFlight.current ?? query;
-    const next = mergedUrlQuery(
-      base,
-      queryOfChoice({ ...choiceOfQuery(base), ...change })
-    );
+    const previous = choiceOfQuery(base);
+    const choice = { ...previous, ...change };
+    if (
+      choice.days !== previous.days ||
+      !sameSpan(choice.custom, previous.custom)
+    ) {
+      // A range change resets the old override. A new rollup picked while
+      // editing custom dates can arrive together with the new range.
+      choice.rollup = change.rollup;
+    }
+    const next = mergedUrlQuery(base, queryOfChoice(choice));
     if (sameQuery(next, base)) return null;
     inFlight.current = next;
     const settled = (landed: boolean) => {
