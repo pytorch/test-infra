@@ -57,9 +57,9 @@ Work from the diff outward into `./target`.
 6. **Breaking changes**: removing, renaming, or changing the signature, a default, a limit or
    documented behavior of what outside code uses (a reusable workflow's or action's inputs, outputs
    and secrets, a CLI's flags or output, a HUD API route's request or response, a bot command, or
-   output something parses: artifact names, ClickHouse columns, query results, logs, JSON or
-   comments a tool or repo reads) with no migration or compatibility path. Changing something
-   internal is not breaking.
+   output something parses: artifact names and layout, ClickHouse columns, query results, logs,
+   JSON or comments a tool or repo reads) with no migration or compatibility path. Changing
+   something internal is not breaking.
 7. **Build/CI integrity**: build breakage, a broken workflow or action, or lost CI coverage.
 
 **Style is not a defect, and nothing is pre-checked.** Formatting, line length, whitespace and
@@ -172,8 +172,8 @@ consumer relies on, a cache key, an error path or an output can differ.
 same way at new sites of the same kind (same module, sibling workflows). Lines this diff adds
 establish nothing. A defect at a new site is still a defect.
 
-**Dependency updates**: adding a dependency, or moving the version, pin or source of one, outside
-the jobs Privileged CI names.
+**Dependency updates**: adding a dependency, or moving the version, pin or source of one, except
+where Privileged CI or Shared CI installs or runs it.
 
 **Low-risk CI tuning**: timeouts raised, retries, shard counts, a runner label within the same
 pool, tool or OS version bumps, in a job holding nothing Privileged CI names, not shared CI, that
