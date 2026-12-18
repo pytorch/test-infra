@@ -92,7 +92,7 @@ import {
 } from "lib/jobUtils";
 import {
   buildPrReviewSections,
-  prReviewSectionForLabels,
+  prReviewSectionForCi,
 } from "lib/prReview/prReviewComment";
 import {
   fetchPrReviewHeadVerdicts,
@@ -817,6 +817,14 @@ export async function updateDrciComments(
         repo,
         pr_info.pr_number
       );
+      const prReviewSection = await prReviewSectionForCi(
+        prReviewSections?.get(pr_info.pr_number),
+        labels || [],
+        prStatusReader,
+        owner,
+        repo,
+        status?.state
+      );
       // The live read is memoized and shared with the section's pin read, so a
       // PR costs at most one GitHub comment read per sweep.
       const { id, body } =
@@ -832,13 +840,7 @@ export async function updateDrciComments(
         // Status read failures must not suppress CI comments or check runs.
         status?.section ?? extractPrStatusSection(body),
         pr_info.headRef,
-        withStaleReviewNote(
-          prReviewSectionForLabels(
-            prReviewSections?.get(pr_info.pr_number),
-            labels || []
-          ),
-          promotion
-        )
+        withStaleReviewNote(prReviewSection, promotion)
       );
 
       // The comment is there and remains unchanged, so there is no need to do anything

@@ -7,6 +7,7 @@
 SELECT
     pr_number,
     head_sha,
+    base_sha,
     status,
     verdict,
     summary,

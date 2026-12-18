@@ -42,10 +42,26 @@ A triaged status means the bot's transition is queued, not that a reviewer owes
 a response. Closed PRs, drafts, PRs before the rollout date, and PRs already
 carrying one of the excluded labels do not advance.
 
-Promotion is webhook-only in this change. The retired deadline job is removed;
-there is no scheduled label-repair fallback until a separate recovery change is
-deployed. A missed webhook can leave an eligible PR queued. The status-comment
-reconciliation job below does not advance labels.
+Initial triage advancement is webhook-only. A missed triage webhook can leave
+an eligible PR queued; the scheduled push recovery below does not advance
+triaged PRs.
+
+## New pushes after a review
+
+On `pull_request.synchronize`, PyTorchBot moves an open, non-draft PR from
+`ready for review` back to `in progress` if the PR diff changed. It removes
+`ready for review` first: the automated review workflow ignores the new label
+if both are present. PRs with `no automated review` are left alone. The normal
+review and CI checks still govern promotion.
+
+On a new head, compare the latest recorded base...head with the current
+base...head, not the two heads. Message amendments, rebases and lower-stack
+updates that preserve the text patch (including positions and context, ignoring
+blob IDs) keep the PR ready. Dr.CI names the actual reviewed commit and shows
+"diff unchanged" instead of "OUTDATED" for an equivalent successful review.
+A push without a usable prior review, a shifted hunk or an unverifiable patch
+(e.g. binary or oversized) triggers review conservatively. Transient API errors
+are retried on a later sweep when an older review is recorded.
 
 ## Periodic status recovery
 
@@ -64,7 +80,11 @@ the current phase, reviewers, and comment body before writing. Mirror lag may
 delay discovering a candidate until a later run. Webhooks and normal CI updates
 refresh active PRs sooner.
 
-Recovery updates only the PR Status section. It preserves existing CI results
+For ready PRs in the batch, the sweep also compares the latest recorded review
+against the live PR to recover missed pushes. It does not infer a push from a
+missing review. Label changes use PyTorchBot so the review workflow fires.
+
+Comment recovery updates only the PR Status section. It preserves existing CI results
 and skips unchanged comment bodies. A missing comment is recreated with current
 status and standard HUD/helpful links, including the branch-specific Auto PR
 Triage link. PRs outside the workflow do not get new

@@ -421,6 +421,7 @@ export async function getPrStatusForCi(
   prNumber: number
 ): Promise<{
   section: string;
+  state?: PrStatusState;
 } | null> {
   if (!isPyTorchPyTorch(owner, repo)) {
     return { section: "" };
@@ -451,7 +452,7 @@ export async function getPrStatusForCi(
     if (!hasPrStatusLabel(state.labels)) {
       return { section: "" };
     }
-    return { section: renderPrStatusSection(state) };
+    return { section: renderPrStatusSection(state), state };
   } catch (error) {
     console.error(
       `PR status read failed for ${owner}/${repo}#${prNumber}`,

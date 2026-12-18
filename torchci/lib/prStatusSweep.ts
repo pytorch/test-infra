@@ -4,8 +4,14 @@ import {
   DRCI_COMMENT_START,
   upsertPrStatusSection,
 } from "lib/drciUtils";
+import { fetchPrReviewRows } from "lib/prReview/prReviewComment";
+import {
+  isReviewableReadyPr,
+  reopenChangedReview,
+} from "lib/prReview/reopenChangedReview";
 import {
   fetchPrStatusState,
+  isPrStatusEligible,
   PR_STATUS_LABELS,
   PR_STATUS_START,
   PR_STATUS_START_DATE,
@@ -23,7 +29,7 @@ export interface PrStatusSweepResult {
 }
 
 // Recover missed webhooks, quiet later phases, and PRs with no Dr.CI comment.
-// This only reconciles comments.
+// Also catch pushes missed while a PR was ready, even without CI activity.
 export async function refreshPrStatusComments(
   reader: Octokit,
   writer: Octokit,
@@ -53,6 +59,18 @@ export async function refreshPrStatusComments(
     MAX_PRS_PER_RUN
   );
   const failed = new Set<number>();
+  if (!batch.length) return { checked: 0, failed: [] };
+  const reviews = await fetchPrReviewRows(
+    owner,
+    repo,
+    batch.map((pr) => pr.number)
+  )
+    .then((rows) => new Map(rows.map((row) => [Number(row.pr_number), row])))
+    .catch((error) => {
+      // A telemetry outage must not disable comment recovery.
+      console.error("Failed to read reviews for PR status recovery", error);
+      return null;
+    });
   const limit = pLimit(5);
   await Promise.all(
     batch.map((pr) =>
@@ -77,6 +95,33 @@ export async function refreshPrStatusComments(
           }
           if (state.mergeApprovalLookupFailed) {
             failed.add(pr.number);
+          }
+          const pull = state.pullRequest;
+          if (
+            pull &&
+            isPrStatusEligible(pull) &&
+            isReviewableReadyPr(state.labels)
+          ) {
+            const review = reviews?.get(pr.number);
+            if (!reviews) failed.add(pr.number);
+            if (
+              review?.head_sha &&
+              pull.headSha &&
+              pull.baseSha &&
+              (await reopenChangedReview(
+                reader,
+                writer,
+                owner,
+                repo,
+                pr.number,
+                { head_sha: pull.headSha, base_sha: pull.baseSha },
+                review
+              )) !== "unchanged"
+            ) {
+              // The PR moved or the snapshot went stale. Do not overwrite
+              // a newer comment with the old ready snapshot.
+              return;
+            }
           }
           await upsertPrStatusSection(
             writer,

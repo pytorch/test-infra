@@ -111,6 +111,8 @@ export interface PrStatusState {
     draft?: boolean;
     created_at?: string;
     headRef?: string;
+    headSha?: string;
+    baseSha?: string;
   };
   // Outstanding requests from the same live PR read, for final-review reminders.
   requestedReviewers?: string[];
@@ -554,6 +556,8 @@ export async function fetchPrStatusState(
           draft: pull.data.draft,
           created_at: pull.data.created_at,
           headRef: pull.data.head?.ref,
+          headSha: pull.data.head?.sha,
+          baseSha: pull.data.base?.sha,
         }
       : undefined,
     isApproved: approvalStatus === PR_APPROVED,

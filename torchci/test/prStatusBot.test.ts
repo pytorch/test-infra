@@ -1,5 +1,7 @@
 import prStatusBot from "lib/bot/prStatusBot";
+import * as clickhouse from "lib/clickhouse";
 import { DRCI_COMMENT_AUTHOR, DRCI_COMMENT_START } from "lib/drciUtils";
+import * as diff from "lib/prReview/sameReviewDiff";
 import { PR_STATUS_END, PR_STATUS_START } from "lib/prStatus";
 import nock from "nock";
 import { Probot } from "probot";
@@ -634,6 +636,165 @@ describe("prStatusBot", () => {
 
   test("a draft outside the PR workflow does not spend GitHub API calls", async () => {
     await probot.receive(draftEvent(["open source", "no automated triage"]));
+  });
+
+  describe("pushes after promotion", () => {
+    const ready = ["triaged", "ready for review"];
+    const reviewed = { head_sha: "a".repeat(40), base_sha: "b".repeat(40) };
+    const current = { head_sha: "c".repeat(40), base_sha: "d".repeat(40) };
+    const live = {
+      draft: false,
+      created_at: "2026-11-01T00:00:00Z",
+      head: { sha: current.head_sha },
+      base: { sha: current.base_sha },
+    };
+    function push(labels = ready) {
+      const event = labelEvent("labeled", "", labels);
+      event.payload.action = "synchronize";
+      delete event.payload.label;
+      Object.assign(event.payload.pull_request, live);
+      return event;
+    }
+    beforeEach(() => {
+      jest
+        .spyOn(clickhouse, "queryClickhouseSaved")
+        .mockResolvedValue([{ pr_number: PR_NUMBER, ...reviewed }]);
+      jest.spyOn(diff, "sameReviewDiff").mockResolvedValue(false);
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("remove ready before adding in progress so the workflow sees the new label", async () => {
+      const mock = mockLivePull(ready, live);
+      const remove = mockRemoveLabel("ready for review");
+      const add = nock("https://api.github.com")
+        .post(`/repos/${REPO}/issues/${PR_NUMBER}/labels`, {
+          labels: ["in progress"],
+        })
+        .reply(() => {
+          expect(remove.isDone()).toBe(true);
+          return [200, []];
+        });
+      await probot.receive(push());
+      handleScope([mock, remove, add]);
+      expect(clickhouse.queryClickhouseSaved).toHaveBeenCalledWith(
+        "pr_review_verdicts_for_prs",
+        { repo: REPO, prNumbers: [PR_NUMBER] }
+      );
+      expect(diff.sameReviewDiff).toHaveBeenCalledWith(
+        expect.anything(),
+        "pytorch",
+        "pytorch",
+        reviewed,
+        current
+      );
+    });
+
+    test("unchanged diff keeps the PR ready", async () => {
+      jest.mocked(diff.sameReviewDiff).mockResolvedValue(true);
+      await probot.receive(push());
+      expect(diff.sameReviewDiff).toHaveBeenCalledTimes(1);
+    });
+
+    test("an already reviewed head needs no comparison", async () => {
+      jest
+        .mocked(clickhouse.queryClickhouseSaved)
+        .mockResolvedValue([{ pr_number: PR_NUMBER, ...current }]);
+      await probot.receive(push());
+      expect(diff.sameReviewDiff).not.toHaveBeenCalled();
+    });
+
+    test.each(
+      [
+        [],
+        ["in progress"],
+        [...ready, "no automated review"],
+        [...ready, "in progress"],
+      ].map((labels) => ({ labels }))
+    )(
+      "ignores pushes with $labels before querying telemetry",
+      async ({ labels }) => {
+        await probot.receive(push(labels));
+        expect(clickhouse.queryClickhouseSaved).not.toHaveBeenCalled();
+      }
+    );
+
+    test.each([
+      { draft: true },
+      { state: "closed" },
+      { head: { sha: "newer" } },
+      { base: { sha: "retargeted" } },
+      { labels: [{ name: "in progress" }] },
+      { labels: [...ready, "no automated review"].map((name) => ({ name })) },
+    ])("a delayed push cannot overwrite live state %j", async (override) => {
+      const read = mockLivePull(ready, { ...live, ...override });
+      await probot.receive(push());
+      handleScope(read);
+    });
+
+    test("a concurrent label removal does not trigger another review", async () => {
+      const scopes = [
+        mockLivePull(ready, live),
+        mockRemoveLabel("ready for review", 404),
+      ];
+      await probot.receive(push());
+      handleScope(scopes);
+    });
+
+    test.each([
+      { rows: [] },
+      { rows: [{ pr_number: PR_NUMBER, ...reviewed, base_sha: "" }] },
+    ])(
+      "a push without a usable reviewed diff (%j) starts review",
+      async ({ rows }) => {
+        jest.mocked(clickhouse.queryClickhouseSaved).mockResolvedValue(rows);
+        const scopes = [
+          mockLivePull(ready, live),
+          mockRemoveLabel("ready for review"),
+          utils.mockAddLabels(["in progress"], REPO, PR_NUMBER),
+        ];
+        await probot.receive(push());
+        handleScope(scopes);
+        expect(diff.sameReviewDiff).not.toHaveBeenCalled();
+      }
+    );
+
+    test.each([true, false])(
+      "a failed add recovers without racing triage (triaged=%s)",
+      async (triaged) => {
+        const remaining = triaged ? ["triaged"] : [];
+        const initial = [...remaining, "ready for review"];
+        const scopes = [
+          mockLivePull(initial, live),
+          mockRemoveLabel("ready for review"),
+          nock("https://api.github.com")
+            .post(`/repos/${REPO}/issues/${PR_NUMBER}/labels`, {
+              labels: ["in progress"],
+            })
+            .reply(500, { message: "add failed" }),
+          mockLivePull(remaining, live),
+          utils.mockAddLabels(
+            [triaged ? "in progress" : "ready for review"],
+            REPO,
+            PR_NUMBER
+          ),
+        ];
+        if (triaged) await probot.receive(push(initial));
+        else
+          await expect(probot.receive(push(initial))).rejects.toThrow(
+            "add failed"
+          );
+        handleScope(scopes);
+      }
+    );
+
+    test("a failed comparison leaves labels for the sweep to retry", async () => {
+      jest
+        .mocked(diff.sameReviewDiff)
+        .mockRejectedValue(new Error("rate limited"));
+      await expect(probot.receive(push())).rejects.toThrow("rate limited");
+    });
   });
 
   test("a closed PR is left alone", async () => {

@@ -22,6 +22,10 @@ describe("pr_review_verdicts_for_prs", () => {
     expect(SQL).toContain("pr_number IN {prNumbers: Array(Int64)}");
   });
 
+  it("returns both ends of the reviewed diff", () => {
+    expect(SQL).toContain("head_sha, base_sha,");
+  });
+
   it("prefers the newest run, then attempt, then the terminal row", () => {
     expect(SQL).toContain(
       "ORDER BY pr_number, review_run_id DESC, review_run_attempt DESC, phase = 'terminal' DESC, timestamp DESC LIMIT 1 BY pr_number"
