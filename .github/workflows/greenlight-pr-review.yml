@@ -1,5 +1,4 @@
 name: Green Light PR Review
-# The repo and PR in the run's title, so a review is found in the Actions list without opening runs.
 run-name: GreenLight review ${{ github.event.inputs.repo || 'pytorch/pytorch' }}#${{ github.event.inputs.pr_number }}
 
 # Three jobs for reviewing a PR of a repo its own .github/greenlight/config.yml configures
