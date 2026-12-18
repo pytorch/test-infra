@@ -257,6 +257,9 @@ class TestTheDegradedCheckReadsTheCheckpoint(unittest.TestCase):
         self.assertTrue(entry["new_decision_reason"].startswith(HARNESS_REASON_PREFIX))
 
 
+BASE_SHA = "c" * 40
+
+
 class TestAnEntryMustProveItBelongsToItsRow(unittest.TestCase):
     """A pull request number is not an identity. Re-export the corpus between a
     crash and a resume -- the obvious thing to do -- and the same number can name
@@ -336,6 +339,35 @@ class TestAnEntryMustProveItBelongsToItsRow(unittest.TestCase):
         ) as logs:
             self.assertEqual(matching_entries([row], load_checkpoint(self.path)), {})
         self.assertIn("did not record", logs.output[0])
+
+    def test_an_entry_for_a_different_base_sha_is_not_reused(self):
+        # A merge-commit landing's diff is base_sha...head, so the SHA is input too.
+        recorded = self.recorded(base_sha=BASE_SHA)
+        same = exported_row(pr_number="900", base_sha=BASE_SHA)
+        self.assertEqual(list(matching_entries([same], recorded)), [900])
+        moved = exported_row(pr_number="900", base_sha="d" * 40)
+        with self.assertLogs("torchci.greenlight_replay.checkpoint", level="WARNING"):
+            self.assertEqual(matching_entries([moved], recorded), {})
+
+    def test_a_row_without_the_base_sha_column_matches_the_entry_written_for_it(self):
+        row = exported_row(pr_number="900")
+        del row["base_sha"]
+        append_checkpoint(self.path, row, result(status="LAND"))
+        self.assertEqual(
+            list(matching_entries([row], load_checkpoint(self.path))), [900]
+        )
+
+    def test_an_entry_written_before_the_base_sha_matches_only_a_blank_one(self):
+        entry = dict(exported_row(pr_number="900"), new_decision="LAND")
+        del entry["base_sha"]
+        with open(self.path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+        recorded = load_checkpoint(self.path)
+        blank = exported_row(pr_number="900")
+        self.assertEqual(list(matching_entries([blank], recorded)), [900])
+        with_sha = exported_row(pr_number="900", base_sha=BASE_SHA)
+        with self.assertLogs("torchci.greenlight_replay.checkpoint", level="WARNING"):
+            self.assertEqual(matching_entries([with_sha], recorded), {})
 
     def test_an_entry_outside_the_sample_is_kept_on_disk_not_discarded(self):
         recorded = self.recorded()

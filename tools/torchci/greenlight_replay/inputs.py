@@ -60,6 +60,7 @@ from typing import Any
 from torchci.greenlight_decisions.loc import _REPO_PATTERN, _SHA_PATTERN
 from torchci.greenlight_decisions.rows import to_utc_naive
 from torchci.greenlight_replay import gh_answers
+from torchci.greenlight_replay.diff_fetch import judged_diff
 from torchci.greenlight_replay.policy import GIT_REF_PATTERN, Policy, StackContext
 from torchci.greenlight_replay.policy_declines import canned_decline, size_gate
 from torchci.greenlight_replay.stack import clear_stack, read_back
@@ -135,14 +136,14 @@ def build_inputs(
     *,
     tree_declines: bool,
     policy_missing: bool = False,
+    base_sha: str = "",
 ) -> ReplayInputs:
     """Fetch and write the reviewer's inputs for one pull request into ``run_dir``.
 
     ``base_ref`` is the PR's ``baseRefName``, not a SHA; ``head_sha`` is the commit the
-    replayed verdict was pinned to, not the PR's current head.
-
-    ``comments_before`` is the instant the replayed verdict was recorded. A naive value
-    is read as UTC.
+    replayed verdict was pinned to, not the PR's current head; ``base_sha``, the PR's
+    base SHA, is compared from when ``base_ref`` yields no diff (:mod:`.diff_fetch`).
+    ``comments_before`` is the instant the replayed verdict was recorded, naive as UTC.
 
     A ``too_large`` result means the caller emits ``policy.too_large_verdict``, and a
     ``canned_verdict`` that verdict, running no model, as the workflow copies the canned
@@ -150,7 +151,6 @@ def build_inputs(
     ``tree_declines`` False skips the declines the tree's ``stage-policy.py`` decides:
     collect runs no code of the policy ref beside its credentials, and records the
     GitHub reads of every PR those declines would have spared, a superset of a replay's.
-
     A ghstack PR's body is read back to ``comments_before`` under every policy, and its
     stack context rebuilt under one that collects it, as is a GitHub stack's under a
     step that covers those, but none of it for a declined diff: a canned verdict reads
@@ -160,7 +160,7 @@ def build_inputs(
     clear_stack(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    diff = _fetch_diff(repo, base_ref, head_sha)
+    diff = judged_diff(repo, base_ref, base_sha, head_sha, _fetch_diff)
     diff_path = run_dir / DIFF_FILENAME
     diff_path.write_bytes(diff)
 

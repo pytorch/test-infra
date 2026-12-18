@@ -36,6 +36,7 @@ GH_VERSION_SEAM = "_gh_version"
 REPO = "pytorch/pytorch"
 PR_NUMBER = 193118
 HEAD_SHA = "a" * 40
+BASE_SHA = "c" * 40
 GHSTACK_BASE_REF = "gh/jeanschmidt/42/base"
 
 CUTOFF = datetime(2026, 9, 1, 12, 0, 0)
@@ -137,6 +138,7 @@ class InputsTestCase(unittest.TestCase):
         gh_version=(2, 93, 0),
         policy_missing=False,
         tree_declines=True,
+        base_sha="",
     ):
         with mock.patch.object(inputs_mod, RUN_SEAM, side_effect=gh), mock.patch.object(
             inputs_mod, GH_VERSION_SEAM, return_value=gh_version
@@ -151,6 +153,7 @@ class InputsTestCase(unittest.TestCase):
                 policy or make_policy(),
                 tree_declines=tree_declines,
                 policy_missing=policy_missing,
+                base_sha=base_sha,
             )
 
     def build_logging(self, level, gh, **kwargs):
@@ -202,6 +205,51 @@ class DiffFetchTest(InputsTestCase):
         with self.assertRaises(RuntimeError) as caught:
             self.build(failing)
         self.assertIn("404", str(caught.exception))
+
+
+class MergeCommitLandingTest(InputsTestCase):
+    """A PR landed through "Create a merge commit" has an empty compare against its
+    base ref once its head is an ancestor of it; its base SHA still yields the diff."""
+
+    def merged_gh(self, from_base_sha=DIFF):
+        gh = FakeGh()
+        answers = {
+            f"repos/{REPO}/compare/main...{HEAD_SHA}": b"",
+            f"repos/{REPO}/compare/{BASE_SHA}...{HEAD_SHA}": from_base_sha,
+        }
+
+        def answer(argv):
+            if argv[:2] == ["gh", "api"] and argv[-1] in answers:
+                gh.calls.append(list(argv))
+                return completed(answers[argv[-1]])
+            return gh(argv)
+
+        return gh, answer
+
+    def test_the_base_sha_reaches_the_compare_when_the_base_ref_yields_nothing(self):
+        gh, answer = self.merged_gh()
+        result = self.build(answer, base_ref="main", base_sha=BASE_SHA)
+        self.assertEqual(result.diff_path.read_bytes(), DIFF)
+        compares = [call[-1] for call in gh.calls if call[:2] == ["gh", "api"]]
+        self.assertEqual(
+            compares,
+            [
+                f"repos/{REPO}/compare/main...{HEAD_SHA}",
+                f"repos/{REPO}/compare/{BASE_SHA}...{HEAD_SHA}",
+            ],
+        )
+        self.assertTrue(GIT_REF_PATTERN.fullmatch(BASE_SHA))
+
+    def test_an_empty_diff_from_both_writes_nothing_and_raises(self):
+        _, answer = self.merged_gh(from_base_sha=b"")
+        with self.assertRaises(RuntimeError):
+            self.build(answer, base_ref="main", base_sha=BASE_SHA)
+        self.assertFalse((self.run_dir / inputs_mod.DIFF_FILENAME).exists())
+
+    def test_an_empty_diff_without_a_base_sha_raises(self):
+        _, answer = self.merged_gh()
+        with self.assertRaises(RuntimeError):
+            self.build(answer, base_ref="main")
 
 
 class EscapeSequenceFlagTest(InputsTestCase):

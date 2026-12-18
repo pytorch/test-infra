@@ -250,6 +250,13 @@ export default async function handler(
   try {
     octokit = await getOctokit(owner, name);
   } catch (error) {
+    if (githubStatus((error as { cause?: unknown } | null)?.cause) !== 404) {
+      console.error(
+        `greenlight policy-replay: no PyTorchBot client for ${repository}`,
+        error
+      );
+      return res.status(502).json({ error: "Failed to reach GitHub" });
+    }
     console.error(
       `greenlight policy-replay: no PyTorchBot installation on ${repository}`,
       error

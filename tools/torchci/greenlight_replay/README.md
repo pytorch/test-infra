@@ -82,8 +82,8 @@ request they would have spared as well.
 | `--workdir` | `/tmp/greenlight-replay` | scratch root; keep it under `/tmp/greenlight-*` |
 | `--resume` | off | re-run only what has no verdict yet |
 | `--timeout-minutes` | `37` | wall clock allowed per reviewer run |
-| `--repo` | `pytorch/pytorch` | which repo the sampled pull requests belong to; the trusted checkout is cloned from it |
-| `--skill-ref`, `--skill-pr`, `--trusted-skills-ref` | — | `--skill-ref`: full commit SHA in `--repo` whose `.github/greenlight/SKILL.md` every slot reviews under, whatever either tree carries; read from the sweep's clone, fetched by SHA or else through `refs/pull/<--skill-pr>/head`, refused if missing, empty or not a regular file. `--trusted-skills-ref`: full commit SHA in `--repo` to pin the trusted checkout to instead of the tip of `main`. Both join the workdir name, so runs under other ones never share a checkpoint |
+| `--repo` | `pytorch/pytorch` | which repo the sampled pull requests belong to; their diffs and the sweep's clone come from it. Under a repo-aware policy ref the trusted checkout, the staged policy and the checkout directory are its too; a legacy ref keeps pytorch/pytorch's (see Scratch layout) |
+| `--skill-ref`, `--skill-pr`, `--trusted-skills-ref` | — | `--skill-ref`: full commit SHA in `--repo` whose `.github/greenlight/SKILL.md` every slot reviews under, whatever either tree carries; read from the sweep's clone, fetched by SHA or else through `refs/pull/<--skill-pr>/head`, refused if missing, empty or not a regular file. A repo-aware ref stages it through the tree's `stage-policy.py stage` as it stages main's; a legacy ref uses it directly. `--trusted-skills-ref`: full commit SHA in `--repo` to pin the trusted checkout to instead of the tip of `main`; a legacy ref keeps pytorch/pytorch's trusted checkout, so it refuses the flag, dry run included, for any `--repo` but pytorch/pytorch. Both join the workdir name, so runs under other ones never share a checkpoint |
 | `--model` | the policy's profile, mapped unless on Bedrock | model id for the local CLI |
 | `--context-window` | `1000000` | window that model must report; pair it with `--model` or Bedrock |
 | `--dry-run` | off | resolve the frame and sample, check the invocation, print the bill |
@@ -237,8 +237,8 @@ consequences:
 - `--resume` skips only the pull requests that reached a verdict. One the harness
   spoiled — a timeout, a budget trip, an outage — is re-run, because recovering
   those is the usual reason to resume at all. It also drops any entry recorded
-  against a different head than the row now names, so re-exporting the corpus
-  mid-sweep cannot pair a verdict with code it never judged.
+  against another repo, base ref, base SHA or head than the row now names, so
+  re-exporting the corpus mid-sweep cannot pair a verdict with code it never judged.
 - Without `--resume`, an existing checkpoint for the same policy is moved aside
   rather than reused or deleted. Its verdicts stay on disk beside the new ones,
   under a timestamped name.

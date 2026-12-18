@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from torchci.greenlight_decisions.__main__ import parse_as_of
+from torchci.greenlight_decisions.query import DEFAULT_REPO
 from torchci.greenlight_replay.checkout import PYTORCH_CHECKOUT_DIRNAME, WorktreePool
 from torchci.greenlight_replay.emit import append_checkpoint
 from torchci.greenlight_replay.inputs import build_inputs, ReplayInputs
@@ -129,10 +130,12 @@ def open_sweep(
     ``skill_ref`` names a commit in ``repo`` whose ``.github/greenlight/SKILL.md``
     every slot reviews under in place of main's, read out of the shared clone and
     staged as the tree stages main's. ``trusted_skills_ref`` pins the trusted
-    checkout to a commit of ``repo`` rather than its ``main``.
+    checkout to a commit of ``repo`` rather than its ``main``, where
+    :func:`trusted_checkout_repo` says the trusted checkout is ``repo``'s.
     """
     preflight(workdir, policy_ref)
     policy, resolved_model = prepare_policy(policy_ref, workdir, model)
+    trusted_repo = trusted_checkout_repo(policy, repo, trusted_skills_ref)
     paths = layout(policy, repo)
     trusted_skills = materialize_trusted_skills(
         workdir / paths.trusted_skills_dirname,
@@ -140,7 +143,7 @@ def open_sweep(
         ref=trusted_skills_ref or "main",
     )
     if trusted_skills_ref is not None:
-        logger.info("trusted checkout: %s at %s", repo, trusted_skills_ref)
+        logger.info("trusted checkout: %s at %s", trusted_repo, trusted_skills_ref)
     pool = None
     skill_source = trusted_skills
     if skill_ref is not None:
@@ -184,6 +187,27 @@ def open_sweep(
         staged_skill=staged_skill,
         policy_missing=policy_missing,
     )
+
+
+def trusted_checkout_repo(
+    policy: Policy, repo: str, trusted_skills_ref: str | None
+) -> str:
+    """The repo whose trusted checkout a sweep of ``repo`` under ``policy`` pins.
+
+    A legacy tree keeps pytorch/pytorch's trusted checkout whatever ``repo`` is, so a
+    ``trusted_skills_ref``, a commit of ``repo``, cannot be honoured there for any
+    other repo; raises rather than pinning pytorch/pytorch to a commit it may not hold.
+    """
+    if policy.repo_aware:
+        return repo
+    if trusted_skills_ref is not None and repo != DEFAULT_REPO:
+        raise ValueError(
+            f"--trusted-skills-ref {trusted_skills_ref} names a commit of {repo}, but "
+            f"the policy is a legacy tree, which keeps {DEFAULT_REPO}'s trusted "
+            "checkout whatever --repo says; use a repo-aware policy ref or drop "
+            "--trusted-skills-ref"
+        )
+    return DEFAULT_REPO
 
 
 def _pool(workdir: Path, paths: Layout, repo: str, parallelism: int) -> WorktreePool:
@@ -326,6 +350,7 @@ def row_inputs(
         policy,
         tree_declines=tree_declines,
         policy_missing=policy_missing,
+        base_sha=row.get("base_sha", ""),
     )
 
 

@@ -649,15 +649,33 @@ class CommentScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.writes(), [])
 
-    def require_current_head(self, head, base):
-        self.comments()
+    def require_current_head(self, head, base, **env):
+        self.box.responses.setdefault(f"repos/{R}/issues/42/comments", {"stdout": []})
         self.box.responses[f"repos/{R}/pulls/42"] = {
             "stdout": {"state": "open", "head": {"sha": head}, "base": {"ref": base}}
         }
-        env = {**self.env, "REQUIRE_CURRENT_HEAD": "true"}
+        env = {**self.env, "REQUIRE_CURRENT_HEAD": "true", **env}
         return self.box.run(
             script("greenlight_policy_replay_comment.sh"), env, str(self.body)
         )
+
+    def skill_pair(self, head, base_skill, head_skill):
+        self.box.responses[f"repos/{R}/compare/main...{head}"] = {
+            "stdout": {"merge_base_commit": {"sha": MERGE_BASE}}
+        }
+        self.box.responses[
+            f"repos/{R}/contents/.github/greenlight?ref={MERGE_BASE}"
+        ] = {"stdout": [{"name": "SKILL.md", "type": "file", "sha": base_skill}]}
+        self.box.responses[f"repos/{R}/contents/.github/greenlight?ref={head}"] = {
+            "stdout": [{"name": "SKILL.md", "type": "file", "sha": head_skill}]
+        }
+
+    def pair_reads(self):
+        return [
+            c
+            for c in self.box.calls()
+            if c["endpoint"].startswith(f"repos/{R}/compare/")
+        ]
 
     def test_skips_a_pr_that_moved_or_was_retargeted(self):
         for label, head, base in (
@@ -681,24 +699,83 @@ class CommentScriptTest(unittest.TestCase):
             (write["method"], write["endpoint"]),
             ("POST", f"repos/{R}/issues/42/comments"),
         )
+        self.assertEqual(self.pair_reads(), [])
+
+    def test_rechecks_a_pair_to_record_at_an_unchanged_head(self):
+        blobs = f"{'1' * 40}..{'2' * 40}"
+        for label, base_skill, posts in (
+            ("merge base moved", "4" * 40, False),
+            ("same pair", "1" * 40, True),
+        ):
+            with self.subTest(label):
+                (self.box.dir / "calls.jsonl").unlink(missing_ok=True)
+                self.skill_pair(PR_HEAD, base_skill, "2" * 40)
+                result = self.require_current_head(
+                    PR_HEAD, "main", POLICY_BLOBS=blobs, EXPECTED_PAIR=blobs
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.pair_reads()), 1)
+                if not posts:
+                    self.assertIn("not commenting", result.stdout)
+                    self.assertEqual(self.writes(), [])
+                    continue
+                (write,) = self.writes()
+                self.assertEqual(write["method"], "POST")
+                self.assertIn(f"run={RUN_ID} policy={blobs} -->", write["body"])
+
+    def test_a_checked_pair_replaces_a_newer_comment_that_records_none(self):
+        blobs = f"{'1' * 40}..{'2' * 40}"
+        self.comments(self.marked(6, run="1001"))
+        for label, head_skill, env, writes in (
+            ("pair matches", "2" * 40, {"POLICY_BLOBS": blobs}, 1),
+            ("pair changed", "3" * 40, {"POLICY_BLOBS": blobs}, 0),
+            ("nothing to record", "2" * 40, {"EXPECTED_PAIR": blobs}, 0),
+        ):
+            with self.subTest(label):
+                (self.box.dir / "calls.jsonl").unlink(missing_ok=True)
+                self.skill_pair(PR_HEAD, "1" * 40, head_skill)
+                result = self.require_current_head(PR_HEAD, "main", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    [(w["method"], w["endpoint"]) for w in self.writes()],
+                    [("PATCH", f"repos/{R}/issues/comments/6")] * writes,
+                )
+
+    def test_a_newer_comment_with_a_pair_wins_over_a_checked_pair(self):
+        blobs = f"{'1' * 40}..{'2' * 40}"
+        comment = self.marked(6, run="1001")
+        comment["body"] = comment["body"].replace(
+            "run=1001 -->", f"run=1001 policy={'1' * 40}..{'5' * 40} -->"
+        )
+        self.comments(comment)
+        self.skill_pair(PR_HEAD, "1" * 40, "2" * 40)
+        result = self.require_current_head(PR_HEAD, "main", POLICY_BLOBS=blobs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("leaving its comment", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_push_mode_never_replaces_a_newer_comment_nor_reads_the_pair(self):
+        self.comments(self.marked(6, run="1001"))
+        env = {**self.env, "POLICY_BLOBS": f"{'1' * 40}..{'2' * 40}"}
+        result = self.box.run(
+            script("greenlight_policy_replay_comment.sh"), env, str(self.body)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(
+            [c["endpoint"] for c in self.box.calls()], [f"repos/{R}/issues/42/comments"]
+        )
 
     def moved_head(self, skill):
         moved = "e" * 40
-        self.box.responses[f"repos/{R}/compare/main...{moved}"] = {
-            "stdout": {"merge_base_commit": {"sha": MERGE_BASE}}
-        }
-        self.box.responses[
-            f"repos/{R}/contents/.github/greenlight?ref={MERGE_BASE}"
-        ] = {"stdout": [{"name": "SKILL.md", "type": "file", "sha": "1" * 40}]}
-        self.box.responses[f"repos/{R}/contents/.github/greenlight?ref={moved}"] = {
-            "stdout": [{"name": "SKILL.md", "type": "file", "sha": skill}]
-        }
+        self.skill_pair(moved, "1" * 40, skill)
         self.env["EXPECTED_PAIR"] = f"{'1' * 40}..{'2' * 40}"
         return self.require_current_head(moved, "main")
 
     def test_comments_after_a_move_that_keeps_the_skill_pair(self):
         result = self.moved_head("2" * 40)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.pair_reads()), 1)
         (write,) = self.writes()
         self.assertEqual(
             (write["method"], write["endpoint"]),
@@ -765,6 +842,15 @@ class PostExternalCommentStepTest(unittest.TestCase):
                     "head": {"sha": PR_HEAD},
                     "base": {"ref": "main"},
                 }
+            },
+            f"repos/{R}/compare/main...{PR_HEAD}": {
+                "stdout": {"merge_base_commit": {"sha": MERGE_BASE}}
+            },
+            f"repos/{R}/contents/.github/greenlight?ref={MERGE_BASE}": {
+                "stdout": [{"name": "SKILL.md", "type": "file", "sha": "1" * 40}]
+            },
+            f"repos/{R}/contents/.github/greenlight?ref={PR_HEAD}": {
+                "stdout": [{"name": "SKILL.md", "type": "file", "sha": "2" * 40}]
             },
         }
         self.pair = f"{'1' * 40}..{'2' * 40}"

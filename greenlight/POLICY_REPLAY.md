@@ -11,14 +11,27 @@ HUD accepts only that workflow at test-infra `main`, takes the repo from the tok
 only when the repo is public, not archived, has default branch `main` and a
 `.github/greenlight/config.yml` there, the PR is open at the given head, targets `main` and changes
 the policy file,
-the PR's author has write, maintain or admin on the repo (read with PyTorchBot, which must be installed
-on it). The replay then needs the GreenLight App installed on the repo to comment there.
+the PR's author has write, maintain or admin on the repo.
 Other PRs, fork PRs from non-writers among them, are skipped with a notice. The replay workflow
 itself only runs from `main`, re-checks the repo, the PR and the policy change (not the author, so a
 test-infra writer can start one by hand, below), and runs the repo's config check on the PR's files
 before any replay. A newer dispatch for the PR cancels an older run, and a push that changes neither the
 PR's `SKILL.md` nor `main`'s since the GreenLight App's last comparison that compared at least one PR
 replays nothing.
+
+A repo needs two GitHub Apps installed:
+
+- PyTorchBot. HUD reads the repo and the PR, and the author's permission, with it, and its
+  `pull_request` webhooks are what HUD mirrors into ClickHouse's `default.pull_request`, the table
+  the decisions corpus is exported from. Without it HUD skips with `pytorchbot_not_installed`.
+- The GreenLight App. The replay checks it is installed on the repo before collecting anything,
+  and comments the comparison as it.
+
+The result is commented only while the PR is open against `main`. A comparison that compared at
+least one PR, and any result for a head the PR has since moved from, is commented only while the
+current head's `SKILL.md` pair (its blobs at the merge base with `main` and at the head) is still the
+pair compared. A comparison that compared at least one PR records that pair in its comment, and can
+replace a newer run's comment that recorded none.
 
 Recommended caller, after the repo's `greenlight-config-check` workflow passes. A PR can change or add
 a workflow of that name, so the condition is a filter, not a check: HUD and the replay check the PR
@@ -74,7 +87,7 @@ jobs:
 A test-infra writer can also start a replay by hand: run `greenlight-policy-replay.yml` on `main`
 with `repo` (`pytorch/<name>`), `pr_number` and, optionally, `head_sha`. Run from any other branch it
 refuses. The corpus is the repo's recorded GreenLight decisions whose PRs landed; landing is detected
-from the commit trailers pytorchmergebot writes or from GitHub's merge button. A repo with no recorded
-decisions gets a "no recorded GreenLight decisions" comment, before any replay runs. Reverts and
+from the commit trailers pytorchmergebot writes or from GitHub's merge button. A repo with no replayable
+decisions gets a "no replayable GreenLight decisions" comment, before any replay runs. Reverts and
 re-landings are detected only from pytorchmergebot's trailers, so on a repo merged with GitHub's merge
 button a reverted PR reads as not reverted and a re-landed PR is judged on its selected verdict.

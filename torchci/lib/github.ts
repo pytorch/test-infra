@@ -64,7 +64,8 @@ async function getAppOctokit(
   } catch (e) {
     console.error(e);
     throw new Error(
-      `Failed to get installation for repo ${owner}/${repo}. Is app ${appId} installed on this repo?`
+      `Failed to get installation for repo ${owner}/${repo}. Is app ${appId} installed on this repo?`,
+      { cause: e }
     );
   }
 

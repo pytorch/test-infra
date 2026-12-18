@@ -391,7 +391,7 @@ jobs:
             cp "$report" "$body"
             [[ "$REPLAY_RESULT" != success || ! "$COMPARABLE" =~ ^[1-9][0-9]*$ ]] || export POLICY_BLOBS=$EXPECTED_PAIR
           elif [ "$COLLECT_RESULT" = success ] && [ "$NO_CORPUS" = true ]; then
-            echo "No GreenLight policy comparison for $HEAD_SHA: $TARGET_REPO has no recorded GreenLight decisions to replay. $run" >"$body"
+            echo "No GreenLight policy comparison for $HEAD_SHA: $TARGET_REPO has no replayable GreenLight decisions to replay. $run" >"$body"
           elif [ "$COLLECT_RESULT" != success ]; then
             echo "The GreenLight policy comparison for $HEAD_SHA could not start: preparing it failed. $run" >"$body"
           else

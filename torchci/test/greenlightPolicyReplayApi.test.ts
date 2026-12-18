@@ -110,6 +110,24 @@ function notFound(): Error {
   return Object.assign(new Error("Not Found"), { status: 404 });
 }
 
+function installationError(cause: unknown): Error {
+  return new Error(
+    "Failed to get installation for repo pytorch/pytorch. Is app 1 installed on this repo?",
+    { cause }
+  );
+}
+
+async function failTargetInstallation(error: Error) {
+  const replayOctokit = await mockGetOctokit("pytorch", "test-infra");
+  mockGetOctokit.mockClear();
+  mockGetOctokit.mockImplementation(async (owner: string, name: string) => {
+    if (owner === "pytorch" && name === "test-infra") {
+      return replayOctokit;
+    }
+    throw error;
+  });
+}
+
 let repo: Record<string, unknown>;
 let pr: Record<string, any>;
 let files: Record<string, unknown>[];
@@ -407,16 +425,31 @@ describe("POST /api/greenlight/policy-replay: skips", () => {
   }
 
   it("skips when PyTorchBot is not installed on R", async () => {
-    const replayOctokit = await mockGetOctokit("pytorch", "test-infra");
-    mockGetOctokit.mockClear();
-    mockGetOctokit.mockImplementation(async (owner: string, name: string) => {
-      if (owner === "pytorch" && name === "test-infra") {
-        return replayOctokit;
-      }
-      throw new Error("not installed");
-    });
+    await failTargetInstallation(installationError(notFound()));
     await expectSkip("pytorchbot_not_installed");
     expect(mockGetOctokit).toHaveBeenCalledWith("pytorch", "pytorch");
+  });
+
+  it.each([
+    [
+      "a 503 from the installation lookup",
+      installationError(
+        Object.assign(new Error("Service Unavailable"), { status: 503 })
+      ),
+    ],
+    [
+      "an installation lookup failure without a status",
+      installationError(new Error("socket hang up")),
+    ],
+    ["an error without a cause", new Error("bad app credentials")],
+  ])("answers 502, not a skip, on %s", async (_label, error) => {
+    await failTargetInstallation(error);
+    const res = await post();
+    expect(res._status).toBe(502);
+    expect(res._json).toEqual({ error: "Failed to reach GitHub" });
+    expect(mockGetOctokit).toHaveBeenCalledWith("pytorch", "pytorch");
+    expect(reposGet).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("skips a private repository", async () => {

@@ -124,15 +124,20 @@ def build_parser(description: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--repo",
         default=DEFAULT_REPO,
-        help="owner/name the sampled pull requests belong to (default: %(default)s)",
+        help="owner/name the sampled pull requests belong to; their diffs and "
+        "checkouts come from it. Under a repo-aware policy ref the trusted checkout "
+        "and the staged review policy are its too; a legacy ref keeps pytorch/pytorch's "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "--skill-ref",
         type=commit_sha,
         default=None,
         help="commit in --repo whose .github/greenlight/SKILL.md every reviewer "
-        "slot reviews under, whatever the policy tree carries (default: the policy "
-        "tree's skill, else the trusted checkout's)",
+        "slot reviews under, whatever the policy tree carries. A repo-aware ref "
+        "stages it through the tree's stage-policy.py as it stages main's; a legacy "
+        "ref uses it directly (default: a repo-aware ref's staged copy of --repo "
+        "main's; a legacy ref's own skill, else pytorch main's)",
     )
     parser.add_argument(
         "--skill-pr",
@@ -146,7 +151,9 @@ def build_parser(description: str | None = None) -> argparse.ArgumentParser:
         type=commit_sha,
         default=None,
         help="commit in --repo to pin the trusted checkout of .claude/skills and "
-        ".github/greenlight to (default: the tip of --repo's main)",
+        ".github/greenlight to. A legacy policy ref keeps pytorch/pytorch's trusted "
+        "checkout, so it is refused there unless --repo is pytorch/pytorch "
+        "(default: the tip of the trusted checkout's main)",
     )
     parser.add_argument(
         "--model",

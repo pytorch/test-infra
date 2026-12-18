@@ -309,6 +309,40 @@ class TestDryRun(unittest.TestCase):
         with run_replay(Fakes([]), ["--dry-run"]) as (code, _):
             self.assertEqual(code, cli.EXIT_FAILED)
 
+    def dry_run_logs(self, fakes, argv):
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs(level="INFO") as logs:
+            with run_replay(fakes, ["--dry-run", *argv]) as (code, _):
+                pass
+        return code, logs.output
+
+    def test_a_trusted_ref_a_legacy_tree_cannot_honour_fails_the_dry_run(self):
+        fakes = Fakes([replay_row(194379)])
+        code, logs = self.dry_run_logs(
+            fakes, ["--repo", "pytorch/vision", "--trusted-skills-ref", "a" * 40]
+        )
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual(fakes.pools, [])
+        self.assertTrue(any("legacy tree" in line for line in logs))
+
+    def test_the_trusted_checkout_line_names_the_repo_actually_pinned(self):
+        trusted = "a" * 40
+        for repo_aware, repo, pinned in (
+            (False, "pytorch/pytorch", "pytorch/pytorch"),
+            (True, "pytorch/vision", "pytorch/vision"),
+        ):
+            with self.subTest(repo_aware=repo_aware):
+                code, logs = self.dry_run_logs(
+                    Fakes([replay_row(194379)], repo_aware=repo_aware),
+                    ["--repo", repo, "--trusted-skills-ref", trusted],
+                )
+                self.assertEqual(code, cli.EXIT_OK)
+                self.assertIn(
+                    f"INFO:{cli.__name__}:trusted checkout: {pinned} at {trusted}",
+                    logs,
+                )
+
 
 class TestSizeGateAfterRederivation(unittest.TestCase):
     """apply_frame settles the size gate only for rows whose verdict is final.
@@ -412,6 +446,46 @@ class TestResume(unittest.TestCase):
             rows = read_csv(output)
         self.assertEqual(fakes.reviewed, [194379])
         self.assertEqual(rows[0]["new_decision"], "LAND")
+
+    def judged_entry(self, number, **identity):
+        return {
+            "new_decision": "NO_LAND",
+            "new_decision_reason": "risky",
+            "new_decision_summary": "",
+            "new_decision_message": "",
+            "repo": "pytorch/pytorch",
+            "base_ref": "main",
+            "decision_head_sha": f"{number:040d}",
+            **identity,
+        }
+
+    def test_an_entry_for_the_same_base_sha_is_reused(self):
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        fakes.checkpoint[194379] = self.judged_entry(194379, base_sha="c" * 40)
+        with run_replay(fakes, ["--resume", "--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_OK)
+            rows = read_csv(output)
+        self.assertEqual(fakes.reviewed, [])
+        self.assertEqual(rows[0]["new_decision"], "NO_LAND")
+
+    def test_an_entry_written_before_the_base_sha_is_re_reviewed_for_a_row_with_one(
+        self,
+    ):
+        # The diff may have come from base_sha...head since; the entry cannot say.
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        fakes.checkpoint[194379] = self.judged_entry(194379)
+        with run_replay(fakes, ["--resume", "--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_OK)
+            rows = read_csv(output)
+        self.assertEqual(fakes.reviewed, [194379])
+        self.assertEqual(rows[0]["new_decision"], "LAND")
+
+    def test_an_entry_for_another_base_sha_is_re_reviewed(self):
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        fakes.checkpoint[194379] = self.judged_entry(194379, base_sha="d" * 40)
+        with run_replay(fakes, ["--resume", "--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.reviewed, [194379])
 
     def test_a_spoiled_row_is_retried_rather_than_skipped(self):
         # An outage is the usual reason to resume. Skipping by number alone would

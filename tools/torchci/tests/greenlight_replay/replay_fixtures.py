@@ -385,6 +385,7 @@ class Fakes:
             "repo": row.get("repo", ""),
             "base_ref": row.get("base_ref", ""),
             "decision_head_sha": row.get("decision_head_sha", ""),
+            "base_sha": row.get("base_sha", ""),
         }
 
     def load_checkpoint(self, path):

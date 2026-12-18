@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run from tools/ by the collect job of .github/workflows/greenlight-policy-replay.yml, whose step env it reads.
 # TARGET_REPO is empty for a test-infra policy change. For another repo's, both arms run the same test-infra
-# policy, so one recording serves both, and a repo with no recorded GreenLight decisions sets no_corpus=true.
+# policy, so one recording serves both, and a repo with no replayable GreenLight decisions sets no_corpus=true.
 set -euo pipefail
 [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid policy commits: '$BASE_SHA', '$HEAD_SHA'" >&2; exit 1; }
 collected="$RUNNER_TEMP/greenlight-collected"
@@ -15,7 +15,7 @@ fi
 # including 3: a degraded export would bias the frame the replays are sampled from.
 no_corpus() {
   if [[ "$1" -eq 4 && ${#repo_args[@]} -gt 0 ]]; then
-    echo "::notice::$TARGET_REPO has no recorded GreenLight decisions to replay."
+    echo "::notice::$TARGET_REPO has no replayable GreenLight decisions to replay."
     echo "no_corpus=true" >>"$GITHUB_OUTPUT"
     exit 0
   fi

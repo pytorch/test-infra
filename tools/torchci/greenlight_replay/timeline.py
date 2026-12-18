@@ -126,13 +126,15 @@ class Landing(NamedTuple):
 
 
 def fetch_landings(client: Client, repo: str) -> dict[int, list[Landing]]:
-    """Every landing and revert on ``main``, per pull request, oldest first.
+    """Mergebot's trailer landings and reverts on ``main`` per PR, oldest first.
 
     ``client`` is a ``clickhouse_connect`` client, as built by
     ``torchci.clickhouse.get_clickhouse_client``. The caller owns it; this does not close
     it. Timestamps come back as naive UTC, matching ``fetch_decisions``. Covers the whole
-    repository rather than the greenlight corpus: the caller holds the corpus, and a PR
-    absent from the result is a PR that never landed.
+    repository rather than the greenlight corpus: the caller holds the corpus. A PR
+    absent from the result never landed through mergebot; one landed through GitHub's
+    merge button carries no trailer, and the export's ``landed`` cell
+    (``p.merged OR landed_via_trailer``) is what records it.
 
     On ``DEFAULT_REPO``, raises ``RuntimeError`` if the scan matched nothing at all -- see
     :func:`_require_trailer_scan_matched`.

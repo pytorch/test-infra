@@ -56,6 +56,7 @@ from torchci.greenlight_replay.sweep import (
     pr_number,
     run_sweep,
     Sweep,
+    trusted_checkout_repo,
 )
 from torchci.greenlight_replay.workspace import TRUSTED_POLICY_SKILL
 
@@ -115,7 +116,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             preflight(workdir, policy_ref)
-            prepare_policy(policy_ref, workdir, args.model)
+            policy, _ = prepare_policy(policy_ref, workdir, args.model)
+            trusted_repo = trusted_checkout_repo(
+                policy, args.repo, args.trusted_skills_ref
+            )
         except Exception as exc:
             logger.error(
                 "a real sweep would not start: %s",
@@ -123,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 exc_info=logger.isEnabledFor(logging.DEBUG),
             )
             return EXIT_FAILED
-        log_plan(sample, pending, policy_ref, args)
+        log_plan(sample, pending, policy_ref, args, trusted_repo)
         return EXIT_OK
 
     workdir.mkdir(parents=True, exist_ok=True)
@@ -194,6 +198,7 @@ def log_plan(
     pending: Sequence[Mapping[str, str]],
     policy_ref: str,
     args: argparse.Namespace,
+    trusted_repo: str,
 ) -> None:
     logger.info("dry run: no model is invoked and no output is written")
     logger.info(
@@ -218,7 +223,7 @@ def log_plan(
             f" (PR {args.skill_pr})" if args.skill_pr else "",
         )
     if args.trusted_skills_ref:
-        logger.info("trusted checkout: %s at %s", args.repo, args.trusted_skills_ref)
+        logger.info("trusted checkout: %s at %s", trusted_repo, args.trusted_skills_ref)
     logger.info(
         "%d sampled, %d to run: %s", len(sample), len(pending), _pr_list(pending)
     )

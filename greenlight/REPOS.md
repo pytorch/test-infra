@@ -62,9 +62,9 @@ mode: shadow                  # shadow | active | off
   row); `greenlight` has GreenLight post its own comment. Shadow rows get no GreenLight comment on
   any repo.
 - `safety`: `pytorchbot` relies on pytorchbot's trymerge reading the ledger at land time
-  (`greenlight_guard.py`); `gate` is for repos without pytorchbot: a required workflow and the
-  scan's approval-backing check keep GreenLight's approval to the commit it reviewed
-  ([GATE.md](GATE.md), which also holds the onboarding steps).
+  (`greenlight_guard.py`); `gate` is for repos that merge through GitHub, not pytorchbot's trymerge
+  (the merge bot): a required workflow and the scan's approval-backing check keep GreenLight's
+  approval to the commit it reviewed ([GATE.md](GATE.md), which also holds the onboarding steps).
 - `eligibility`: whose PRs carry authority. `merge_rules` reads the repo's own
   `.github/merge_rules.yaml`; a missing or broken file fails that repo's scan, never falling back
   to anything else. `write_permission` counts every User account with push access to the repo

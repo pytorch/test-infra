@@ -49,6 +49,7 @@ TIMEOUT_S = 180
 # Not UTF-8, with an escape sequence, a NUL and a CRLF: what a diff can carry.
 RAW = b"\x1b[31m-\xff\xfe\x00\r\n+end"
 GH_BANNER = b"gh version 2.97.0 (2026-06-01)\n"
+BASE = "c" * 40
 
 NATIVE_PR = PR_NUMBER + 10
 NATIVE_HEAD = "e" * 40
@@ -161,6 +162,17 @@ class TestRecording(GhAnswersTestCase):
 class TestReplaying(GhAnswersTestCase):
     """With the env set, a call is answered from the record or fails; nothing runs."""
 
+    def test_an_empty_answer_that_exited_0_is_recorded_and_replayed_empty(self):
+        # A merge-commit landing's compare against its base ref: empty, and exit 0.
+        self.record(ARGV, completed(b""))
+        self.assertEqual(len(list(self.answers.iterdir())), 1)
+        with self.replaying():
+            answer = gh_answers.run(ARGV, TIMEOUT_S)
+        self.assertEqual(
+            (answer.args, answer.returncode, answer.stdout, answer.stderr),
+            (ARGV, 0, b"", b""),
+        )
+
     def test_recorded_answers_come_back_byte_for_byte_each_to_its_own_call(self):
         self.record(ARGV, completed(RAW, stderr=RAW[::-1]))
         self.record(OTHER_ARGV, completed(b'{"number": 1}'))
@@ -217,7 +229,7 @@ class TestReplayedInputs(GhAnswersTestCase):
         inputs_mod._gh_version.cache_clear()
         self.addCleanup(inputs_mod._gh_version.cache_clear)
 
-    def build(self, run_dir, *, tree_declines):
+    def build(self, run_dir, *, tree_declines, base_sha=""):
         return inputs_mod.build_inputs(
             REPO,
             PR_NUMBER,
@@ -227,6 +239,7 @@ class TestReplayedInputs(GhAnswersTestCase):
             run_dir,
             make_policy(),
             tree_declines=tree_declines,
+            base_sha=base_sha,
         )
 
     def test_the_replayed_files_are_the_collected_ones_byte_for_byte(self):
@@ -255,6 +268,25 @@ class TestReplayedInputs(GhAnswersTestCase):
             replayed.metadata_path.read_bytes(), collected.metadata_path.read_bytes()
         )
         self.assertIn(b"alice", replayed.metadata_path.read_bytes())
+
+    def test_a_merge_commit_landings_base_sha_fallback_replays_offline(self):
+        # Both compares exit 0 and the first is empty, so collect records both.
+        gh, empty = FakeGh(diff=b"+merged\n"), GHSTACK_BASE_REF + "..."
+
+        def process(argv, **kwargs):
+            if argv == ["gh", "--version"]:
+                return completed(GH_BANNER)
+            return completed(b"") if empty in argv[-1] else gh(argv)
+
+        with mock.patch.object(gh_answers, "_recording", None), mock.patch.object(
+            gh_answers.subprocess, "run", side_effect=process
+        ):
+            gh_answers.record_into(self.answers)
+            self.build(self.root / "collected", tree_declines=False, base_sha=BASE)
+        inputs_mod._gh_version.cache_clear()
+        with self.replaying():
+            replayed = self.build(self.root / "r", tree_declines=True, base_sha=BASE)
+        self.assertEqual(replayed.diff_path.read_bytes(), b"+merged\n")
 
 
 class TestSharedRecord(GhAnswersTestCase):
