@@ -358,75 +358,37 @@ class GenerateBuildMatrixTest(TestCase):
                     continue
                 self.assertIn("torch torchvision", entry["installation"])
 
-    def test_accelerators_without_torchvision_install_torch_alone(self):
-        # 2.16 ships no new torchvision: the release channel's CUDA 13.5, ROCm 10.1
-        # and ROCm 10.2 validate torch alone, except on Linux, where CUDA 13.5 takes
-        # torchvision from cu134 and ROCm 10.1 / 10.2 from rocm10.0. Every other
-        # accelerator keeps torchvision.
-        self.assertEqual(
-            TORCH_ONLY_DESIRED_CUDA["release"], ["cu135", "rocm10.1", "rocm10.2"]
-        )
-        for operating_system in ("linux", "windows", "linux-aarch64"):
-            out = generate_build_matrix(
-                "wheel",
-                operating_system,
-                "release",
-                "enable",
-                "enable" if operating_system == "linux" else "disable",
-                "enable",
-                "disable",
-                "false",
-                "false",
-                "disable",
-                "false",
-                None,
-            )
-            seen = set()
-            for entry in out["include"]:
-                seen.add(entry["desired_cuda"])
-                command = entry["installation"]
-                fallback = {
-                    "cu135": "cu134",
-                    "rocm10.1": "rocm10.0",
-                    "rocm10.2": "rocm10.0",
-                }
-                if operating_system == "linux" and entry["desired_cuda"] in fallback:
-                    self.assertEqual(
-                        command,
-                        f"pip3 install torch --index-url https://download.pytorch.org/whl/{entry['desired_cuda']} && pip3 install torchvision --index-url https://download.pytorch.org/whl/{fallback[entry['desired_cuda']]}",  # noqa: B950
+    def test_every_accelerator_installs_torchvision(self):
+        # 2.16 ships no new torchvision, but the test and prod indexes of cu135 and
+        # rocm10.1 / 10.2 list the cu134 / rocm10.0 torchvision 0.29.2, so every
+        # accelerator installs torch and torchvision from one index.
+        for channel in ("test", "release"):
+            self.assertEqual(TORCH_ONLY_DESIRED_CUDA[channel], [])
+            for operating_system in ("linux", "windows", "linux-aarch64"):
+                out = generate_build_matrix(
+                    "wheel",
+                    operating_system,
+                    channel,
+                    "enable",
+                    "enable" if operating_system == "linux" else "disable",
+                    "enable",
+                    "disable",
+                    "false",
+                    "false",
+                    "disable",
+                    "false",
+                    None,
+                )
+                seen = set()
+                for entry in out["include"]:
+                    seen.add(entry["desired_cuda"])
+                    self.assertIn(
+                        "pip3 install torch torchvision", entry["installation"]
                     )
-                elif entry["desired_cuda"] in ("cu135", "rocm10.1", "rocm10.2"):
-                    self.assertNotIn("torchvision", command)
-                    self.assertIn("pip3 install torch --index-url", command)
-                else:
-                    self.assertIn("torch torchvision", command)
-            self.assertIn("cu135", seen, operating_system)
-            if operating_system == "linux":
-                self.assertIn("rocm10.1", seen)
-                self.assertIn("rocm10.2", seen)
-
-    def test_test_channel_installs_torchvision_for_every_accelerator(self):
-        # The test indexes of cu135 and rocm10.1 / 10.2 list the cu134 / rocm10.0
-        # torchvision 0.29.2, so the test channel installs both from one index.
-        self.assertEqual(TORCH_ONLY_DESIRED_CUDA["test"], [])
-        for operating_system in ("linux", "windows", "linux-aarch64"):
-            out = generate_build_matrix(
-                "wheel",
-                operating_system,
-                "test",
-                "enable",
-                "enable" if operating_system == "linux" else "disable",
-                "enable",
-                "disable",
-                "false",
-                "false",
-                "disable",
-                "false",
-                None,
-            )
-            for entry in out["include"]:
-                self.assertIn("pip3 install torch torchvision", entry["installation"])
-                self.assertNotIn(" && ", entry["installation"])
+                    self.assertNotIn(" && ", entry["installation"])
+                self.assertIn("cu135", seen, operating_system)
+                if operating_system == "linux":
+                    self.assertTrue({"rocm10.1", "rocm10.2"} <= seen)
 
     def _rocm_versions(self, channel: str, getting_started: str) -> set:
         out = generate_build_matrix(
