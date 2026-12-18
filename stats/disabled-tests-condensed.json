@@ -681,6 +681,13 @@
       "xpu"
     ]
   ],
+  "test_dynamic_shapes_2d_blocking_round_robin (__main__.ComboKernelDynamicShapesTests)": [
+    "201543",
+    "https://github.com/pytorch/pytorch/issues/201543",
+    [
+      "xpu"
+    ]
+  ],
   "test_dynamic_shapes_persistent_reduction_no_x_dim_2 (__main__.ComboKernelDynamicShapesTests)": [
     "204239",
     "https://github.com/pytorch/pytorch/issues/204239",
@@ -1266,6 +1273,13 @@
       "inductor",
       "linux",
       "rocm"
+    ]
+  ],
+  "test_round_robin_dispatch (__main__.ComboKernelBenchmarkTests)": [
+    "194896",
+    "https://github.com/pytorch/pytorch/issues/194896",
+    [
+      "xpu"
     ]
   ],
   "test_round_robin_dispatch (__main__.ComboKernelBenchmarkTestsPerSubkernelBlocks)": [
