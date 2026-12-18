@@ -7,6 +7,7 @@ sample collect wrote, as written.
 """
 
 import contextlib
+import dataclasses
 import io
 import logging
 import tempfile
@@ -19,9 +20,16 @@ from unittest import mock
 
 import torchci.greenlight_replay.__main__ as cli
 from replay_fixtures import Fakes, read_csv, replay_row, run_replay
+from test_inputs import FakeGh, make_policy
 from torchci.greenlight_decisions.__main__ import parse_as_of
 from torchci.greenlight_decisions.rows import COLUMNS
-from torchci.greenlight_replay import collect, gh_answers, sweep as sweep_module
+from torchci.greenlight_replay import (
+    collect,
+    gh_answers,
+    inputs as inputs_mod,
+    policy_declines,
+    sweep as sweep_module,
+)
 from torchci.greenlight_replay.cells import load_rows
 
 
@@ -79,6 +87,7 @@ class FakeInputs:
                     run_dir=run_dir,
                     policy=pol,
                     recording=gh_answers._recording,
+                    kwargs=kwargs,
                 )
             )
         if pr in self.failing:
@@ -170,6 +179,7 @@ class TestCollect(CollectTestCase):
                 )
                 self.assertEqual(call.run_dir, runs / str(call.pr))
                 self.assertEqual(call.recording, self.answers)
+                self.assertFalse(call.kwargs["tree_declines"])
 
     def test_a_framing_failure_fails_the_run_before_anything_is_written(self):
         fakes = Fakes([replay_row(194379)])
@@ -298,6 +308,62 @@ class TestPresampledCollect(CollectTestCase):
         self.assertEqual(
             sorted(map(request, change.calls)), sorted(map(request, base.calls))
         )
+
+
+class TestCollectRunsNoTreeCode(unittest.TestCase):
+    """Collect holds the job's credentials, so the policy ref's stage-policy.py never
+    runs there; the replay run applies the declines it decides."""
+
+    TOUCHING = (
+        b"diff --git a/.github/greenlight/SKILL.md b/.github/greenlight/SKILL.md\n"
+    )
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.marker = self.root / "stage-policy-ran"
+        script = self.root / policy_declines.STAGE_POLICY_FILENAME
+        script.write_text(
+            f"import pathlib\npathlib.Path({str(self.marker)!r}).touch()\n"
+            "print('true')\n",
+            encoding="utf-8",
+        )
+        self.policy = dataclasses.replace(
+            make_policy(),
+            root=self.root,
+            repo_aware=True,
+            stage_policy_script=script,
+        )
+        self.read_back = mock.MagicMock(return_value=(None, None))
+        for name, replacement in (
+            ("_run", FakeGh(diff=self.TOUCHING)),
+            ("_gh_version", mock.Mock(return_value=(2, 93, 0))),
+            ("read_back", self.read_back),
+        ):
+            patched = mock.patch.object(inputs_mod, name, replacement)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def test_collect_runs_none_of_the_trees_code_and_builds_the_stack(self):
+        row = replay_row(194379)
+        self.assertTrue(
+            collect.collect_one("pytorch/pytorch", row, self.root / "runs", self.policy)
+        )
+        self.assertFalse(self.marker.exists())
+        self.read_back.assert_called_once()
+
+    def test_the_replay_run_still_applies_the_trees_declines(self):
+        built = sweep_module.row_inputs(
+            "pytorch/pytorch",
+            replay_row(194379),
+            self.root / "runs" / "194379",
+            self.policy,
+            tree_declines=True,
+        )
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(built.canned_verdict, policy_declines.SELF_CHANGE_VERDICT)
+        self.read_back.assert_not_called()
 
 
 class TestPresampledSweep(unittest.TestCase):

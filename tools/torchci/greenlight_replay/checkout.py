@@ -113,7 +113,7 @@ def _require_sha(head_sha: str) -> str:
 def require_dirname(name: str) -> str:
     """Return ``name`` when it is one directory name ``restrict-read.py`` accepts."""
     if (
-        name in _UNSAFE_DIRNAMES
+        name.lower() in _UNSAFE_DIRNAMES
         or name.startswith("-")
         or any(char in name for char in _UNSAFE_DIRNAME_CHARS)
     ):

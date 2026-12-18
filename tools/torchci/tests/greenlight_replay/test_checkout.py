@@ -209,7 +209,7 @@ class TestSlotLayout(PoolTestCase):
         self.assertTrue((worktree / "torch" / "two.py").is_file())
 
     def test_a_directory_restrict_read_would_refuse_is_refused(self):
-        for name in ("", ".", "..", ".git", "-x", "a/b", "a\\b", "a\0b"):
+        for name in ("", ".", "..", ".git", ".GIT", "-x", "a/b", "a\\b", "a\0b"):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     WorktreePool(self.root / "bad.git", slots=1, checkout_dirname=name)

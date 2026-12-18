@@ -104,7 +104,7 @@ one-shot `verdict`, `drci-poke`, `check-config`, and `target` subcommands:
   --repo OWNER/NAME`), reporting every problem and, for `pytorch/pytorch`, every value its built-in
   entry pins or ignores. Exits non-zero on any problem ([REPOS.md](REPOS.md)).
 - `target` — the reviewer workflow's input check, run in each of its jobs before any App token is
-  minted (README.md, "Reviewing a repo's PRs"). `--strict --repo R --pr N --head-sha SHA` checks the
+  minted ([REPOS.md](REPOS.md#reviewing-a-repos-prs)). `--strict --repo R --pr N --head-sha SHA` checks the
   inputs' shapes (an empty `R` is `pytorch/pytorch`; any other must be `pytorch/<name>`) and, for any
   repo but `pytorch/pytorch`, reads with `PYTORCH_GREENLIGHT_GITHUB_TOKEN` the repo's live identity and
   its config, which must be readable, served and not `off`. `--offline --repo R --review-repo R2

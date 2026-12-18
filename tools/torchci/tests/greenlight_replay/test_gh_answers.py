@@ -217,9 +217,16 @@ class TestReplayedInputs(GhAnswersTestCase):
         inputs_mod._gh_version.cache_clear()
         self.addCleanup(inputs_mod._gh_version.cache_clear)
 
-    def build(self, run_dir):
+    def build(self, run_dir, *, tree_declines):
         return inputs_mod.build_inputs(
-            REPO, PR_NUMBER, GHSTACK_BASE_REF, HEAD_SHA, CUTOFF, run_dir, make_policy()
+            REPO,
+            PR_NUMBER,
+            GHSTACK_BASE_REF,
+            HEAD_SHA,
+            CUTOFF,
+            run_dir,
+            make_policy(),
+            tree_declines=tree_declines,
         )
 
     def test_the_replayed_files_are_the_collected_ones_byte_for_byte(self):
@@ -232,13 +239,13 @@ class TestReplayedInputs(GhAnswersTestCase):
             gh_answers.subprocess, "run", side_effect=process
         ):
             gh_answers.record_into(self.answers)
-            collected = self.build(self.root / "collected")
+            collected = self.build(self.root / "collected", tree_declines=False)
         # A replay job is a fresh process, so it asks for gh's version again and gets
         # the recorded one: that is what keeps its compare argv, flag included, the
         # one collect recorded.
         inputs_mod._gh_version.cache_clear()
         with self.replaying():
-            replayed = self.build(self.root / "replayed")
+            replayed = self.build(self.root / "replayed", tree_declines=True)
 
         self.assertIn(inputs_mod.ESCAPE_SEQUENCE_FLAG, gh.call_matching(["gh", "api"]))
         self.assertEqual(
@@ -269,7 +276,7 @@ class TestSharedRecord(GhAnswersTestCase):
             return completed(GH_BANNER)
         return self.fakes[self.building](argv)
 
-    def build_every_policy(self, root):
+    def build_every_policy(self, root, *, tree_declines):
         """Build both pull requests under each policy, each policy a fresh process.
 
         Returns per policy every call with its exit status, and every file written.
@@ -290,7 +297,14 @@ class TestSharedRecord(GhAnswersTestCase):
                     self.building = number
                     run_dir = root / name / str(number)
                     inputs_mod.build_inputs(
-                        REPO, number, base_ref, head_sha, CUTOFF, run_dir, policy
+                        REPO,
+                        number,
+                        base_ref,
+                        head_sha,
+                        CUTOFF,
+                        run_dir,
+                        policy,
+                        tree_declines=tree_declines,
                     )
                 built[name] = (list(calls), files_under(root / name))
         return built
@@ -300,9 +314,13 @@ class TestSharedRecord(GhAnswersTestCase):
             gh_answers.subprocess, "run", side_effect=self.github
         ):
             gh_answers.record_into(self.answers)
-            collected = self.build_every_policy(self.root / "collected")
+            collected = self.build_every_policy(
+                self.root / "collected", tree_declines=False
+            )
         with self.replaying():
-            replayed = self.build_every_policy(self.root / "replayed")
+            replayed = self.build_every_policy(
+                self.root / "replayed", tree_declines=True
+            )
 
         for name, (calls, files) in replayed.items():
             with self.subTest(policy=name):

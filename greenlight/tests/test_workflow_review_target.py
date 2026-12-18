@@ -2,10 +2,11 @@
 
 Every job runs ``greenlight target`` before it mints a token or checks anything out: announce_start
 and review with ``--strict``, record offline against the review job's outputs when it has them,
-else strictly. The step takes the dispatch inputs only through ``env:``; every later step reads the
-reviewed repo, PR and head SHA only from its outputs, and no ``run:`` script interpolates an
-expression. The App tokens are scoped to the validated repo, the review job checks out only it, and
-pytorch/pytorch keeps its concurrency group while other repos get one keyed by their name.
+else announce_start's, else strictly. The step takes the dispatch inputs only through ``env:``;
+every later step reads the reviewed repo, PR and head SHA only from its outputs, and no ``run:``
+script interpolates an expression. The App tokens are scoped to the validated repo, the review job
+checks out only it, and pytorch/pytorch keeps its concurrency group while other repos get one keyed
+by their name.
 """
 
 from __future__ import annotations
@@ -40,9 +41,8 @@ _TARGET_GITHUB_OUTPUT = '--github-output "$GITHUB_OUTPUT"'
 _TARGET_OUTPUTS = frozenset({"repo", "owner", "name", "pr_number", "head_sha", "checkout", "drci_poke"})
 _TARGET_REF_RE = re.compile(r"steps\.target\.(?:outputs|outcome)")
 _TARGET_OUTPUT_RE = re.compile(r"steps\.target\.outputs\.([A-Za-z0-9_-]+)")
-_REVIEW_OUTPUT_RE = re.compile(r"needs\.review\.outputs\.([A-Za-z0-9_-]+)")
+_NEEDS_OUTPUT_RE = re.compile(r"needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)")
 _TARGET_INPUT_RE = re.compile(r"\binputs\.(?:repo|pr_number|head_sha)\b")
-_EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 _GITHUB_TOKEN = "${{ secrets.GITHUB_TOKEN }}"
 _APP_TOKEN = "${{ steps.app-token.outputs.token }}"
 _GREENLIGHT_TOKEN_ENV = "PYTORCH_GREENLIGHT_GITHUB_TOKEN"
@@ -53,7 +53,8 @@ _TARGET_INPUT_ENV = {
     "INPUT_PR_NUMBER": "${{ github.event.inputs.pr_number }}",
     "INPUT_HEAD_SHA": "${{ github.event.inputs.head_sha }}",
 }
-_REVIEW_OUTPUTS = {"repo": "${{ steps.target.outputs.repo }}", "drci_poke": "${{ steps.target.outputs.drci_poke }}"}
+_EXPORTED_OUTPUTS = {"repo": "${{ steps.target.outputs.repo }}", "drci_poke": "${{ steps.target.outputs.drci_poke }}"}
+_EXPORTING_JOBS = ("announce_start", "review")
 _RECORD_MINT_GATE = "always() && steps.target.outcome == 'success'"
 _CONCURRENCY_GROUP = (
     "${{ (github.event.inputs.repo == '' || github.event.inputs.repo == 'pytorch/pytorch') && "
@@ -199,9 +200,10 @@ def test_review_checks_out_only_the_validated_repo() -> None:
     assert all(i > _target_index("review") for i, _ in checkouts), _target_drift("a checkout precedes validation.")
 
 
-def test_review_job_exports_the_validated_target() -> None:
-    assert JOBS["review"].get("outputs") == _REVIEW_OUTPUTS, _target_drift(
-        f"the review job exports {JOBS['review'].get('outputs')}, not {_REVIEW_OUTPUTS}."
+@pytest.mark.parametrize("job", _EXPORTING_JOBS)
+def test_job_exports_the_validated_target(job: str) -> None:
+    assert JOBS[job].get("outputs") == _EXPORTED_OUTPUTS, _target_drift(
+        f"job {job} exports {JOBS[job].get('outputs')}, not {_EXPORTED_OUTPUTS}."
     )
 
 
@@ -209,8 +211,12 @@ def test_every_target_output_read_is_one_the_target_step_writes() -> None:
     text = _text(JOBS)
     unknown = sorted(set(_TARGET_OUTPUT_RE.findall(text)) - _TARGET_OUTPUTS)
     assert not unknown, _target_drift(f"steps read target outputs it never writes: {unknown}")
-    unexported = sorted(set(_REVIEW_OUTPUT_RE.findall(text)) - set(_REVIEW_OUTPUTS))
-    assert not unexported, _target_drift(f"record reads review outputs the review job never exports: {unexported}")
+    unexported = sorted(
+        f"{job}.{output}"
+        for job, output in set(_NEEDS_OUTPUT_RE.findall(text))
+        if output not in JOBS.get(job, {}).get("outputs", {})
+    )
+    assert not unexported, _target_drift(f"steps read job outputs no job exports: {unexported}")
 
 
 def test_dispatch_inputs_reach_only_the_target_steps() -> None:
@@ -279,8 +285,9 @@ class _TargetRun(NamedTuple):
     argv: list[str]
 
 
-def _run_record_target(tmp_path: Path, review_repo: str, review_drci_poke: str) -> _TargetRun:
-    """Run record's target step with a ``uv`` that records its arguments, one per line."""
+def _run_record_target(tmp_path: Path, review: tuple[str, str], announce: tuple[str, str] = ("", "")) -> _TargetRun:
+    """Run record's target step, given each job's exported ``(repo, drci_poke)``, with a ``uv`` that
+    records its arguments, one per line."""
     shim = tmp_path / "shim"
     shim.mkdir()
     argv_path = tmp_path / "argv"
@@ -293,8 +300,10 @@ def _run_record_target(tmp_path: Path, review_repo: str, review_drci_poke: str) 
         "INPUT_REPO": "pytorch/test-infra",
         "INPUT_PR_NUMBER": "5",
         "INPUT_HEAD_SHA": "b" * 40,
-        "REVIEW_REPO": review_repo,
-        "REVIEW_DRCI_POKE": review_drci_poke,
+        "REVIEW_REPO": review[0],
+        "REVIEW_DRCI_POKE": review[1],
+        "ANNOUNCE_REPO": announce[0],
+        "ANNOUNCE_DRCI_POKE": announce[1],
     }
     script = tmp_path / "target.sh"
     script.write_text(step_field(_target_step("record"), "run"), encoding="utf-8")
@@ -304,25 +313,42 @@ def _run_record_target(tmp_path: Path, review_repo: str, review_drci_poke: str) 
     return _TargetRun(result.returncode, argv_path.read_text(encoding="utf-8").splitlines())
 
 
-def test_record_target_reads_the_review_outputs() -> None:
+_RECORD_TARGET_TAIL = ("--pr", "5", "--head-sha", "b" * 40, "--github-output")
+
+
+def test_record_target_reads_the_review_then_the_announce_outputs() -> None:
     env = _target_step("record")["env"]
-    assert (env.get("REVIEW_REPO"), env.get("REVIEW_DRCI_POKE")) == (
-        "${{ needs.review.outputs.repo }}",
-        "${{ needs.review.outputs.drci_poke }}",
-    ), _target_drift(f"record's target step reads {env}.")
+    read = {key: env.get(key) for key in ("REVIEW_REPO", "REVIEW_DRCI_POKE", "ANNOUNCE_REPO", "ANNOUNCE_DRCI_POKE")}
+    assert read == {
+        "REVIEW_REPO": "${{ needs.review.outputs.repo }}",
+        "REVIEW_DRCI_POKE": "${{ needs.review.outputs.drci_poke }}",
+        "ANNOUNCE_REPO": "${{ needs.announce_start.outputs.repo }}",
+        "ANNOUNCE_DRCI_POKE": "${{ needs.announce_start.outputs.drci_poke }}",
+    }, _target_drift(f"record's target step reads {env}.")
     assert env.get(_GREENLIGHT_TOKEN_ENV) == _GITHUB_TOKEN, _target_drift("record's strict fallback has no token.")
+    assert JOBS["record"]["needs"] == ["announce_start", "review"], _target_drift("record no longer needs both jobs.")
+
+
+def _offline_argv(tmp_path: Path, repo: str, drci_poke: str) -> list[str]:
+    target = ["--repo", "pytorch/test-infra", "--review-repo", repo, "--drci-poke", drci_poke]
+    rest = [*_RECORD_TARGET_TAIL, str(tmp_path / "github-output")]
+    return [*_TARGET_CALL.split()[1:], "--offline", *target, *rest]
 
 
 def test_record_target_rechecks_the_review_offline(tmp_path: Path) -> None:
-    run = _run_record_target(tmp_path, "pytorch/test-infra", "false")
+    run = _run_record_target(tmp_path, ("pytorch/test-infra", "false"), ("pytorch/announced", "true"))
     assert run.returncode == 0
-    target = ["--repo", "pytorch/test-infra", "--review-repo", "pytorch/test-infra", "--drci-poke", "false"]
-    rest = ["--pr", "5", "--head-sha", "b" * 40, "--github-output", str(tmp_path / "github-output")]
-    assert run.argv == [*_TARGET_CALL.split()[1:], "--offline", *target, *rest]
+    assert run.argv == _offline_argv(tmp_path, "pytorch/test-infra", "false")
 
 
-def test_record_target_validates_strictly_without_a_review(tmp_path: Path) -> None:
-    run = _run_record_target(tmp_path, "", "")
+def test_record_target_rechecks_announce_start_offline_without_a_review(tmp_path: Path) -> None:
+    run = _run_record_target(tmp_path, ("", ""), ("pytorch/test-infra", "false"))
     assert run.returncode == 0
-    rest = ["--pr", "5", "--head-sha", "b" * 40, "--github-output", str(tmp_path / "github-output")]
+    assert run.argv == _offline_argv(tmp_path, "pytorch/test-infra", "false")
+
+
+def test_record_target_validates_strictly_without_a_review_or_announce(tmp_path: Path) -> None:
+    run = _run_record_target(tmp_path, ("", ""))
+    assert run.returncode == 0
+    rest = [*_RECORD_TARGET_TAIL, str(tmp_path / "github-output")]
     assert run.argv == [*_TARGET_CALL.split()[1:], "--strict", "--repo", "pytorch/test-infra", *rest]

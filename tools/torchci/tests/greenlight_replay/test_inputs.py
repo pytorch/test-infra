@@ -136,6 +136,7 @@ class InputsTestCase(unittest.TestCase):
         cutoff=CUTOFF,
         gh_version=(2, 93, 0),
         policy_missing=False,
+        tree_declines=True,
     ):
         with mock.patch.object(inputs_mod, RUN_SEAM, side_effect=gh), mock.patch.object(
             inputs_mod, GH_VERSION_SEAM, return_value=gh_version
@@ -148,6 +149,7 @@ class InputsTestCase(unittest.TestCase):
                 cutoff,
                 self.run_dir,
                 policy or make_policy(),
+                tree_declines=tree_declines,
                 policy_missing=policy_missing,
             )
 
@@ -351,6 +353,34 @@ class DeterministicDeclineTest(InputsTestCase):
         result = self.build(FakeGh(), policy=self.repo_aware())
         self.assertIsNone(result.canned_verdict)
         self.read_back.assert_called_once()
+
+    def test_without_tree_declines_the_trees_script_never_runs(self):
+        marker = Path(self._tmp.name) / "ran"
+        script = Path(self._tmp.name) / policy_declines.STAGE_POLICY_FILENAME
+        script.write_text(
+            f"import pathlib\npathlib.Path({str(marker)!r}).touch()\nprint('true')\n",
+            encoding="utf-8",
+        )
+        policy = dataclasses.replace(self.repo_aware(), stage_policy_script=script)
+        result = self.build(
+            FakeGh(diff=self.TOUCHING),
+            policy=policy,
+            policy_missing=True,
+            tree_declines=False,
+        )
+        self.assertFalse(marker.exists())
+        self.assertIsNone(result.canned_verdict)
+        self.read_back.assert_called_once()
+        result = self.build(FakeGh(diff=self.TOUCHING), policy=policy)
+        self.assertTrue(marker.exists())
+        self.assertEqual(result.canned_verdict, policy_declines.SELF_CHANGE_VERDICT)
+
+    def test_without_tree_declines_the_size_gate_still_declines(self):
+        result = self.build(
+            FakeGh(), policy=self.repo_aware(max_diff_lines=0), tree_declines=False
+        )
+        self.assertTrue(result.too_large)
+        self.read_back.assert_not_called()
 
     def test_a_legacy_tree_declines_neither(self):
         result = self.build(

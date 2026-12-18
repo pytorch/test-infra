@@ -64,6 +64,9 @@ under `--workdir`, to `--output` and, run as `collect.py`, to `--answers`. In CI
 `collect.py` frames and samples once and records every GitHub read both policies
 make; replay jobs run `--presampled` with `GREENLIGHT_REPLAY_GITHUB_ANSWERS`
 naming that record, so they need neither ClickHouse nor an authenticated `gh`.
+`collect.py` holds those credentials, so it runs none of the policy tree's code:
+it skips the `stage-policy.py` declines and records the reads of every pull
+request they would have spared as well.
 
 | flag | default | effect |
 | --- | --- | --- |
@@ -268,8 +271,10 @@ the tree's `no-policy-verdict.json`, and pytorch/pytorch without one stops the
 sweep before anything is spent, as its review job fails in CI. A declined pull
 request takes no slot and no stack context. `stage-policy.py` runs under the
 system `python3 -I` as a subprocess; nothing of the tree is imported. A legacy ref
-replays as it always did whatever `--repo` says: pytorch's names and checkout,
-pytorch main's policy, and the size gate as its only decline.
+replays as it always did whatever `--repo` says: pytorch's checkout directory and
+`pytorch-main-skills/`, pytorch main's policy, and the size gate as its only
+decline. Only its clone is named after `--repo`, as a repo-aware ref's is, so one
+workdir never holds two repos' objects under one name.
 
 Stack context lands in the run directory as `greenlight-stack.json`, with each
 sibling's diff at `greenlight-stack/<n>.diff`. The JSON's `diff` fields keep CI's

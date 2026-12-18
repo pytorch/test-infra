@@ -203,7 +203,10 @@ class TestRepoAwareSweep(unittest.TestCase):
         )
         self.assertEqual(fakes.review_kwargs[0]["repo"], "pytorch/test-infra")
         self.assertEqual(fakes.review_kwargs[0]["checkout_dirname"], "target")
-        self.assertEqual(fakes.input_kwargs, [{"policy_missing": False}])
+        self.assertEqual(
+            fakes.input_kwargs, [{"tree_declines": True, "policy_missing": False}]
+        )
+        self.assertTrue(pool.cloned)
 
     def test_the_staged_policy_replaces_one_the_tree_carries(self):
         fakes = Fakes(
@@ -225,8 +228,11 @@ class TestRepoAwareSweep(unittest.TestCase):
         fakes = Fakes([replay_row(194379)], repo_aware=True, canned_verdict=canned)
         with run_replay(fakes, self.OTHER) as (code, _):
             self.assertEqual(code, cli.EXIT_OK)
-        self.assertEqual(fakes.input_kwargs, [{"policy_missing": True}])
+        self.assertEqual(
+            fakes.input_kwargs, [{"tree_declines": True, "policy_missing": True}]
+        )
         self.assertEqual(fakes.pools[0].acquired, [])
+        self.assertFalse(fakes.pools[0].cloned)
 
     def test_pytorch_without_a_valid_policy_stops_before_any_pull_request(self):
         fakes = Fakes([replay_row(194379)], repo_aware=True)
@@ -256,7 +262,7 @@ class TestRepoAwareSweep(unittest.TestCase):
             skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
             self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
         (pool,) = fakes.pools
-        self.assertEqual(pool.bare_clone.name, "pytorch.git")
+        self.assertEqual(pool.bare_clone.name, "pytorch-test-infra.git")
         self.assertEqual(pool.acquired[0][0].name, "pytorch")
         self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
         self.assertEqual(fakes.trusted_urls, ["https://github.com/pytorch/pytorch.git"])

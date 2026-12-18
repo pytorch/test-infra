@@ -4,7 +4,8 @@ name: Green Light PR Review
 # (pytorch/pytorch when the `repo` input is empty) and recording a verdict. Every job first
 # validates the dispatch inputs with `greenlight target` and uses only its outputs from then on:
 # announce_start and review with `--strict`, record from the review job's validated outputs when it
-# has them. Privileges are split so the untrusted model never shares a job with the App key:
+# has them, else from announce_start's. Privileges are split so the untrusted model never shares a
+# job with the App key:
 #   announce_start — emits the AI_REVIEW_STARTED in-flight marker at run start so the
 #             scanner does not re-dispatch a PR whose review is running, and unless the
 #             status comment is delegated (below) posts the "review in progress" one.
@@ -67,6 +68,11 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # The record job re-checks these offline when the review job exported none, so a target that
+    # got a start marker still gets its terminal row when GitHub reads fail later in the run.
+    outputs:
+      repo: ${{ steps.target.outputs.repo }}
+      drci_poke: ${{ steps.target.outputs.drci_poke }}
     env:
       EVAL_HASH: ${{ github.event.inputs.eval_hash }}
       SHADOW: ${{ github.event.inputs.shadow }}
@@ -956,9 +962,10 @@ jobs:
 
       - name: Validate the review target
         # Before any dispatch input reaches a token scope or CLI call: every later step uses only
-        # these outputs. When the review job validated the target, its repo and drci_poke are
-        # re-checked offline against this dispatch's own inputs, so no network read stands between
-        # a review and the verdict's NO_LAND dismissal; otherwise this job validates strictly.
+        # these outputs. When the review job validated the target, else announce_start, its repo and
+        # drci_poke are re-checked offline against this dispatch's own inputs, so no network read
+        # stands between a review and the verdict's NO_LAND dismissal, nor between a start marker and
+        # its terminal row; when neither did, this job validates strictly.
         id: target
         env:
           PYTORCH_GREENLIGHT_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -967,13 +974,22 @@ jobs:
           INPUT_HEAD_SHA: ${{ github.event.inputs.head_sha }}
           REVIEW_REPO: ${{ needs.review.outputs.repo }}
           REVIEW_DRCI_POKE: ${{ needs.review.outputs.drci_poke }}
+          ANNOUNCE_REPO: ${{ needs.announce_start.outputs.repo }}
+          ANNOUNCE_DRCI_POKE: ${{ needs.announce_start.outputs.drci_poke }}
         run: |
           set -euo pipefail
           if [ -n "$REVIEW_REPO" ]; then
+            validated_repo="$REVIEW_REPO"
+            validated_drci_poke="$REVIEW_DRCI_POKE"
+          else
+            validated_repo="$ANNOUNCE_REPO"
+            validated_drci_poke="$ANNOUNCE_DRCI_POKE"
+          fi
+          if [ -n "$validated_repo" ]; then
             uv run --project greenlight greenlight target --offline \
               --repo "$INPUT_REPO" \
-              --review-repo "$REVIEW_REPO" \
-              --drci-poke "$REVIEW_DRCI_POKE" \
+              --review-repo "$validated_repo" \
+              --drci-poke "$validated_drci_poke" \
               --pr "$INPUT_PR_NUMBER" \
               --head-sha "$INPUT_HEAD_SHA" \
               --github-output "$GITHUB_OUTPUT"

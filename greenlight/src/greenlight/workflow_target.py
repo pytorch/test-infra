@@ -6,14 +6,15 @@ empty ``--repo`` is pytorch/pytorch, any other value must be an ``owner/name`` s
 and is kept exactly as given; ``--pr`` must be a positive decimal number without leading zeros; the head
 SHA must be 40 hex digits and is lowercased.
 
-- ``--strict`` (``announce_start``, ``review``, and ``record`` when the review exported no repo) admits
+- ``--strict`` (``announce_start``, ``review``, and ``record`` when neither of them exported a repo) admits
   pytorch/pytorch with no read. Any other repo is read with the job's read-only token
   (``PYTORCH_GREENLIGHT_GITHUB_TOKEN``) and admitted only as the scan would start a review there: its
   GreenLight config gives a served entry whose mode is not ``off``, and GitHub names it exactly as
   given, public, with ``main`` as its default branch (``repo_scan.identity_problem``).
-- ``--offline`` (``record`` after a review) makes no read: the repo must equal the one the review job
-  exported, and ``--drci-poke`` must be the review's ``true``/``false``, so a GitHub outage, or a config
-  switched off since, never stands between a finished review and its verdict's dismissal.
+- ``--offline`` (``record``, once ``review`` or else ``announce_start`` exported a repo) makes no read:
+  the repo must equal the one that job exported, and ``--drci-poke`` must be its ``true``/``false``, so a
+  GitHub outage, or a config switched off since, never stands between a validated review and its
+  terminal row or its verdict's dismissal.
 
 On success it writes ``key=value`` lines (repo, owner, name, pr_number, head_sha, checkout, drci_poke)
 to ``--github-output`` or stdout. On failure it writes nothing there, one line to stderr (the error's
@@ -141,7 +142,7 @@ def strict(
 def offline(repo: str, review_repo: str, drci_poke: str, pr: str, head_sha: str) -> Target:
     canonical = canonical_repo(repo)
     if review_repo != canonical:
-        raise ValueError(f"the review's repo {review_repo!r} is not the dispatch's {canonical!r}")
+        raise ValueError(f"the validated repo {review_repo!r} is not the dispatch's {canonical!r}")
     if drci_poke not in _FLAGS:
         raise ValueError(f"drci_poke must be true or false, got {drci_poke!r}")
     if repo_config.is_primary(canonical) and not _FLAGS[drci_poke]:
@@ -164,10 +165,12 @@ def add_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) 
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--strict", action="store_true", help="validate the dispatch inputs, reading GitHub")
-    mode.add_argument("--offline", action="store_true", help="re-check the review job's outputs with no read")
+    mode.add_argument("--offline", action="store_true", help="re-check an earlier job's validated outputs with no read")
     parser.add_argument("--repo", required=True, help=f"the dispatch's repo input (empty for {TARGET_REPO})")
-    parser.add_argument("--review-repo", default=None, help="--offline: the repo the review job exported")
-    parser.add_argument("--drci-poke", default=None, help="--offline: the drci_poke the review job exported")
+    parser.add_argument(
+        "--review-repo", default=None, help="--offline: the repo an earlier job (review, else announce_start) exported"
+    )
+    parser.add_argument("--drci-poke", default=None, help="--offline: the drci_poke that same job exported")
     parser.add_argument("--pr", required=True, help="pull-request number")
     parser.add_argument("--head-sha", required=True, help="head commit SHA the review is pinned to")
     parser.add_argument("--github-output", default=None, help="file to append the outputs to (default: stdout)")

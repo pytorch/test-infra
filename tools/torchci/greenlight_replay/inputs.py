@@ -133,6 +133,7 @@ def build_inputs(
     run_dir: Path,
     policy: Policy,
     *,
+    tree_declines: bool,
     policy_missing: bool = False,
 ) -> ReplayInputs:
     """Fetch and write the reviewer's inputs for one pull request into ``run_dir``.
@@ -146,6 +147,9 @@ def build_inputs(
     A ``too_large`` result means the caller emits ``policy.too_large_verdict``, and a
     ``canned_verdict`` that verdict, running no model, as the workflow copies the canned
     verdict in and skips the action step. ``policy_missing`` is the sweep's staging result.
+    ``tree_declines`` False skips the declines the tree's ``stage-policy.py`` decides:
+    collect runs no code of the policy ref beside its credentials, and records the
+    GitHub reads of every PR those declines would have spared, a superset of a replay's.
 
     A ghstack PR's body is read back to ``comments_before`` under every policy, and its
     stack context rebuilt under one that collects it, as is a GitHub stack's under a
@@ -162,7 +166,7 @@ def build_inputs(
 
     gate = size_gate(policy, repo, pr_number, diff)
     canned = None
-    if not gate.too_large:
+    if tree_declines and not gate.too_large:
         canned = canned_decline(policy, diff_path, policy_missing=policy_missing)
 
     payload = _fetch_pr(repo, pr_number)

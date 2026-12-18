@@ -309,7 +309,7 @@ Checked read-only on 2026-11-17:
 **Prerequisite**: the reviewer workflow (`.github/workflows/greenlight-pr-review.yml`) must review the
 repo's PRs end to end before the repo is active: without it the gate holds after every push on an
 approved PR and fails at its timeout. The workflow reviews any configured `pytorch/*` repo named by its
-`repo` input ([README.md](README.md), "Reviewing a repo's PRs"); during onboarding, before the repo goes
+`repo` input ([REPOS.md](REPOS.md#reviewing-a-repos-prs)); during onboarding, before the repo goes
 active, record here that a shadow dispatch for the repo (`repo` input set) ran all three jobs against
 it, staged that repo's own `.github/greenlight/SKILL.md` from its `main`, and recorded its verdict.
 

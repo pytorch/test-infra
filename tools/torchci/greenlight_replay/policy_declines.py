@@ -18,8 +18,9 @@ policy ref is imported into this process. ``-I`` keeps the script's directory an
 ``PYTHON*`` variables off its import path, which a stdlib-only script never needs.
 
 A tree without the script, a legacy ref, keeps the legacy replay whatever ``--repo``
-says: pytorch/pytorch's slot and cache layout, the trusted policy staged from pytorch
+says: pytorch/pytorch's checkout directory, the trusted policy staged from pytorch
 main, ``restrict-read.py`` without an argument, and the size gate as the only decline.
+Only its clone is keyed by ``--repo``, as a repo-aware ref's is.
 """
 
 from __future__ import annotations
@@ -48,7 +49,6 @@ if TYPE_CHECKING:
 
 
 __all__ = [
-    "BARE_CLONE_DIRNAME",
     "NO_POLICY_FILENAME",
     "NO_POLICY_MESSAGE",
     "SELF_CHANGE_MESSAGE",
@@ -85,7 +85,6 @@ TARGET_OUTPUTS = "steps.target.outputs."
 PRIMARY_CACHE_STEM = "pytorch"
 BARE_CLONE_SUFFIX = ".git"
 TRUSTED_SKILLS_SUFFIX = "-main-skills"
-BARE_CLONE_DIRNAME = PRIMARY_CACHE_STEM + BARE_CLONE_SUFFIX
 TRUSTED_SKILLS_DIRNAME = PRIMARY_CACHE_STEM + TRUSTED_SKILLS_SUFFIX
 
 POLICY_MISSING = "policy_missing=true"
@@ -204,18 +203,23 @@ def repo_aware_files(
 
 
 def layout(policy: Policy, repo: str) -> Layout:
-    """Legacy refs keep pytorch/pytorch's; repo-aware ones key the caches by ``repo``."""
-    if not policy.repo_aware:
-        return Layout(
-            PYTORCH_CHECKOUT_DIRNAME,
-            BARE_CLONE_DIRNAME,
-            TRUSTED_SKILLS_DIRNAME,
-            PYTORCH_REPO_URL,
-        )
-    # The script's argv takes the repo, where a leading "-" would read as an option.
+    """The clone of ``repo`` is keyed by it, so one workdir never mixes two repos.
+
+    A legacy ref keeps pytorch/pytorch's checkout directory and trusted skills; a
+    repo-aware one takes both from ``repo``.
+    """
+    # The repo names a cache directory and is the script's argv, where a leading "-"
+    # would read as an option.
     if not _REPO_PATTERN.fullmatch(repo) or repo.startswith("-"):
         raise ValueError(f"refusing to lay a replay out for repo {repo!r}")
     stem = PRIMARY_CACHE_STEM if repo == DEFAULT_REPO else repo.replace("/", "-")
+    if not policy.repo_aware:
+        return Layout(
+            PYTORCH_CHECKOUT_DIRNAME,
+            stem + BARE_CLONE_SUFFIX,
+            TRUSTED_SKILLS_DIRNAME,
+            PYTORCH_REPO_URL,
+        )
     return Layout(
         checkout_dirname(policy, repo),
         stem + BARE_CLONE_SUFFIX,

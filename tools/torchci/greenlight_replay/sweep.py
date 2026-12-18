@@ -131,7 +131,8 @@ def open_sweep(
     ``model`` overrides what the policy's own inference profile maps to; without
     one an unrecognised profile stops a sweep off Bedrock here, before the clone
     and before anything is spent. So does a review skill no slot could get, and
-    a repo-aware tree failing to stage pytorch/pytorch's.
+    a repo-aware tree failing to stage pytorch/pytorch's. A sweep whose repo has no
+    policy clones nothing: every pull request in it is a canned decline.
     """
     preflight(workdir, policy_ref)
     policy, model = prepare_policy(policy_ref, workdir, model)
@@ -151,7 +152,8 @@ def open_sweep(
         repo_url=f"https://github.com/{repo}.git",
         checkout_dirname=paths.checkout_dirname,
     )
-    pool.ensure_clone()
+    if not policy_missing:
+        pool.ensure_clone()
     return Sweep(
         policy=policy,
         pool=pool,
@@ -290,7 +292,12 @@ def run_one(sweep: Sweep, row: Mapping[str, str]) -> Outcome | None:
         run_dir = sweep.workdir / RUNS_DIRNAME / str(number)
         run_dir.mkdir(parents=True, exist_ok=True)
         replay_inputs = row_inputs(
-            sweep.repo, row, run_dir, sweep.policy, policy_missing=sweep.policy_missing
+            sweep.repo,
+            row,
+            run_dir,
+            sweep.policy,
+            tree_declines=True,
+            policy_missing=sweep.policy_missing,
         )
 
         def review(workspace: Path) -> RunResult:
@@ -336,13 +343,14 @@ def row_inputs(
     run_dir: Path,
     policy: Policy,
     *,
+    tree_declines: bool,
     policy_missing: bool = False,
 ) -> ReplayInputs:
     """Build one sampled row's reviewer inputs into ``run_dir``.
 
     The collect job records the GitHub calls this makes and every replay job is
     answered from that record, so both ask through here: a call made any other way
-    is one the record does not hold.
+    is one the record does not hold. ``tree_declines`` is :func:`.build_inputs`'.
     """
     return build_inputs(
         repo,
@@ -352,6 +360,7 @@ def row_inputs(
         parse_as_of(row["decision_version"]),
         run_dir,
         policy,
+        tree_declines=tree_declines,
         policy_missing=policy_missing,
     )
 

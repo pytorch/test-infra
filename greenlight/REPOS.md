@@ -175,6 +175,37 @@ public, and its default branch must be `main`, the base every repo's rule judges
 (`merge_authz.accepts_base_for`: on a `gate` repo, `main` or a GitHub-native stack on it). A repo failing one gets no work on that scan and no row from `verdict`, and the command
 fails.
 
+## Reviewing a repo's PRs
+
+The reviewer workflow (`greenlight-pr-review.yml`) takes an optional `repo` input, the repository
+to review as `owner/name`; empty means `pytorch/pytorch`, and the scan sends it only for other repos
+(`dispatch.py`). Its concurrency group stays `greenlight-pr-review-<pr>` for `pytorch/pytorch` and is
+`greenlight-pr-review-<repo>:<pr>` for any other repo.
+
+Each of its three jobs first runs `greenlight target` (`workflow_target.py`) on the dispatch's `repo`,
+`pr_number` and `head_sha`, before it mints any token or checks the PR out, and from then on uses only
+that step's outputs:
+
+- `--strict` (`announce_start`, the review job, and the record job when the review job exported no
+  repo): the inputs' shapes (the repo `pytorch/<name>`, the PR number a positive decimal integer, the
+  head SHA 40 hex characters, lowercased), then, for any repo but `pytorch/pytorch`, with the job's
+  read-only `GITHUB_TOKEN`, the live checks (above) and a readable, served config whose `mode` is not
+  `off`. `pytorch/pytorch` makes no read.
+- `--offline` (the record job once the review job exported its repo): the same shapes, the repo
+  required to equal the one the review job exported, and its `drci_poke` re-checked, with no read at
+  all, so neither a transient GitHub failure nor the repo going `off` since the review started blocks a
+  NO_LAND's dismissal.
+
+`announce_start` and the record job mint GreenLight's App token, from the one App key, scoped to the
+validated repo alone. The review job checks the PR out into `./pytorch` for `pytorch/pytorch` and
+`./target` for any other repo, and takes `.claude/skills` and `.github/greenlight` from the sparse
+checkout of the reviewed repo's `main` that the review policy is staged from (above). Before the
+model, in this order, it writes a canned NO_LAND and skips the model for an oversized diff
+(`scope_too_large`, [README.md](README.md#reviewer-checkout-sanitizing)), a diff touching
+`.github/greenlight/` (`not_trivial`), and, on any repo but `pytorch/pytorch`, a missing or invalid
+policy (`review_error`; on `pytorch/pytorch` it fails the review job instead, above). The record job
+records and dismisses on a canned NO_LAND as on any other.
+
 ## Where the config is read
 
 Always from the repo's default branch through the contents API, never from a PR head.

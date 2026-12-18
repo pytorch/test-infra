@@ -246,7 +246,7 @@ def collect_one(repo: str, row: Mapping[str, str], runs: Path, policy: Policy) -
     """
     label = str(row.get("pr_number"))
     try:
-        row_inputs(repo, row, runs / str(pr_number(row)), policy)
+        row_inputs(repo, row, runs / str(pr_number(row)), policy, tree_declines=False)
     except Exception as exc:
         logger.error("could not collect PR %s: %s", label, exc, exc_info=True)
         return False

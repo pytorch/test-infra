@@ -119,17 +119,17 @@ class SizeGateTest(unittest.TestCase):
 
 
 class LayoutTest(DeclinesTestCase):
-    def test_a_legacy_ref_keeps_pytorchs_layout_for_any_repo(self):
+    def test_a_legacy_ref_keeps_pytorchs_layout_but_keys_its_clone_by_repo(self):
         legacy = make_policy()
-        for repo in ("pytorch/pytorch", OTHER_REPO):
+        for repo, clone in (
+            ("pytorch/pytorch", "pytorch.git"),
+            (OTHER_REPO, "pytorch-test-infra.git"),
+        ):
             with self.subTest(repo):
                 self.assertEqual(
                     policy_declines.layout(legacy, repo),
                     policy_declines.Layout(
-                        "pytorch",
-                        "pytorch.git",
-                        "pytorch-main-skills",
-                        PYTORCH_REPO_URL,
+                        "pytorch", clone, "pytorch-main-skills", PYTORCH_REPO_URL
                     ),
                 )
 
@@ -156,10 +156,11 @@ class LayoutTest(DeclinesTestCase):
         )
 
     def test_a_repo_that_is_not_owner_slash_name_is_refused(self):
-        for repo in ("pytorch", "pytorch/a/b", "-x/y", "pytorch/a b"):
-            with self.subTest(repo):
-                with self.assertRaises(ValueError):
-                    policy_declines.layout(self.policy, repo)
+        for policy in (self.policy, make_policy()):
+            for repo in ("pytorch", "pytorch/a/b", "-x/y", "pytorch/a b"):
+                with self.subTest(repo=repo, repo_aware=policy.repo_aware):
+                    with self.assertRaises(ValueError):
+                        policy_declines.layout(policy, repo)
 
     def test_the_trees_checkout_directory_is_taken_from_its_script(self):
         self.stand_in("print('elsewhere')")
@@ -168,7 +169,7 @@ class LayoutTest(DeclinesTestCase):
         )
 
     def test_a_checkout_directory_restrict_read_would_refuse_is_refused(self):
-        for answer in ("..", "a/b", "-x", ".git"):
+        for answer in ("..", "a/b", "-x", ".git", ".GIT"):
             with self.subTest(answer):
                 self.stand_in(f"print({answer!r})")
                 with self.assertRaises(ValueError):
