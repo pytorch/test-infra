@@ -87,7 +87,7 @@ def test_the_workflow_path_constant_names_this_file():
 def test_name_and_triggers():
     assert _DOC["name"] == "GreenLight gate"
     on = _DOC.get("on", _DOC.get(True))
-    assert on == {"pull_request": {"paths": [constants.GATE_WORKFLOW_PATH, "greenlight/**"]}}
+    assert on == {"pull_request": None}
 
 
 @pytest.mark.parametrize("key", ["workflow_call", "concurrency", "if", "continue-on-error"])

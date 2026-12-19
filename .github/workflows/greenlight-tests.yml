@@ -23,6 +23,9 @@ on:
       # Holds the route DRCI_ENDPOINT points at; test_render_sync.py asserts it still exists,
       # because drci_poke.poke swallows the 404 a moved route would start returning.
       - torchci/pages/api/drci/drci.ts
+      # Holds this repo's own review policy, which the Test step's drift tests read
+      # (GREENLIGHT_SKILL_PATH): without it a policy-only edit ships green and later PRs fail.
+      - .github/greenlight/**
   push:
     branches:
       - main
@@ -37,6 +40,7 @@ on:
       - torchci/lib/advisor/advisorBadge.ts
       - torchci/test/greenlightOutline.test.ts
       - torchci/pages/api/drci/drci.ts
+      - .github/greenlight/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
@@ -65,6 +69,8 @@ jobs:
       - name: Type-check
         run: just typecheck
       - name: Test
+        env:
+          GREENLIGHT_SKILL_PATH: ${{ github.workspace }}/.github/greenlight/SKILL.md
         run: just test
       - name: Fetch pytorch/pytorch's review policy
         run: |

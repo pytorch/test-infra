@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run from tools/ by the collect job of .github/workflows/greenlight-policy-replay.yml, whose step env it reads.
-# TARGET_REPO is empty for a test-infra policy change. For another repo's, both arms run the same test-infra
-# policy, so one recording serves both, and a repo with no replayable GreenLight decisions sets no_corpus=true.
+# TARGET_REPO is empty for a push replay of a test-infra change. For a dispatched replay of a repo's SKILL.md
+# (test-infra's own included), both arms run the same test-infra policy, so one recording serves both, and a repo
+# with no replayable GreenLight decisions sets no_corpus=true.
 set -euo pipefail
 [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid policy commits: '$BASE_SHA', '$HEAD_SHA'" >&2; exit 1; }
 collected="$RUNNER_TEMP/greenlight-collected"

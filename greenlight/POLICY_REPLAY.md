@@ -19,6 +19,14 @@ before any replay. A newer dispatch for the PR cancels an older run, and a push 
 PR's `SKILL.md` nor `main`'s since the GreenLight App's last comparison that compared at least one PR
 replays nothing.
 
+`pytorch/test-infra` onboards its own `.github/greenlight/SKILL.md` the same way, with
+`greenlight-config-check.yml`, which checks the policy with the PR's own GreenLight code, and the caller
+`greenlight-policy-replay-request.yml`. Its replay, like any repo's, runs the PR's policy under test-infra
+`main`'s code, so a policy change that needs the same PR's GreenLight change, such as a new time budget
+or reason code, fails the replay's config check and gets no before-and-after comparison of its policy:
+the drift tests make such a PR carry both changes. A test-infra push also replays changes to its hooks,
+review workflow and replay machinery, against pytorch/pytorch's decisions and policy.
+
 A repo needs two GitHub Apps installed:
 
 - PyTorchBot. HUD reads the repo and the PR, and the author's permission, with it, and its
@@ -47,6 +55,7 @@ on:
 jobs:
   replay:
     if: >-
+      github.repository_owner == 'pytorch' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow.path == '.github/workflows/greenlight-config-check.yml'

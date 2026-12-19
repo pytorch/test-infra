@@ -17,9 +17,13 @@ on:
       # only go red on main.
       - ".github/workflows/greenlight-pr-review.yml"
       - ".claude/hooks/greenlight/**"
-      # test_policy_replay_scripts.py parses the policy replay workflows and runs their scripts.
+      # test_policy_replay_scripts.py parses the policy replay workflows, this repo's caller and
+      # config check, and the config check action, and runs the replay scripts.
       - ".github/workflows/greenlight-policy-replay.yml"
       - ".github/workflows/_greenlight-policy-replay-dispatch.yml"
+      - ".github/workflows/greenlight-policy-replay-request.yml"
+      - ".github/workflows/greenlight-config-check.yml"
+      - ".github/actions/greenlight-config-check/**"
       - ".github/scripts/greenlight_policy_replay_*"
   push:
     branches:

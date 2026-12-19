@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run from tools/ by the report job of .github/workflows/greenlight-policy-replay.yml, whose step env it reads.
-# TARGET_REPO is empty for a test-infra policy change, whose comparison is commented here. For another repo's,
-# the comment is left in REPORT_DIR for a job holding a token for that repo to post.
+# TARGET_REPO is empty for a push replay of a test-infra change, whose comparison is commented here. For a
+# dispatched replay of a repo's SKILL.md (test-infra's own included), the comment is left in REPORT_DIR for a job
+# holding a token for that repo to post.
 set -euo pipefail
 [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "invalid pull request number: '$PR_NUMBER'" >&2; exit 1; }
 runs="$RUNNER_TEMP/runs"

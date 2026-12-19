@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run from tools/ by the replay job of .github/workflows/greenlight-policy-replay.yml, whose job and step env it reads:
 # installs Claude Code, then replays one arm and replicate.
-# TARGET_REPO is empty for a test-infra policy change; for another repo's, each arm runs test-infra's policy at
-# BASE_POLICY_SHA/HEAD_POLICY_SHA with that repo's .github/greenlight/SKILL.md at SKILL_BASE_SHA/SKILL_HEAD_SHA.
+# TARGET_REPO is empty for a push replay of a test-infra change; for a dispatched replay of a repo's SKILL.md
+# (test-infra's own included), each arm runs test-infra's policy at BASE_POLICY_SHA/HEAD_POLICY_SHA with that
+# repo's .github/greenlight/SKILL.md at SKILL_BASE_SHA/SKILL_HEAD_SHA.
 set -euo pipefail
 case "$ARM" in
   base) policy_sha=$BASE_POLICY_SHA skill_sha=${SKILL_BASE_SHA:-} ;;

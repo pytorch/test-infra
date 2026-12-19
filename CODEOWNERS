@@ -121,6 +121,7 @@
 /.github/scripts/greenlight_policy_replay_*                      @jeanschmidt @huydhn @izaitsevfb
 /.github/workflows/greenlight-*.yml                              @jeanschmidt @huydhn @izaitsevfb
 /.github/workflows/_greenlight-*.yml                             @jeanschmidt @huydhn @izaitsevfb
+/.github/greenlight/                                             @jeanschmidt @huydhn @izaitsevfb
 
 # CI data pipeline
 /clickhouse_db_schema/                                           @huydhn @georgehong @izaitsevfb

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by the plan job of .github/workflows/greenlight-policy-replay.yml, whose step env it reads.
 # A push compares the pushed test-infra branch's open PR (mode test-infra); a dispatch compares the
-# .github/greenlight/SKILL.md of an open PR in another pytorch repo (mode external).
+# .github/greenlight/SKILL.md of an open PR in a pytorch repo, test-infra's own included (mode external).
 set -euo pipefail
 
 # The login the GreenLight App comments as (greenlight-pr-review.yml allows the same one).
@@ -106,11 +106,10 @@ policy_pair() {
 plan_external() {
   echo "mode=external" >>"$GITHUB_OUTPUT"
   # The HUD endpoint and the bedrock environment both trust only main's copy of this workflow.
-  [ "$GITHUB_REF" = refs/heads/main ] || fail "a replay of another repo's policy runs only from main, not '$GITHUB_REF'"
+  [ "$GITHUB_REF" = refs/heads/main ] || fail "a dispatched policy replay runs only from main, not '$GITHUB_REF'"
   [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "invalid workflow SHA: '$GITHUB_SHA'"
   [[ "$IN_REPO" =~ ^pytorch/[A-Za-z0-9._-]+$ && "$IN_REPO" != pytorch/. && "$IN_REPO" != pytorch/.. ]] ||
     fail "invalid repo: '$IN_REPO' (expected pytorch/<name>)"
-  [ "${IN_REPO,,}" != pytorch/test-infra ] || fail "pytorch/test-infra policy changes are compared on push, not by dispatch"
   [[ "$IN_PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || fail "invalid pull request number: '$IN_PR_NUMBER'"
   [[ -z "$IN_HEAD_SHA" || "$IN_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "invalid head SHA: '$IN_HEAD_SHA'"
 
@@ -152,8 +151,8 @@ plan_external() {
   head_config=$(listing_blob "${head_listing:-[]}" config.yml)
   [ -n "$head_config" ] || fail "$IN_REPO#$IN_PR_NUMBER has no .github/greenlight/config.yml at its head to check"
 
-  # The config check reads these from the workspace, where test-infra itself keeps no .github/greenlight.
-  [ ! -e "$POLICY_DIR" ] || fail "$POLICY_DIR already exists in the checkout"
+  # The config check reads these from the workspace root; the plan job checks test-infra out under test-infra/.
+  [ ! -e "$POLICY_DIR" ] || fail "$POLICY_DIR already exists in the workspace"
   mkdir -p "$POLICY_DIR"
   fetch_blob "$head_config" "$POLICY_DIR/config.yml"
   fetch_blob "$head_skill" "$POLICY_DIR/SKILL.md"

@@ -1,13 +1,10 @@
 name: GreenLight gate
 
 # The workflow an organization ruleset ("Require workflows to pass before merging") requires, pinned to a commit of
-# pytorch/test-infra; a ruleset ignores the path filter, which limits this repo's own runs to PRs that change the gate.
-# No concurrency group: a cancelled run would leave the required workflow without a result.
+# pytorch/test-infra. This repo also runs it on every PR as an ordinary workflow nothing requires; the ruleset counts
+# only its own run. No concurrency group: a cancelled run would leave the required workflow without a result.
 on:
   pull_request:
-    paths:
-      - .github/workflows/greenlight-gate.yml
-      - "greenlight/**"
 
 jobs:
   gate:
