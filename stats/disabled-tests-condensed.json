@@ -1448,6 +1448,13 @@
       "inductor"
     ]
   ],
+  "test_triu_tril_large_matrix_64bit_xpu (__main__.TestLinalgDeviceXPU)": [
+    "210348",
+    "https://github.com/pytorch/pytorch/issues/210348",
+    [
+      "xpu"
+    ]
+  ],
   "test_trust_repo_builtin_trusted_owners (__main__.TestHub)": [
     "201497",
     "https://github.com/pytorch/pytorch/issues/201497",
