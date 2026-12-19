@@ -33,6 +33,7 @@ The following environment variables change what environment variables actually g
 - `GPU_ARCH_VERSION`: GPU arch version (typically something like: [cpu, cu116, rocm5.4.1, etc.])
 - `PYTHON_VERSION`: Python version to generate for
 - `BASE_BUILD_VERSION` Base build version to use (will grab from root `version.txt` if not supplied)
+- `NIGHTLY_DATE`: Day a nightly build belongs to, as YYYYMMDD (default today)
 
 ## Developing
 

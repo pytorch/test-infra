@@ -1,5 +1,7 @@
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -7,6 +9,7 @@ from unittest import main, TestCase
 
 from tools.scripts.generate_binary_build_matrix import (
     generate_build_matrix,
+    main as generate_matrix_main,
     OSDC_RUNNERS,
     parse_version,
     PYPI_UNPUBLISHED_PYTHON_ARCHES,
@@ -627,6 +630,47 @@ def parse_args():
         help="Update reference files with the generated output",
     )
     return parser.parse_known_args()
+
+
+class TestMainStampsTheMatrix(TestCase):
+    """The call in main() is the whole feature, so it needs its own test.
+
+    Removing it, or the environment default that carries the day in from the
+    matrix job, leaves every other test in this file green while the matrix the
+    build workflows actually read loses its day.
+    """
+
+    def setUp(self) -> None:
+        os.environ.pop("NIGHTLY_DATE", None)
+
+    def tearDown(self) -> None:
+        os.environ.pop("NIGHTLY_DATE", None)
+
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            generate_matrix_main(["--operating-system", "linux", *args])
+        return json.loads(out.getvalue())["include"]
+
+    def test_every_emitted_row_carries_the_day(self) -> None:
+        os.environ["NIGHTLY_DATE"] = "20261008"
+        rows = self.run_main("--channel", "all")
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(row["nightly_date"], "20261008")
+
+    def test_getting_started_rows_stay_clean_through_main(self) -> None:
+        os.environ["NIGHTLY_DATE"] = "20261008"
+        rows = self.run_main("--channel", "nightly", "--getting-started", "true")
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertNotIn("nightly_date", row)
+
+    def test_no_day_emits_the_rows_unchanged(self) -> None:
+        rows = self.run_main("--channel", "nightly")
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertNotIn("nightly_date", row)
 
 
 class TestRunnerFleet(TestCase):
