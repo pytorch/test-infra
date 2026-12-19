@@ -52,7 +52,7 @@ format and how to add a fixture from a failing job with `pull_fixture.py`.
 The lambda is deployed from main (see:
 `.github/workflows/log-classifier-lambda.yml`).
 
-## Why mutate the the `workflow_job` collection instead of creating a separate one for classifications?
+## Why mutate the `workflow_job` collection instead of creating a separate one for classifications?
 
 We used to do this. Queries get a lot slower (~5x) when you have to perform a
 big join between `workflow_job` and the classifications table. Mutations were
