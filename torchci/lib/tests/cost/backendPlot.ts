@@ -62,7 +62,7 @@ export function backendPlot(
               backend,
               runner_ms: members.reduce((sum, row) => sum + row.runner_ms, 0),
               count: members.reduce((sum, row) => sum + row.count, 0),
-              jobs: [],
+              families: [],
             },
           ];
         }

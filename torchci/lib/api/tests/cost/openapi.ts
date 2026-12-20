@@ -211,11 +211,11 @@ export const costApiOpenApi: ApiResource = {
         tags: ["tests"],
         summary: "ExecuTorch CI runner-hours by backend and day",
         description:
-          "Completed ExecuTorch jobs on a runner, including builds and jobs without test reports, over the last seven whole UTC days. Attributes each job once using its job name. Workflow filters match known workflow files. Returns all eligible time per group and the longest jobs. A heavy query: the database may refuse it (429).",
+          "Completed ExecuTorch jobs on a runner, including builds and jobs without test reports, over the last seven whole UTC days. Attributes each job once using its job name. Workflow filters match known workflow files. Returns exact runner time and job counts by family and variant, including the time and count of jobs reported as timed out by GitHub. A heavy query: the database may refuse it (429).",
         parameters: costBackendQueryParameters(),
         responses: {
           "200": jsonResponse(
-            "Backend runner time and longest jobs.",
+            "Backend runner time by job family and variant.",
             ref(CostBackendsSchema)
           ),
           ...heavyErrorResponses(ref),

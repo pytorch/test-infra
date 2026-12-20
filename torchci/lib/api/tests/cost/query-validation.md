@@ -272,23 +272,24 @@ run-to-run noise, so the form that mirrors test_cost_mv stays.
 
 ### ExecuTorch backend trend
 
-The seven-day backend query applies the coverage job eligibility rules,
-then aggregates all eligible jobs in ClickHouse. Only the drill-down list
-is capped, at eight jobs per day/backend. Unfiltered views skip workflow
-metadata; filtered views use the latest retained path for candidate run IDs.
+The seven-day backend query applies the coverage job eligibility rules and
+aggregates all eligible jobs by UTC day, backend, and job name. Node folds
+those rows into job families and variants. Jobs with GitHub conclusion
+`timed_out` contribute to both the overall total and the timeout subtotal.
+Unfiltered views skip workflow metadata; filtered views use the latest
+retained path for candidate run IDs.
 
-Local ClickHouse `EXPLAIN indexes = 1` and six alternating trials per scope
-compared with a full-row read followed by exact application-side aggregation.
-All counts, milliseconds and top-eight job IDs matched (60,016 jobs across
-14 buckets unfiltered; 60,006 across six with `workflow=pull`). Fixture
-checks include ambiguous names, metadata dedup, old workflow runs, and UTC
-boundaries. With the current attribution rules held fixed, eight rotated
-uncached trials on a local 120K-row fixture with 7,000 recurring job names
-matched every count, millisecond and ordered job link. Median local times
-were 469 → 194 ms unfiltered and 550 → 241 ms with `workflow=pull` after
-adding the early URL check and encoding repeated names for attribution.
-The exact repository check and dedup ordering are unchanged. Production
-timing, result-cache hits, scan size, and coverage parity are unverified.
+A local ClickHouse fixture with 120,000 rows, including 7,000 recurring job
+names, compared the chart totals and counts with the former longest-job
+query. Every UTC day and backend matched, including 59,105 eligible jobs
+unfiltered and 29,553 with `workflow=pull`. The variant and family totals,
+including both timeout fields, reconcile to the raw aggregates. Six
+alternating uncached trials with `EXPLAIN indexes = 1` compared ordering the
+job-name groups in SQL against sorting the folded families in Node. Both
+returned identical rows; local timing was within run-to-run variation
+(~249 ms unfiltered and ~225 ms scoped), so the unnecessary SQL sort was
+omitted. Production timing, cache behavior, and coverage parity remain
+unverified.
 
 ### The cases gate
 

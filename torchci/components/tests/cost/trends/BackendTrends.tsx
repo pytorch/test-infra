@@ -46,8 +46,8 @@ export default function BackendTrends({
       >
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
           Completed CI jobs, including builds and jobs without test reports.
-          Runner-hours exclude queue time. Shared CI is repo-wide work;
-          Unclassified jobs have no clear backend.
+          Runner-hours include timeouts and exclude queue time. Shared CI is
+          repo-wide work; Unclassified jobs have no clear backend.
         </Typography>
         {error !== undefined && (
           <LoadError
@@ -62,12 +62,7 @@ export default function BackendTrends({
               No completed jobs reported for this scope.
             </Typography>
           ) : (
-            <BackendHistogram
-              key={url}
-              repo={repo}
-              groups={data.groups}
-              days={data.days}
-            />
+            <BackendHistogram key={url} groups={data.groups} days={data.days} />
           ))}
       </CostFrame>
     </Box>

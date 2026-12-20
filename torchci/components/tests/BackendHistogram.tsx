@@ -2,11 +2,11 @@ import {
   Box,
   Button,
   ButtonBase,
-  Link,
   Stack,
   Typography,
   useTheme,
 } from "@mui/material";
+import BackendFamilies from "components/tests/cost/trends/BackendFamilies";
 import TrendHoverCard from "components/tests/cost/trends/TrendHoverCard";
 import type { BackendGroup } from "lib/tests/cost/backend";
 import { backendPlot, OTHER_BACKENDS } from "lib/tests/cost/backendPlot";
@@ -23,11 +23,9 @@ const keyOf = ({ day, backend }: Pick<BackendGroup, "day" | "backend">) =>
   `${day}:${backend}`;
 
 export default function BackendHistogram({
-  repo,
   groups,
   days,
 }: {
-  repo: string;
   groups: BackendGroup[];
   days: string[];
 }) {
@@ -145,7 +143,7 @@ export default function BackendHistogram({
                         } on ${day} UTC: ${formatHours(row.runner_ms)}. ${
                           row.backend === OTHER_BACKENDS
                             ? "Show breakdown"
-                            : "Show jobs"
+                            : "Show job families"
                         }`}
                         aria-pressed={selected === key}
                         onPointerEnter={(e) => {
@@ -346,7 +344,7 @@ export default function BackendHistogram({
               {hoverColumn.rows.find((row) => keyOf(row) === hover.key)
                 ?.backend === OTHER_BACKENDS
                 ? "Select Other backends to see the day's breakdown"
-                : "Select a segment to see its longest jobs"}
+                : "Select a segment to see its job families"}
             </Typography>
           </Box>
         </TrendHoverCard>
@@ -355,47 +353,17 @@ export default function BackendHistogram({
         <Box sx={{ typography: "body2" }}>
           <strong>Other backends · {active.day} UTC</strong>
           {activeMembers.map((row) => (
-            <Box component="details" key={row.backend} sx={{ mt: 0.5 }}>
+            <Box component="details" key={keyOf(row)} sx={{ mt: 0.5 }}>
               <Box component="summary" sx={{ cursor: "pointer" }}>
                 {row.backend} · {formatHours(row.runner_ms)}
               </Box>
-              <BackendJobs repo={repo} group={row} />
+              <BackendFamilies group={row} inOther />
             </Box>
           ))}
         </Box>
       ) : (
-        active && (
-          <Box sx={{ typography: "body2" }}>
-            <strong>
-              {active.backend} · {active.day} UTC
-            </strong>
-            <BackendJobs repo={repo} group={active} />
-          </Box>
-        )
+        active && <BackendFamilies key={keyOf(active)} group={active} />
       )}
     </Stack>
-  );
-}
-
-function BackendJobs({ repo, group }: { repo: string; group: BackendGroup }) {
-  return (
-    <Box sx={{ typography: "body2" }}>
-      {`Showing ${group.jobs.length} of ${group.count.toLocaleString(
-        "en-US"
-      )} jobs by runner time`}
-      <Box component="ul" sx={{ my: 0.5, pl: 2.5, overflowWrap: "anywhere" }}>
-        {group.jobs.map((job) => (
-          <li key={job.id}>
-            <Link
-              href={`https://github.com/${repo}/actions/runs/${job.run_id}/job/${job.id}`}
-            >
-              {job.name}
-            </Link>
-            {" · "}
-            {formatHours(job.runner_ms)}
-          </li>
-        ))}
-      </Box>
-    </Box>
   );
 }

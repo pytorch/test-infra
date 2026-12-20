@@ -6,6 +6,28 @@ import {
 import { BACKEND_NAMES } from "lib/tests/cost/backend";
 import { z } from "zod/v4";
 
+const BackendVariantSchema = z.object({
+  name: z
+    .string()
+    .describe("The job variant; empty for a job without matrix arguments."),
+  runner_ms: z
+    .number()
+    .positive()
+    .describe("Total runner milliseconds, including timeouts."),
+  count: z.number().int().positive().describe("Number of completed jobs."),
+  timeout_count: z
+    .number()
+    .int()
+    .nonnegative()
+    .describe("Jobs GitHub marked timed_out."),
+  timeout_ms: z
+    .number()
+    .nonnegative()
+    .describe(
+      "Runner milliseconds from those jobs; already included in runner_ms."
+    ),
+});
+
 export const CostBackendsSchema = z
   .object({
     days: z
@@ -25,22 +47,20 @@ export const CostBackendsSchema = z
             .int()
             .positive()
             .describe("Number of distinct completed jobs in the group."),
-          jobs: z
+          families: z
             .array(
-              z.object({
-                id: z.string(),
-                run_id: z.string(),
-                name: z.string(),
-                runner_ms: z.number().positive(),
+              BackendVariantSchema.extend({
+                name: z.string().describe("Job family name."),
+                variants: z
+                  .array(BackendVariantSchema)
+                  .describe("Complete variant totals within the family."),
               })
             )
-            .describe(
-              "The longest jobs in this group for drill-down, at most 8."
-            ),
+            .describe("Complete job family totals ranked by runner time."),
         })
       )
       .describe(
-        "Backend runner time and longest jobs, grouped by UTC day and backend."
+        "Backend runner time by UTC day, backend, job family and variant."
       ),
   })
   .describe(

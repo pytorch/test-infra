@@ -56,13 +56,19 @@ export const BACKEND_NAMES = [
   UNCLASSIFIED,
 ];
 export type Backend = (typeof BACKEND_NAMES)[number];
-export const BACKEND_DRILL_LIMIT = 8;
-
-export interface BackendJob {
-  id: string;
-  run_id: string;
-  name: string;
+export interface BackendTotals {
   runner_ms: number;
+  count: number;
+  timeout_count: number;
+  timeout_ms: number;
+}
+
+export interface BackendVariant extends BackendTotals {
+  name: string;
+}
+
+export interface BackendFamily extends BackendVariant {
+  variants: BackendVariant[];
 }
 
 export interface BackendGroup {
@@ -70,7 +76,7 @@ export interface BackendGroup {
   backend: Backend;
   runner_ms: number;
   count: number;
-  jobs: BackendJob[];
+  families: BackendFamily[];
 }
 
 export interface BackendCost {

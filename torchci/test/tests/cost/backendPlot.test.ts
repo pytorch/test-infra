@@ -16,7 +16,7 @@ const group = (
   day: string,
   backend: Backend,
   runner_ms: number
-): BackendGroup => ({ day, backend, runner_ms, count: 1, jobs: [] });
+): BackendGroup => ({ day, backend, runner_ms, count: 1, families: [] });
 const groups = [
   ...names.map((name, i) => group(days[0], name, 100 - i * 10)),
   group(days[1], "TOSA", 45), // TOSA overtakes Vulkan for the window, not just its spike day.
