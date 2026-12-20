@@ -22,9 +22,19 @@ from types import SimpleNamespace
 from unittest import mock
 
 import torchci.greenlight_replay.__main__ as cli
-from replay_fixtures import Fakes, POLICY_MODEL, replay_row, run_replay, SCRATCH_PREFIX
+from replay_fixtures import (
+    Fakes,
+    POLICY_MODEL,
+    replay_row,
+    run_replay,
+    SCRATCH_PREFIX,
+    TRUSTED_POLICY_TEXT,
+    VALID_POLICY_TEXT,
+)
 from torchci.greenlight_replay import (
+    policy_prep as policy_prep_module,
     preflight as preflight_module,
+    stopping as stopping_module,
     sweep as sweep_module,
     workspace as workspace_module,
 )
@@ -95,6 +105,10 @@ class TestWorkspaceLayout(unittest.TestCase):
             for root in workspace_module.WORKSPACE_ROOTS:
                 with self.subTest(root=root):
                     self.assertTrue((workspace / root).is_dir())
+            self.assertEqual(
+                (workspace / workspace_module.POLICY_SKILL).read_text(encoding="utf-8"),
+                TRUSTED_POLICY_TEXT,
+            )
 
     def test_concurrent_slots_get_separate_workspaces(self):
         fakes = Fakes([replay_row(194000 + n) for n in range(4)])
@@ -113,13 +127,36 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertEqual(pr_number, 194379)
         self.assertEqual(head_sha, f"{194379:040d}")
 
-    def test_a_policy_without_its_skills_never_reaches_the_model(self):
+    def test_a_policy_without_its_skills_reviews_under_pytorch_mains(self):
+        fakes = Fakes([replay_row(194379)], policy_claude=("hooks",))
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
+        self.assertEqual(fakes.reviewed, [194379])
+
+    def test_no_policy_in_either_tree_stops_the_sweep_before_any_pull_request(self):
         fakes = Fakes(
-            [replay_row(n) for n in (194379, 194772)], policy_claude=("hooks",)
+            [replay_row(n) for n in (194379, 194772)],
+            policy_claude=("hooks",),
+            trusted_policy=False,
+        )
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_FAILED)
+            self.assertFalse(output.exists())
+        self.assertEqual(fakes.reviewed, [])
+        self.assertEqual(fakes.comment_cutoffs, [])
+        self.assertEqual(fakes.pools, [])
+
+    def test_a_policy_tree_with_its_own_skill_needs_none_on_main(self):
+        fakes = Fakes(
+            [replay_row(194379)], policy_skill="test-infra\n", trusted_policy=False
         )
         with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
-            self.assertEqual(code, cli.EXIT_FAILED)
-        self.assertEqual(fakes.reviewed, [])
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), "test-infra\n")
+        self.assertEqual(fakes.reviewed, [194379])
 
     def test_check_workspace_names_every_missing_root(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -130,7 +167,383 @@ class TestWorkspaceLayout(unittest.TestCase):
                 self.assertIn(root, str(caught.exception))
             for root in workspace_module.WORKSPACE_ROOTS:
                 (workspace / root).mkdir(parents=True)
+            with self.assertRaises(workspace_module.WorkspaceLayoutError) as caught:
+                workspace_module.check_workspace(workspace)
+            self.assertIn(workspace_module.POLICY_SKILL, str(caught.exception))
+            skill = workspace / workspace_module.POLICY_SKILL
+            skill.parent.mkdir(parents=True)
+            skill.write_text("policy\n", encoding="utf-8")
             workspace_module.check_workspace(workspace)
+
+
+class TestRepoAwareSweep(unittest.TestCase):
+    """A repo-aware policy ref replays the repo it is given where its workflow would:
+    its own checkout directory, caches keyed by the repo, the repo's main's policy
+    staged by the tree's stage-policy.py, and the canned declines CI writes. A legacy
+    ref keeps pytorch/pytorch's layout and policy whatever --repo says."""
+
+    OTHER = ["--repo", "pytorch/test-infra", "--parallelism", "1"]
+
+    def test_another_repo_is_laid_out_under_its_own_name(self):
+        fakes = Fakes(
+            [replay_row(194379)], repo_aware=True, trusted_text=VALID_POLICY_TEXT
+        )
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            (pool,) = fakes.pools
+            self.assertEqual(pool.bare_clone.name, "pytorch+test-infra.git")
+            self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
+            worktree = pool.acquired[0][0]
+            self.assertEqual(worktree.name, "target")
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), VALID_POLICY_TEXT)
+            trusted = fakes.materialized[0].parent / "pytorch+test-infra-main-skills"
+            self.assertTrue(trusted.is_dir())
+        self.assertEqual(
+            fakes.trusted_urls, ["https://github.com/pytorch/test-infra.git"]
+        )
+        self.assertEqual(fakes.review_kwargs[0]["repo"], "pytorch/test-infra")
+        self.assertEqual(fakes.review_kwargs[0]["checkout_dirname"], "target")
+        self.assertEqual(
+            fakes.input_kwargs,
+            [{"tree_declines": True, "policy_missing": False, "base_sha": ""}],
+        )
+        self.assertTrue(pool.cloned)
+
+    def test_the_staged_policy_replaces_one_the_tree_carries(self):
+        fakes = Fakes(
+            [replay_row(194379)],
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+            policy_skill="test-infra's own\n",
+        )
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), VALID_POLICY_TEXT)
+        self.assertEqual(fakes.pools[0].bare_clone.name, "pytorch.git")
+        self.assertEqual(fakes.pools[0].acquired[0][0].name, "pytorch")
+
+    def test_another_repo_without_a_valid_policy_is_replayed_as_policy_missing(self):
+        # build_inputs turns policy_missing into the canned verdict; the stand-in says so.
+        canned = {"status": "NO_LAND", "reason": "review_error", "message": "-"}
+        fakes = Fakes([replay_row(194379)], repo_aware=True, canned_verdict=canned)
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            fakes.input_kwargs,
+            [{"tree_declines": True, "policy_missing": True, "base_sha": ""}],
+        )
+        self.assertEqual(fakes.pools[0].acquired, [])
+        self.assertFalse(fakes.pools[0].cloned)
+
+    def test_pytorch_without_a_valid_policy_stops_before_any_pull_request(self):
+        fakes = Fakes([replay_row(194379)], repo_aware=True)
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, output):
+            self.assertEqual(code, cli.EXIT_FAILED)
+            self.assertFalse(output.exists())
+        self.assertEqual(fakes.comment_cutoffs, [])
+        self.assertEqual(fakes.pools, [])
+
+    def test_a_canned_decline_takes_no_slot_and_reaches_the_runner(self):
+        canned = {"status": "NO_LAND", "reason": "not_trivial", "message": "-"}
+        fakes = Fakes(
+            [replay_row(194379)],
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+            canned_verdict=canned,
+        )
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.pools[0].acquired, [])
+        self.assertEqual(fakes.workspaces, [fakes.materialized[0]])
+
+    def test_a_legacy_ref_keeps_pytorchs_layout_for_another_repo(self):
+        fakes = Fakes([replay_row(194379)])
+        with run_replay(fakes, self.OTHER) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+            skill = fakes.workspaces[0] / workspace_module.POLICY_SKILL
+            self.assertEqual(skill.read_text(encoding="utf-8"), TRUSTED_POLICY_TEXT)
+        (pool,) = fakes.pools
+        self.assertEqual(pool.bare_clone.name, "pytorch+test-infra.git")
+        self.assertEqual(pool.acquired[0][0].name, "pytorch")
+        self.assertEqual(pool.repo_url, "https://github.com/pytorch/test-infra.git")
+        self.assertEqual(fakes.trusted_urls, ["https://github.com/pytorch/pytorch.git"])
+        self.assertEqual(fakes.review_kwargs[0]["checkout_dirname"], "pytorch")
+
+
+class TestPolicyStaging(unittest.TestCase):
+    """Which review skill a slot gets. A policy tree that carries its own --
+    a test-infra ref from before the policy moved to pytorch -- keeps it, since
+    that is what that ref's workflow reviewed under. One without gets pytorch
+    main's ``.github/greenlight/SKILL.md``, checked as the live workflow checks
+    it, and never a reviewer with no policy at all."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.policy_root = self.root / "policy"
+        for name in ("skills", "hooks"):
+            (self.policy_root / ".claude" / name).mkdir(parents=True)
+        self.worktree = self.root / "slot" / "pytorch"
+        self.worktree.mkdir(parents=True)
+        self.trusted = self.root / "pytorch-main-skills"
+        self.trusted_policy = self.trusted / workspace_module.TRUSTED_POLICY_SKILL
+        self.trusted_policy.parent.mkdir(parents=True)
+        self.trusted_policy.write_text("main\n", encoding="utf-8")
+
+    def install(self):
+        return workspace_module.install_policy_half(
+            self.policy_root, self.worktree, self.trusted
+        )
+
+    def slot_policy(self):
+        workspace = self.worktree.parent
+        return (workspace / workspace_module.POLICY_SKILL).read_text(encoding="utf-8")
+
+    def assert_refused(self):
+        with self.assertRaises(workspace_module.WorkspaceLayoutError) as caught:
+            self.install()
+        self.assertIn(workspace_module.POLICY_SKILL, str(caught.exception))
+        skill = self.worktree.parent / workspace_module.POLICY_SKILL
+        self.assertFalse(skill.exists() or skill.is_symlink())
+
+    def test_a_policy_tree_with_its_own_skill_keeps_it(self):
+        own = self.policy_root / workspace_module.POLICY_SKILL
+        own.parent.mkdir(parents=True)
+        own.write_text("test-infra\n", encoding="utf-8")
+        self.install()
+        self.assertEqual(self.slot_policy(), "test-infra\n")
+
+    def test_a_policy_tree_without_one_gets_pytorch_mains(self):
+        self.install()
+        self.assertEqual(self.slot_policy(), "main\n")
+
+    def test_a_staged_policy_replaces_the_trees_own_beside_another_checkout(self):
+        own = self.policy_root / workspace_module.POLICY_SKILL
+        own.parent.mkdir(parents=True)
+        own.write_text("test-infra\n", encoding="utf-8")
+        staged = self.root / "staged" / "SKILL.md"
+        staged.parent.mkdir()
+        staged.write_text("the reviewed repo's\n", encoding="utf-8")
+        self.worktree = self.root / "other-slot" / "target"
+        self.worktree.mkdir(parents=True)
+        workspace_module.install_policy_half(
+            self.policy_root,
+            self.worktree,
+            self.trusted,
+            staged_skill=staged,
+            checkout_dirname="target",
+        )
+        self.assertEqual(self.slot_policy(), "the reviewed repo's\n")
+
+    def test_a_workspace_without_the_named_checkout_is_refused(self):
+        with self.assertRaises(workspace_module.WorkspaceLayoutError) as caught:
+            workspace_module.install_policy_half(
+                self.policy_root, self.worktree, self.trusted, checkout_dirname="target"
+            )
+        self.assertIn("checkout at target", str(caught.exception))
+
+    def test_a_missing_policy_on_main_is_refused(self):
+        self.trusted_policy.unlink()
+        self.assert_refused()
+
+    def test_a_symlinked_policy_on_main_is_refused(self):
+        real = self.trusted / "elsewhere.md"
+        real.write_text("main\n", encoding="utf-8")
+        self.trusted_policy.unlink()
+        self.trusted_policy.symlink_to(real)
+        self.assert_refused()
+
+    def test_an_empty_policy_on_main_is_refused(self):
+        self.trusted_policy.write_text("", encoding="utf-8")
+        self.assert_refused()
+
+    def test_a_policy_reached_through_a_symlinked_directory_is_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("not main\n", encoding="utf-8")
+        greenlight = self.trusted_policy.parent
+        self.trusted_policy.unlink()
+        greenlight.rmdir()
+        greenlight.symlink_to(outside)
+        self.assert_refused()
+
+
+SKILL_SHA = "5" * 40
+TRUSTED_SHA = "7" * 40
+SKILL_PATH = workspace_module.TRUSTED_POLICY_SKILL
+
+
+class TestSkillRef(unittest.TestCase):
+    """``--skill-ref`` reads the skill out of the sweep's own clone of ``--repo``
+    and stages it in every slot; ``--trusted-skills-ref`` pins the trusted
+    checkout, which is cloned from ``--repo``."""
+
+    def run_with(self, argv, skill=b"pr head skill\n", **kwargs):
+        fakes = Fakes(
+            [replay_row(194000 + n) for n in range(3)],
+            repo_files={(SKILL_SHA, SKILL_PATH): skill},
+            **kwargs,
+        )
+        with run_replay(fakes, ["--parallelism", "2", *argv]) as (code, _):
+            staged = {
+                (ws / workspace_module.POLICY_SKILL).read_bytes()
+                for ws in fakes.workspaces
+            }
+        return code, fakes, staged
+
+    def test_every_slot_reviews_under_the_skill_at_the_commit(self):
+        code, fakes, staged = self.run_with(
+            ["--skill-ref", SKILL_SHA, "--skill-pr", "88"], policy_skill="own\n"
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {b"pr head skill\n"})
+        self.assertEqual(len(fakes.reviewed), 3)
+        self.assertEqual(fakes.pools[0].reads, [(SKILL_SHA, SKILL_PATH, 88)])
+
+    def test_the_skill_needs_none_in_either_tree(self):
+        code, _, staged = self.run_with(
+            ["--skill-ref", SKILL_SHA], trusted_policy=False
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {b"pr head skill\n"})
+
+    def test_an_empty_skill_stops_the_sweep_before_any_pull_request(self):
+        code, fakes, _ = self.run_with(["--skill-ref", SKILL_SHA], skill=b"")
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual(fakes.reviewed, [])
+
+    def test_an_unreadable_skill_stops_the_sweep(self):
+        code, fakes, _ = self.run_with(["--skill-ref", "6" * 40])
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual(fakes.reviewed, [])
+
+    def test_without_the_flag_nothing_is_read_and_the_trusted_tip_is_used(self):
+        code, fakes, staged = self.run_with([])
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {TRUSTED_POLICY_TEXT.encode()})
+        self.assertEqual(fakes.pools[0].reads, [])
+        self.assertEqual(
+            fakes.trusted_calls,
+            [{"repo_url": "https://github.com/pytorch/pytorch.git", "ref": "main"}],
+        )
+
+    def test_a_repo_aware_tree_stages_the_skill_at_the_commit(self):
+        code, fakes, staged = self.run_with(
+            ["--repo", "pytorch/vision", "--skill-ref", SKILL_SHA],
+            skill=VALID_POLICY_TEXT.encode(),
+            repo_aware=True,
+            trusted_text=TRUSTED_POLICY_TEXT,
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(staged, {VALID_POLICY_TEXT.encode()})
+        self.assertEqual(len(fakes.reviewed), 3)
+
+    def test_a_repo_aware_tree_declines_under_a_skill_it_refuses(self):
+        fakes = Fakes(
+            [replay_row(194000 + n) for n in range(3)],
+            repo_files={(SKILL_SHA, SKILL_PATH): b"no bullets here\n"},
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+            canned_verdict={
+                "status": "NO_LAND",
+                "reason": "review_error",
+                "message": "-",
+            },
+        )
+        argv = ["--repo", "pytorch/vision", "--skill-ref", SKILL_SHA]
+        with run_replay(fakes, ["--parallelism", "2", *argv]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            fakes.input_kwargs,
+            [{"tree_declines": True, "policy_missing": True, "base_sha": ""}] * 3,
+        )
+        self.assertEqual(fakes.pools[0].acquired, [])
+
+    def test_the_trusted_checkout_is_pinned_and_cloned_from_the_repo(self):
+        code, fakes, _ = self.run_with(
+            ["--repo", "pytorch/vision", "--trusted-skills-ref", TRUSTED_SHA],
+            repo_aware=True,
+            trusted_text=VALID_POLICY_TEXT,
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            fakes.trusted_calls,
+            [{"repo_url": "https://github.com/pytorch/vision.git", "ref": TRUSTED_SHA}],
+        )
+        self.assertEqual(
+            fakes.pools[0].repo_url, "https://github.com/pytorch/vision.git"
+        )
+
+
+class TestTrustedSkillsRefUnderALegacyTree(unittest.TestCase):
+    """A legacy tree keeps pytorch/pytorch's trusted checkout whatever --repo says,
+    so a --trusted-skills-ref naming another repo's commit cannot be honoured there:
+    the sweep refuses it before anything is cloned rather than pin pytorch to it."""
+
+    def run_with(self, argv, **kwargs):
+        fakes = Fakes([replay_row(194379)], trusted_text=VALID_POLICY_TEXT, **kwargs)
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs(level="INFO") as logs:
+            with run_replay(fakes, ["--parallelism", "1", *argv]) as (code, _):
+                pass
+        return code, fakes, logs.output
+
+    def test_another_repo_is_refused_before_anything_is_cloned(self):
+        code, fakes, logs = self.run_with(
+            ["--repo", "pytorch/vision", "--trusted-skills-ref", TRUSTED_SHA]
+        )
+        self.assertEqual(code, cli.EXIT_FAILED)
+        self.assertEqual((fakes.trusted_calls, fakes.pools), ([], []))
+        self.assertEqual(fakes.reviewed, [])
+        self.assertTrue(any("legacy tree" in line for line in logs))
+
+    def test_pytorch_pins_its_own_trusted_checkout_and_says_so(self):
+        code, fakes, logs = self.run_with(["--trusted-skills-ref", TRUSTED_SHA])
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            fakes.trusted_calls,
+            [
+                {
+                    "repo_url": "https://github.com/pytorch/pytorch.git",
+                    "ref": TRUSTED_SHA,
+                }
+            ],
+        )
+        self.assertIn(
+            f"INFO:{sweep_module.__name__}:trusted checkout: pytorch/pytorch at "
+            f"{TRUSTED_SHA}",
+            logs,
+        )
+
+    def test_a_repo_aware_tree_names_the_repo_it_pins(self):
+        code, _, logs = self.run_with(
+            ["--repo", "pytorch/vision", "--trusted-skills-ref", TRUSTED_SHA],
+            repo_aware=True,
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertIn(
+            f"INFO:{sweep_module.__name__}:trusted checkout: pytorch/vision at "
+            f"{TRUSTED_SHA}",
+            logs,
+        )
+
+    def test_the_helper_names_the_pinned_repo_or_refuses(self):
+        legacy = SimpleNamespace(repo_aware=False)
+        aware = SimpleNamespace(repo_aware=True)
+        pinned = sweep_module.trusted_checkout_repo
+        self.assertEqual(pinned(aware, "pytorch/vision", TRUSTED_SHA), "pytorch/vision")
+        self.assertEqual(pinned(legacy, "pytorch/vision", None), "pytorch/pytorch")
+        self.assertEqual(
+            pinned(legacy, "pytorch/pytorch", TRUSTED_SHA), "pytorch/pytorch"
+        )
+        with self.assertRaises(ValueError) as caught:
+            pinned(legacy, "pytorch/vision", TRUSTED_SHA)
+        self.assertIn("pytorch/vision", str(caught.exception))
+        self.assertIn(TRUSTED_SHA, str(caught.exception))
 
 
 class TestModelMapping(unittest.TestCase):
@@ -174,7 +587,7 @@ class TestModelMapping(unittest.TestCase):
 
     def test_local_model_names_what_it_knows(self):
         with self.assertRaises(ValueError) as caught:
-            sweep_module.local_model("nope")
+            policy_prep_module.local_model("nope")
         self.assertIn(POLICY_MODEL, str(caught.exception))
         self.assertIn("--model", str(caught.exception))
 
@@ -183,10 +596,10 @@ class TestModelMapping(unittest.TestCase):
             with self.subTest(switch=switch):
                 with mock.patch.dict(os.environ, {BEDROCK_SWITCH: switch}, clear=False):
                     self.assertEqual(
-                        sweep_module.local_model(POLICY_MODEL), DEFAULT_MODEL
+                        policy_prep_module.local_model(POLICY_MODEL), DEFAULT_MODEL
                     )
                     with self.assertRaises(ValueError):
-                        sweep_module.local_model(UNMAPPED_PROFILE)
+                        policy_prep_module.local_model(UNMAPPED_PROFILE)
 
 
 class TestBedrockModel(unittest.TestCase):
@@ -201,11 +614,13 @@ class TestBedrockModel(unittest.TestCase):
         with mock.patch.dict(os.environ, {BEDROCK_SWITCH: "1"}, clear=False):
             for profile in (POLICY_MODEL, UNMAPPED_PROFILE):
                 with self.subTest(profile=profile):
-                    self.assertEqual(sweep_module.local_model(profile), profile)
+                    self.assertEqual(policy_prep_module.local_model(profile), profile)
 
     def test_the_reviewer_is_asked_for_the_profile(self):
         fakes = Fakes([replay_row(194379)], policy_model=UNMAPPED_PROFILE)
-        with mock.patch.object(sweep_module, "bedrock_enabled", return_value=True):
+        with mock.patch.object(
+            policy_prep_module, "bedrock_enabled", return_value=True
+        ):
             with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
                 self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(fakes.models, [UNMAPPED_PROFILE])
@@ -213,7 +628,9 @@ class TestBedrockModel(unittest.TestCase):
     def test_the_model_flag_still_overrides_the_profile(self):
         fakes = Fakes([replay_row(194379)])
         argv = ["--parallelism", "1", "--model", "claude-sonnet-5"]
-        with mock.patch.object(sweep_module, "bedrock_enabled", return_value=True):
+        with mock.patch.object(
+            policy_prep_module, "bedrock_enabled", return_value=True
+        ):
             with run_replay(fakes, argv) as (code, _):
                 self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(fakes.models, ["claude-sonnet-5"])
@@ -433,7 +850,7 @@ class TestStartupChecks(unittest.TestCase):
             schema = Path(directory) / "verdict-schema.json"
             schema.write_text("{not json", encoding="utf-8")
             with self.assertRaises(ValueError) as caught:
-                sweep_module.check_schema(SimpleNamespace(schema_path=schema))
+                policy_prep_module.check_schema(SimpleNamespace(schema_path=schema))
             self.assertIn("not readable JSON", str(caught.exception))
 
     def test_a_dry_run_refuses_a_scratch_root_it_could_not_use(self):
@@ -486,6 +903,23 @@ class TestCommentCutoff(unittest.TestCase):
         self.assertEqual(fakes.comment_cutoffs, [datetime(2026, 8, 14, 9, 30)])
 
 
+class TestBaseSha(unittest.TestCase):
+    """The export's base SHA reaches build_inputs, which compares from it when a
+    merge-commit landing has emptied the base ref's compare."""
+
+    def test_the_rows_base_sha_reaches_build_inputs(self):
+        fakes = Fakes([replay_row(194379, base_sha="c" * 40)])
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.input_kwargs[0]["base_sha"], "c" * 40)
+
+    def test_a_row_without_the_column_passes_a_blank(self):
+        fakes = Fakes([replay_row(194379)])
+        with run_replay(fakes, ["--parallelism", "1"]) as (code, _):
+            self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(fakes.input_kwargs[0]["base_sha"], "")
+
+
 class TestTrustworthiness(unittest.TestCase):
     """Whether enough runs reached a verdict for the new columns to describe the
     policy. Keyed on an empty new_decision rather than on a run outcome, so a
@@ -493,7 +927,7 @@ class TestTrustworthiness(unittest.TestCase):
 
     def test_the_ratio_counts_runs_that_never_reached_the_reviewer(self):
         verdict = {"new_decision": "LAND"}
-        trustworthy = sweep_module.runs_are_trustworthy
+        trustworthy = stopping_module.runs_are_trustworthy
         self.assertTrue(trustworthy({}, []))
         self.assertTrue(trustworthy({1: verdict}, []))
         self.assertTrue(trustworthy({1: verdict}, [("2", "GitError")]))
@@ -506,7 +940,7 @@ class TestTrustworthiness(unittest.TestCase):
 
     def test_a_recovered_verdict_counts_as_one(self):
         recovered = {"new_decision": "NO_LAND", "new_decision_reason": "risky"}
-        self.assertTrue(sweep_module.runs_are_trustworthy({1: recovered}, []))
+        self.assertTrue(stopping_module.runs_are_trustworthy({1: recovered}, []))
 
 
 class TestInterrupt(unittest.TestCase):
@@ -536,7 +970,7 @@ class TestInterrupt(unittest.TestCase):
 
     def test_the_guard_restores_the_previous_handler(self):
         before = signal.getsignal(signal.SIGINT)
-        with sweep_module.interrupt_guard() as interrupted:
+        with stopping_module.interrupt_guard() as interrupted:
             self.assertFalse(interrupted.is_set())
             self.assertIsNot(signal.getsignal(signal.SIGINT), before)
         self.assertIs(signal.getsignal(signal.SIGINT), before)

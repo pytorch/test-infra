@@ -1,0 +1,59 @@
+name: GreenLight config and policy check
+
+description: |
+  Validates a repo's GreenLight config (.github/greenlight/config.yml) with
+  `greenlight check-config` and runs GreenLight's policy drift tests against
+  the repo's review policy (.github/greenlight/SKILL.md), using the GreenLight
+  code shipped with this action's pytorch/test-infra ref. The calling workflow
+  decides when it runs, typically with a paths filter on .github/greenlight.
+  Runs on a GitHub-hosted runner or in a container with bash: uv provides the
+  Python the checks run on.
+
+inputs:
+  repo:
+    description: The repository (owner/name) the config is validated for
+    required: false
+    default: ${{ github.repository }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up uv
+      uses: pytorch/test-infra/.github/actions/setup-uv@main
+      with:
+        # Exports UV_PYTHON for the rest of the job.
+        python-version: "3.13"
+
+    - name: Check the GreenLight config and review policy
+      shell: bash
+      env:
+        CONFIG_PATH: .github/greenlight/config.yml
+        POLICY_PATH: .github/greenlight/SKILL.md
+        REPO: ${{ inputs.repo }}
+        PYTHONDONTWRITEBYTECODE: "1"
+        # GreenLight's project only allows a system Python; here uv provides its own 3.13, so the
+        # check needs none on the runner.
+        UV_PYTHON_PREFERENCE: only-managed
+      run: |
+        set -euo pipefail
+
+        workspace="$(realpath "$GITHUB_WORKSPACE")"
+        for path in "$CONFIG_PATH" "$POLICY_PATH"; do
+          file="$workspace/$path"
+          if [[ -L "$file" || ! -f "$file" || ! -s "$file" || "$(realpath "$file")" != "$file" ]]; then
+            echo "::error file=$path::$path must be a regular, non-empty file at that path, not a symlink"
+            exit 1
+          fi
+        done
+
+        TEST_INFRA="$GITHUB_ACTION_PATH/../../.."
+        # GreenLight's policy drift tests read the policy from this path.
+        install -D -m 0644 "$workspace/$POLICY_PATH" "$TEST_INFRA/.claude/skills/greenlight-review/SKILL.md"
+
+        export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/greenlight-venv"
+        # uv resolves a command name against the current directory first, so run it from GreenLight's
+        # own tree, never from the checkout under review.
+        cd "$TEST_INFRA/greenlight"
+        uv run --frozen greenlight check-config "$workspace/$CONFIG_PATH" --repo "$REPO"
+        uv run --frozen pytest tests/test_reason_enum_sync.py tests/test_budget_reminder.py \
+          -k "skill or reason" -p no:cacheprovider

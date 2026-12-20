@@ -43,8 +43,8 @@ Those trailers are the primary landing signal, not a belt-and-braces fallback. M
 2026-09-03, 98 of the 153 corpus PRs are classified as landed by the trailer alone and only 5 by
 GitHub's ``merged`` flag, which catches the merge-button landings that leave no trailer. If the
 trailer format ever changes, almost every landed PR silently becomes ``closed-abandoned`` and the
-resulting CSV looks entirely normal, so ``fetch_decisions`` refuses to return a result in which
-the trailer matched nothing at all.
+resulting CSV looks entirely normal, so for pytorch/pytorch ``fetch_decisions`` refuses to return a
+result in which the trailer matched nothing at all.
 """
 
 # pytorch/pytorch-canary pushes 1,440 commits carrying pytorch/pytorch trailers, so both trailer

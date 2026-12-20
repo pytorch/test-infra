@@ -17,11 +17,12 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from torchci.greenlight_decisions.query import FIELDS
 from torchci.greenlight_decisions.rows import COLUMNS, write_csv
-from torchci.greenlight_replay import cells, frame, timeline
+from torchci.greenlight_replay import cells, collect, frame, policy_declines, timeline
 
 
 CANNED_OLD, CANNED_NEW = sorted(frame.CANNED_TOO_LARGE_MESSAGES, key=len)
@@ -421,7 +422,7 @@ class TestSizeGateDeclines(unittest.TestCase):
         )
         kept, stats = frame.apply_frame(loaded, {})
         self.assertEqual(kept, [])
-        self.assertEqual(stats["size_gate"], 2)
+        self.assertEqual(stats["canned_decline"], 2)
 
     def test_a_model_authored_scope_too_large_verdict_is_kept(self):
         # Six of the eighteen are the reviewer's own prose under the same reason code, and
@@ -443,13 +444,13 @@ class TestSizeGateDeclines(unittest.TestCase):
         # Its verdict is about to be replaced by rederive_first_landing, and the two can
         # disagree about whether a model ran at all. Settling the gate on the stored
         # verdict corrupts the frame in both directions: a PR declined by the gate at its
-        # last landing but genuinely reviewed at its first would be charged to size_gate,
+        # last landing but genuinely reviewed at its first would be charged to canned_decline,
         # and one reviewed at its last but declined at its first would be admitted and
         # replayed -- which is the exact thing this exclusion exists to prevent.
         canned_now = csv_row(decision_message=CANNED_NEW, verdict_staleness="exact")
         admitted, stats = frame.apply_frame([canned_now], landed_twice())
         self.assertEqual(len(admitted), 1, "the stored verdict must not settle it")
-        self.assertEqual(stats["size_gate"], 0)
+        self.assertEqual(stats["canned_decline"], 0)
         self.assertEqual(stats["multi_landing"], 1)
 
     def test_the_predicate_is_public_so_the_caller_can_settle_it_after_re_deriving(
@@ -457,17 +458,13 @@ class TestSizeGateDeclines(unittest.TestCase):
     ):
         # apply_frame hands the multi-landing case on rather than guessing; whoever
         # finalises the row applies the same test to the verdict that will be replayed.
-        self.assertTrue(
-            frame.is_size_gate_decline(csv_row(decision_message=CANNED_NEW))
-        )
-        self.assertTrue(
-            frame.is_size_gate_decline(csv_row(decision_message=CANNED_OLD))
-        )
-        self.assertFalse(frame.is_size_gate_decline(csv_row()))
+        self.assertTrue(frame.is_canned_decline(csv_row(decision_message=CANNED_NEW)))
+        self.assertTrue(frame.is_canned_decline(csv_row(decision_message=CANNED_OLD)))
+        self.assertFalse(frame.is_canned_decline(csv_row()))
 
     def test_the_predicate_tolerates_surrounding_whitespace(self):
         padded = csv_row(decision_message=f"  {CANNED_OLD}\n")
-        self.assertTrue(frame.is_size_gate_decline(padded))
+        self.assertTrue(frame.is_canned_decline(padded))
 
     def test_the_current_canned_text_still_matches_the_file_on_disk(self):
         # The gate copies this file verbatim. Rewriting it again adds a third variant, and
@@ -476,6 +473,56 @@ class TestSizeGateDeclines(unittest.TestCase):
             self.skipTest(f"{TOO_LARGE_VERDICT} is not present in this checkout")
         message = json.loads(TOO_LARGE_VERDICT.read_text())["message"]
         self.assertIn(message, frame.CANNED_TOO_LARGE_MESSAGES)
+
+
+class TestOtherCannedDeclines(unittest.TestCase):
+    """The workflow's self-change and no-policy declines copy a verdict in with no model
+    running, under reason codes the model also writes, so they leave the frame by their
+    text as the size gate's do."""
+
+    DECLINES = {
+        "not_trivial": policy_declines.SELF_CHANGE_MESSAGE,
+        "review_error": policy_declines.NO_POLICY_MESSAGE,
+    }
+
+    def test_each_is_excluded_and_counted_with_the_size_gates(self):
+        for reason, message in self.DECLINES.items():
+            with self.subTest(reason):
+                row = csv_row(
+                    decision="NO_LAND", decision_reason=reason, decision_message=message
+                )
+                kept, stats = frame.apply_frame([row], {})
+                self.assertEqual(kept, [])
+                self.assertEqual(stats["canned_decline"], 1)
+                self.assertTrue(frame.is_canned_decline(row))
+
+    def test_the_models_own_verdict_under_the_same_reason_is_kept(self):
+        for reason in self.DECLINES:
+            with self.subTest(reason):
+                row = csv_row(decision="NO_LAND", decision_reason=reason)
+                kept, _ = frame.apply_frame([row], {})
+                self.assertEqual(len(kept), 1)
+
+    def test_the_no_policy_text_matches_the_file_on_disk(self):
+        path = TOO_LARGE_VERDICT.with_name(policy_declines.NO_POLICY_FILENAME)
+        message = json.loads(path.read_text(encoding="utf-8"))["message"]
+        self.assertEqual(message, policy_declines.NO_POLICY_MESSAGE)
+
+    def test_a_presampled_corpus_still_replays_them(self):
+        rows = [
+            csv_row(decision_reason=reason, decision_message=message)
+            for reason, message in self.DECLINES.items()
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "sample.csv")
+            write_csv(path, rows)
+            args = SimpleNamespace(input=path, presampled=True)
+            with mock.patch.object(collect, "connect", side_effect=AssertionError):
+                sample, total, funnel = collect.select_sample(args)
+        self.assertEqual(
+            [row["decision_message"] for row in sample], list(self.DECLINES.values())
+        )
+        self.assertEqual((total, funnel), (2, {"presampled": 2}))
 
 
 class TestRederiveFirstLanding(unittest.TestCase):

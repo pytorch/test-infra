@@ -4,8 +4,8 @@ greenlight lists the open PRs from the evaluation cohort — every one on a full
 the recently updated ones plus the open `Reverted`-labelled ones (see the README's "Usage" and "Who
 is evaluated, and whose verdict carries authority") — but reviews only those its author is eligible
 for, and only such a review carries authority: only it can approve the PR, render in Dr. CI, or
-satisfy the land-time merge gate. For a listed PR whose
-author is not eligible for it, Dr. CI says its changes can't be reviewed due to `merge_rules.yaml`
+satisfy the land-time merge gate. On `pytorch/pytorch`, the only repo Dr. CI checks eligibility
+for, for a listed PR whose author is not eligible for it, Dr. CI says its changes can't be reviewed due to `merge_rules.yaml`
 restrictions, or are too big to review when the PR is oversized. Either line also replaces
 a greenlight verdict on an older commit, but never one on the PR's current head; in every other case
 — an eligible author's PR that is not oversized, a draft, an author no rule names, a failed check —
@@ -20,7 +20,10 @@ offboarding, and the risks this design accepts.
 A PR is authoritative only when one rule in its repo's `merge_rules.yaml` both names its
 author and covers every file the PR changes (`cohort.assess_coverage`), and trymerge accepts its base
 (`merge_authz.accepts_base`): a PR based on `main`, a ghstack PR, one whose head branch is named
-`gh/<user>/<N>/head`, or a PR in a GitHub-native stack whose trunk is `main`. Team refs are expanded
+`gh/<user>/<N>/head`, or a PR in a GitHub-native stack whose trunk is `main`. On a `safety: gate`
+repo ([GATE.md](GATE.md)) the repo's default branch must be `main` and the base `main` or a
+GitHub-native stack whose trunk is `main` (`merge_authz.accepts_base_for`): ghstack bases count only
+where pytorchbot's trymerge lands the PR. Team refs are expanded
 to their members, approver membership is exact-case against the author's login as GitHub reports it,
 and file patterns keep trymerge's own semantics (`merge_authz.MergeRule.covers`, compiled once by
 `merge_authz.compile_rule`). This is the merge-authority boundary: the "Greenlight Review Bot" rule
@@ -63,7 +66,12 @@ A rule with any pattern trymerge rejects — a brace, parenthesis, bracket or ba
 that do not compile as a regex — is logged and qualifies nobody (`merge_authz.MergeRule.valid`).
 The base test matches trymerge's base rule by branch names alone: GitHub's pull request object
 reports a native stack's trunk as `stack.base.ref` and has no `stack` for a PR in no stack, and a
-head branch named like a ghstack head passes whatever repository it comes from.
+head branch named like a ghstack head passes whatever repository it comes from. GitHub's single-PR
+endpoint (`GET /pulls/{n}`) omits `stack` for some callers, the GreenLight App among them, so for a
+live PR on neither `main` nor a ghstack head without one `stack_lookup` asks GraphQL
+(`pullRequest.stack.baseRefName`), then the pulls listing filtered by its head branch. Once a fallback
+finds a trunk, every lookup starts there for 3 hours. A lookup no method answers fails the read: the
+PR is undetermined, never refused.
 
 Where it is checked:
 
@@ -80,14 +88,14 @@ Where it is checked:
   dispatched, but one with an author login still goes through the revert guard.
 - **The verdict** (`author_eligibility.has_eligible_author`) runs the full check again for every `LAND` or
   `NO_LAND` recorded without `--shadow`: once the author qualifies, one fresh read of the PR
-  must find the reviewed head on a base trymerge accepts. On a `merge_rules` repo, for an author only
+  must find the reviewed head on a base the repo's rule accepts. On a `merge_rules` repo, for an author only
   path-scoped rules name, the files are listed from that read, and a second read after the listing
-  must find the same head and base branch, on a base trymerge still accepts; on a `write_permission`
+  must find the same head and base branch, on a base the repo's rule still accepts; on a `write_permission`
   repo no files are listed. Any failure fails the command before the row is written.
 
 All three log their answer with a reason that names no rule, team or file: the scan
 `PR #<n> by <login>: <reason>` and the `--pr` gate `--pr <n> by <login>: <reason>` for every PR they
-check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: trymerge refuses its base`
+check (`PR #<n> by <login>: base not accepted` and `--pr <n> by <login>: its base '<ref>' is not accepted`
 for a refused base), the verdict `merge-rule eligibility on <repo>#<n>: author '<login>' is eligible`
 (`write-permission eligibility` on a write_permission repo, `maintain-permission eligibility` with
 `minimum_role: maintain`) or `... is not eligible: <reason>`. Besides `eligible`, a reason is one of

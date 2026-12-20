@@ -81,8 +81,69 @@ class TestCommittedConfig(TestCase):
     def test_the_shared_steps_cover_five_phases_and_resolve(self):
         resolved = cfg.load_resolved("2.16.0")
         self.assertEqual([p["id"] for p in resolved["phases"]], [1, 2, 3, 4, 5])
-        self.assertEqual(len(resolved["steps"]), 53)
+        self.assertEqual(len(resolved["steps"]), 61)
         self.assertEqual(resolved["branch"], "release/2.16")
+
+    def test_docker_images_are_checked_on_ghcr_then_docker_hub(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        for step_id, index, depends_on in (
+            ("4.4", "ghcr", ["3.4", "3.5", "3.7"]),
+            ("4.19", "dockerhub", ["4.4"]),
+        ):
+            with self.subTest(step_id=step_id):
+                self.assertEqual(steps[step_id]["depends_on"], depends_on)
+                self.assertEqual(
+                    steps[step_id]["check"],
+                    {
+                        "type": "index_listing",
+                        "index": index,
+                        "channel": "release",
+                        "package_types": ["docker"],
+                    },
+                )
+        for release in ("2.15.0", "2.15.1"):
+            with self.subTest(release=release):
+                resolved = {
+                    step["id"]: step for step in cfg.load_resolved(release)["steps"]
+                }
+                self.assertNotIn("4.19", resolved)
+                self.assertEqual(resolved["4.4"]["name"], "Docker images published")
+                self.assertNotIn("runbook", resolved["4.4"])
+                self.assertEqual(resolved["4.4"]["check"]["index"], "dockerhub")
+
+    def test_promotion_is_listed_and_validated_in_separate_steps(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(
+            steps["4.1"]["check"],
+            {
+                "type": "index_listing",
+                "index": "download.pytorch.org",
+                "channel": "release",
+                "package_types": ["wheel", "libtorch"],
+            },
+        )
+        self.assertEqual(steps["4.17"]["depends_on"], ["4.1"])
+        self.assertEqual(steps["4.18"]["depends_on"], ["4.1", "4.2"])
+        for step_id, dl_only in (("4.17", True), ("4.18", False)):
+            with self.subTest(step_id=step_id):
+                self.assertEqual(steps[step_id]["window"], {"opens": "branch_cut"})
+                self.assertEqual(
+                    steps[step_id]["check"],
+                    {
+                        "type": "github_workflow_run",
+                        "repo": "pytorch/test-infra",
+                        "workflow": "validate-binaries.yml",
+                        "ref": "{branch}",
+                        "channel": "release",
+                        "use_only_dl_pytorch_org": dl_only,
+                    },
+                )
+        for release in ("2.15.0", "2.15.1"):
+            with self.subTest(release=release):
+                resolved = {s["id"] for s in cfg.load_resolved(release)["steps"]}
+                self.assertIn("4.1", resolved)
+                self.assertNotIn("4.17", resolved)
+                self.assertNotIn("4.18", resolved)
 
     def test_rc_docker_images_use_the_ghcr_test_channel(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
@@ -372,6 +433,28 @@ class TestChecks(TestCase):
             any("unknown check type" in e for e in self.errors({"type": "magic"}))
         )
 
+    def test_use_only_dl_pytorch_org_is_a_release_channel_boolean(self):
+        check = {
+            "type": "github_workflow_run",
+            "repo": "pytorch/test-infra",
+            "workflow": "validate-binaries.yml",
+            "ref": "{branch}",
+        }
+        for extra in (
+            {"channel": "release", "use_only_dl_pytorch_org": "true"},
+            {"channel": "test", "use_only_dl_pytorch_org": True},
+            {"use_only_dl_pytorch_org": False},
+        ):
+            with self.subTest(extra=extra):
+                errors = self.errors({**check, **extra})
+                self.assertTrue(
+                    any("use_only_dl_pytorch_org" in e for e in errors), errors
+                )
+        errors = self.errors(
+            {**check, "channel": "release", "use_only_dl_pytorch_org": True}
+        )
+        self.assertFalse(any("use_only_dl_pytorch_org" in e for e in errors), errors)
+
     def test_missing_and_extra_parameters(self):
         errors = self.errors({"type": "url_exists", "link": "x"})
         self.assertTrue(any("missing ['url']" in e for e in errors), errors)
@@ -387,6 +470,71 @@ class TestChecks(TestCase):
             self.errors({"type": "url_exists", "url": "https://x/{triton_version}"}), []
         )
 
+    def test_github_release_assets_are_file_names(self):
+        check = {
+            "type": "github_release_exists",
+            "repo": "pytorch/pytorch",
+            "tag": "v{version}",
+            "assets": ["torch-{version}.tar.gz"],
+        }
+        self.assertEqual(self.errors(check), [])
+        for assets in ([], "torch.tar.gz", [""], [1]):
+            with self.subTest(assets=assets):
+                errors = self.errors({**check, "assets": assets})
+                self.assertTrue(any("`assets`" in e for e in errors), errors)
+        errors = self.errors({**check, "assets": ["torch-{nope}.tar.gz"]})
+        self.assertTrue(any("unknown template variable" in e for e in errors), errors)
+
+    def test_tag_workflow_run_parameters(self):
+        check = {
+            "type": "tag_workflow_run",
+            "repo": "pytorch/pytorch",
+            "workflow": "create_release.yml",
+            "tag": "v{version}",
+            "events": ["push", "release"],
+        }
+        self.assertEqual(self.errors(check), [])
+        no_events = {k: v for k, v in check.items() if k != "events"}
+        self.assertEqual(self.errors(no_events), [])
+        for change, key in (
+            ({"repo": "pytorch"}, "`repo`"),
+            ({"workflow": "Create Release"}, "`workflow`"),
+            ({"tag": ""}, "`tag`"),
+            ({"events": []}, "`events`"),
+            ({"events": "push"}, "`events`"),
+        ):
+            with self.subTest(change=change):
+                errors = self.errors({**check, **change})
+                self.assertTrue(any(key in e for e in errors), errors)
+
+    def test_release_matrix_step_checks_the_stable_version_on_test_infra_main(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(
+            steps["4.3"]["check"],
+            {
+                "type": "url_exists",
+                "url": "https://raw.githubusercontent.com/pytorch/test-infra/main/tools/scripts/generate_binary_build_matrix.py",
+                "contains": 'CURRENT_STABLE_VERSION = "{version}"',
+            },
+        )
+
+    def test_release_day_checks_the_create_release_run_and_the_sdists(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.15.1")["steps"]}
+        self.assertEqual(
+            steps["4.13"]["check"],
+            {
+                "type": "tag_workflow_run",
+                "repo": "pytorch/pytorch",
+                "workflow": "create_release.yml",
+                "tag": "v{version}",
+                "events": ["push", "release"],
+            },
+        )
+        self.assertEqual(
+            steps["4.14"]["check"]["assets"],
+            ["pytorch-v{version}.tar.gz", "torch-{version}.tar.gz"],
+        )
+
     def test_url_exists_contains(self):
         self.assertEqual(
             self.errors(
@@ -396,6 +544,28 @@ class TestChecks(TestCase):
         )
         errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
         self.assertTrue(any("non-empty string" in error for error in errors), errors)
+
+    def test_require_sha256_is_only_for_release_wheels(self):
+        check = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel"],
+            "require_sha256": True,
+        }
+        self.assertEqual(self.errors(check), [])
+        self.assertEqual(
+            self.errors({**check, "package_types": ["wheel", "libtorch"]}), []
+        )
+        for change in (
+            {"require_sha256": False},
+            {"index": "pypi"},
+            {"channel": "test"},
+            {"package_types": ["libtorch"]},
+        ):
+            with self.subTest(change=change):
+                errors = self.errors({**check, **change})
+                self.assertTrue(any("require_sha256" in e for e in errors), errors)
 
     def test_enumerated_parameters(self):
         bad = [
@@ -528,13 +698,21 @@ class TestChecks(TestCase):
             "title_regex": r"(?<![\d.]){minor}(?:\.0)?(?!\.?\d)",
         }
         self.assertEqual(self.errors(good), [])
-        for bad in (
+        # without a label the PR is found by a title search; done_when picks merged or green
+        for fine in (
             {k: v for k, v in good.items() if k != "label"},
+            {**good, "done_when": "green"},
+            {**good, "done_when": "merged"},
+        ):
+            with self.subTest(check=fine):
+                self.assertEqual(self.errors(fine), [])
+        for bad in (
             {k: v for k, v in good.items() if k != "title_regex"},
             {**good, "repo": "tutorials"},
             {**good, "label": ""},
             {**good, "title_regex": "({minor}"},
             {**good, "branch": "main"},
+            {**good, "done_when": "approved"},
         ):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])

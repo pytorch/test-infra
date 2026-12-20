@@ -325,12 +325,94 @@ class TestObservations(TestCase):
             scan,
             "ghcr_docker_expectations",
             return_value=expected,
-        ) as policy, patch.object(scan, "ghcr_docker_files", return_value=[]):
+        ) as policy, patch.object(scan, "ghcr_docker_files", return_value=[]) as files:
             found, observed, warnings = scan.collect_step(RELEASE, step, object(), {})
         self.assertEqual(found, expected)
         self.assertEqual(observed, [])
         self.assertEqual(warnings, [])
-        policy.assert_called_once_with(RELEASE)
+        policy.assert_called_once_with(RELEASE, "test")
+        files.assert_called_once_with(RELEASE, package="pytorch-test")
+
+    def test_ghcr_release_collection_lists_the_production_package(self):
+        step = {
+            "id": "4.4",
+            "check": {
+                "type": "index_listing",
+                "index": "ghcr",
+                "channel": "release",
+                "package_types": ["docker"],
+            },
+        }
+        key = ArtifactKey(
+            "docker",
+            "pytorch",
+            "cu135",
+            "",
+            "linux",
+            "x86_64",
+            "ghcr",
+            "cudnn9-runtime",
+        )
+        url = "https://github.com/orgs/pytorch/packages/container/package/pytorch"
+        tag = PublishedFile(
+            f"{RELEASE}-cuda13.5-cudnn9-runtime", url, None, None, "linux", "x86_64"
+        )
+        with patch.object(
+            scan,
+            "ghcr_docker_expectations",
+            return_value=[ExpectedArtifact(key, url)],
+        ) as policy, patch.object(
+            scan, "ghcr_docker_files", return_value=[tag]
+        ) as files:
+            found, observed, _ = scan.collect_step(RELEASE, step, object(), {})
+        policy.assert_called_once_with(RELEASE, "release")
+        files.assert_called_once_with(RELEASE, package="pytorch")
+        self.assertEqual([artifact.key for artifact in found], [key])
+        self.assertEqual([artifact.key for artifact in observed], [key])
+
+
+class TestChecksums(TestCase):
+    STEP = {
+        "id": "4.12",
+        "check": {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel"],
+            "require_sha256": True,
+        },
+    }
+    OTHER = replace(KEY, python="3.12")
+
+    def event(self, observed):
+        expected = [ExpectedArtifact(KEY, URL), ExpectedArtifact(self.OTHER, URL)]
+        return scan.checksum_event(RELEASE, self.STEP, expected, observed)
+
+    def test_every_expected_wheel_needs_a_listed_sha256(self):
+        listed = ListedArtifact(KEY, URL + "/a.whl", 100, sha256="0" * 64)
+        event = self.event([listed, ListedArtifact(self.OTHER, URL + "/b.whl", 100)])
+        self.assertEqual(event["status"], "todo")
+        self.assertEqual(
+            event["evidence_text"],
+            "1/2 expected wheels listed with a SHA256; 1 without one; 0 not listed",
+        )
+        self.assertEqual(
+            json.loads(event["details"]),
+            {
+                "without_sha256": [URL + "/b.whl"],
+                "not_listed": [],
+                "missing_artifacts": 0,
+            },
+        )
+        done = replace(listed, key=self.OTHER)
+        self.assertEqual(self.event([listed, done])["status"], "done")
+
+    def test_an_unlisted_wheel_cannot_be_done(self):
+        event = self.event([ListedArtifact(KEY, URL, 100, sha256="0" * 64)])
+        self.assertEqual(event["status"], "todo")
+        self.assertEqual(
+            json.loads(event["details"])["not_listed"], ["cpu py3.12 linux-x86_64"]
+        )
 
 
 class TestRcEvidence(TestCase):
@@ -573,7 +655,7 @@ class TestRcEvidence(TestCase):
 
 @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
 class TestCollectionLifetime(TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.target = {**TARGET, "ref": "v2.16.0", "rc": ""}
         self.final = [
             {
@@ -588,7 +670,8 @@ class TestCollectionLifetime(TestCase):
             for step_id, source, packages in (
                 ("4.1", "download.pytorch.org", ["wheel", "libtorch"]),
                 ("4.2", "pypi", ["wheel"]),
-                ("4.4", "dockerhub", ["docker"]),
+                ("4.4", "ghcr", ["docker"]),
+                ("4.19", "dockerhub", ["docker"]),
             )
         ]
         self.config = {
@@ -610,12 +693,19 @@ class TestCollectionLifetime(TestCase):
             ]
         }
         self.states = {("ga", ""): "done"}
+        self.details: dict[tuple[str, str], dict[str, int]] = {}
         for patcher in (
             patch.object(scan, "load_resolved", return_value=self.config),
-            patch.object(scan, "release_step_states", return_value=self.states),
+            patch.object(scan, "release_step_events", side_effect=self.events),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def events(self, _release):
+        return {
+            key: {"status": status, "details": json.dumps(self.details.get(key, {}))}
+            for key, status in self.states.items()
+        }
 
     def test_ga_does_not_stop_collection_before_every_final_destination_is_done(self):
         self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
@@ -631,7 +721,7 @@ class TestCollectionLifetime(TestCase):
 
     def test_cancelled_and_closed_releases_stop_collection(self):
         self.assertIn("milestone", scan.collection_stop_reason(self.target, set()))
-        scan.release_step_states.assert_not_called()
+        scan.release_step_events.assert_not_called()
         self.states[("cancel", "")] = "done"
         self.assertEqual(
             scan.collection_stop_reason(TARGET, {RELEASE}), "release is cancelled"
@@ -650,6 +740,37 @@ class TestCollectionLifetime(TestCase):
             "final artifact publication is complete",
         )
 
+    def test_checksums_done_does_not_stop_an_incomplete_or_unrecorded_snapshot(self):
+        self.states.update({(step["id"], ""): "done" for step in self.final})
+        self.config["steps"].append(
+            {
+                **self.final[0],
+                "id": "4.12",
+                "check": {**self.final[0]["check"], "require_sha256": True},
+            }
+        )
+        key = ("4.12", "")
+        self.states[key] = "done"
+        self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
+        self.details[key] = {"missing_artifacts": 1}
+        self.assertIsNone(scan.collection_stop_reason(self.target, {RELEASE}))
+        self.details[key] = {"missing_artifacts": 0}
+        self.assertEqual(
+            scan.collection_stop_reason(self.target, {RELEASE}),
+            "final artifact publication is complete",
+        )
+
+    def test_closed_historical_listing_step_is_excluded_after_ga(self):
+        historical = {**self.final[0], "window": {"closes": "ga"}}
+        self.config["steps"].append(historical)
+        self.states.update({(step["id"], ""): "done" for step in self.final[1:]})
+        self.config["steps"].remove(self.final[0])
+        self.assertNotIn(historical, scan.index_steps(self.config, ""))
+        self.assertEqual(
+            scan.collection_stop_reason(self.target, {RELEASE}),
+            "final artifact publication is complete",
+        )
+
     def test_discovery_excludes_finished_releases_and_keeps_stdout_as_json(self):
         self.states.update({(step["id"], ""): "done" for step in self.final})
         with TemporaryDirectory() as directory:
@@ -662,8 +783,8 @@ class TestCollectionLifetime(TestCase):
                 release_target=Mock(
                     side_effect=lambda release: {**self.target, "release": release}
                 ),
-                release_step_states=Mock(
-                    side_effect=lambda release: self.states
+                release_step_events=Mock(
+                    side_effect=lambda release: self.events(release)
                     if release == "2.15.0"
                     else {}
                 ),
@@ -710,7 +831,7 @@ class TestCollectionLifetime(TestCase):
             scan,
             release_target=Mock(return_value=self.target),
             open_release_milestones=Mock(return_value={RELEASE}),
-            release_step_states=Mock(side_effect=OSError("state unavailable")),
+            release_step_events=Mock(side_effect=OSError("state unavailable")),
             insert_clickhouse_rows=writer,
         ), redirect_stdout(io.StringIO()) as output:
             result = scan.main(
@@ -752,7 +873,7 @@ class TestCollectionLifetime(TestCase):
             result = scan.main(["--release", RELEASE, "--pytorch-path", "/unused"])
         self.assertEqual(result, 0)
         self.assertIn('"misc.release_artifact_observation"', output.getvalue())
-        scan.release_step_states.assert_not_called()
+        scan.release_step_events.assert_not_called()
         writer.assert_not_called()
 
 
@@ -945,6 +1066,167 @@ class TestCommand(TestCase):
             [call.args[0] for call in writer.call_args_list],
             ["misc.release_artifact_observation", "misc.release_event"],
         )
+
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    def test_a_sha256_step_saves_wheels_and_libtorch_before_its_status(self):
+        sha = "a" * 40
+        library = replace(KEY, package_type="libtorch", project="libtorch", python="")
+        check = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel", "libtorch"],
+            "require_sha256": True,
+        }
+        target = {"release": RELEASE, "ref": "v2.16.0", "sha": sha, "rc": ""}
+        steps = [{"id": "4.12", "check": check}]
+        writer, baseline = Mock(), Mock(return_value={})
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=target),
+            load_build_matrix=Mock(return_value=object()),
+            load_resolved=Mock(return_value={"steps": steps}),
+            previous_release=Mock(return_value=None),
+            baseline_sizes=baseline,
+            open_release_milestones=Mock(return_value={RELEASE}),
+            collection_stop_reason=Mock(return_value=None),
+            collect_step=Mock(
+                return_value=(
+                    [ExpectedArtifact(KEY, URL), ExpectedArtifact(library, URL)],
+                    [ListedArtifact(KEY, URL, 100, sha256="0" * 64)],
+                    [],
+                )
+            ),
+            insert_clickhouse_rows=writer,
+            write_step_summary=Mock(),
+        ), patch.object(
+            scan.subprocess, "check_output", return_value=sha
+        ), redirect_stdout(io.StringIO()):
+            result = scan.main(
+                [
+                    "--release",
+                    RELEASE,
+                    "--pytorch-path",
+                    "/unused",
+                    "--write-to-clickhouse",
+                ]
+            )
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            [call.args[0] for call in writer.call_args_list],
+            ["misc.release_artifact_observation", "misc.release_event"],
+        )
+        rows = writer.call_args_list[0].args[1]
+        self.assertCountEqual(
+            [row["package_type"] for row in rows], ["wheel", "libtorch"]
+        )
+        event = writer.call_args.args[1][0]
+        self.assertEqual((event["step_id"], event["status"]), ("4.12", "done"))
+        self.assertEqual(json.loads(event["details"])["missing_artifacts"], 1)
+
+    @patch.dict(scan.os.environ, {"CLICKHOUSE_ENDPOINT": "https://example.test"})
+    def test_steps_listing_the_same_files_record_them_once(self):
+        sha = "a" * 40
+        listing = {
+            "type": "index_listing",
+            "index": "download.pytorch.org",
+            "channel": "release",
+            "package_types": ["wheel", "libtorch"],
+        }
+        target = {"release": RELEASE, "ref": "v2.16.0", "sha": sha, "rc": ""}
+        steps = [
+            {"id": "4.1", "check": listing},
+            {"id": "4.12", "check": {**listing, "require_sha256": True}},
+        ]
+        writer = Mock()
+        with patch.multiple(
+            scan,
+            release_target=Mock(return_value=target),
+            load_build_matrix=Mock(return_value=object()),
+            load_resolved=Mock(return_value={"steps": steps}),
+            previous_release=Mock(return_value=None),
+            baseline_sizes=Mock(return_value={}),
+            open_release_milestones=Mock(return_value={RELEASE}),
+            collection_stop_reason=Mock(return_value=None),
+            collect_step=Mock(
+                return_value=(
+                    [ExpectedArtifact(KEY, URL)],
+                    [ListedArtifact(KEY, URL, 100, sha256="0" * 64)],
+                    [],
+                )
+            ),
+            insert_clickhouse_rows=writer,
+            write_step_summary=Mock(),
+        ), patch.object(
+            scan.subprocess, "check_output", return_value=sha
+        ), redirect_stdout(io.StringIO()):
+            result = scan.main(
+                [
+                    "--release",
+                    RELEASE,
+                    "--pytorch-path",
+                    "/unused",
+                    "--write-to-clickhouse",
+                ]
+            )
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            [call.args[0] for call in writer.call_args_list],
+            [
+                "misc.release_artifact_observation",
+                "misc.release_event",
+                "misc.release_event",
+            ],
+        )
+        self.assertEqual(
+            [
+                call.args[1][0]["step_id"]
+                for call in writer.call_args_list
+                if call.args[0] == "misc.release_event"
+            ],
+            ["4.1", "4.12"],
+        )
+
+    def test_release_channel_is_listed_from_the_newest_rc_before_the_ga_tag(self):
+        release_step = {"id": "4.1", "check": {**STEP["check"], "channel": "release"}}
+        # The GHCR and Docker Hub images are built from the GA tag, not an RC.
+        ghcr = {**release_step["check"], "index": "ghcr", "package_types": ["docker"]}
+        ghcr_step = {"id": "4.4", "check": ghcr}
+        docker = {**release_step["check"], "index": "dockerhub", "package_types": []}
+        docker_step = {"id": "4.19", "check": docker}
+        listed = [ListedArtifact(KEY, URL, 100)]
+        collector = Mock(return_value=([ExpectedArtifact(KEY, URL)], listed, []))
+        for evidence, collected in ((EVIDENCE, ["2.4", "4.1"]), (None, ["4.1"])):
+            with self.subTest(rc_evidence=evidence is not None):
+                collector.reset_mock()
+                with patch.multiple(
+                    scan,
+                    release_target=Mock(return_value=TARGET),
+                    load_build_matrix=Mock(return_value=object()),
+                    load_resolved=Mock(
+                        return_value={
+                            "steps": [STEP, release_step, ghcr_step, docker_step]
+                        }
+                    ),
+                    previous_release=Mock(return_value=None),
+                    rc_workflow_evidence=Mock(return_value=(evidence, [])),
+                    collect_step=collector,
+                    write_step_summary=Mock(),
+                ), patch.object(
+                    scan.subprocess, "check_output", return_value=TARGET["sha"]
+                ), redirect_stdout(io.StringIO()) as output:
+                    scan.main(["--release", RELEASE, "--pytorch-path", "/unused"])
+                self.assertEqual(
+                    [c.args[1]["id"] for c in collector.call_args_list], collected
+                )
+                events = [
+                    json.loads(line)["rows"][0]
+                    for line in output.getvalue().splitlines()
+                    if line.startswith('{"table": "misc.release_event"')
+                ]
+                self.assertEqual(events[-1]["step_id"], "4.1")
+                self.assertEqual(events[-1]["rc"], "")
+                self.assertEqual(events[-1]["status"], "done")
 
     @patch.dict(
         scan.os.environ,

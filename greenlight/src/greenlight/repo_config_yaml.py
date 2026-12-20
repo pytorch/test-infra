@@ -1,10 +1,12 @@
-"""Whether what GitHub or the disk holds is one usable ``config.yml``, and that file's top-level YAML mapping."""
+"""Whether what GitHub or the disk holds is one usable ``config.yml``, that file's top-level YAML mapping, and
+why a field of that mapping is not one of its values."""
 
 from __future__ import annotations
 
 import base64
 import errno
 import logging
+import os
 import reprlib
 import stat
 from collections.abc import Mapping, Sequence
@@ -16,7 +18,6 @@ from greenlight.constants import CONFIG_MAX_BYTES, REPO_CONFIG_PATH
 from greenlight.guards import IterationTimeout
 
 if TYPE_CHECKING:
-    import os
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,66 @@ def load(text: str | bytes) -> Mapping[object, object]:
     if not isinstance(document, dict):
         raise InvalidConfig(f"the top level must be a mapping, got {type(document).__name__}")
     return document
+
+
+def read_local(path: Path) -> Mapping[object, object]:
+    """The top-level mapping of the regular file at ``path``, read without following a symlink; ``OSError`` when
+    it cannot be read, ``InvalidConfig`` when it cannot be a config."""
+    check_stat(path.lstat(), path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        check_stat(os.fstat(handle.fileno()), path)
+        data = handle.read(CONFIG_MAX_BYTES + 1)
+    if len(data) > CONFIG_MAX_BYTES:
+        raise InvalidConfig(too_big(len(data)))
+    return load(data)
+
+
+def field_problem(field: str, raw: Mapping[object, object], allowed: tuple[str, ...], *, optional: bool) -> str | None:
+    """Why ``raw``'s ``field`` is not one of ``allowed``, or None; an optional field may be absent."""
+    if field not in raw:
+        return None if optional else f"{field} is missing"
+    value = raw[field]
+    if not isinstance(value, str):
+        return f"{field} must be a string, got {type(value).__name__}"
+    if value not in allowed:
+        return f"{field} {shown(value)} is not one of {list(allowed)}"
+    return None
+
+
+def enum_problems(
+    raw: Mapping[object, object], enums: Mapping[str, tuple[str, ...]], optional: frozenset[str]
+) -> list[str]:
+    """Every ``field_problem`` of ``raw`` for ``enums`` (each field's allowed values), in their order."""
+    return [
+        problem
+        for field, allowed in enums.items()
+        if (problem := field_problem(field, raw, allowed, optional=field in optional)) is not None
+    ]
+
+
+def int_problem(field: str, raw: Mapping[object, object], low: int, high: int) -> str | None:
+    """Why ``raw``'s optional ``field`` is not an integer from ``low`` to ``high`` (a bool is none), or None."""
+    if field not in raw:
+        return None
+    value = raw[field]
+    if not isinstance(value, int) or isinstance(value, bool):
+        return f"{field} must be an integer from {low} to {high}, got {type(value).__name__}"
+    if not low <= value <= high:
+        return f"{field} {value} is not an integer from {low} to {high}"
+    return None
+
+
+def unknown_keys(raw: Mapping[object, object], known: frozenset[str]) -> list[str]:
+    """``raw``'s keys outside ``known``, each cut to a bounded length, sorted."""
+    return sorted(cut(str(key)) for key in raw if key not in known)
+
+
+def only_for_problem(field: str, raw: Mapping[object, object], other: str, value: str) -> str | None:
+    """Why ``raw``'s ``field`` may not be set, as it is only for ``other: value``, or None."""
+    if field in raw and raw.get(other) != value:
+        return f"{field} is only for {other}: {value}"
+    return None
 
 
 def _field(entry: object, name: str, default: object) -> object:

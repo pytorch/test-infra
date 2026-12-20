@@ -1,0 +1,55 @@
+{
+  "params": {
+    "startTime": "DateTime64(3)",
+    "stopTime": "DateTime64(3)",
+    "granularity": "String",
+    "workflowNames": "Array(String)"
+  },
+  "tests": [
+    {
+      "startTime": {
+        "from_now": -7
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "granularity": "hour",
+      "workflowNames": [
+        "lint",
+        "pull",
+        "trunk",
+        "docs-build"
+      ]
+    },
+    {
+      "startTime": {
+        "from_now": -30
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "granularity": "hour",
+      "workflowNames": [
+        "lint",
+        "pull",
+        "trunk",
+        "docs-build"
+      ]
+    },
+    {
+      "startTime": {
+        "from_now": -90
+      },
+      "stopTime": {
+        "from_now": 0
+      },
+      "granularity": "day",
+      "workflowNames": [
+        "lint",
+        "pull",
+        "trunk",
+        "docs-build"
+      ]
+    }
+  ]
+}

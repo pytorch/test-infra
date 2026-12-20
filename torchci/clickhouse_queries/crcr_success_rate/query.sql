@@ -35,7 +35,8 @@ latest_jobs AS (
         run_id,
         job_name,
         conclusion,
-        started_at
+        started_at,
+        completed_at
     FROM default.crcr_workflow_job FINAL
     WHERE
         event_type = {event_type: String}
@@ -54,7 +55,14 @@ run_dates AS (
     SELECT
         downstream_repo,
         run_id,
-        toDate(max(started_at)) AS run_day
+        -- Keep terminal jobs in the run's denominator when they never started.
+        toDate(
+            if(
+                maxIf(started_at, started_at > 0) > 0,
+                maxIf(started_at, started_at > 0),
+                max(completed_at)
+            )
+        ) AS run_day
     FROM latest_jobs
     GROUP BY downstream_repo, run_id
 )
@@ -99,6 +107,9 @@ SELECT
     if(total > 0, successes / total, 0) AS pass_rate
 FROM latest_jobs AS jobs
 INNER JOIN run_dates USING (downstream_repo, run_id)
+WHERE
+    run_day >= toDate(now() - INTERVAL {days: UInt64} DAY)
+    AND run_day <= toDate(now())
 GROUP BY
     run_day, jobs.downstream_repo
 ORDER BY

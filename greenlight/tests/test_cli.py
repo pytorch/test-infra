@@ -9,9 +9,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from greenlight import cli, drci_poke, github_client, repo_config, repo_scan, verdict
+from greenlight import cli, drci_poke, github_client, repo_config, repo_scan, verdict, workflow_target
 from greenlight.config import Config
-from greenlight.constants import DEFAULT_DISPATCH_REF, DEFAULT_TIMEOUT_MINUTES, TARGET_REPO
+from greenlight.constants import (
+    DEFAULT_DISPATCH_REF,
+    DEFAULT_TIMEOUT_MINUTES,
+    GATE_TIMEOUT_MINUTES_DEFAULT,
+    TARGET_REPO,
+)
 from greenlight.exit_codes import EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK
 from greenlight.guards import SingleInstanceError
 
@@ -32,6 +37,7 @@ def _pop_caches(kwargs: Mapping[str, object]) -> dict[str, object]:
     """
     remaining = dict(kwargs)
     assert remaining.pop("eligibility_caches") is cli._ELIGIBILITY_CACHES
+    assert remaining.pop("stack_resolver") is cli._STACK_RESOLVER
     return remaining
 
 
@@ -392,6 +398,34 @@ def test_verdict_parser_defaults():
     assert args.shadow is False
     assert args.log_level is None
     assert args.dry_run is False
+    assert args.base_ref == ""
+
+
+@pytest.mark.parametrize("base_ref", ["main", "alice/part-1", "release/2.10", "gh-stack_x.y-z", ""])
+def test_verdict_parser_takes_a_plain_base_ref_or_an_empty_one(base_ref):
+    args = cli.build_parser().parse_args(["verdict", "--pr", "5", "--head-sha", "abc", "--base-ref", base_ref])
+
+    assert args.base_ref == base_ref
+
+
+@pytest.mark.parametrize("base_ref", ["-main", ".hidden", "a..b", "a b", "a\nb", "a;b", "a$b", "mäin", "/main"])
+def test_verdict_parser_refuses_a_base_ref_that_is_not_a_plain_ref_name(base_ref, capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["verdict", "--pr", "5", "--head-sha", "abc", f"--base-ref={base_ref}"])
+
+    assert "not a plain ref name" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("argv_tail", "expected"), [(["--base-ref", "alice/part-1"], "alice/part-1"), ([], None)])
+def test_main_verdict_hands_the_base_ref_to_the_request_with_an_empty_one_as_none(monkeypatch, argv_tail, expected):
+    captured: list[verdict.VerdictRequest] = []
+    monkeypatch.setattr(verdict, "run", lambda request, config: captured.append(request))
+    monkeypatch.setattr(cli, "configure_logging", Mock())
+
+    rc = cli.main(["verdict", "--pr", "7", "--head-sha", "abc123", "--status", "CANCELLED", *argv_tail])
+
+    assert rc == EXIT_OK
+    assert captured[0].base_ref == expected
 
 
 def test_verdict_parser_requires_pr():
@@ -547,6 +581,91 @@ def test_drci_poke_parser_requires_pr():
     parser = cli.build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["drci-poke"])
+
+
+def test_gate_check_parser_parses_its_args_and_defaults_the_timeout():
+    head = "a" * 40
+    args = cli.build_parser().parse_args(["gate-check", "--repo", "pytorch/vision", "--pr", "7", "--head-sha", head])
+
+    assert (args.command, args.repo, args.pr, args.head_sha) == ("gate-check", "pytorch/vision", "7", head)
+    assert args.timeout_minutes == str(GATE_TIMEOUT_MINUTES_DEFAULT)
+
+
+@pytest.mark.parametrize("missing", ["--repo", "--pr", "--head-sha"])
+def test_gate_check_parser_requires_repo_pr_and_head(missing: str) -> None:
+    values = {"--repo": "pytorch/vision", "--pr": "7", "--head-sha": "a" * 40}
+    argv = [part for flag, value in values.items() if flag != missing for part in (flag, value)]
+
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["gate-check", *argv])
+
+
+def test_target_parser_parses_both_modes():
+    head = "a" * 40
+    strict = cli.build_parser().parse_args(["target", "--strict", "--repo", "", "--pr", "7", "--head-sha", head])
+    assert (strict.command, strict.strict, strict.offline, strict.repo) == ("target", True, False, "")
+    assert (strict.review_repo, strict.drci_poke, strict.github_output) == (None, None, None)
+    offline = cli.build_parser().parse_args(
+        [
+            *("target", "--offline", "--repo", "pytorch/vision", "--review-repo", "pytorch/vision"),
+            *("--drci-poke", "false", "--pr", "7", "--head-sha", head, "--github-output", "out"),
+        ]
+    )
+    assert (offline.offline, offline.review_repo, offline.drci_poke, offline.github_output) == (
+        True,
+        "pytorch/vision",
+        "false",
+        "out",
+    )
+
+
+@pytest.mark.parametrize("modes", [[], ["--strict", "--offline"]], ids=["no-mode", "both-modes"])
+def test_target_parser_requires_exactly_one_mode(modes: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["target", *modes, "--repo", "", "--pr", "7", "--head-sha", "a" * 40])
+
+
+@pytest.mark.parametrize("missing", ["--repo", "--pr", "--head-sha"])
+def test_target_parser_requires_repo_pr_and_head(missing: str) -> None:
+    values = {"--repo": "", "--pr": "7", "--head-sha": "a" * 40}
+    argv = [part for flag, value in values.items() if flag != missing for part in (flag, value)]
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["target", "--strict", *argv])
+
+
+def test_main_target_dispatches_to_workflow_target(monkeypatch):
+    seen: list[object] = []
+
+    def fake_run(args: object) -> int:
+        seen.append(args)
+        return EXIT_FAILURE
+
+    monkeypatch.setattr(workflow_target, "run", fake_run)
+    configure = Mock()
+    monkeypatch.setattr(cli, "configure_logging", configure)
+
+    rc = cli.main(["target", "--strict", "--repo", "", "--pr", "7", "--head-sha", "a" * 40])
+
+    assert rc == EXIT_FAILURE
+    assert [getattr(args, "command", None) for args in seen] == ["target"]
+    configure.assert_not_called()
+
+
+def test_main_target_prints_the_primary_outputs(capsys):
+    assert cli.main(["target", "--strict", "--repo", "", "--pr", "7", "--head-sha", "A" * 40]) == EXIT_OK
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0] == "repo=pytorch/pytorch"
+    assert f"head_sha={'a' * 40}" in out.splitlines()
+    assert err == ""
+
+
+def test_review_help_names_the_gate_repo_base_rule(capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["review", "--help"])
+
+    assert "on a safety: gate repo, main or a GitHub-native stack whose trunk is main, never ghstack" in " ".join(
+        capsys.readouterr().out.split()
+    )
 
 
 def test_main_drci_poke_dispatches_with_repo_and_pr(monkeypatch):

@@ -79,7 +79,7 @@ on:
         description: Set the python version used in the job
         required: false
         type: string
-        default: "3.9"
+        default: "3.11"
       default-packages:
         description: |
           Default packages to pre-install in the conda env. Forwarded to
@@ -90,6 +90,14 @@ on:
         required: false
         type: string
         default: "cmake=3.22 ninja=1.10 pkg-config=0.29 wheel=0.37"
+      job-kind:
+        description: |
+          What this job's runner time is, for CI cost attribution (HUD's tests cost page): test,
+          benchmark, build, lint, docs, release, other, or unset (the default: not declared).
+          Recorded as a no-op first step named "torchci-job v1 kind=<kind>". See docs/job_kind.md.
+        required: false
+        default: unset
+        type: string
 
 jobs:
   job:
@@ -100,6 +108,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout }}
     steps:
+      # Declares the job's kind for CI cost attribution in this no-op step's name
+      # ("torchci-job v1 kind=<kind>"), read later from the job's steps. It is the first
+      # step, so a job that fails in a later step still records it. See docs/job_kind.md.
+      - name: torchci-job v1 kind=${{ inputs.job-kind }}
+        shell: bash
+        run: "true"
+
       - name: Clean workspace
         run: |
           echo "::group::Cleanup debug output"

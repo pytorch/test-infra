@@ -43,6 +43,7 @@ MAX_LOC_STATUS_CHARS = 200
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_DEGRADED = 3
+EXIT_NO_CORPUS = 4
 
 # Above this share of attempted measurements failing, the GitHub side is down
 # rather than one pull request being awkward, and the LOC columns describe
@@ -128,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
         "greenlight_replay --seed ranks pull requests the same way "
         "(default: %(default)s)",
     )
+    parser.add_argument(
+        "--allow-empty-corpus",
+        action="store_true",
+        help=f"exit {EXIT_NO_CORPUS} rather than {EXIT_FAILED} when greenlight "
+        "recorded no state for the repository",
+    )
     return parser
 
 
@@ -174,12 +181,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_FAILED
 
     if not decisions:
-        logger.error(
+        logger.log(
+            logging.WARNING if args.allow_empty_corpus else logging.ERROR,
             "no greenlight state rows for %s as of %s; nothing to export",
             args.repo,
             snapshot_at,
         )
-        return EXIT_FAILED
+        return EXIT_NO_CORPUS if args.allow_empty_corpus else EXIT_FAILED
 
     if args.sample_frac is not None or args.sample_cap is not None:
         sampled = sample_decisions(

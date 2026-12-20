@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
+import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
-from unittest.mock import Mock
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
-from github.PullRequest import PullRequest
 
 from greenlight import pr_listing
+from greenlight.change_feed import ChangeFeed
 from greenlight.constants import TARGET_REPO
 from greenlight.pr_listing import OpenPR
+from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
+from greenlight.scan_memory import ScanMemory
+from tests.test_pr_bases import LivePR
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator, Sequence
 
     from github import Github
 
@@ -182,6 +187,7 @@ def test_full_listing_maps_pull_fields():
             updated_at=datetime(2026, 7, 30, 9, 0, 0),
             base_accepted=True,
             labels=(),
+            base_ref="main",
         )
     ]
 
@@ -206,30 +212,6 @@ def test_every_pulls_listing_records_whether_trymerge_accepts_each_prs_base(pull
 
     assert [pr.base_accepted for pr in full] == [accepted]
     assert [pr.base_accepted for pr in fast] == [accepted]
-
-
-@pytest.mark.parametrize(
-    ("refs", "accepted"),
-    [
-        pytest.param({"base": {"ref": "main"}}, True, id="no-stack-on-main"),
-        pytest.param({"base": {"ref": "release/2.9"}}, False, id="no-stack-off-main"),
-        pytest.param({"base": {"ref": "alice/part-1"}, "stack": {"base": {"ref": "main"}}}, True, id="stack-on-main"),
-    ],
-)
-def test_judging_a_listed_pygithub_pulls_base_sends_no_request(refs, accepted):
-    requester = Mock()
-    requester.requestJsonAndCheck.side_effect = AssertionError("a listed PR was fetched")
-    payload = {
-        "url": "https://api.github.com/repos/pytorch/pytorch/pulls/1",
-        "number": 1,
-        "head": {"sha": "abc", "ref": "alice/part-2"},
-        **refs,
-    }
-    # A get_pulls page builds each item this way: from the list payload, not yet completed.
-    pull = PullRequest(requester, {}, payload, completed=False)
-
-    assert pr_listing._listed_base_accepted(pull) is accepted
-    assert requester.mock_calls == []
 
 
 def test_full_listing_maps_labels():
@@ -540,6 +522,8 @@ def _candidates(
     full: list[OpenPR] | None = None,
     fast: list[OpenPR] | None = None,
     repo: str = TARGET_REPO,
+    listed: list[OpenPR] | None = None,
+    strict_base: bool = False,
 ) -> tuple[tuple[object, ...], list[str]]:
     calls: list[str] = []
 
@@ -559,13 +543,17 @@ def _candidates(
         fetch=fetch,
         cutoff=cutoff,
         fetch_updated=fetch_updated,
+        listed=listed,
+        strict_base=strict_base,
     )
     return result, calls
 
 
 def test_candidate_numbers_without_a_cutoff_runs_the_full_listing(caplog):
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        (numbers, updated, labels, authors, heads), calls = _candidates(full=[_open_pr(2, "sha2"), _open_pr(1)])
+        (numbers, updated, labels, authors, heads, _proven), calls = _candidates(
+            full=[_open_pr(2, "sha2"), _open_pr(1)]
+        )
 
     assert calls == [f"fetch:{TARGET_REPO}"]
     assert numbers == [2, 1]
@@ -578,7 +566,7 @@ def test_candidate_numbers_without_a_cutoff_runs_the_full_listing(caplog):
 
 def test_candidate_numbers_hands_no_author_for_a_pr_on_a_base_trymerge_refuses(caplog):
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        (numbers, updated, labels, authors, heads), _calls = _candidates(
+        (numbers, updated, labels, authors, heads, _proven), _calls = _candidates(
             full=[_open_pr(1), _open_pr(2, "sha2", base_accepted=False), _open_pr(3, base_accepted=None)]
         )
 
@@ -596,12 +584,91 @@ def test_candidate_numbers_hands_no_author_for_a_pr_on_a_base_trymerge_refuses(c
 def test_a_listed_pull_on_a_refused_base_never_reaches_the_authors_the_scan_judges():
     repo = _FakeRepo([[_FakePull(1, "alice"), _FakePull(2, "alice", base_ref="release/2.9")]])
 
-    (numbers, _updated, _labels, authors, _heads), _calls = _candidates(
+    (numbers, _updated, _labels, authors, _heads, _proven), _calls = _candidates(
         full=pr_listing.list_open_prs_by_authors(_FakeClient(repo), TARGET_REPO, ["alice"])
     )
 
     assert numbers == [1, 2]
     assert authors == {1: "alice"}
+
+
+def test_under_strict_base_every_listed_pr_keeps_its_author_and_only_main_or_a_stack_on_main_is_proven(caplog):
+    listed = [
+        dataclasses.replace(_open_pr(1), base_ref="main"),
+        dataclasses.replace(_open_pr(2), base_ref="gh/alice/1/base"),
+        dataclasses.replace(_open_pr(3), base_ref="alice/part-1"),
+        _open_pr(4, base_accepted=None),
+        dataclasses.replace(_open_pr(5), base_ref="alice/part-1", stack_trunk="main"),
+        dataclasses.replace(_open_pr(6, base_accepted=False), base_ref="alice/part-1", stack_trunk="release/2.9"),
+    ]
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        (numbers, _updated, _labels, authors, _heads, proven), _calls = _candidates(full=listed, strict_base=True)
+
+    # Nothing is refused from a gate repo's listing: an unproven base is read live by the scan's Authority.
+    assert numbers == [1, 2, 3, 4, 5, 6]
+    assert authors == dict.fromkeys(numbers, "alice")
+    assert proven == frozenset({1, 5})
+    assert "base not accepted" not in caplog.text
+    assert all(f"PR #{n} by alice: listed base unproven; read live" in caplog.text for n in (2, 3, 4, 6))
+    assert "PR #1 by alice: listed base unproven" not in caplog.text
+
+
+def test_under_strict_base_a_change_feed_listing_proves_main_and_a_stack_on_main(caplog):
+    feed = [
+        dataclasses.replace(_open_pr(1, base_accepted=True), base_ref="main", head_ref="alice/a"),
+        dataclasses.replace(
+            _open_pr(2, base_accepted=True), base_ref="alice/part-1", head_ref="alice/part-2", stack_trunk="main"
+        ),
+        dataclasses.replace(_open_pr(3, base_accepted=None), base_ref="alice/part-1", head_ref="alice/part-2"),
+    ]
+
+    (numbers, _updated, _labels, authors, _heads, proven), calls = _candidates(listed=feed, strict_base=True)
+
+    assert (numbers, authors, proven, calls) == ([1, 2, 3], dict.fromkeys((1, 2, 3), "alice"), frozenset({1, 2}), [])
+
+
+def test_a_pytorchbot_listing_proves_nothing():
+    listed = [_open_pr(1), dataclasses.replace(_open_pr(2), base_ref="alice/part-1", stack_trunk="main")]
+
+    (_numbers, _updated, _labels, authors, _heads, proven), _calls = _candidates(full=listed)
+
+    assert (authors, proven) == ({1: "alice", 2: "alice"}, frozenset())
+
+
+def test_a_listed_pull_carries_its_base_branch_and_payload_stack_trunk_for_the_strict_rule():
+    repo = _FakeRepo(
+        [
+            [
+                _FakePull(1, "alice"),
+                _FakePull(2, "alice", base_ref="alice/part-1", stack_trunk="main"),
+                _FakePull(3, "alice", base_ref="alice/part-1", stack_trunk="release/2.9"),
+            ]
+        ]
+    )
+
+    listed = pr_listing.list_open_prs_by_authors(_FakeClient(repo), TARGET_REPO, ["alice"])
+    fast = pr_listing.list_recently_updated_prs(_FakeClient(repo), TARGET_REPO, ["alice"], cutoff=_CUTOFF)
+    (_numbers, _updated, _labels, lenient, _heads, _proven), _calls = _candidates(full=listed)
+    (_numbers, _updated, _labels, strict, _heads, proven), _calls = _candidates(full=listed, strict_base=True)
+
+    # _FakePull.raw_data raises: the trunk comes from the listing payload (_rawData), never a completing GET.
+    assert [(pr.base_ref, pr.stack_trunk) for pr in listed] == [
+        ("main", None),
+        ("alice/part-1", "main"),
+        ("alice/part-1", "release/2.9"),
+    ]
+    assert [pr.stack_trunk for pr in fast] == [None, "main", "release/2.9"]
+    assert (lenient, strict, proven) == ({1: "alice", 2: "alice"}, dict.fromkeys((1, 2, 3), "alice"), {1, 2})
+
+
+def test_an_issues_endpoint_pr_carries_no_stack_trunk():
+    issue = _FakeIssue(9, "alice")
+    repo = _FakeRepo(issues=[issue])
+
+    (listed,) = pr_listing.list_reverted_prs(_FakeClient(repo), TARGET_REPO, ["alice"])
+
+    assert (listed.base_ref, listed.stack_trunk, listed.base_accepted) == (None, None, None)
 
 
 def test_candidate_numbers_with_a_cutoff_runs_the_fast_listing(caplog):
@@ -619,7 +686,7 @@ def test_candidate_numbers_with_a_cutoff_runs_the_fast_listing(caplog):
 def test_candidate_numbers_for_a_single_pr_lists_nothing():
     result, calls = _candidates(pr=7, cutoff=_CUTOFF)
 
-    assert result == ([7], {}, {}, {}, {})
+    assert result == ([7], {}, {}, {}, {}, frozenset())
     assert calls == []
 
 
@@ -631,3 +698,248 @@ def test_candidate_numbers_lists_and_logs_the_scanned_repo(caplog):
     assert calls == ["fetch:pytorch/vision"]
     assert "in pytorch/vision (full tick)" in caplog.text
     assert "targeting single PR #3 in pytorch/vision" in caplog.text
+
+
+def test_candidate_numbers_uses_a_change_feed_listing_as_it_is(caplog):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        (numbers, _updated, _labels, authors, heads, _proven), calls = _candidates(
+            cutoff=_CUTOFF, listed=[_open_pr(3, "sha3"), _open_pr(5, base_accepted=False)]
+        )
+
+    assert calls == []
+    assert numbers == [3, 5]
+    assert authors == {3: "alice"}
+    assert heads == {3: "sha3", 5: None}
+    assert "found 2 open PR(s) from 1 author(s) in pytorch/pytorch (ClickHouse fast tick)" in caplog.text
+
+
+def test_candidate_numbers_for_a_single_pr_ignores_a_change_feed_listing():
+    result, calls = _candidates(pr=7, cutoff=_CUTOFF, listed=[_open_pr(3)])
+
+    assert result == ([7], {}, {}, {}, {}, frozenset())
+    assert calls == []
+
+
+def _select(
+    entry: RepoEntry,
+    memory: ScanMemory | None,
+    feed: ChangeFeed | None,
+    *,
+    pr: int | None = None,
+    reverted: Sequence[OpenPR] = (),
+) -> tuple[pr_listing.TickListing, list[tuple[str, frozenset[str], datetime]]]:
+    feed_calls: list[tuple[str, frozenset[str], datetime]] = []
+
+    def read_feed(repo: str, authors: frozenset[str], cutoff: datetime) -> ChangeFeed | None:
+        feed_calls.append((repo, authors, cutoff))
+        return feed
+
+    def fetch_reverted() -> list[OpenPR]:
+        if feed is None:
+            raise AssertionError("the Reverted listing joins only a change feed listing")
+        return list(reverted)
+
+    def unreachable(_number: int) -> NoReturn:
+        raise AssertionError("no base read expected")
+
+    listing = pr_listing.select_listing(
+        entry,
+        memory=memory,
+        pr=pr,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=read_feed,
+        fetch_reverted=fetch_reverted,
+        fetch_pr=unreachable,
+        failed=[],
+        cancel_event=threading.Event(),
+    )
+    return listing, feed_calls
+
+
+def _memory_marked(age: timedelta) -> ScanMemory:
+    memory = ScanMemory()
+    memory.mark_full_tick(_NOW - age)
+    return memory
+
+
+_FEED_REPO = replace(BUILTIN_PYTORCH, change_source="clickhouse", full_tick_minutes=60)
+_FEED = ChangeFeed(prs=[_open_pr(1, "sha1")], event_counts={1: 6})
+
+
+@pytest.mark.parametrize(
+    ("entry", "memory", "pr", "full_tick"),
+    [
+        pytest.param(_FEED_REPO, None, None, True, id="no-memory"),
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=5), None, False, id="github-fast"),
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=15), None, True, id="github-full"),
+        pytest.param(_FEED_REPO, timedelta(minutes=15), 4, True, id="pr-target-on-the-default-interval"),
+        pytest.param(_FEED_REPO, timedelta(minutes=60), None, True, id="clickhouse-full-tick-minutes-due"),
+    ],
+)
+def test_select_listing_reads_no_change_feed_off_a_clickhouse_fast_tick(entry, memory, pr, full_tick):
+    listing, feed_calls = _select(entry, None if memory is None else _memory_marked(memory), _FEED, pr=pr)
+
+    assert listing == pr_listing.TickListing(full_tick=full_tick)
+    assert feed_calls == []
+
+
+def test_select_listing_hands_over_the_change_feeds_prs_and_event_counts():
+    listing, feed_calls = _select(_FEED_REPO, _memory_marked(timedelta(minutes=20)), _FEED)
+
+    assert listing == pr_listing.TickListing(full_tick=False, feed=_FEED.prs, event_counts={1: 6})
+    assert feed_calls == [(TARGET_REPO, frozenset({"alice"}), _NOW - timedelta(hours=24))]
+
+
+def test_select_listing_takes_the_reverted_listings_labels_for_a_pr_the_feed_lists_unlabelled():
+    reverted = replace(_open_pr(1), labels=("Reverted",), base_accepted=None)
+
+    listing, _ = _select(_FEED_REPO, _memory_marked(timedelta(minutes=20)), _FEED, reverted=[reverted])
+
+    assert listing.feed == [replace(_FEED.prs[0], labels=("Reverted",))]
+
+
+def test_select_listing_reads_the_reverted_listing_before_a_base_read_can_trip_a_rate_limit():
+    calls: list[str] = []
+    cancel = threading.Event()
+    missed = replace(_open_pr(9), labels=("Reverted",), base_accepted=None)
+
+    def fetch_reverted() -> list[OpenPR]:
+        calls.append("reverted")
+        return [missed]
+
+    def fetch_pr(number: int) -> LivePR:
+        calls.append(f"base:{number}")
+        cancel.set()
+        raise RuntimeError("rate limited")
+
+    listing = pr_listing.select_listing(
+        _FEED_REPO,
+        memory=_memory_marked(timedelta(minutes=20)),
+        pr=None,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=lambda _repo, _authors, _cutoff: _STACK_FEED,
+        fetch_reverted=fetch_reverted,
+        fetch_pr=fetch_pr,
+        failed=[],
+        cancel_event=cancel,
+    )
+
+    assert calls == ["reverted", "base:1"]
+    assert listing.feed == [missed]
+
+
+def test_select_listing_adds_a_reverted_pr_missing_from_the_feed_without_reading_its_base(caplog):
+    missed = replace(_open_pr(9), labels=("Reverted",), base_accepted=None)
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        listing, _ = _select(_FEED_REPO, _memory_marked(timedelta(minutes=20)), _FEED, reverted=[missed])
+
+    assert listing.feed == [_FEED.prs[0], missed]
+    assert "1 open Reverted PR(s) missing from the change feed: [9]" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("age", "full_tick"),
+    [pytest.param(timedelta(minutes=5), False, id="fast"), pytest.param(timedelta(minutes=15), True, id="full")],
+)
+def test_select_listing_falls_back_to_github_when_the_feed_is_unavailable(caplog, age, full_tick):
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        listing, feed_calls = _select(_FEED_REPO, _memory_marked(age), None)
+
+    assert listing == pr_listing.TickListing(full_tick=full_tick)
+    assert len(feed_calls) == 1
+    kind = "full tick" if full_tick else "fast tick"
+    assert f"change feed unavailable for pytorch/pytorch; listing from GitHub ({kind})" in caplog.text
+
+
+_STACK_KEY = ("sha1", "stack-below", "stack-top")
+_STACK_FEED = ChangeFeed(
+    prs=[replace(_open_pr(1, "sha1", base_accepted=None), base_ref="stack-below", head_ref="stack-top")],
+    event_counts={1: 6},
+)
+
+
+@pytest.mark.parametrize(
+    ("entry", "age", "feed", "pr", "cleared"),
+    [
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=15), None, None, True, id="github-full"),
+        pytest.param(_FEED_REPO, timedelta(minutes=60), None, None, True, id="full-tick-minutes-due"),
+        pytest.param(_FEED_REPO, timedelta(minutes=15), None, None, True, id="feed-unavailable-promoted"),
+        pytest.param(_FEED_REPO, timedelta(minutes=5), None, None, False, id="feed-unavailable-fast"),
+        pytest.param(BUILTIN_PYTORCH, timedelta(minutes=5), None, None, False, id="github-fast"),
+        pytest.param(_FEED_REPO, timedelta(minutes=15), None, 1, False, id="pr-target"),
+        pytest.param(_FEED_REPO, timedelta(minutes=20), _STACK_FEED, None, False, id="feed-listing"),
+    ],
+)
+def test_a_full_listing_forgets_every_accepted_base(entry, age, feed, pr, cleared):
+    memory = _memory_marked(age)
+    memory.remember_base(1, _STACK_KEY)
+
+    _select(entry, memory, feed, pr=pr)
+
+    assert memory.base_accepted(1, _STACK_KEY) is not cleared
+
+
+def test_a_feed_pr_whose_stack_trunk_only_the_resolver_finds_on_main_is_accepted_and_kept():
+    memory = _memory_marked(timedelta(minutes=20))
+    asked: list[int] = []
+
+    def resolve_for(number: int) -> Callable[[object], str | None]:
+        asked.append(number)
+        return lambda pr: "main"
+
+    listing = pr_listing.select_listing(
+        _FEED_REPO,
+        memory=memory,
+        pr=None,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=lambda repo, authors, cutoff: _STACK_FEED,
+        fetch_reverted=list,
+        fetch_pr=lambda number: LivePR("stack-below", None),
+        failed=[],
+        cancel_event=threading.Event(),
+        resolve_trunk_for_pr=resolve_for,
+    )
+
+    assert listing.feed is not None
+    assert [pr.base_accepted for pr in listing.feed] == [True]
+    assert asked == [1]
+    assert memory.base_accepted(1, _STACK_KEY)
+
+
+def test_a_gate_repos_feed_tick_reads_no_base_and_keeps_no_base_memory():
+    memory = _memory_marked(timedelta(minutes=20))
+    memory.remember_base(1, _STACK_KEY)
+    gate_feed_repo = replace(_FEED_REPO, repo="pytorch/vision", safety="gate", mode="shadow")
+    failed: list[int] = []
+
+    def unreachable_read(number: int) -> NoReturn:
+        raise AssertionError(f"PR #{number}'s base read on a gate repo's feed tick")
+
+    def unreachable_resolver(number: int) -> NoReturn:
+        raise AssertionError("a gate repo's feed tick looks up no native stack")
+
+    listing = pr_listing.select_listing(
+        gate_feed_repo,
+        memory=memory,
+        pr=None,
+        authors=frozenset({"alice"}),
+        listed_at=_NOW,
+        window=timedelta(hours=24),
+        read_feed=lambda repo, authors, cutoff: _STACK_FEED,
+        fetch_reverted=list,
+        fetch_pr=unreachable_read,
+        failed=failed,
+        cancel_event=threading.Event(),
+        resolve_trunk_for_pr=unreachable_resolver,
+    )
+
+    assert listing.feed == _STACK_FEED.prs
+    assert failed == []
+    assert memory.base_accepted(1, _STACK_KEY)

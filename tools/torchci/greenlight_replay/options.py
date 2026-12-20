@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 
 from torchci.greenlight_decisions.__main__ import fraction, positive_int
+from torchci.greenlight_decisions.loc import _SHA_PATTERN
 from torchci.greenlight_decisions.query import DEFAULT_REPO
 from torchci.greenlight_decisions.sample import DEFAULT_SEED
 from torchci.greenlight_replay.policy import DEFAULT_POLICY_REPO
@@ -36,7 +37,17 @@ class _Parser(argparse.ArgumentParser):
             and parsed.sample_n is None
         ):
             self.error("one of the arguments --sample-frac --sample-n is required")
+        if parsed.skill_pr is not None and parsed.skill_ref is None:
+            self.error("argument --skill-pr: needs --skill-ref")
         return parsed, extras
+
+
+def commit_sha(text: str) -> str:
+    if not _SHA_PATTERN.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            f"must be a full 40-character lowercase hex commit SHA: {text!r}"
+        )
+    return text
 
 
 def build_parser(description: str | None = None) -> argparse.ArgumentParser:
@@ -113,7 +124,36 @@ def build_parser(description: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--repo",
         default=DEFAULT_REPO,
-        help="owner/name the sampled pull requests belong to (default: %(default)s)",
+        help="owner/name the sampled pull requests belong to; their diffs and "
+        "checkouts come from it. Under a repo-aware policy ref the trusted checkout "
+        "and the staged review policy are its too; a legacy ref keeps pytorch/pytorch's "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--skill-ref",
+        type=commit_sha,
+        default=None,
+        help="commit in --repo whose .github/greenlight/SKILL.md every reviewer "
+        "slot reviews under, whatever the policy tree carries. A repo-aware ref "
+        "stages it through the tree's stage-policy.py as it stages main's; a legacy "
+        "ref uses it directly (default: a repo-aware ref's staged copy of --repo "
+        "main's; a legacy ref's own skill, else pytorch main's)",
+    )
+    parser.add_argument(
+        "--skill-pr",
+        type=positive_int,
+        default=None,
+        help="--repo pull request whose head ref reaches --skill-ref when the commit "
+        "is not fetchable by SHA, such as one on a fork",
+    )
+    parser.add_argument(
+        "--trusted-skills-ref",
+        type=commit_sha,
+        default=None,
+        help="commit in --repo to pin the trusted checkout of .claude/skills and "
+        ".github/greenlight to. A legacy policy ref keeps pytorch/pytorch's trusted "
+        "checkout, so it is refused there unless --repo is pytorch/pytorch "
+        "(default: the tip of the trusted checkout's main)",
     )
     parser.add_argument(
         "--model",

@@ -31,6 +31,17 @@ PYTHON_ARCHES_DICT = {
     "release": ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"],
 }
 
+# Accelerators (desired_cuda) the stable release's torchvision has no wheels for:
+# their validation install commands request torch alone.
+# 2.16 ships no new torchvision, and torchvision 0.29.2 is built for cu132 / cu134,
+# not for CUDA 13.5 or ROCm 10.1 / 10.2. Empty this once a torchvision release
+# covers them.
+TORCH_ONLY_DESIRED_CUDA = {
+    "nightly": [],
+    "test": [],
+    "release": ["cu135", "rocm10.1", "rocm10.2"],
+}
+
 # Python versions with no torch wheels on PyPI. The release channel normally
 # validates via a bare `pip3 install torch`, which resolves against PyPI; for
 # these it must use --index-url download.pytorch.org instead. Empty while every
@@ -51,13 +62,13 @@ CUDA_ARCHES_DICT = {
     # (pytorch/pytorch#190385), and 13.2 covers the same GPU architectures.
     "nightly": ["13.2", "13.4", "13.5"],
     "test": ["13.2", "13.4", "13.5"],
-    "release": ["13.2", "13.4"],
+    "release": ["13.2", "13.4", "13.5"],
 }
 
 ROCM_ARCHES_DICT = {
     "nightly": ["10.1", "10.2"],
     "test": ["10.1", "10.2"],
-    "release": ["7.14", "10.0"],
+    "release": ["10.1", "10.2"],
 }
 
 # ROCm preview publishes torch-only nightly wheels to
@@ -120,7 +131,7 @@ XPU = "xpu"
 
 CURRENT_NIGHTLY_VERSION = "2.17.0"
 CURRENT_CANDIDATE_VERSION = "2.16.0"
-CURRENT_STABLE_VERSION = "2.15.0"
+CURRENT_STABLE_VERSION = "2.16.0"
 CURRENT_VERSION = CURRENT_STABLE_VERSION
 
 # By default use Nightly for CUDA arches
@@ -190,9 +201,8 @@ RELEASE_REF_PREFIXES = (
 )
 
 PACKAGES_TO_INSTALL_WHL = "torch torchvision"
-PACKAGES_TO_INSTALL_GETTING_STARTED_WHL = "torch torchvision"
-# The nightly instructions on the Get Started page install torch only.
-PACKAGES_TO_INSTALL_GETTING_STARTED_NIGHTLY_WHL = "torch"
+# The instructions on the Get Started page install torch only.
+PACKAGES_TO_INSTALL_GETTING_STARTED_WHL = "torch"
 PACKAGES_TO_INSTALL_WHL_WIN_ARM64 = "torch"
 WHL_INSTALL_BASE = "pip3 install"
 DOWNLOAD_URL_BASE = "https://download.pytorch.org"
@@ -422,12 +432,13 @@ def get_wheel_install_command(
     use_only_dl_pytorch_org: bool,
     getting_started: bool = False,
 ) -> str:
-    if getting_started and channel == NIGHTLY:
-        PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_NIGHTLY_WHL
-    elif getting_started:
+    if getting_started:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_WHL
     else:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_WHL
+
+    if desired_cuda in TORCH_ONLY_DESIRED_CUDA[channel]:
+        PACKAGES_TO_INSTALL = "torch"
 
     if (
         channel == RELEASE
@@ -436,7 +447,13 @@ def get_wheel_install_command(
         and (
             (gpu_arch_version == STABLE_CUDA_VERSIONS[channel] and os == LINUX)
             or (gpu_arch_type == CPU and os in [WINDOWS, MACOS_ARM64])
-            or (os == LINUX_AARCH64)
+            # PyPI's linux-aarch64 torch is the stable-CUDA build. As on x86,
+            # CPU (+cpu) and the other CUDA versions are only on
+            # download.pytorch.org.
+            or (
+                os == LINUX_AARCH64
+                and gpu_arch_version == f"{STABLE_CUDA_VERSIONS[channel]}-aarch64"
+            )
         )
     ):
         return f"{WHL_INSTALL_BASE} {PACKAGES_TO_INSTALL}"

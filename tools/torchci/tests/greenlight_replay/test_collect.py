@@ -7,6 +7,7 @@ sample collect wrote, as written.
 """
 
 import contextlib
+import dataclasses
 import io
 import logging
 import tempfile
@@ -19,9 +20,16 @@ from unittest import mock
 
 import torchci.greenlight_replay.__main__ as cli
 from replay_fixtures import Fakes, read_csv, replay_row, run_replay
+from test_inputs import FakeGh, make_policy
 from torchci.greenlight_decisions.__main__ import parse_as_of
 from torchci.greenlight_decisions.rows import COLUMNS
-from torchci.greenlight_replay import collect, gh_answers, sweep as sweep_module
+from torchci.greenlight_replay import (
+    collect,
+    gh_answers,
+    inputs as inputs_mod,
+    policy_declines,
+    sweep as sweep_module,
+)
 from torchci.greenlight_replay.cells import load_rows
 
 
@@ -65,7 +73,9 @@ class FakeInputs:
         self.policies.append(policy)
         return policy
 
-    def build_inputs(self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol):
+    def build_inputs(
+        self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol, **kwargs
+    ):
         with self.lock:
             self.calls.append(
                 SimpleNamespace(
@@ -77,6 +87,7 @@ class FakeInputs:
                     run_dir=run_dir,
                     policy=pol,
                     recording=gh_answers._recording,
+                    kwargs=kwargs,
                 )
             )
         if pr in self.failing:
@@ -168,6 +179,7 @@ class TestCollect(CollectTestCase):
                 )
                 self.assertEqual(call.run_dir, runs / str(call.pr))
                 self.assertEqual(call.recording, self.answers)
+                self.assertFalse(call.kwargs["tree_declines"])
 
     def test_a_framing_failure_fails_the_run_before_anything_is_written(self):
         fakes = Fakes([replay_row(194379)])
@@ -185,6 +197,63 @@ class TestCollect(CollectTestCase):
         code = self.collect(Fakes([]), inputs, "--sample-n", "5")
         self.assertEqual(code, collect.EXIT_FAILED)
         self.assertEqual((inputs.policies, inputs.calls), ([], []))
+
+    def test_an_empty_sample_allowed_to_be_empty_exits_4(self):
+        inputs = FakeInputs()
+        code = self.collect(
+            Fakes([]),
+            inputs,
+            "--sample-n",
+            "5",
+            "--output",
+            str(self.sample),
+            "--allow-empty-corpus",
+        )
+        self.assertEqual(code, collect.EXIT_NO_CORPUS)
+        self.assertEqual(code, 4)
+        self.assertFalse(self.sample.exists())
+        self.assertEqual((inputs.policies, inputs.calls), ([], []))
+
+    def test_an_empty_presampled_input_allowed_to_be_empty_exits_4(self):
+        code = self.collect(
+            Fakes([]), FakeInputs(), "--presampled", "--allow-empty-corpus"
+        )
+        self.assertEqual(code, collect.EXIT_NO_CORPUS)
+
+    def test_a_framing_failure_allowed_to_be_empty_still_exits_1(self):
+        fakes = Fakes([replay_row(194379)])
+        fakes.fetch_landings = mock.Mock(side_effect=RuntimeError("ClickHouse is down"))
+        code = self.collect(
+            fakes, FakeInputs(), "--sample-n", "5", "--allow-empty-corpus"
+        )
+        self.assertEqual(code, collect.EXIT_FAILED)
+
+    def test_a_non_empty_sample_allowed_to_be_empty_collects_as_usual(self):
+        inputs = FakeInputs()
+        code = self.collect(
+            Fakes([replay_row(194379)]),
+            inputs,
+            "--sample-n",
+            "5",
+            "--allow-empty-corpus",
+        )
+        self.assertEqual(code, collect.EXIT_OK)
+        self.assertEqual(built(inputs), [194379])
+
+    def test_the_replay_harness_does_not_take_the_flag(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            cli.main(
+                [
+                    "--input",
+                    "s.csv",
+                    "--policy-ref",
+                    POLICY_SHA,
+                    "--presampled",
+                    "--allow-empty-corpus",
+                ]
+            )
+        self.assertIn("--allow-empty-corpus", stderr.getvalue())
 
     def test_a_sample_that_cannot_be_written_fails_the_run(self):
         unwritable = self.root / "missing" / "sample.csv"
@@ -296,6 +365,62 @@ class TestPresampledCollect(CollectTestCase):
         self.assertEqual(
             sorted(map(request, change.calls)), sorted(map(request, base.calls))
         )
+
+
+class TestCollectRunsNoTreeCode(unittest.TestCase):
+    """Collect holds the job's credentials, so the policy ref's stage-policy.py never
+    runs there; the replay run applies the declines it decides."""
+
+    TOUCHING = (
+        b"diff --git a/.github/greenlight/SKILL.md b/.github/greenlight/SKILL.md\n"
+    )
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.marker = self.root / "stage-policy-ran"
+        script = self.root / policy_declines.STAGE_POLICY_FILENAME
+        script.write_text(
+            f"import pathlib\npathlib.Path({str(self.marker)!r}).touch()\n"
+            "print('true')\n",
+            encoding="utf-8",
+        )
+        self.policy = dataclasses.replace(
+            make_policy(),
+            root=self.root,
+            repo_aware=True,
+            stage_policy_script=script,
+        )
+        self.read_back = mock.MagicMock(return_value=(None, None))
+        for name, replacement in (
+            ("_run", FakeGh(diff=self.TOUCHING)),
+            ("_gh_version", mock.Mock(return_value=(2, 93, 0))),
+            ("read_back", self.read_back),
+        ):
+            patched = mock.patch.object(inputs_mod, name, replacement)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def test_collect_runs_none_of_the_trees_code_and_builds_the_stack(self):
+        row = replay_row(194379)
+        self.assertTrue(
+            collect.collect_one("pytorch/pytorch", row, self.root / "runs", self.policy)
+        )
+        self.assertFalse(self.marker.exists())
+        self.read_back.assert_called_once()
+
+    def test_the_replay_run_still_applies_the_trees_declines(self):
+        built = sweep_module.row_inputs(
+            "pytorch/pytorch",
+            replay_row(194379),
+            self.root / "runs" / "194379",
+            self.policy,
+            tree_declines=True,
+        )
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(built.canned_verdict, policy_declines.SELF_CHANGE_VERDICT)
+        self.read_back.assert_not_called()
 
 
 class TestPresampledSweep(unittest.TestCase):

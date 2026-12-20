@@ -1,50 +1,104 @@
 -- Query to calculate average PR landing time for recent period
--- Landing time = time from first "Merge started" comment to when PR was merged
+-- Times each landing on main from its first "Merge started" comment. Read from
+-- push commits rather than pull_request (which holds only the last closed_at
+-- and keeps its "Merged" label through reverts).
 WITH
--- Find the first "Merge started" comment for each PR
-merge_started AS (
+-- Main commits ending in "(#N)" (reverts end in a quote or their own PR #),
+-- deduplicated per (pr_number, sha) at first push; 1-year lookback finds a
+-- PR's prior landing.
+landings AS (
+    SELECT
+        pr_number,
+        min(pushed_at) AS landed_at
+    FROM (
+        SELECT
+            toUInt32OrZero(
+                extract(
+                    substringIndex(message, '\n', 1),
+                    '\\(#([0-9]+)\\)\\s*$'
+                )
+            ) AS pr_number,
+            sha,
+            toDateTime(head_commit.timestamp) AS pushed_at
+        FROM default.push
+        ARRAY JOIN commits.id AS sha, commits.message AS message
+        PREWHERE
+            head_commit.timestamp
+            >= {startTime: DateTime64(3)} - INTERVAL 365 DAY
+            AND head_commit.timestamp < {stopTime: DateTime64(3)}
+            AND ref IN ('refs/heads/master', 'refs/heads/main')
+            AND repository.full_name = 'pytorch/pytorch'
+    )
+    WHERE pr_number > 0
+    GROUP BY pr_number, sha
+),
+
+attempts AS (
     SELECT
         toUInt32(extractGroups(issue_url, 'issues/([0-9]+)')[1]) AS pr_number,
-        MIN(created_at) AS first_merge_attempt
-    FROM default.issue_comment
-    WHERE
-        -- Use trailing slash to avoid matching pytorch/pytorch-integration-testing
-        dynamoKey LIKE 'pytorch/pytorch/%'
+        created_at AS started_at
+    FROM default.issue_comment FINAL
+    -- Immutable across comment versions, so safe in PREWHERE before FINAL.
+    PREWHERE
+        created_at >= {startTime: DateTime64(3)} - INTERVAL 365 DAY
+        AND created_at < {stopTime: DateTime64(3)}
         AND user.login = 'pytorchmergebot'
-        AND body LIKE '%Merge started%'
-        AND created_at >= {startTime: DateTime64(3)}
-        AND created_at <= {stopTime: DateTime64(3)}
-    GROUP BY pr_number
-),
-
--- Find when PRs were merged (closed with Merged label)
-merged_prs AS (
-    SELECT
-        number AS pr_number,
-        parseDateTimeBestEffort(closed_at) AS merge_time
-    FROM default.pull_request
-    WHERE
         -- Use trailing slash to avoid matching pytorch/pytorch-integration-testing
-        dynamoKey LIKE 'pytorch/pytorch/%'
-        AND state = 'closed'
-        AND arrayExists(x -> x.'name' = 'Merged', labels)
-        AND closed_at != ''
-        AND parseDateTimeBestEffort(closed_at) >= {startTime: DateTime64(3)}
-        AND parseDateTimeBestEffort(closed_at) <= {stopTime: DateTime64(3)}
+        AND dynamoKey LIKE 'pytorch/pytorch/%'
+    WHERE
+        body LIKE '%Merge started%'
 ),
 
--- Calculate landing time for each PR
+-- Pair each landing with merge attempts since the PR's prior landing (within
+-- 1 year); excludes landings without mergebot attempts.
+landing_attempts AS (
+    SELECT
+        pr_number,
+        toDateTime(landed[i]) AS merged_at,
+        arrayFilter(
+            x ->
+            x <= landed[i]
+            AND x > landed[i] - INTERVAL 365 DAY
+            AND (i = 1 OR x > landed[i - 1]),
+            started
+        ) AS own_attempts
+    FROM (
+        -- UNION ALL reads push and issue_comment side by side.
+        SELECT
+            pr_number,
+            arraySort(groupUniqArrayIf(at, is_landing)) AS landed,
+            arraySort(groupArrayIf(at, NOT is_landing)) AS started
+        FROM (
+            SELECT
+                pr_number,
+                landed_at AS at,
+                true AS is_landing
+            FROM landings
+            UNION ALL
+            SELECT
+                pr_number,
+                started_at AS at,
+                false AS is_landing
+            FROM attempts
+        )
+        GROUP BY pr_number
+    )
+    ARRAY JOIN arrayEnumerate(landed) AS i
+    WHERE
+        landed[i] >= {startTime: DateTime64(3)}
+        AND notEmpty(own_attempts)
+),
+
 pr_landing_times AS (
     SELECT
-        ms.pr_number,
-        DATE_DIFF('minute', ms.first_merge_attempt, mp.merge_time)
-        / 60.0 AS landing_time_hours
-    FROM merge_started ms
-    INNER JOIN merged_prs mp ON ms.pr_number = mp.pr_number
+        pr_number,
+        merged_at,
+        -- Use seconds so sub-minute merges do not truncate to 0 and fail > 0.
+        DATE_DIFF('second', own_attempts[1], merged_at)
+        / 3600.0 AS landing_time_hours
+    FROM landing_attempts
     WHERE
-        -- Ensure merge happened after merge attempt
-        mp.merge_time > ms.first_merge_attempt
-        AND landing_time_hours < 168  -- Exclude outliers > 1 week
+        landing_time_hours < 168  -- Exclude outliers > 1 week
         AND landing_time_hours > 0   -- Exclude negative times
 )
 

@@ -31,7 +31,7 @@ if TYPE_CHECKING:
         def get_collaborators(self, affiliation: str = ..., permission: str = ...) -> Iterable[_Collaborator]: ...
 
 
-__all__ = ["REPO_ROLE_RULE", "WritersClient", "author_holds_role", "resolve_writers"]
+__all__ = ["REPO_ROLE_RULE", "WritersClient", "author_holds_role", "holds_write", "resolve_writers"]
 
 _USER_TYPE = "User"
 REPO_ROLE_RULE = "repo role"
@@ -127,6 +127,11 @@ def _holds(client: WritersClient, repo: str, author: str, minimum_role: MinimumR
             assert_never(minimum_role)
     body = _fetch_permission(client, repo, author)
     return check(body, repo, author)
+
+
+def holds_write(client: WritersClient, repo: str, login: str) -> bool:
+    """Whether ``login`` holds write access (write, maintain or admin) on ``repo`` now: one permission read."""
+    return _holds(client, repo, login, "write")
 
 
 def author_holds_role(

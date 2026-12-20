@@ -1,131 +1,114 @@
 ---
 name: release-go-live-binary-build-matrix
-description: Update tools/scripts/generate_binary_build_matrix.py when a PyTorch release goes live. Advances CURRENT_STABLE_VERSION to the new stable, promotes the release-channel CUDA/ROCm arches to match the candidate/test channel, and regenerates the JSON test fixtures. Triggered by mentions of "release go live", "advance stable version", "promote release matrix", or "update binary build matrix" for a new PyTorch X.Y release.
+description: Release go-live changes in tools/scripts/generate_binary_build_matrix.py and the pytorch.org Get Started page data (tools/quick_start). Advances CURRENT_STABLE_VERSION, promotes the release-channel CUDA/ROCm arches to the test channel's, makes accelerators without a matching torchvision install torch alone, and regenerates the test fixtures and the quick-start JSON. Triggered by "release go live", "move X.Y to prod", "update getting started page", "get-started page for X.Y", "advance stable version", "promote release matrix", or "update binary build matrix" for a new PyTorch X.Y release.
 ---
 
-# Release Go-Live: Binary Build Matrix
+# Release Go-Live: binary build matrix and Get Started page
 
-Updates `tools/scripts/generate_binary_build_matrix.py` and the associated test fixtures when a PyTorch release goes live. This mirrors prior PRs such as:
-- `Release 2.10 go live. Update release matrix (#7668)`
-- `Release 2.11 promotion script changes (#7868)`
-- `Release 2.12 go live. Update release matrix (#8070)`
+When PyTorch X.Y.0 is promoted, `tools/scripts/generate_binary_build_matrix.py`
+moves its release channel to X.Y. Two PRs carry the change:
 
-## When to use this skill
+| PR | Branch | What it changes |
+|----|--------|-----------------|
+| `[release/X.Y] Move X.Y to prod` (e.g. #9798) | `release/X.Y` | The matrix used by the release-channel validation workflows run from the release branch |
+| `Release X.Y go live: update the Get Started page` | `main` | The same matrix change, plus the regenerated `tools/quick_start/*.json` that pytorch.org builds the install selector from |
 
-Use when the user asks to:
-- Advance stable version to X.Y.0 in the binary build matrix
-- Promote release CUDA/ROCm arches now that release X.Y is going live
-- Update `generate_binary_build_matrix.py` for a new PyTorch release
-- Do "release go live" changes
+The Get Started page is generated only from `main`. Until the `main` PR lands,
+https://pytorch.org/get-started/locally/ keeps showing the previous release and
+release portal step 4.9 ("Get-started page shows the new release") stays open.
 
-## Target files
+## Steps
 
-| File | Why |
-|------|-----|
-| `tools/scripts/generate_binary_build_matrix.py` | Source of truth for version + channel arches |
-| `tools/tests/assets/build_matrix_*.json` | Snapshot fixtures (compact JSON, must match script output) |
-| `tools/tests/update_test_assets.sh` | Regeneration script (canonical) |
-| `tools/tests/test_generate_binary_build_matrix.py` | Test runner |
+Work in a clean branch off `upstream/main` (or `upstream/release/X.Y` for the
+release-branch PR). If the release-branch PR has already landed, cherry-pick it
+onto `main` and resolve conflicts; `main` can lack release-branch-only changes.
 
-## Instructions
+### 1. Version and arches
 
-### Step 1: Determine the new stable version
+In `tools/scripts/generate_binary_build_matrix.py`:
 
-Ask the user (if not clear) what version is going live (e.g. `2.12.0`). The current state usually looks like:
+- `CURRENT_STABLE_VERSION` = `CURRENT_CANDIDATE_VERSION` (the release going live).
+  Leave `CURRENT_NIGHTLY_VERSION` and `CURRENT_CANDIDATE_VERSION` alone.
+- `CUDA_ARCHES_DICT["release"]` and `ROCM_ARCHES_DICT["release"]` = their `"test"` lists.
+- `STABLE_CUDA_VERSIONS["release"]` = the CUDA version of the Linux torch on PyPI.
+  Check `Requires-Dist` in `https://pypi.org/pypi/torch/X.Y.0/json`
+  (`cuda-toolkit[...]==13.2.*` means 13.2).
+- `PYTHON_ARCHES_DICT["release"]` and `PYPI_UNPUBLISHED_PYTHON_ARCHES`: match
+  the Python versions that have wheels on PyPI.
 
-```python
-CURRENT_NIGHTLY_VERSION = "2.13.0"
-CURRENT_CANDIDATE_VERSION = "2.12.0"   # about to become stable
-CURRENT_STABLE_VERSION   = "2.11.0"    # being replaced
-```
+### 2. torchvision coverage
 
-So a "2.12 go live" advances `CURRENT_STABLE_VERSION` to match `CURRENT_CANDIDATE_VERSION`. Do NOT touch `CURRENT_NIGHTLY_VERSION` or `CURRENT_CANDIDATE_VERSION` in this PR — those are advanced by separate PRs (e.g. `Update nightly version to X.Y.Z`, `[Release X.Y] advance candidate version`).
-
-### Step 2: Advance CURRENT_STABLE_VERSION
-
-In `tools/scripts/generate_binary_build_matrix.py`, change the single line:
-
-```python
-CURRENT_STABLE_VERSION = "<old>"
-```
-
-to the new stable version.
-
-### Step 3: Promote release-channel arches to match test
-
-Compare the three channels in each arches dict:
-
-```python
-CUDA_ARCHES_DICT = {
-    "nightly": [...],
-    "test":    [...],
-    "release": [...],   # promote this to match "test"
-}
-
-ROCM_ARCHES_DICT = {
-    "nightly": [...],
-    "test":    [...],
-    "release": [...],   # promote this to match "test"
-}
-```
-
-If `release` differs from `test`, update `release` to match `test`. This is the actual "what CUDA/ROCm versions ship with this release" decision — the candidate-channel arches that survived the release cycle become the official release arches.
-
-Also check `STABLE_CUDA_VERSIONS` — usually already aligned across channels, but verify all three entries point at the same default for the new release.
-
-### Step 4: Regenerate test fixtures (MUST use the shell script)
-
-The fixtures are compact (single-line) JSON. The script `tools/tests/update_test_assets.sh` is the canonical regenerator. Do NOT use `python3 -m tools.tests.test_generate_binary_build_matrix --update-reference-files` — that pretty-prints with `indent=2` and produces a massive churn diff that does not match the file format on `main`.
-
-Run from the repo root (note the script uses relative paths so cd matters):
+The validation matrix installs `torch torchvision`. A release can ship without a new
+torchvision (2.16 kept torchvision 0.29.2), and that torchvision has no wheels for
+accelerators added in X.Y. List them:
 
 ```bash
-cd tools/tests
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --with-xpu disable > assets/build_matrix_linux_wheel_cuda.json
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --with-rocm disable --with-xpu disable > assets/build_matrix_linux_wheel_cuda_norocm.json
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --with-cpu disable --with-xpu disable > assets/build_matrix_linux_wheel_nocpu.json
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --with-cpu disable --with-rocm disable --with-xpu enable > assets/build_matrix_linux_wheel_xpu.json
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --operating-system="macos" --with-cuda disable --with-rocm disable > assets/build_matrix_macos_wheel.json
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --operating-system="windows" > assets/build_matrix_windows_wheel_cuda.json
-python3 ../scripts/generate_binary_build_matrix.py --build-python-only disable --with-rocm disable --with-cuda disable --operating-system="windows" > assets/build_matrix_windows_wheel_xpu.json
+for a in cu132 cu134 cu135 rocm10.1 rocm10.2; do
+  echo "$a: $(curl -s https://download.pytorch.org/whl/$a/torchvision/ | grep -o 'torchvision-[0-9.]*+[a-z0-9.]*' | sort -uV | tail -1)"
+done
 ```
 
-Skip the `conda` lines from `update_test_assets.sh` — `--package-type conda` is broken on `main` (noted in PR #8065) and the conda fixtures are no longer maintained.
+Accelerators with no torchvision wheel of the release's torchvision version go in
+`TORCH_ONLY_DESIRED_CUDA["release"]`. Their validation commands then install torch
+alone. Keep `"test"` and `"nightly"` empty on `main`, since those channels build
+their own torchvision.
 
-### Step 5: Run tests
+The Get Started page installs torch alone on every channel
+(`PACKAGES_TO_INSTALL_GETTING_STARTED_WHL = "torch"`). Don't add torchvision back.
+
+### 3. Regenerate
 
 ```bash
-python3 -m tools.tests.test_generate_binary_build_matrix
+# test fixtures (indent=2 JSON); tools/tests/update_test_assets.sh is stale, don't use it
+python3 -m tools.tests.test_generate_binary_build_matrix --update-reference-files
+
+# Get Started data: published_versions.json, releases.json, additional-platforms.json
+pip install lintrunner==0.12.5 && lintrunner init   # once
+lintrunner --take QUICKSTART --all-files -a
 ```
 
-Expected: `Ran 7 tests in <time>s OK`.
+### 4. Fix tests that encode the old release
 
-### Step 6: Verify the diff is minimal
+Tests such as `test_release_channel_cuda_arches` and `test_cuda_13_5_on_all_channels`
+assert the previous release's arches. Update them to the new release, and keep a test
+that `TORCH_ONLY_DESIRED_CUDA["release"]` accelerators install torch alone.
 
-`git diff --stat` should show roughly:
-- `tools/scripts/generate_binary_build_matrix.py`: ~4 lines (stable version + release arches list)
-- 7 fixture JSON files: 1 line each (single-line files, change is in-place)
-
-Sanity check: the only diff in fixtures should be `"stable_version": "<old>"` → `"stable_version": "<new>"`. If a fixture has multi-line / pretty-printed diff, you used the wrong regenerator — revert with `git checkout upstream/main -- tools/tests/assets/` and re-run Step 4.
-
-If the CUDA release arches changed, expect new entries in fixtures (e.g. new `cu132` rows when adding `13.2` to release).
-
-### Step 7: Commit and PR
-
-Suggested commit/PR title pattern (matches history):
-
-```
-Release X.Y go live. Update release matrix
+```bash
+python3 -m unittest tools.tests.test_generate_binary_build_matrix
+lintrunner --take PYFMT,RUFF,QUICKSTART --paths-cmd 'git diff --name-only upstream/main' -a
 ```
 
-PR body should call out:
-- Advance `CURRENT_STABLE_VERSION` from `<old>` to `<new>`
-- (If applicable) Advance `CUDA_ARCHES_DICT["release"]` / `ROCM_ARCHES_DICT["release"]`
-- Regenerate test fixtures via `tools/tests/update_test_assets.sh`
+### 5. Check the generated page data
 
-## Common pitfalls
+```bash
+python3 - <<'EOF'
+import json
+d = json.load(open("tools/quick_start/releases.json"))
+for os_, rows in d["release"].items():
+    print(os_, {r["stable_version"] for r in rows})
+    for c in sorted({r["installation"] for r in rows if r["installation"].startswith("pip")}):
+        print("  ", c)
+EOF
+python3 -c 'import json; print(json.load(open("tools/quick_start/published_versions.json"))["latest_stable"])'
+```
 
-- **Don't pretty-print fixtures.** The `--update-reference-files` test flag writes `indent=2`. The fixtures on `main` are single-line. Always use the shell script approach.
-- **Don't touch nightly/candidate versions.** Those are advanced by separate PRs in the release cycle.
-- **`upstream` is `pytorch/test-infra`.** Branch from `upstream/main`, push to `origin` (your fork), open the PR against `pytorch/test-infra:main`.
-- **Stash unrelated WIP.** `generate_binary_build_matrix.py` changes should go in a clean branch off `upstream/main` — don't pile them onto an unrelated feature branch.
+Expect `latest_stable` X.Y.0, a new `"X.Y.0"` entry in `published_versions.json`,
+`stable_version` X.Y.0 in every release row, and `pip3 install torch ...` commands
+with no torchvision. Every `--index-url` must exist on download.pytorch.org:
+`curl -sI https://download.pytorch.org/whl/<acc>/torch/` must return 200. The stable
+Linux CUDA, Windows CPU and macOS rows have no `--index-url`, because they install
+from PyPI.
+
+### 6. PR
+
+Title: `Release X.Y go live: update the Get Started page`. Open it against
+`pytorch/test-infra:main`, in draft unless the user asks otherwise. The body should
+list the version and arch changes, the accelerators made torch-only with the
+torchvision version that lacks them, and the test commands.
+
+## Pitfalls
+
+- Only `main` feeds the Get Started page. A release-branch-only change never reaches pytorch.org.
+- The getting-started matrix lists only the newest ROCm, so `releases.json` has one ROCm row even when `ROCM_ARCHES_DICT["release"]` has two.
+- Linux aarch64 release rows install from PyPI unless `get_wheel_install_command` sends them to download.pytorch.org. Check them against what PyPI actually has.
+- The cherry-pick of a release-branch commit can bring constants that are not on `main` (for example `TORCH_ONLY_DESIRED_CUDA`). Port what the page needs; leave validation-only workarounds such as `TORCHVISION_FALLBACK_DESIRED_CUDA` on the release branch.

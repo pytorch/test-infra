@@ -1,0 +1,225 @@
+// Metric, freshness, and section definitions for /metrics.
+
+import { MetricUnit } from "lib/ciMetrics/format";
+import { nearOf } from "lib/ciMetrics/scale";
+import { Stat } from "lib/ciMetrics/stats";
+
+export interface MetricDef {
+  title: string;
+  unit: MetricUnit;
+  // Value >= limit is red; null means no limit.
+  limit?: (_stat: Stat) => number | null;
+  // Custom yellow threshold; defaults to three quarters of the limit.
+  warn?: number;
+  // Bucket values come from bucket events; buckets with < 3 are not drawn.
+  perBucket?: boolean;
+  // Event noun for readouts (e.g. "merges").
+  of?: string;
+  followsPercentile?: boolean;
+  tip: string;
+}
+
+const HOURS = 3600;
+// pytorch/pytorch's .github/workflows/update-viablestrict.yml, inputs.requires.
+export const BLOCKING_WORKFLOWS = ["lint", "pull", "trunk", "docs-build"];
+export const COMMIT_RATE_LIMIT = 20;
+// A rate or TTS interval needs this many events. Full-range statistics
+// still include all events, including those in sparse intervals.
+export const MIN_BUCKET_EVENTS = 3;
+
+export const METRICS = {
+  commits_chart: {
+    title: "Commits on main",
+    unit: "count",
+    tip: `All pytorch/pytorch main commits, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates use only finished heads with more than 10 jobs across ${BLOCKING_WORKFLOWS.join(
+      ", "
+    )}. Pending commits can have failed attempts, including timeouts and cancellations. Retries can change the outcome. Latest rates require three finished commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
+  },
+  reverts: {
+    title: "Reverts",
+    unit: "count",
+    tip: 'Pushes to pytorch/pytorch main whose head commit message starts with "Revert " or "Back out" (case-sensitive). Each bar counts one interval. The weekly limit is 10 reverts.',
+  },
+  lag: {
+    title: "viable/strict lag",
+    unit: "h",
+    limit: () => 6,
+    warn: 4,
+    followsPercentile: true,
+    tip: "Commit-time gap between main and viable/strict on pytorch/pytorch. The headline shows the current gap. The chart and full range use the selected statistic of 10-minute samples. The limit is 6 hours.",
+  },
+  landing: {
+    title: "PR landing time",
+    unit: "h",
+    limit: () => 24,
+    warn: 12,
+    of: "merges",
+    followsPercentile: true,
+    tip: "Time from the first pytorchmergebot “Merge started” comment to landing on pytorch/pytorch main. Each landing counts separately, including re-landed PRs. Durations of a week or more are excluded. The limit is 1 day.",
+  },
+  fm_fail: {
+    title: "% force merges due to failed PR checks",
+    unit: "pct",
+    limit: () => 10,
+    warn: 5,
+    perBucket: true,
+    of: "merges",
+    // Merges are bucketed by request time once landed: forced merges land in
+    // minutes while normal ones wait hours, biasing the newest hours upward.
+    tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with failed checks or -i with ignored checks. The line shows intervals with at least three merges and a rolling trend. The limit is 10%.",
+  },
+  fm_imp: {
+    title: "% force merges due to impatience",
+    unit: "pct",
+    limit: () => 10,
+    warn: 5,
+    perBucket: true,
+    of: "merges",
+    tip: "Share of successful pytorch/pytorch merges (PRs with a pytorchbot/pytorchmergebot merge comment in the range) forced via -f with pending checks and none failed or ignored. The line shows intervals with at least three merges and a rolling trend. The limit is 10%.",
+  },
+  retry: {
+    title: "Merge retry rate",
+    unit: "pct",
+    limit: () => 50,
+    warn: 35,
+    perBucket: true,
+    of: "merges",
+    tip: "Share of pytorch/pytorch main landings with more than one pytorchmergebot “Merge started” comment. Each landing counts separately. Excludes pytorchupdatebot PRs and landings without a merge comment. The limit is 50%.",
+  },
+  disabled: {
+    title: "Disabled tests",
+    unit: "count",
+    tip: "Distinct pytorch/pytorch tests disabled by open issues, recorded per UTC day. The headline shows the latest count. Hover for additions and removals over the range. The line shows the last daily total at each interval’s end.",
+  },
+  lf: {
+    title: "Linux Foundation rollover",
+    unit: "pct",
+    tip: "Share of completed jobs (all repositories) on Linux Foundation (lf./lf-) runners, for normalized job names using them in the range (counted per runner label, excluding self-hosted, .canary, c., c-, lf.c.).",
+  },
+  ttrs: {
+    title: "Time to Red Signal",
+    unit: "min",
+    limit: (stat) => (stat === "p90" ? 50 : null),
+    of: "first failures",
+    followsPercentile: true,
+    tip: "Start-to-failure runtime of the first failing Test step per first-attempt pull run on pytorch/pytorch PRs against main, merged or not (excluding lintrunner and unstable jobs). Each dot is one failure. The solid line shows the selected statistic. At p90 only, a dashed line marks the 50-minute limit.",
+  },
+  tts_pull: {
+    title: "pull TTS",
+    unit: "s",
+    limit: () => 2 * HOURS,
+    warn: 1.5 * HOURS,
+    of: "runs",
+    followsPercentile: true,
+    tip: "Time from creation to last update for successful first-attempt pull runs in pytorch/pytorch. The line shows the selected statistic for intervals with at least three runs and a rolling trend. The limit is 2 hours.",
+  },
+  tts_trunk: {
+    title: "trunk TTS",
+    unit: "s",
+    limit: () => 5 * HOURS,
+    warn: 4 * HOURS,
+    of: "runs",
+    followsPercentile: true,
+    tip: "Time from creation to last update for successful first-attempt trunk runs in pytorch/pytorch. The line shows the selected statistic for intervals with at least three runs and a rolling trend. The limit is 5 hours.",
+  },
+  load: {
+    title: "Workflow load",
+    unit: "count",
+    tip: "Runner hours for finished jobs across all pytorch/pytorch workflows, split across the intervals they ran in. Stacked bars show up to five workflows with at least 5% of total hours, plus other workflows.",
+  },
+  failed: {
+    title: "Failed jobs on main",
+    unit: "count",
+    tip: "Jobs on pytorch/pytorch main that failed, were cancelled, or timed out (excluding workflow_run and repository_dispatch), grouped by log-classifier capture. Bars count jobs created per bucket, combined in the top chart and scaled per classification row.",
+  },
+} satisfies Record<string, MetricDef>;
+
+export type MetricId = keyof typeof METRICS;
+
+export function metricBounds(
+  id: MetricId,
+  stat: Stat
+): { limit: number | null; warn: number | null } {
+  const def: MetricDef = METRICS[id];
+  const limit = def.limit?.(stat) ?? null;
+  return { limit, warn: limit === null ? null : def.warn ?? nearOf(limit) };
+}
+
+export interface FreshnessDef {
+  title: string;
+  // What happened, after "Last ": "nightly push".
+  what: string;
+  limitSeconds: number | null;
+  limitWords: string;
+  tip: string;
+}
+
+export const FRESHNESS = {
+  main: {
+    title: "Last main push",
+    what: "main push",
+    limitSeconds: null,
+    limitWords: "",
+    tip: "Age of the latest push's head commit timestamp on pytorch/pytorch main. The corner figure shows that age; the area chart plots each bucket's longest gap between those timestamps (including earlier-started or ongoing waits), with no limit.",
+  },
+  nightly: {
+    title: "Last nightly push",
+    what: "nightly push",
+    limitSeconds: 3 * 86400,
+    limitWords: "3d",
+    tip: "Age of the latest push's head commit timestamp on the pytorch/pytorch nightly branch. The corner figure shows that age, and the bar reaches its 3-day limit tick at 90% of the track.",
+  },
+  docker: {
+    title: "Last docker build",
+    what: "docker build",
+    limitSeconds: 10 * 86400,
+    limitWords: "10d",
+    tip: "Age of the latest successful docker-builds run on a pytorch/pytorch main commit (from run creation, within 15 days). The corner figure shows that age (or >15d ago), and the bar reaches its 10-day limit tick at 90% of the track.",
+  },
+  docs: {
+    title: "Last docs push",
+    what: "docs push",
+    limitSeconds: 3 * 86400,
+    limitWords: "3d",
+    tip: "Age from creation of the newest successful Python or C++ docs push job on a pytorch/pytorch main commit where both succeeded (started within 60 days). The corner figure shows that age (or >60d ago), and the bar reaches its 3-day limit tick at 90% of the track.",
+  },
+} satisfies Record<string, FreshnessDef>;
+
+export const SCOPES = {
+  repo: { words: "pytorch/pytorch", tip: "pytorch/pytorch alone." },
+  orgs: {
+    words: "pytorch + meta-pytorch orgs",
+    tip: "Every repository of the pytorch and meta-pytorch orgs; the queue leaves out pytorch-canary.",
+  },
+} as const;
+
+export const SECTIONS = {
+  trunk: {
+    title: "Trunk health",
+    scope: "repo",
+    tip: "How main is doing: what became of each commit, how often it had to be reverted, how far viable/strict trails it, what it takes to land a pull request, and how long since the nightly, docker and docs pushes.",
+  },
+  queue: {
+    title: "Queue",
+    scope: "orgs",
+    tip: "Jobs waiting for machines. The queue and its two tables cover every repository of the pytorch and meta-pytorch orgs but pytorch-canary.",
+  },
+  signal: {
+    title: "Time to signal",
+    scope: "repo",
+    tip: "How long CI takes to answer, by workflow and by job, and how many runs it was asked for. Time to Red Signal, the two TTS charts and the two job charts follow the page's Percentile.",
+  },
+  fail: {
+    title: "Failures",
+    scope: "repo",
+    tip: "Why jobs on main failed, as the log classifier reads their logs.",
+  },
+} as const;
+
+export type SectionId = keyof typeof SECTIONS;
+
+// A job has queued once it has waited this long: the queue tables leave out
+// a job's first five minutes (queued_jobs_by_label).
+export const QUEUE_MIN_SECONDS = 300;
+export const QUEUE_WARN_SECONDS = 3600;
+export const QUEUE_BAD_SECONDS = 4 * 3600;

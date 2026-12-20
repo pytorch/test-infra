@@ -29,10 +29,12 @@ RETRY_STATUSES: frozenset[str] = frozenset({STATUS_CANCELLED, STATUS_FAILED})
 SCAN_ONLY_STATUSES: frozenset[str] = frozenset({STATUS_AI_REVIEW_DISPATCHED})
 VERDICT_STATUSES: frozenset[str] = (TERMINAL_STATUSES | IN_FLIGHT_STATUSES | RETRY_STATUSES) - SCAN_ONLY_STATUSES
 
-# Canonical verdict reason codes. Three files mirror this set byte-for-byte:
-# .claude/hooks/greenlight/verdict-schema.json, .claude/hooks/greenlight/validate-on-stop.sh,
-# and .claude/skills/greenlight-review/SKILL.md; agreement is enforced by
-# greenlight/tests/test_reason_enum_sync.py.
+# Canonical verdict reason codes. .claude/hooks/greenlight/verdict-schema.json and
+# .claude/hooks/greenlight/validate-on-stop.sh mirror this set byte-for-byte, and pytorch/pytorch's
+# .github/greenlight/SKILL.md (the review policy) may offer only codes from it. Both are enforced by
+# greenlight/tests/test_reason_enum_sync.py, which reads the policy from GREENLIGHT_SKILL_PATH when set,
+# else .claude/skills/greenlight-review/SKILL.md. pytorch/pytorch's greenlight-config-check workflow runs
+# it against a PR's policy, and greenlight-tests.yml against pytorch/pytorch main's policy.
 ALLOWED_REASONS: frozenset[str] = frozenset(
     {
         "clean",
@@ -104,8 +106,31 @@ DEFAULT_DISPATCH_REF = "main"
 DEFAULT_TIMEOUT_MINUTES = 45
 REPO_CONFIG_PATH = ".github/greenlight/config.yml"
 CONFIG_MAX_BYTES = 8192
+
+GATE_WORKFLOW_PATH = ".github/workflows/greenlight-gate.yml"
+# The gate job's fixed ``name:`` in GATE_WORKFLOW_PATH, the check run the scan looks up on a PR's head.
+GATE_CHECK_NAME = "greenlight-gate"
+# GitHub's id of DISPATCH_REPO, as a ruleset's workflows rule names its source repository.
+GATE_SOURCE_REPO_ID = 353143803
+GATE_TIMEOUT_MINUTES_DEFAULT = 300
+# Below the gate job's timeout-minutes (350), so the gate fails with its own message rather than being killed.
+GATE_TIMEOUT_MINUTES_MAX = 340
+# Seconds between the gate's checks; the last delay repeats.
+GATE_POLL_DELAYS: tuple[int, ...] = (60, 120, 240, 300)
+# Seconds before the gate re-reads a PR that looked closed.
+GATE_SUPERSEDED_RECHECK = 60
+# Seconds a PR must read open on another head before the gate's run is superseded: a read can lag the push
+# that started the run, and a superseded run fails that head's required check.
+GATE_SUPERSEDED_AFTER = 300
+LEDGER_MARGIN = timedelta(minutes=2)
+BACKING_WAIT_MAX = timedelta(minutes=30)
+# A gate repo's approval-backing check starts no read this long after it started, nor past the scan's
+# eligibility cutoff (ScanDeadline.authority_at), so the review's safety work keeps its share of the tick.
+BACKING_DEADLINE = timedelta(seconds=120)
 DRAIN_PRS_PER_TICK = 100
 
+# The scan Lambda's EventBridge schedule, rate(2 minutes): how often a repo's check runs, at most.
+TICK_INTERVAL = timedelta(minutes=2)
 FULL_TICK_INTERVAL = timedelta(minutes=15)
 # A tick scheduled one interval after a full tick can start slightly early; the tolerance keeps it a
 # full tick instead of pushing the full listing back a whole schedule period.
@@ -115,6 +140,18 @@ FULL_TICK_TOLERANCE = timedelta(seconds=30)
 # the first), stamp two events with the same second, or serve updated_at and the reviews out of step,
 # so a younger fingerprint can miss an event without its updated_at ever changing.
 FINGERPRINT_QUIET = timedelta(seconds=120)
+# change_source: clickhouse stretches the full GitHub listing to full_tick_minutes, within these bounds.
+DEFAULT_FULL_TICK_MINUTES = 240
+MIN_FULL_TICK_MINUTES = 60
+MAX_FULL_TICK_MINUTES = 1440
+# The HUD webhook tables the change feed reads count as stale once their newest row is older than this.
+# Reviews and inline review comments arrive more sparsely than PR and issue-comment events, so a quiet
+# night or weekend does not read as a wedged stream.
+CHANGE_FEED_PR_MAX_LAG = timedelta(minutes=10)
+CHANGE_FEED_COMMENT_MAX_LAG = timedelta(minutes=15)
+CHANGE_FEED_REVIEW_MAX_LAG = timedelta(minutes=60)
+CHANGE_FEED_CONNECT_TIMEOUT_SECONDS = 10
+CHANGE_FEED_QUERY_TIMEOUT_SECONDS = 20
 # The scan's label pass starts a PR only this soon after the tick's listing starts, in every run mode. Against the
 # scan Lambda's 300 s function timeout, that typically leaves room, though it guarantees none, for the writes of a
 # PR started just before it and for the Dr. CI poke drain that ends the scan.
@@ -145,6 +182,12 @@ def normalize_repo(repo: str) -> str:
 # in torchci/lib/greenlight/greenlightConfig.ts; greenlight/tests/test_render_sync.py enforces that.
 # Entries are folded at construction, so a mixed-case addition cannot silently never match.
 DRCI_STATUS_COMMENT_REPOS: frozenset[str] = frozenset(normalize_repo(repo) for repo in (TARGET_REPO,))
+
+# Repos whose config may name safety: gate with mode: active, so going active is a test-infra change under
+# GreenLight's code owners. Switch a repo to mode: off and wait for its drain before removing it: a refused
+# gate+active file, its stored last valid text included, gives the repo no work at all, drain included.
+# Entries are folded at construction, so a mixed-case addition cannot silently never match.
+GATE_ACTIVE_REPOS: frozenset[str] = frozenset(map(normalize_repo, ()))
 
 # A GitHub App acts through a bot account whose login is ``<app-slug>[bot]``. The verdict writer
 # and the scan's recheck-refusal poster author-scope their comment writes to this login, so it must

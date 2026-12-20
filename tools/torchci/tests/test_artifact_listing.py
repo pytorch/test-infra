@@ -37,6 +37,16 @@ class TestSimpleIndex(TestCase):
         )
         self.assertEqual(links[0].uploaded_at, "2026-10-27T22:25:11Z")
 
+    def test_only_a_pep_503_sha256_fragment_is_kept(self):
+        digest = "0123456789abcdef" * 4
+        links = parse_simple_index(
+            f'<a href="/whl/cpu/a.whl#sha256={digest}">a</a>'
+            '<a href="/whl/cpu/b.whl#sha256=abc">b</a>'
+            '<a href="/whl/cpu/c.whl">c</a>',
+            "https://download.pytorch.org/whl/torch/",
+        )
+        self.assertEqual([link.sha256 for link in links], [digest, None, None])
+
     def test_download_mirror_links_are_preserved(self):
         links = parse_simple_index(
             '<a href="https://download-r2.pytorch.org/whl/cpu/torch.whl">torch</a>',

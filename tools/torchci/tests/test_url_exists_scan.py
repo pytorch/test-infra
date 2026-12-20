@@ -15,6 +15,7 @@ from torchci.release_portal_config import discover_links, load_resolved  # noqa:
 
 RELEASE = "2.16.0"
 DOCS = "https://docs.pytorch.org/docs/2.16/"
+STABLE_DOCS = "https://docs.pytorch.org/docs/stable/index.html"
 START = "https://pytorch.org/get-started/locally/"
 CONFIG = load_resolved(RELEASE)
 CONFIG["steps"] = [
@@ -170,22 +171,40 @@ class TestRows(TestCase):
         self.assertEqual((rows, observed), ([], []))
 
     def test_ga_publication_gates_post_release_steps(self):
-        rows, observed = self.rows(["rc3"], True, date(2026, 12, 17))
+        rows, observed = self.rows(["rc3"], True, date(2026, 12, 17), ga_date=None)
         self.assertEqual((rows, observed), ([], []))
         rows, observed = self.rows(
             ["rc3"],
             True,
-            date(2026, 12, 18),
+            date(2026, 12, 17),
+            states={("4.5", ""): "done"},
         )
         self.assertEqual(
             [(row["step_id"], row["status"]) for row in rows],
-            [("4.9", "done")],
+            [("4.6", "done"), ("4.9", "done")],
         )
+        self.assertEqual(
+            observed,
+            [
+                (
+                    STABLE_DOCS,
+                    "url=../2.16/index.html",
+                ),
+                (START, RELEASE),
+            ],
+        )
+
+    def test_get_started_is_checked_on_the_publication_day(self):
+        # The page is updated on release day: 2.16.0 showed it the day it shipped.
+        rows, observed = self.rows(
+            [], True, date(2026, 12, 20), ga_date=date(2026, 12, 20)
+        )
+        self.assertEqual([row["step_id"] for row in rows], ["4.9"])
         self.assertEqual(observed, [(START, RELEASE)])
 
     def test_late_actual_ga_delays_get_started(self):
         rows, observed = self.rows(
-            [], True, date(2026, 12, 20), ga_date=date(2026, 12, 20)
+            [], True, date(2026, 12, 19), ga_date=date(2026, 12, 20)
         )
         self.assertEqual((rows, observed), ([], []))
 
@@ -194,6 +213,7 @@ class TestRows(TestCase):
             [],
             True,
             date(2026, 12, 16),
+            states={("4.5", ""): "done", ("4.6", ""): "done"},
             ga_date=date(2026, 12, 15),
         )
         self.assertEqual([row["step_id"] for row in rows], ["4.9"])
@@ -563,28 +583,29 @@ class TestRows(TestCase):
         )
         self.assertEqual(rows[0]["status"], "done")
 
-    def test_minor_docs_remain_manual_even_when_urls_answer_200_after_ga(self):
+    def test_minor_docs_stable_check_requires_the_release_tag(self):
         for release in ("2.15.0", "2.16.0"):
             with self.subTest(release=release):
                 config = load_resolved(release)
-                config["steps"] = [
-                    step for step in config["steps"] if step["id"] == "4.6"
-                ]
-                self.assertEqual(config["steps"][0]["check"]["type"], "manual_link")
+                step = next(step for step in config["steps"] if step["id"] == "4.6")
+                self.assertEqual(step["check"]["type"], "url_exists")
+                self.assertEqual(step["check"]["url"], STABLE_DOCS)
+                self.assertEqual(step["check"]["contains"], "url=../{minor}/index.html")
                 observed = []
                 rows = step_rows(
                     release,
                     config,
                     [],
-                    True,
+                    False,
                     date(2026, 12, 17),
                     True,
                     release,
                     {},
-                    date(2026, 12, 18),
+                    date(2026, 12, 16),
                     lambda url, _contains: (observed.append(url) or True, "HTTP 200"),
                 )
-                self.assertEqual((rows, observed), ([], []))
+                self.assertNotIn("4.6", [row["step_id"] for row in rows])
+                self.assertNotIn(STABLE_DOCS, observed)
 
     def test_patch_release_excludes_docs_publication_step(self):
         config = load_resolved("2.15.1")

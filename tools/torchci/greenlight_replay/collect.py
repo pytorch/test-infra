@@ -20,6 +20,8 @@ A pull request whose inputs cannot be built is logged and counted: what was not
 recorded fails again in each replay job, as a live fetch would have. When more than
 half of the sample fails, a rate limit or an outage rather than a few awkward pull
 requests, the exit status is 3, so CI stops before any replay job runs on that record.
+With ``--allow-empty-corpus`` a frame that admits nothing exits 4 rather than 1, so a
+repository with no replayable history yet is told apart from a broken run.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from typing import Any, TYPE_CHECKING
 from torchci.greenlight_decisions.__main__ import (
     EXIT_DEGRADED,
     EXIT_FAILED,
+    EXIT_NO_CORPUS,
     EXIT_OK,
     LOG_FORMAT,
 )
@@ -44,7 +47,7 @@ from torchci.greenlight_replay.frame import (
     apply_frame,
     fetch_first_verdicts,
     fetch_landings,
-    is_size_gate_decline,
+    is_canned_decline,
     LAND,
     load_rows,
     rederive_first_landing,
@@ -52,13 +55,9 @@ from torchci.greenlight_replay.frame import (
 )
 from torchci.greenlight_replay.options import build_parser
 from torchci.greenlight_replay.policy import materialize as materialize_policy, Policy
-from torchci.greenlight_replay.sweep import (
-    POLICY_DIRNAME,
-    pr_number,
-    row_inputs,
-    RUN_FAILURE_ABORT_RATIO,
-    RUNS_DIRNAME,
-)
+from torchci.greenlight_replay.policy_prep import POLICY_DIRNAME
+from torchci.greenlight_replay.stopping import RUN_FAILURE_ABORT_RATIO
+from torchci.greenlight_replay.sweep import pr_number, row_inputs, RUNS_DIRNAME
 
 
 if TYPE_CHECKING:
@@ -90,13 +89,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="directory to record GitHub's answers in; a call already recorded there "
         "is answered from it",
     )
+    parser.add_argument(
+        "--allow-empty-corpus",
+        action="store_true",
+        help=f"exit {EXIT_NO_CORPUS} rather than {EXIT_FAILED} when the frame admits "
+        "nothing to replay",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, stream=sys.stdout)
     gh_answers.record_into(Path(args.answers))
 
-    sample = draw_sample(args)
+    sample = draw_sample(args, allow_empty=args.allow_empty_corpus)
     if sample is None:
         return EXIT_FAILED
+    if not sample:
+        return EXIT_NO_CORPUS
 
     if args.output:
         try:
@@ -145,11 +152,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     return EXIT_OK
 
 
-def draw_sample(args: argparse.Namespace) -> list[dict[str, str]] | None:
+def draw_sample(
+    args: argparse.Namespace, *, allow_empty: bool = False
+) -> list[dict[str, str]] | None:
     """``select_sample``, with the lines a run logs about it.
 
     None means there is nothing to replay and the caller exits 1: the sample could
-    not be built, or the frame admitted no row.
+    not be built, or the frame admitted no row. With ``allow_empty`` the second
+    comes back as an empty list instead.
     """
     try:
         sample, framed_total, funnel = select_sample(args)
@@ -164,6 +174,9 @@ def draw_sample(args: argparse.Namespace) -> list[dict[str, str]] | None:
         args.seed,
     )
     if not sample:
+        if allow_empty:
+            logger.warning("the frame admitted nothing to replay")
+            return sample
         logger.error("the frame admitted nothing to replay")
         return None
     return sample
@@ -192,11 +205,11 @@ def select_sample(
     # sampled would otherwise fail the whole run, dry runs included.
     sample, declined = rederive_multi_landing(client, args.repo, sample, landings)
     if declined:
-        # apply_frame settles the gate only for rows whose verdict is final, so a
+        # apply_frame settles the gates only for rows whose verdict is final, so a
         # multi-landing row reaches its canned decline only once re-derived.
-        funnel["size_gate"] += declined
+        funnel["canned_decline"] += declined
         logger.info(
-            "%d of %d sampled rows were size-gate declines at their first landing",
+            "%d of %d sampled rows were canned declines at their first landing",
             declined,
             requested,
         )
@@ -227,9 +240,9 @@ def rederive_multi_landing(
             restated = rederive_first_landing(
                 client, repo, dict(row), min(event.ts for event in lands)
             )
-            # The canned decline came from a byte comparison with no model in it,
-            # so replaying it would measure the cap rather than the policy.
-            if is_size_gate_decline(restated):
+            # The canned decline came from a gate with no model in it, so replaying
+            # it would measure the gate rather than the policy.
+            if is_canned_decline(restated):
                 declined += 1
                 continue
             rederived.append(restated)
@@ -246,7 +259,7 @@ def collect_one(repo: str, row: Mapping[str, str], runs: Path, policy: Policy) -
     """
     label = str(row.get("pr_number"))
     try:
-        row_inputs(repo, row, runs / str(pr_number(row)), policy)
+        row_inputs(repo, row, runs / str(pr_number(row)), policy, tree_declines=False)
     except Exception as exc:
         logger.error("could not collect PR %s: %s", label, exc, exc_info=True)
         return False

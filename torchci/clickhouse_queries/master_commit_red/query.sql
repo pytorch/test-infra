@@ -4,18 +4,31 @@
 --- that move between shards.
 -- Split up the query into multiple CTEs to make it faster.
 WITH commits AS (
+    -- The pushes are read once: ClickHouse runs a CTE again at every reference
+    -- (three of them below), and computes a scalar subquery once
     SELECT
-        push.head_commit.'timestamp' AS time,
-        push.head_commit.'id' AS sha
-    FROM
-    -- Not using final since push table doesn't really get updated
-        push
-    WHERE
-        push.ref IN ('refs/heads/master', 'refs/heads/main')
-        AND push.repository.'owner'.'name' = 'pytorch'
-        AND push.repository.'name' = 'pytorch'
-        AND push.head_commit.'timestamp' >= {startTime: DateTime64(3)}
-        AND push.head_commit.'timestamp' < {stopTime: DateTime64(3)}
+        tupleElement(c, 1) AS time,
+        tupleElement(c, 2) AS sha
+    FROM (
+        SELECT
+            arrayJoin((
+                SELECT
+                    groupArray(
+                        (push.head_commit.'timestamp', push.head_commit.'id')
+                    )
+                FROM
+                -- Not using final since push table doesn't really get updated
+                    push
+                WHERE
+                    push.ref IN ('refs/heads/master', 'refs/heads/main')
+                    AND push.repository.'owner'.'name' = 'pytorch'
+                    AND push.repository.'name' = 'pytorch'
+                    AND push.head_commit.'timestamp'
+                    >= {startTime: DateTime64(3)}
+                    AND push.head_commit.'timestamp'
+                    < {stopTime: DateTime64(3)}
+            )) AS c
+    )
 ),
 
 all_runs AS (

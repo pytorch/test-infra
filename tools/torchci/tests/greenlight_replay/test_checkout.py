@@ -11,14 +11,19 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from replay_runner_fixtures import ScratchTestCase
 from torchci.greenlight_replay.checkout import (
     GitError,
     PYTORCH_CHECKOUT_DIRNAME,
+    require_dirname,
     WorktreePool,
 )
-from torchci.greenlight_replay.trusted_skills import materialize_trusted_skills
+from torchci.greenlight_replay.trusted_skills import (
+    materialize_trusted_skills,
+    TRUSTED_CONE,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -29,6 +34,16 @@ def git(args, cwd):
     subprocess.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
     )
+
+
+def sparse_list(cwd):
+    return subprocess.run(
+        ["git", "sparse-checkout", "list"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
 
 
 def rev_parse(ref, cwd):
@@ -179,6 +194,27 @@ class TestSlotLayout(PoolTestCase):
         self.addCleanup(self.pool.release, worktree)
         self.assertTrue((worktree / "torch" / "one.py").is_file())
         self.assertFalse((worktree / "torch" / "two.py").exists())
+
+    def test_another_repos_checkout_sits_in_the_directory_named_for_it(self):
+        pool = WorktreePool(
+            self.root / "other.git",
+            slots=1,
+            repo_url=f"file://{self.origin}",
+            checkout_dirname="target",
+        )
+        pool.ensure_clone()
+        worktree = pool.acquire(self.second)
+        self.addCleanup(pool.release, worktree)
+        self.assertEqual(worktree.name, "target")
+        self.assertEqual(WorktreePool.workspace_of(worktree), worktree.parent)
+        self.assertTrue((worktree / "torch" / "two.py").is_file())
+
+    def test_a_directory_restrict_read_would_refuse_is_refused(self):
+        for name in ("", ".", "..", ".git", ".GIT", "-x", "a/b", "a\\b", "a\0b"):
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    WorktreePool(self.root / "bad.git", slots=1, checkout_dirname=name)
+        self.assertEqual(require_dirname("target"), "target")
 
 
 class TestSlotReuse(PoolTestCase):
@@ -337,6 +373,53 @@ class TestTrustedSkillsCheckout(ScratchTestCase):
             self.dest, repo_url=repo_url or f"file://{self.origin}"
         )
 
+    def commit_policy(self, *, symlinked=False):
+        policy = self.origin / (".agents" if symlinked else ".github") / "greenlight"
+        policy.mkdir(parents=True)
+        (policy / "SKILL.md").write_text("policy\n")
+        if symlinked:
+            (self.origin / ".github").mkdir()
+            (self.origin / ".github" / "greenlight").symlink_to("../.agents/greenlight")
+        git(["add", "-A"], self.origin)
+        git(["commit", "-qm", "policy"], self.origin)
+
+    def test_the_cone_holds_the_skills_and_the_policy(self):
+        self.commit_skills(symlinked=False)
+        self.commit_policy()
+        dest = self.materialize()
+        self.assertEqual(sparse_list(dest), sorted(TRUSTED_CONE))
+        self.assertEqual((dest / ".github/greenlight/SKILL.md").read_text(), "policy\n")
+        self.assertEqual((dest / ".claude/skills/ci/SKILL.md").read_text(), "trusted\n")
+        self.assertFalse((dest / "torch").exists())
+        self.assertEqual(self.materialize(repo_url="file:///nonexistent"), dest)
+
+    def test_a_symlinked_policy_directory_is_checked_out_as_the_dangling_link(self):
+        self.commit_policy(symlinked=True)
+        link = self.materialize() / ".github" / "greenlight"
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(link.exists(), "the link's target lies outside the cone")
+
+    def test_a_tree_without_a_policy_is_still_checked_out(self):
+        self.commit_skills(symlinked=False)
+        dest = self.materialize()
+        self.assertFalse((dest / ".github" / "greenlight").exists())
+        self.assertTrue((dest / ".claude" / "skills").is_dir())
+
+    def test_a_checkout_with_only_the_skills_cone_is_refused_rather_than_reused(self):
+        # What a checkout of .claude/skills alone looks like; reusing it would
+        # leave the policy to stage missing in every slot.
+        self.commit_skills(symlinked=False)
+        self.commit_policy()
+        git(
+            ["clone", "-q", "--sparse", f"file://{self.origin}", str(self.dest)],
+            self.root,
+        )
+        git(["sparse-checkout", "set", "--skip-checks", ".claude/skills"], self.dest)
+        self.assertTrue((self.dest / ".claude" / "skills").is_dir())
+        with self.assertRaises(GitError) as caught:
+            self.materialize()
+        self.assertIn("another cone", str(caught.exception))
+
     def test_a_symlinked_skills_tree_is_checked_out_as_the_dangling_link(self):
         self.commit_skills(symlinked=True)
         link = self.materialize() / ".claude" / "skills"
@@ -427,6 +510,170 @@ class TestTrustedSkillsCheckout(ScratchTestCase):
         with self.assertRaises(GitError) as caught:
             self.materialize()
         self.assertIn("half-finished clone", str(caught.exception))
+
+
+SKILL = ".github/greenlight/SKILL.md"
+
+
+class TestReadFile(PoolTestCase):
+    """``read_file`` hands back a regular file's exact bytes at a commit, or refuses.
+
+    The bytes become the review skill of every slot, so a link, a submodule, a
+    directory, an empty file or a missing one must stop the sweep rather than stage
+    something other than what the commit holds.
+    """
+
+    def commit(self, message, *, add=None, index=None):
+        for relpath, content in (add or {}).items():
+            path = self.origin / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, Path):
+                path.symlink_to(content)
+            elif content is None:
+                path.mkdir()
+                (path / "inner.md").write_text("inside\n")
+            else:
+                path.write_bytes(content)
+        git(["add", "-A"], self.origin)
+        for entry in index or ():
+            git(["update-index", "--add", "--cacheinfo", entry], self.origin)
+        git(["commit", "-qm", message], self.origin)
+        return rev_parse("HEAD", self.origin)
+
+    def assert_refused(self, sha, fragment):
+        with self.assertRaises(GitError) as caught:
+            self.pool.read_file(sha, SKILL)
+        self.assertIn(fragment, str(caught.exception))
+
+    def test_a_regular_file_comes_back_byte_for_byte(self):
+        content = b"policy \xe2\x9c\x93\r\nno trailing newline"
+        sha = self.commit("skill", add={SKILL: content})
+        self.assertEqual(self.pool.read_file(sha, SKILL), content)
+
+    def test_an_executable_file_is_still_a_regular_file(self):
+        sha = self.commit("skill", add={SKILL: b"policy\n"})
+        (self.origin / SKILL).chmod(0o755)
+        git(["add", "-A"], self.origin)
+        git(["commit", "-qm", "exec"], self.origin)
+        exec_sha = rev_parse("HEAD", self.origin)
+        self.assertNotEqual(sha, exec_sha)
+        self.assertEqual(self.pool.read_file(exec_sha, SKILL), b"policy\n")
+
+    def test_a_commit_the_clone_lacks_is_fetched(self):
+        sha = self.commit("skill", add={SKILL: b"policy\n"})
+        self.assertFalse(self.pool.has_commit(sha))
+        self.assertEqual(self.pool.read_file(sha, SKILL), b"policy\n")
+        self.assertTrue(self.pool.has_commit(sha))
+
+    def test_the_pull_request_number_reaches_the_fetch(self):
+        sha = self.commit("skill", add={SKILL: b"policy\n"})
+        with mock.patch.object(
+            self.pool, "_ensure_commit", wraps=self.pool._ensure_commit
+        ) as ensure:
+            self.pool.read_file(sha, SKILL, pr_number=7)
+        ensure.assert_called_once_with(sha, 7)
+
+    def test_a_missing_file_is_refused(self):
+        self.assert_refused(self.second, "has no")
+
+    def test_an_empty_file_is_refused(self):
+        self.assert_refused(self.commit("empty", add={SKILL: b""}), "is empty")
+
+    def test_a_symlink_is_refused(self):
+        sha = self.commit(
+            "link",
+            add={
+                ".agents/SKILL.md": b"elsewhere\n",
+                SKILL: Path("../../.agents/SKILL.md"),
+            },
+        )
+        self.assert_refused(sha, "mode 120000")
+
+    def test_a_submodule_is_refused(self):
+        sha = self.commit("submodule", index=[f"160000,{self.first},{SKILL}"])
+        self.assert_refused(sha, "mode 160000")
+
+    def test_a_directory_is_refused(self):
+        self.assert_refused(self.commit("dir", add={SKILL: None}), "040000")
+
+    def test_a_file_reached_through_a_symlinked_directory_is_refused(self):
+        sha = self.commit(
+            "linked dir",
+            add={
+                ".agents/greenlight/SKILL.md": b"elsewhere\n",
+                ".github/greenlight": Path("../.agents/greenlight"),
+            },
+        )
+        self.assert_refused(sha, "has no")
+
+    def test_a_ref_or_an_option_shaped_path_is_refused(self):
+        with self.assertRaises(GitError):
+            self.pool.read_file("main", SKILL)
+        for bad in ("--output=/tmp/x", "/etc/passwd", ""):
+            with self.subTest(path=bad), self.assertRaises(GitError):
+                self.pool.read_file(self.second, bad)
+
+
+class TestPinnedTrustedSkillsCheckout(ScratchTestCase):
+    """A trusted checkout pinned to a commit holds that commit, not the branch tip.
+
+    The policy repository's main moves on while a replay runs; a checkout reused
+    at another commit, or an unpinned one taken for a pinned one, would sanitize
+    and stage from a tree the run never named.
+    """
+
+    def setUp(self):
+        self.root = self.scratch("greenlight-pinned-")
+        self.origin, _, _ = build_origin(self.root)
+        self.dest = self.root / "trusted"
+        self.pinned = self.commit_policy("pinned\n")
+        self.tip = self.commit_policy("advanced\n")
+
+    def commit_policy(self, text):
+        policy = self.origin / ".github" / "greenlight" / "SKILL.md"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(text)
+        git(["add", "-A"], self.origin)
+        git(["commit", "-qm", text], self.origin)
+        return rev_parse("HEAD", self.origin)
+
+    def materialize(self, ref, repo_url=None):
+        return materialize_trusted_skills(
+            self.dest, repo_url=repo_url or f"file://{self.origin}", ref=ref
+        )
+
+    def test_the_checkout_holds_the_pinned_commit_behind_the_tip(self):
+        dest = self.materialize(self.pinned)
+        self.assertEqual((dest / SKILL).read_text(), "pinned\n")
+        self.assertEqual(rev_parse("HEAD", dest), self.pinned)
+        self.assertEqual(sparse_list(dest), sorted(TRUSTED_CONE))
+        self.assertFalse((dest / "torch").exists())
+
+    def test_a_second_call_at_the_same_commit_reuses_it(self):
+        first = self.materialize(self.pinned)
+        self.assertEqual(self.materialize(self.pinned, "file:///nonexistent"), first)
+
+    def test_a_checkout_at_another_commit_is_refused(self):
+        self.materialize(self.pinned)
+        with self.assertRaises(GitError) as caught:
+            self.materialize(self.tip, "file:///nonexistent")
+        self.assertIn("another commit", str(caught.exception))
+
+    def test_an_unpinned_call_refuses_a_pinned_checkout(self):
+        self.materialize(self.tip)
+        with self.assertRaises(GitError):
+            self.materialize("main", "file:///nonexistent")
+
+    def test_a_pinned_call_refuses_an_unpinned_checkout_at_the_same_commit(self):
+        self.materialize("main")
+        self.assertEqual(rev_parse("HEAD", self.dest), self.tip)
+        with self.assertRaises(GitError):
+            self.materialize(self.tip, "file:///nonexistent")
+
+    def test_a_tree_without_a_git_is_not_taken_for_a_pinned_checkout(self):
+        (self.dest / ".claude" / "skills").mkdir(parents=True)
+        with self.assertRaises(GitError):
+            self.materialize(self.pinned)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,33 @@
+name: greenlight-policy-replay-request
+
+# Asks for GreenLight's policy replay of a pull request that changes this repo's .github/greenlight/SKILL.md, through
+# HUD, which dispatches greenlight-policy-replay.yml here; the GreenLight App comments the comparison on the PR. Runs
+# from main each time greenlight-config-check passes on a pull request, so every new head of the PR asks again. HUD
+# checks the PR and its author's access; the replay re-checks the PR and skips one that does not change SKILL.md.
+
+on:
+  workflow_run:
+    workflows: [greenlight-config-check]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    # A filter, not a check: a pull request can change or add a workflow of that name.
+    if: >-
+      github.repository_owner == 'pytorch' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow.path == '.github/workflows/greenlight-config-check.yml'
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: read
+    uses: pytorch/test-infra/.github/workflows/_greenlight-policy-replay-dispatch.yml@main
+    with:
+      head_sha: ${{ github.event.workflow_run.head_sha }}
+      head_owner: ${{ github.event.workflow_run.head_repository.owner.login }}
+      # workflow_run lists no PR for a fork's head, and may list several for a branch backing more than one, so the
+      # dispatch workflow finds the PR against main by its head.
+      head_branch: ${{ github.event.workflow_run.head_branch }}

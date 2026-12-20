@@ -50,6 +50,30 @@ function mockUpdateComment(
     .reply(200);
 }
 
+function mockProbotConfig(repoFullName: string, content: string) {
+  return nock("https://api.github.com")
+    .get(
+      `/repos/${repoFullName}/contents/${encodeURIComponent(
+        ".github/pytorch-probot.yml"
+      )}`
+    )
+    .reply(200, content);
+}
+
+// No .github/pytorch-probot.yml in the repository or the owner's .github repo
+function mockNoProbotConfig(repoFullName: string) {
+  const owner = repoFullName.split("/")[0];
+  for (const repo of [repoFullName, `${owner}/.github`]) {
+    nock("https://api.github.com")
+      .get(
+        `/repos/${repo}/contents/${encodeURIComponent(
+          ".github/pytorch-probot.yml"
+        )}`
+      )
+      .reply(404, { message: "There is nothing here" });
+  }
+}
+
 describe("Push trigger integration tests", () => {
   let probot: Probot;
   beforeEach(() => {
@@ -232,6 +256,10 @@ describe("Push trigger integration tests", () => {
     ];
 
     mockHasApprovedWorkflowRun(payload.repository.full_name);
+    mockProbotConfig(
+      payload.repository.full_name,
+      '{ ciflow_push_tags: ["ciflow/test", "ciflow/1"] }'
+    );
 
     for (const label of labels) {
       nock("https://api.github.com")
@@ -290,6 +318,10 @@ describe("Push trigger integration tests", () => {
       payload.pull_request.user.login,
       "read"
     );
+    mockProbotConfig(
+      payload.repository.full_name,
+      '{ ciflow_push_tags: ["ciflow/test", "ciflow/1"] }'
+    );
     // No label removal or tag creation should happen -- labels are kept,
     // tags are simply not created until workflows are approved. The pending
     // comment is refreshed so a previous "CI has now been triggered" message
@@ -345,6 +377,32 @@ describe("Push trigger integration tests", () => {
     await probot.receive({ name: "pull_request", id: "123", payload });
   });
 
+  test.each([
+    ["no pytorch-probot.yml", null],
+    ["no ciflow_push_tags", "{ labeler: false }"],
+    ["an empty ciflow_push_tags", "{ ciflow_push_tags: [] }"],
+  ])(
+    "synchronization of PR in a repository with %s pushes no tags",
+    async (_, config) => {
+      const payload = require("./fixtures/push-trigger/pull_request.synchronize");
+      if (config === null) {
+        mockNoProbotConfig(payload.repository.full_name);
+      } else {
+        mockProbotConfig(payload.repository.full_name, config);
+      }
+      // No permission checks, tag lookups, tag writes or comments follow.
+      await probot.receive({ name: "pull_request", id: "123", payload });
+    }
+  );
+
+  test("CIFlow label in a repository with an empty ciflow_push_tags does nothing", async () => {
+    const payload = require("./fixtures/push-trigger/pull_request.labeled");
+    payload.pull_request.state = "open";
+    payload.label.name = "ciflow/test";
+    mockProbotConfig(payload.repository.full_name, "{ ciflow_push_tags: [] }");
+    await probot.receive({ name: "pull_request", id: "123", payload });
+  });
+
   test("Unconfigured CIFlow label does nothing", async () => {
     const payload = require("./fixtures/push-trigger/pull_request.labeled");
     payload.pull_request.state = "open";
@@ -373,6 +431,10 @@ describe("Push trigger integration tests", () => {
     const labels = ["ciflow/test", "ciflow/1"];
 
     mockHasApprovedWorkflowRun(payload.repository.full_name);
+    mockProbotConfig(
+      payload.repository.full_name,
+      '{ ciflow_push_tags: ["ciflow/test", "ciflow/1"] }'
+    );
 
     for (const label of labels) {
       nock("https://api.github.com")
@@ -664,6 +726,8 @@ describe("Push trigger integration tests", () => {
         labels: [{ name: "ciflow/trunk" }],
       });
 
+    mockProbotConfig(repoFullName, '{ ciflow_push_tags: ["ciflow/trunk"] }');
+
     // syncTag: check existing tags
     nock("https://api.github.com")
       .get(
@@ -741,6 +805,51 @@ describe("Push trigger integration tests", () => {
     await probot.receive({
       name: "workflow_run" as any,
       id: "791",
+      payload: payload as any,
+    });
+  });
+
+  test("workflow_run for a fork PR in a repository without ciflow_push_tags pushes no tags", async () => {
+    // e.g. pytorch/FBGEMM, which opted out of ciflow tags: a maintainer
+    // approving a fork PR's run must not tag the fork's head.
+    const headSha = "abc123";
+    const prNum = 42;
+    const repoFullName = "suo/actions-test";
+
+    const payload = {
+      action: "completed",
+      workflow_run: {
+        event: "pull_request",
+        status: "completed",
+        conclusion: "success",
+        head_sha: headSha,
+        head_branch: "feature-branch",
+        head_repository: {
+          owner: { login: "fork-user" },
+          full_name: "fork-user/actions-test",
+        },
+        pull_requests: [{ number: prNum }],
+      },
+      repository: {
+        owner: { login: "suo" },
+        name: "actions-test",
+        full_name: repoFullName,
+      },
+    };
+
+    nock("https://api.github.com")
+      .get(`/repos/${repoFullName}/pulls/${prNum}`)
+      .reply(200, {
+        state: "open",
+        head: { sha: headSha },
+        labels: [{ name: "ciflow/binaries" }],
+      });
+    mockNoProbotConfig(repoFullName);
+
+    // No tag lookups, tag writes or comment updates should follow.
+    await probot.receive({
+      name: "workflow_run" as any,
+      id: "792",
       payload: payload as any,
     });
   });

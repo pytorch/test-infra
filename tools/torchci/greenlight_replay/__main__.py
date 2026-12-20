@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from torchci.greenlight_decisions.query import DEFAULT_REPO
 from torchci.greenlight_decisions.rows import format_timestamp
 from torchci.greenlight_replay.collect import _format_counts, draw_sample
 from torchci.greenlight_replay.emit import (
@@ -45,18 +46,19 @@ from torchci.greenlight_replay.emit import (
     write_replay_csv,
 )
 from torchci.greenlight_replay.options import build_parser
+from torchci.greenlight_replay.policy_prep import prepare_policy
 from torchci.greenlight_replay.preflight import preflight
+from torchci.greenlight_replay.stopping import interrupt_guard, runs_are_trustworthy
 from torchci.greenlight_replay.sweep import (
     ESTIMATED_COST_USD,
     ESTIMATED_MINUTES,
-    interrupt_guard,
     open_sweep,
     pr_number,
-    prepare_policy,
     run_sweep,
-    runs_are_trustworthy,
     Sweep,
+    trusted_checkout_repo,
 )
+from torchci.greenlight_replay.workspace import TRUSTED_POLICY_SKILL
 
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -85,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     policy_ref = args.policy_ref or str(args.policy_pr)
     label = f"pr-{args.policy_pr}" if args.policy_pr else args.policy_ref
-    workdir = Path(args.workdir).expanduser() / _slug(label)
+    workdir = Path(args.workdir).expanduser() / _slug(run_label(label, args))
     checkpoint_path = workdir / CHECKPOINT_FILENAME
     output = args.output or default_output_path(datetime.now(timezone.utc))
 
@@ -114,7 +116,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             preflight(workdir, policy_ref)
-            prepare_policy(policy_ref, workdir, args.model)
+            policy, _ = prepare_policy(policy_ref, workdir, args.model)
+            trusted_repo = trusted_checkout_repo(
+                policy, args.repo, args.trusted_skills_ref
+            )
         except Exception as exc:
             logger.error(
                 "a real sweep would not start: %s",
@@ -122,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 exc_info=logger.isEnabledFor(logging.DEBUG),
             )
             return EXIT_FAILED
-        log_plan(sample, pending, policy_ref, args)
+        log_plan(sample, pending, policy_ref, args, trusted_repo)
         return EXIT_OK
 
     workdir.mkdir(parents=True, exist_ok=True)
@@ -143,6 +148,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 model=args.model,
                 context_window=args.context_window,
                 interrupted=interrupted,
+                skill_ref=args.skill_ref,
+                skill_pr=args.skill_pr,
+                trusted_skills_ref=args.trusted_skills_ref,
             )
         except Exception as exc:
             logger.error(
@@ -190,6 +198,7 @@ def log_plan(
     pending: Sequence[Mapping[str, str]],
     policy_ref: str,
     args: argparse.Namespace,
+    trusted_repo: str,
 ) -> None:
     logger.info("dry run: no model is invoked and no output is written")
     logger.info(
@@ -205,6 +214,16 @@ def log_plan(
         policy_ref,
         args.model or "resolved from the policy at run time",
     )
+    if args.skill_ref:
+        logger.info(
+            "skill: %s's %s at %s%s",
+            args.repo,
+            TRUSTED_POLICY_SKILL,
+            args.skill_ref,
+            f" (PR {args.skill_pr})" if args.skill_pr else "",
+        )
+    if args.trusted_skills_ref:
+        logger.info("trusted checkout: %s at %s", trusted_repo, args.trusted_skills_ref)
     logger.info(
         "%d sampled, %d to run: %s", len(sample), len(pending), _pr_list(pending)
     )
@@ -279,6 +298,26 @@ def _pr_list(rows: Sequence[Mapping[str, str]]) -> str:
         return ", ".join(numbers) or "(none)"
     head = ", ".join(numbers[:MAX_LISTED_PRS])
     return f"{head}, and {len(numbers) - MAX_LISTED_PRS} more"
+
+
+def run_label(policy_label: str, args: argparse.Namespace) -> str:
+    """What names the run's workdir, and with it the checkpoint ``--resume`` reads.
+
+    The repo, the skill and the trusted checkout decide what the reviewer reads as
+    much as the policy does, so a run under another of any must not reuse this
+    one's clones or resume its checkpoint.
+    """
+    parts = [policy_label]
+    if args.repo != DEFAULT_REPO:
+        # GitHub logins never hold "--", so this keeps owner/name pairs apart once
+        # the slug turns "/" into "-".
+        owner, _, name = args.repo.partition("/")
+        parts.append(f"repo-{owner}--{name}")
+    if args.skill_ref:
+        parts.append(f"skill-{args.skill_ref}")
+    if args.trusted_skills_ref:
+        parts.append(f"trusted-{args.trusted_skills_ref}")
+    return "-".join(parts)
 
 
 def _slug(ref: str) -> str:

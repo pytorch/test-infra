@@ -902,30 +902,56 @@ describe("buildIndex", () => {
         NOW
       );
 
-    test("the release is completed whatever steps are left", () => {
-      const index = released("done");
+    // The tag step's phase stands for release day; the rest of it must be done too.
+    const releaseDay = [
+      row({ release: "2.15.0", step_id: "1.2", status: "in_progress" }),
+      row({ release: "2.15.0", step_id: "2.1", rc: "rc1", status: "done" }),
+      row({ release: "2.15.0", step_id: "2.3", status: "done" }),
+    ];
+
+    test("the release is completed whatever earlier steps are left", () => {
+      const rows = [
+        ...releaseDay,
+        row({ release: "2.15.0", step_id: "2.2", status: "done" }),
+      ];
+      const index = buildIndex([{ config, rows }], NOW);
       expect(ReleaseIndexSchema.parse(index)).toEqual(index);
-      expect(
-        buildBoard(
-          config,
-          [
-            row({
-              release: "2.15.0",
-              step_id: "1.2",
-              status: "in_progress",
-            }),
-            row({ release: "2.15.0", step_id: "2.3", status: "done" }),
-          ],
-          NOW
-        ).phase
-      ).toBe("Released");
+      expect(buildBoard(config, rows, NOW).phase).toBe("Released");
       expect(index.releases[0]).toMatchObject({
         status: "done",
         phase: "Released",
         ga_planned: false,
-        progress: { done: 1, total: 5 },
+        progress: { done: 3, total: 5 },
       });
       expect(index.active).toEqual([]);
+    });
+
+    test("a release-day step left keeps the release in flight", () => {
+      // Preparation is done; 2.2, in the tag step's phase, is left.
+      const rows = [
+        row({ release: "2.15.0", step_id: "1.1", status: "done" }),
+        row({ release: "2.15.0", step_id: "1.2", status: "done" }),
+        ...releaseDay.slice(1),
+      ];
+      const index = buildIndex([{ config, rows }], NOW);
+      expect(buildBoard(config, rows, NOW).phase).toBe("RC build");
+      expect(index.releases[0]).toMatchObject({
+        status: "in_progress",
+        phase: "RC build",
+      });
+      expect(index.active.map((a) => a.version)).toEqual(["2.15.0"]);
+    });
+
+    test("a step whose window closes at GA does not hold it back", () => {
+      const closed = resolveRelease(
+        shared,
+        {
+          release: "2.15.0",
+          override: { "2.2": { window: { closes: "ga" } } },
+        },
+        "2.15.0"
+      );
+      expect(buildBoard(closed, releaseDay, NOW).phase).toBe("Released");
     });
 
     test("the release is not completed while the tag step is not done", () => {

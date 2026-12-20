@@ -141,6 +141,11 @@ class TestTrailerScanGuard(unittest.TestCase):
         landings = timeline.fetch_landings(FakeClient([landing(1)]), REPO)
         self.assertEqual(list(landings), [1])
 
+    def test_another_repo_may_match_nothing(self):
+        # Only pytorch/pytorch lands through mergebot's trailer; a merge-button repo
+        # leaves none, and the frame then reads the export's landed cell alone.
+        self.assertEqual(timeline.fetch_landings(FakeClient([]), "pytorch/vision"), {})
+
 
 class TestFetchFirstVerdicts(unittest.TestCase):
     """The export cannot answer this: decision_version timestamps the verdict it selected,

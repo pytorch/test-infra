@@ -1,3 +1,4 @@
+import base64
 import json
 import sys
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from analytics.nightly_scan import (  # noqa: E402
     JOBS_PER_PAGE,
     latest_finished_commit,
     latest_rc,
+    main as scan_main,
     nightly_result,
     nightly_step_rows,
     rc_runs,
@@ -25,10 +27,12 @@ from analytics.nightly_scan import (  # noqa: E402
     resolved_workflow_check,
     run_jobs,
     RUNS_PER_PAGE,
+    scan_release,
     viable_strict_result,
     viable_strict_step_rows,
     workflow_run_result,
     workflow_runs,
+    workflow_stable_version,
     workflow_step_rows,
 )
 
@@ -666,6 +670,7 @@ class TestWorkflowStepRows(TestCase):
         "steps": [
             {
                 "id": "2.5",
+                "rc_scoped": True,
                 "depends_on": ["2.4"],
                 "check": {
                     "type": "github_workflow_run",
@@ -676,6 +681,7 @@ class TestWorkflowStepRows(TestCase):
             },
             {
                 "id": "2.6",
+                "rc_scoped": True,
                 "depends_on": ["1.8"],
                 "check": {
                     "type": "github_workflow_run",
@@ -782,6 +788,301 @@ class TestWorkflowStepRows(TestCase):
             [("rc2", "done")],
         )
         self.assertEqual(json.loads(rows[0]["details"])["run_id"], 1)
+
+
+class TestReleaseChannelValidation(TestCase):
+    title = (
+        "Validate binaries (channel=release, os=all, version=default, "
+        "torchonly=false, include-torchaudio=false, use-only-dl-pytorch-org=false, "
+        "use-wheel-variants=false, use-extra-index-url=false)"
+    )
+
+    def test_title_filter_keeps_legacy_rc_runs_and_checks_release_version_at_sha(self):
+        check = TestWorkflowStepRows.config["steps"][0]["check"]
+        title = self.title
+        sha = "a" * 40
+        old_sha = "b" * 40
+        runs = [
+            workflow_run(1, "2026-11-17T07:00:00Z", "success"),
+            workflow_run(2, "2026-11-17T08:00:00Z", "failure", display_title=title),
+            workflow_run(
+                3, "2026-11-17T09:00:00Z", "success", head_sha=sha, display_title=title
+            ),
+            workflow_run(
+                4,
+                "2026-11-17T10:00:00Z",
+                "failure",
+                head_sha=old_sha,
+                display_title=title,
+            ),
+            workflow_run(
+                5,
+                "2026-11-17T11:00:00Z",
+                "failure",
+                head_sha=sha,
+                display_title=title.replace("version=default", "version=explicit"),
+            ),
+            workflow_run(
+                6,
+                "2026-11-17T12:00:00Z",
+                "failure",
+                head_sha=sha,
+                display_title=title.replace("os=all", "os=linux"),
+            ),
+        ]
+
+        def get_version(path, allow_404=False):
+            version = "2.16.0" if path.endswith(sha) else "2.15.0"
+            content = base64.b64encode(
+                f'CURRENT_STABLE_VERSION = "{version}"\n'.encode()
+            )
+            return {"content": content.decode()}
+
+        workflow_stable_version.cache_clear()
+        self.addCleanup(workflow_stable_version.cache_clear)
+        with mock.patch(
+            "analytics.nightly_scan.github_get", side_effect=get_version
+        ) as get:
+            status, _, _, details = workflow_run_result(
+                {**check, "channel": "test"}, runs
+            )
+            self.assertEqual((status, details["run_id"]), ("done", 1))
+            get.assert_not_called()
+            release_check = {**check, "channel": "release"}
+            status, _, _, details = workflow_run_result(release_check, runs, "2.16.0")
+            self.assertEqual(
+                (status, details["run_id"], details["version"]), ("done", 3, "2.16.0")
+            )
+            self.assertEqual(
+                [call.args[0] for call in get.call_args_list],
+                [
+                    f"repos/pytorch/test-infra/contents/tools/scripts/generate_binary_build_matrix.py?ref={ref}"
+                    for ref in (old_sha, sha)
+                ],
+            )
+            status, evidence, _, _ = workflow_run_result(
+                release_check, runs[:2], "2.16.0"
+            )
+            self.assertEqual(status, "todo")
+            self.assertIn("Dispatch Validate binaries", evidence)
+
+    def test_step_4_17_requires_all_os_groups_and_default_coverage_options(self):
+        check = {
+            **TestWorkflowStepRows.config["steps"][0]["check"],
+            "channel": "release",
+        }
+        invalid_titles = [
+            self.title.replace("os=all", f"os={os_name}")
+            for os_name in ("linux", "linux-aarch64", "macos", "windows")
+        ] + [
+            self.title.replace(f"{option}=false", f"{option}=true")
+            for option in (
+                "torchonly",
+                "include-torchaudio",
+                "use-wheel-variants",
+                "use-extra-index-url",
+            )
+        ]
+        invalid_titles.append(
+            "Validate binaries (channel=release, os=all, version=default)"
+        )
+        with mock.patch("analytics.nightly_scan.workflow_stable_version") as version:
+            for title in invalid_titles:
+                with self.subTest(title=title):
+                    run = workflow_run(
+                        1,
+                        "2026-11-17T07:00:00Z",
+                        "success",
+                        head_sha="a" * 40,
+                        display_title=title,
+                    )
+                    status, evidence, _, _ = workflow_run_result(check, [run], "2.16.0")
+                    self.assertEqual(status, "todo")
+                    self.assertIn("os=all", evidence)
+            version.assert_not_called()
+
+    def test_step_4_17_accepts_a_download_pytorch_org_only_run(self):
+        check = {
+            **TestWorkflowStepRows.config["steps"][0]["check"],
+            "channel": "release",
+        }
+        for value, evidence_note in (("true", True), ("false", False)):
+            with self.subTest(value=value):
+                run = workflow_run(
+                    1,
+                    "2026-11-17T07:00:00Z",
+                    "success",
+                    head_sha="a" * 40,
+                    display_title=self.title.replace(
+                        "use-only-dl-pytorch-org=false",
+                        f"use-only-dl-pytorch-org={value}",
+                    ),
+                )
+                with mock.patch(
+                    "analytics.nightly_scan.workflow_stable_version",
+                    return_value="2.16.0",
+                ):
+                    status, evidence, _, details = workflow_run_result(
+                        check, [run], "2.16.0"
+                    )
+                self.assertEqual((status, details["run_id"]), ("done", 1))
+                self.assertIs(details["use_only_dl_pytorch_org"], evidence_note)
+                self.assertEqual("download.pytorch.org only" in evidence, evidence_note)
+
+    def test_steps_4_17_and_4_18_each_need_their_own_index_choice(self):
+        base = {
+            **TestWorkflowStepRows.config["steps"][0]["check"],
+            "channel": "release",
+        }
+        dl_only_run = workflow_run(
+            1,
+            "2026-11-17T07:00:00Z",
+            "success",
+            head_sha="a" * 40,
+            display_title=self.title.replace(
+                "use-only-dl-pytorch-org=false", "use-only-dl-pytorch-org=true"
+            ),
+        )
+        with mock.patch(
+            "analytics.nightly_scan.workflow_stable_version", return_value="2.16.0"
+        ):
+            status, evidence, _, details = workflow_run_result(
+                {**base, "use_only_dl_pytorch_org": True}, [dl_only_run], "2.16.0"
+            )
+            self.assertEqual((status, details["run_id"]), ("done", 1))
+            self.assertIn("download.pytorch.org only", evidence)
+            status, evidence, _, _ = workflow_run_result(
+                {**base, "use_only_dl_pytorch_org": False}, [dl_only_run], "2.16.0"
+            )
+            self.assertEqual(status, "todo")
+            self.assertIn("os=all and use-only-dl-pytorch-org=false", evidence)
+            pypi_run = {**dl_only_run, "id": 2, "display_title": self.title}
+            status, evidence, _, details = workflow_run_result(
+                {**base, "use_only_dl_pytorch_org": False},
+                [dl_only_run, pypi_run],
+                "2.16.0",
+            )
+            self.assertEqual((status, details["run_id"]), ("done", 2))
+            self.assertIn("download.pytorch.org and PyPI", evidence)
+
+    def test_tagged_only_scan_skips_archived_releases_before_network_requests(self):
+        tags = mock.Mock(side_effect=OSError("GitHub unavailable"))
+        events = mock.Mock(side_effect=OSError("ClickHouse unavailable"))
+        with mock.patch.dict(
+            "os.environ", {"CLICKHOUSE_ENDPOINT": "https://unused"}
+        ), mock.patch.multiple(
+            "analytics.nightly_scan", github_get=tags, release_step_events=events
+        ):
+            for release in ("2.15.0", "2.15.1"):
+                with self.subTest(release=release):
+                    self.assertTrue(
+                        scan_release(release, False, {}, {}, [], tagged_only=True)
+                    )
+        tags.assert_not_called()
+        events.assert_not_called()
+
+    def test_tagged_release_scans_only_pending_validation(self):
+        rows = []
+        run = workflow_run(
+            1,
+            "2026-11-17T07:00:00Z",
+            "success",
+            head_sha="a" * 40,
+            display_title=self.title,
+        )
+        runs = mock.Mock(side_effect=[[], [run]])
+        with mock.patch.dict(
+            "os.environ", {"CLICKHOUSE_ENDPOINT": "https://unused"}
+        ), mock.patch.multiple(
+            "analytics.nightly_scan",
+            release_step_events=mock.Mock(
+                side_effect=[
+                    {},
+                    {},
+                    {
+                        (step_id, ""): {
+                            "status": "done",
+                            "check_type": "github_workflow_run",
+                        }
+                        for step_id in ("4.17", "4.18")
+                    },
+                ]
+            ),
+            github_get=mock.Mock(return_value={"ref": "refs/tags/v2.16.0"}),
+            workflow_runs=runs,
+            workflow_stable_version=mock.Mock(return_value="2.16.0"),
+            latest_rc=mock.Mock(side_effect=AssertionError("an RC is not needed")),
+        ):
+            self.assertTrue(
+                scan_release("2.16.0", False, {}, {}, rows, tagged_only=True)
+            )
+            self.assertEqual(rows, [])
+            self.assertTrue(
+                scan_release("2.16.0", False, {}, {}, rows, tagged_only=True)
+            )
+            self.assertTrue(
+                scan_release("2.16.0", False, {}, {}, rows, tagged_only=True)
+            )
+            self.assertEqual(
+                runs.call_args_list,
+                [
+                    mock.call(
+                        "pytorch/test-infra", "validate-binaries.yml", "release/2.16"
+                    )
+                ]
+                * 2,
+            )
+        self.assertEqual(
+            [(row["step_id"], row["rc"], row["status"]) for row in rows],
+            # the run installs from PyPI too (use-only-dl-pytorch-org=false)
+            [("4.18", "", "done")],
+        )
+
+    def test_explicit_ga_scan_preserves_2_15_and_replaces_legacy_green_for_2_16(self):
+        writer = mock.Mock()
+        runs = mock.Mock(return_value=[])
+        events = mock.Mock(
+            return_value={
+                ("4.17", ""): {"status": "done", "check_type": "index_listing"}
+            }
+        )
+        with mock.patch.dict(
+            "os.environ", {"CLICKHOUSE_ENDPOINT": "https://unused"}
+        ), mock.patch.multiple(
+            "analytics.nightly_scan",
+            release_step_events=events,
+            github_get=mock.Mock(return_value={"object": {"sha": "a" * 40}}),
+            workflow_runs=runs,
+            insert_clickhouse_rows=writer,
+            write_step_summary=mock.Mock(),
+            latest_rc=mock.Mock(side_effect=AssertionError("an RC is not needed")),
+        ):
+            for release in ("2.15.0", "2.15.1"):
+                self.assertEqual(
+                    scan_main(["--release", release, "--write-to-clickhouse"]), 0
+                )
+            writer.assert_not_called()
+            runs.assert_not_called()
+            events.assert_not_called()
+            self.assertEqual(
+                scan_main(["--release", "2.16.0", "--write-to-clickhouse"]), 0
+            )
+        writer.assert_called_once()
+        table, rows = writer.call_args.args
+        self.assertEqual(table, "misc.release_event")
+        self.assertEqual(
+            [
+                (
+                    row["release"],
+                    row["step_id"],
+                    row["rc"],
+                    row["status"],
+                    row["check_type"],
+                )
+                for row in rows
+            ],
+            [("2.16.0", "4.17", "", "todo", "github_workflow_run")],
+        )
 
 
 class TestSummary(TestCase):
@@ -965,9 +1266,17 @@ class TestConfig(TestCase):
 
     def test_workflow_checks_follow_the_release_branch(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
-        for step_id in ("2.5", "2.6", "3.4"):
+        for step_id, channel in (
+            ("2.5", "test"),
+            ("2.6", None),
+            ("3.4", "test"),
+            ("4.17", "release"),
+            ("4.18", "release"),
+        ):
             with self.subTest(step_id=step_id):
                 self.assertEqual(steps[step_id]["check"]["ref"], "{branch}")
+                self.assertEqual(steps[step_id]["check"].get("channel"), channel)
+        self.assertFalse(steps["4.17"].get("rc_scoped"))
 
     def test_step_2_3_checks_the_binaries_of_the_release_candidate(self):
         for release in ("2.16.0", "2.15.1"):

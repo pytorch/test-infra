@@ -19,21 +19,27 @@ from analytics.github_analyze import (  # noqa: E402
     find_missing_reverts,
     find_release_only_changes_prs,
     find_release_test_prs,
+    gh_pr_signal,
     gh_release_candidates,
     gh_release_for,
+    gh_tag_workflow_runs,
     github_step_rows,
     GitRepo,
     issue_checklist_step_rows,
     milestone_issue_statuses,
     milestone_pr_step_rows,
     milestone_step_rows,
+    pr_signal_result,
     recently_shipped_releases,
+    record_release_test_pr_steps,
     release_in_preparation,
     release_only_changes_step_rows,
     release_test_pr_step_rows,
     releases_in_flight,
     releases_just_shipped,
     revert_step_rows,
+    SHIPPED_GITHUB_STEP_CHECK_TYPES,
+    tag_workflow_step_rows,
     tracker_cherry_pick_requests,
     tracker_cherry_pick_step_rows,
     write_step_summary,
@@ -1472,6 +1478,182 @@ class ReleaseTestPr(TestCase):
         # a patch release has no tutorials PR of its own
         self.assertNotIn("2.13", [s["id"] for s in load_resolved("2.15.1")["steps"]])
 
+    def green_rows(self, prs, signal):
+        check = {"done_when": "green"}
+        return release_test_pr_step_rows(
+            "2.16.0",
+            "pytorch/tutorials",
+            "release-test",
+            [{"id": "2.13", "check": check}, {"id": "4.15", "check": {}}],
+            prs,
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+            {4008: signal} if signal else {},
+        )
+
+    def test_done_when_green_an_open_pr_whose_checks_all_passed_is_ready_to_land(self):
+        signal = _signal(
+            [
+                _check_run("build"),
+                _check_run("lint", "neutral"),
+                _check_run("docs", "skipped"),
+            ],
+            [{"context": "EasyCLA", "state": "success"}],
+        )
+        green, landed = self.green_rows([_pr(4008, self.TITLE, "open")], signal)
+        self.assertEqual((green["step_id"], green["status"]), ("2.13", "done"))
+        self.assertIn("ready to land: all 4 checks passed", green["evidence_text"])
+        # the step that waits for the merge is still in progress
+        self.assertEqual((landed["step_id"], landed["status"]), ("4.15", "in_progress"))
+        self.assertIn("is open, not merged yet", landed["evidence_text"])
+
+    def test_done_when_green_a_failing_check_blocks_the_step(self):
+        signal = _signal(
+            [_check_run("build"), _check_run("tutorials (3)", "failure")], []
+        )
+        green, _ = self.green_rows([_pr(4008, self.TITLE, "open")], signal)
+        self.assertEqual(green["status"], "blocked")
+        self.assertIn("1 failing checks: tutorials (3)", green["evidence_text"])
+
+    def test_done_when_green_a_running_check_or_no_check_is_in_progress(self):
+        running = _signal([_check_run("build"), _check_run("tutorials (1)", None)], [])
+        green, _ = self.green_rows([_pr(4008, self.TITLE, "open")], running)
+        self.assertEqual(green["status"], "in_progress")
+        self.assertIn("1 checks running: tutorials (1)", green["evidence_text"])
+        green, _ = self.green_rows([_pr(4008, self.TITLE, "open")], _signal([], []))
+        self.assertEqual(green["status"], "in_progress")
+        self.assertIn("no checks have run yet", green["evidence_text"])
+
+    def test_done_when_green_a_draft_is_not_ready_to_land(self):
+        pr = {**_pr(4008, self.TITLE, "open"), "draft": True}
+        green, _ = self.green_rows([pr], _signal([_check_run("build")], []))
+        self.assertEqual(green["status"], "in_progress")
+        self.assertIn("is a draft", green["evidence_text"])
+
+    def test_done_when_green_a_merged_pr_is_done_without_reading_its_checks(self):
+        merged = _pr(4008, self.TITLE, "closed", "2026-12-10T00:00:00Z")
+        green, landed = self.green_rows([merged], None)
+        self.assertEqual((green["status"], landed["status"]), ("done", "done"))
+
+    def test_a_failing_status_counts_like_a_failing_check_run(self):
+        state, summary = pr_signal_result(
+            _signal(
+                [_check_run("build")], [{"context": "ci/circleci", "state": "error"}]
+            )
+        )
+        self.assertEqual((state, summary), ("failing", "1 failing checks: ci/circleci"))
+
+    def test_the_signal_is_read_from_the_head_commit(self):
+        pages = {
+            "https://api.github.com/repos/pytorch/tutorials/pulls/4008": {
+                "head": {"sha": "abc"}
+            },
+            "https://api.github.com/repos/pytorch/tutorials/commits/abc/check-runs": {
+                "check_runs": [_check_run("build")]
+            },
+            "https://api.github.com/repos/pytorch/tutorials/commits/abc/status": {
+                "statuses": [{"context": "EasyCLA", "state": "success"}]
+            },
+        }
+        with patch(
+            "analytics.github_analyze.fetch_json",
+            side_effect=lambda url, params=None: pages[url],
+        ):
+            signal = gh_pr_signal("pytorch/tutorials", 4008)
+        self.assertEqual(signal["sha"], "abc")
+        self.assertEqual(pr_signal_result(signal), ("green", "all 2 checks passed"))
+
+    def test_the_scan_reads_the_checks_of_the_newest_open_pr_only_for_a_green_step(
+        self,
+    ):
+        from torchci.release_portal_config import load_resolved
+
+        config = load_resolved("2.16.0")
+        prs = [_pr(4008, self.TITLE, "open")]
+        with patch(
+            "analytics.github_analyze.find_release_test_prs", return_value=prs
+        ), patch(
+            "analytics.github_analyze.gh_pr_signal",
+            return_value=_signal([_check_run("build")], []),
+        ) as signal:
+            record_release_test_pr_steps("2.16.0", config, False)
+        signal.assert_called_once_with("pytorch/tutorials", 4008)
+
+    def test_the_stable_binaries_pr_is_found_by_a_title_search(self):
+        from torchci.release_portal_config import load_resolved
+
+        (step,) = [s for s in load_resolved("2.16.0")["steps"] if s["id"] == "4.16"]
+        check = step["check"]
+        self.assertEqual(
+            (check["repo"], check.get("label")), ("pytorch/tutorials", None)
+        )
+        items = [
+            _tutorials_issue(4008, self.TITLE, "open"),
+            _tutorials_issue(
+                4020, "Move to stable binaries 2.16", "closed", "2026-12-18T00:00:00Z"
+            ),
+            _tutorials_issue(4021, "Move to stable binaries 2.160"),
+            _tutorials_issue(4022, "Move to Stable Binaries 2.16.0"),
+        ]
+        with patch(
+            "analytics.github_analyze.fetch_json", return_value={"items": items}
+        ) as fetch:
+            found = find_release_test_prs(
+                check["repo"], None, check["title_regex"], "2.16.0"
+            )
+        self.assertEqual([pr["number"] for pr in found], [4020, 4022])
+        url, params = fetch.call_args.args
+        self.assertEqual(url, "https://api.github.com/search/issues")
+        self.assertEqual(
+            params["q"], "repo%3Apytorch/tutorials%20is%3Apr%20in%3Atitle%202.16"
+        )
+        (row,) = release_test_pr_step_rows(
+            "2.16.0",
+            "pytorch/tutorials",
+            None,
+            [step],
+            [],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            row["evidence_text"],
+            "no pytorch/tutorials PR with the release in its title for 2.16.0 yet",
+        )
+        self.assertEqual(
+            row["evidence_url"],
+            "https://github.com/pytorch/tutorials/pulls?q=is%3Apr+in%3Atitle+2.16",
+        )
+
+    def test_phase_4_checks_that_the_tutorials_prs_landed(self):
+        from torchci.release_portal_config import load_resolved
+
+        steps = {s["id"]: s for s in load_resolved("2.16.0")["steps"]}
+        self.assertEqual(steps["2.13"]["check"]["done_when"], "green")
+        self.assertEqual(steps["4.15"]["phase"], 4)
+        self.assertNotIn("done_when", steps["4.15"]["check"])
+        landed = {k: v for k, v in steps["4.15"]["check"].items()}
+        tested = {k: v for k, v in steps["2.13"]["check"].items() if k != "done_when"}
+        # the same PR as 2.13, done once it is merged
+        self.assertEqual(landed, tested)
+        self.assertEqual(steps["4.16"]["phase"], 4)
+        patch_ids = [s["id"] for s in load_resolved("2.15.1")["steps"]]
+        self.assertNotIn("4.15", patch_ids)
+        self.assertNotIn("4.16", patch_ids)
+
+
+def _check_run(name, conclusion="success"):
+    status = "completed" if conclusion else "in_progress"
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def _signal(check_runs, statuses):
+    return {"sha": "abc", "check_runs": check_runs, "statuses": statuses}
+
 
 def _check_step(step_id, check_type, **check):
     return {"id": step_id, "check": {"type": check_type, **check}}
@@ -1737,6 +1919,185 @@ class GithubStepRows(TestCase):
         self.assertEqual(row["status"], "todo")
 
 
+class ReleaseDayTagChecks(TestCase):
+    """Steps 4.13 (create_release.yml on the tag) and 4.14 (sdists on the release)."""
+
+    PT = "pytorch/pytorch"
+    CREATE_RELEASE = _check_step(
+        "4.13",
+        "tag_workflow_run",
+        repo=PT,
+        workflow="create_release.yml",
+        tag="v{version}",
+        events=["push", "release"],
+    )
+    SDISTS = _check_step(
+        "4.14",
+        "github_release_exists",
+        repo=PT,
+        tag="v{version}",
+        assets=["pytorch-v{version}.tar.gz", "torch-{version}.tar.gz"],
+    )
+    RELEASE = {
+        "tag_name": "v2.16.0",
+        "html_url": "https://github.com/pytorch/pytorch/releases/tag/v2.16.0",
+        "tarball_url": "https://api.github.com/repos/pytorch/pytorch/tarball/v2.16.0",
+        "zipball_url": "https://api.github.com/repos/pytorch/pytorch/zipball/v2.16.0",
+        "assets": [
+            {"name": "pytorch-v2.16.0.tar.gz", "state": "uploaded"},
+            {"name": "torch-2.16.0.tar.gz", "state": "uploaded"},
+        ],
+    }
+
+    def sdist_row(self, published):
+        (row,) = github_step_rows(
+            "2.16.0",
+            {"branch": "release/2.16", "steps": [self.SDISTS]},
+            lambda repo, ref, kind: True,
+            lambda repo, tag: published,
+            lambda issue, repo: None,
+            lambda repo, branch, path: None,
+            [],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 16, tzinfo=timezone.utc),
+        )
+        return row
+
+    def wf_run(self, rid, event, conclusion, created="2026-12-16T17:00:00Z", **extra):
+        return {
+            "id": rid,
+            "event": event,
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion,
+            "created_at": created,
+            "html_url": f"https://github.com/pytorch/pytorch/actions/runs/{rid}",
+            **extra,
+        }
+
+    def workflow_row(self, runs):
+        asked = []
+        (row,) = tag_workflow_step_rows(
+            "2.16.0",
+            {"branch": "release/2.16", "steps": [self.CREATE_RELEASE]},
+            lambda repo, workflow, tag: (asked.append((repo, workflow, tag)), runs)[1],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 16, tzinfo=timezone.utc),
+        )
+        self.assertEqual(asked, [(self.PT, "create_release.yml", "v2.16.0")])
+        return row
+
+    def test_a_release_with_both_sdists_marks_4_14_done(self):
+        row = self.sdist_row(self.RELEASE)
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(
+            row["evidence_text"],
+            "release v2.16.0 has pytorch-v2.16.0.tar.gz, torch-2.16.0.tar.gz and the Source code (zip, tar.gz) archives",  # noqa: B950
+        )
+        self.assertEqual(row["evidence_url"], self.RELEASE["html_url"])
+        self.assertEqual(json.loads(row["details"])["missing"], [])
+
+    def test_a_missing_or_unfinished_sdist_leaves_4_14_in_progress(self):
+        partial = dict(
+            self.RELEASE,
+            assets=[
+                {"name": "pytorch-v2.16.0.tar.gz", "state": "uploaded"},
+                {"name": "torch-2.16.0.tar.gz", "state": "starter"},
+            ],
+        )
+        row = self.sdist_row(partial)
+        self.assertEqual(row["status"], "in_progress")
+        self.assertEqual(
+            row["evidence_text"], "release v2.16.0 is missing torch-2.16.0.tar.gz"
+        )
+        self.assertEqual(json.loads(row["details"])["missing"], ["torch-2.16.0.tar.gz"])
+
+    def test_the_source_code_archives_are_required(self):
+        row = self.sdist_row(dict(self.RELEASE, assets=[], zipball_url=None))
+        self.assertEqual(
+            json.loads(row["details"])["missing"],
+            ["pytorch-v2.16.0.tar.gz", "torch-2.16.0.tar.gz", "Source code (zip)"],
+        )
+
+    def test_without_a_published_release_4_14_is_todo(self):
+        row = self.sdist_row(None)
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("has not been published", row["evidence_text"])
+
+    def test_no_run_on_the_tag_is_todo(self):
+        row = self.workflow_row([])
+        self.assertEqual(row["status"], "todo")
+        self.assertEqual(
+            row["evidence_text"],
+            "no create_release.yml run on v2.16.0 yet (push, release)",
+        )
+        self.assertEqual(row["rc"], "")
+        self.assertEqual(row["check_type"], "tag_workflow_run")
+
+    def test_the_tag_push_alone_waits_for_the_release_run(self):
+        row = self.workflow_row([self.wf_run(1, "push", "success")])
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("(release)", row["evidence_text"])
+
+    def test_both_runs_green_marks_4_13_done(self):
+        row = self.workflow_row(
+            [self.wf_run(1, "push", "success"), self.wf_run(2, "release", "success")]
+        )
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(
+            row["evidence_text"],
+            "create_release.yml on v2.16.0: push run 1 success, release run 2 success",
+        )
+        self.assertEqual([r["id"] for r in json.loads(row["details"])["runs"]], [1, 2])
+
+    def test_a_failed_release_run_blocks_4_13(self):
+        # 2.15.0: the release run failed, and the sdists were uploaded by hand
+        row = self.workflow_row(
+            [self.wf_run(1, "push", "success"), self.wf_run(2, "release", "failure")]
+        )
+        self.assertEqual(row["status"], "blocked")
+        self.assertEqual(
+            row["evidence_url"], "https://github.com/pytorch/pytorch/actions/runs/2"
+        )
+
+    def test_a_running_run_is_in_progress(self):
+        row = self.workflow_row(
+            [self.wf_run(1, "push", "success"), self.wf_run(2, "release", None)]
+        )
+        self.assertEqual(row["status"], "in_progress")
+
+    def test_the_newest_run_of_an_event_counts_and_cancelled_runs_do_not(self):
+        runs = [
+            self.wf_run(1, "push", "success"),
+            self.wf_run(2, "release", "failure", created="2026-12-16T17:00:00Z"),
+            self.wf_run(3, "release", "success", created="2026-12-16T18:00:00Z"),
+            self.wf_run(4, "release", "cancelled", created="2026-12-16T19:00:00Z"),
+        ]
+        row = self.workflow_row(runs)
+        self.assertEqual(row["status"], "done")
+        self.assertIn("release run 3 success", row["evidence_text"])
+
+    def test_runs_of_other_refs_are_not_the_tags(self):
+        page = {
+            "workflow_runs": [
+                {"id": 1, "head_branch": "v2.16.0"},
+                {"id": 2, "head_branch": "v2.16.0-rc1"},
+            ]
+        }
+        with patch("analytics.github_analyze.fetch_json", return_value=page) as fetch:
+            runs = gh_tag_workflow_runs(self.PT, "create_release.yml", "v2.16.0")
+        self.assertEqual([run["id"] for run in runs], [1])
+        url, params = fetch.call_args.args
+        self.assertEqual(
+            url,
+            "https://api.github.com/repos/pytorch/pytorch/actions/workflows/create_release.yml/runs",
+        )
+        self.assertEqual(params["branch"], "v2.16.0")
+
+
 class GithubAnalyzeCli(TestCase):
     def args(self, **overrides):
         values = {
@@ -1801,30 +2162,27 @@ class RecentlyShippedGithubSteps(TestCase):
             )
         load.assert_called_once_with("2.15.0")
         record.assert_called_once_with(
-            "2.15.0",
-            config,
-            False,
-            (
-                "github_ref_exists",
-                "github_release_exists",
-                "github_issue_state",
-            ),
+            "2.15.0", config, False, SHIPPED_GITHUB_STEP_CHECK_TYPES
         )
+        self.assertIn("tag_workflow_run", SHIPPED_GITHUB_STEP_CHECK_TYPES)
 
 
 class FinishedReleases(TestCase):
     CONFIG = {
         "release": "2.15.1",
         "branch": "release/2.15",
+        "phases": [{"id": 1}, {"id": 2}, {"id": 4}, {"id": 5}],
         "steps": [
             {
                 "id": "1.15",
+                "phase": 1,
                 "cancels_release": True,
                 "informational": True,
                 "check": {"type": "dev_discuss_post"},
             },
             {
                 "id": "2.1",
+                "phase": 2,
                 "rc_scoped": True,
                 "check": {
                     "type": "github_ref_exists",
@@ -1832,16 +2190,28 @@ class FinishedReleases(TestCase):
                     "ref": "v{version}-{rc}",
                 },
             },
-            {"id": "2.10", "informational": True, "check": {"type": "manual_link"}},
+            {
+                "id": "2.10",
+                "phase": 2,
+                "informational": True,
+                "check": {"type": "manual_link"},
+            },
             {
                 "id": "4.5",
+                "phase": 4,
                 "check": {
                     "type": "github_ref_exists",
                     "kind": "tag",
                     "ref": "v{version}",
                 },
             },
-            {"id": "5.1", "check": {"type": "github_issue_state"}},
+            {
+                "id": "4.8",
+                "phase": 4,
+                "informational": True,
+                "check": {"type": "manual_link"},
+            },
+            {"id": "5.1", "phase": 5, "check": {"type": "github_issue_state"}},
         ],
     }
 
@@ -1856,8 +2226,27 @@ class FinishedReleases(TestCase):
         self.assertEqual(self.outcome({("1.15", ""): "done"}), "Cancelled")
         self.assertIsNone(self.outcome({("1.15", ""): "todo"}))
 
-    def test_the_done_release_tag_step_releases_it(self):
-        self.assertEqual(self.outcome({("4.5", ""): "done"}), "Released")
+    def test_the_tag_and_every_release_day_and_later_step_release_it(self):
+        # Steps before the tag's phase (2.1) and information steps (4.8) do not count.
+        self.assertEqual(
+            self.outcome({("4.5", ""): "done", ("5.1", ""): "done"}), "Released"
+        )
+
+    def test_a_release_day_or_later_step_left_keeps_it_in_flight(self):
+        self.assertIsNone(self.outcome({("4.5", ""): "done"}))
+        self.assertIsNone(self.outcome({("4.5", ""): "done", ("5.1", ""): "todo"}))
+
+    def test_a_step_whose_window_closes_at_ga_does_not_count(self):
+        config = {
+            **self.CONFIG,
+            "steps": [
+                {**s, "window": {"closes": "ga"}} if s["id"] == "5.1" else s
+                for s in self.CONFIG["steps"]
+            ],
+        }
+        self.assertEqual(
+            github_analyze.release_outcome(config, {("4.5", ""): "done"}), "Released"
+        )
 
     def test_every_counted_step_done_at_the_newest_rc_is_done(self):
         config = {
@@ -1886,7 +2275,12 @@ class FinishedReleases(TestCase):
             self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
 
     def test_finished_releases_are_not_scanned(self):
-        states = {"2.15.0": {("4.5", ""): "done"}, "2.15.1": {("1.15", ""): "done"}}
+        states = {
+            "2.15.0": {("4.5", ""): "done", ("5.1", ""): "done"},
+            "2.15.1": {("1.15", ""): "done"},
+            # tagged, but its tracker is still open: not over, so it is scanned
+            "2.16.0": {("4.5", ""): "done", ("5.1", ""): "todo"},
+        }
         with (
             patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
             patch.object(
@@ -1941,6 +2335,29 @@ class FinishedReleases(TestCase):
         ):
             self.assertEqual(dev_discuss_scan.releases_in_flight(), ["2.16.0"])
         finished.assert_called_once_with(["2.16.0", "2.15.1"])
+
+    def test_a_tagged_release_with_a_config_stays_in_flight_until_it_is_over(self):
+        import analytics.dev_discuss_scan as dev_discuss_scan
+
+        def github_get(path, allow_404=False):
+            if "milestones" in path:
+                return [{"title": "2.16.0"}, {"title": "2.15.0"}, {"title": "2.14.1"}]
+            return {"ref": path}  # every tag exists
+
+        version = MagicMock()
+        version.__enter__.return_value.read.return_value = b"2.17.0a0"
+        with (
+            patch.object(dev_discuss_scan, "urlopen", return_value=version),
+            patch.object(dev_discuss_scan, "github_get", github_get),
+            patch.object(
+                dev_discuss_scan,
+                "finished_releases",
+                return_value={"2.15.0": "Released"},
+            ) as finished,
+        ):
+            # 2.16.0 is tagged but not over; 2.14.1 has no release config
+            self.assertEqual(dev_discuss_scan.releases_in_flight(), ["2.16.0"])
+        finished.assert_called_once_with(["2.16.0", "2.15.0"])
 
 
 if __name__ == "__main__":

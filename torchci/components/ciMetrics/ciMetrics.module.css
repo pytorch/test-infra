@@ -1,0 +1,2171 @@
+/* The /metrics page. Light and dark colours live on .hud and .dark
+   (MetricsPage picks the class from MUI's palette mode). Never name a class
+   *border*: globals.css recolours [class*="border"] with !important. */
+
+.hud {
+  --page: #ffffff;
+  --ground: #f2f3f5;
+  --box: #ffffff;
+  --raised: #ffffff;
+  --box-edge: 0 0 0 1px rgba(17, 19, 24, 0.08), 0 1px 2px rgba(17, 19, 24, 0.05);
+  --key-shadow: 0 1px 2px rgba(17, 19, 24, 0.12),
+    0 0 0 0.5px rgba(17, 19, 24, 0.06);
+  --key-on: #ffffff;
+  --raised-edge: 0 0 0 1px rgba(17, 19, 24, 0.1),
+    0 8px 24px -4px rgba(17, 19, 24, 0.12),
+    0 2px 6px -1px rgba(17, 19, 24, 0.06);
+  --pill-edge: rgba(17, 19, 24, 0.26);
+  --pill-shadow: 0 4px 12px -2px rgba(17, 19, 24, 0.18),
+    0 1px 3px rgba(17, 19, 24, 0.1);
+  --ink: #111318;
+  --ink2: #474e5c;
+  --ink3: #656c7a;
+  --ink-rgb: 17, 19, 24;
+  --line: rgba(var(--ink-rgb), 0.07);
+  --edge: rgba(var(--ink-rgb), 0.14);
+  --grid: rgba(var(--ink-rgb), 0.06);
+  --zero: rgba(var(--ink-rgb), 0.16);
+  --tint: rgba(17, 19, 24, 0.04);
+  --tint2: rgba(17, 19, 24, 0.075);
+  --track: #ebedf0;
+  --weekend: rgba(17, 19, 24, 0.022);
+  --data: #3876d3;
+  --data-ink: #2e6cc8;
+  --data-wash: rgba(56, 118, 211, 0.08);
+  --wash-top: 0.14;
+  --ok: #65a256;
+  --warn: #e6b951;
+  --bad: #c7383e;
+  --near-line: #dfae3c;
+  --warn-ink: #8a5308;
+  --warn-fig: #a86400;
+  --bad-ink: #b82530;
+  --pending: #66728c;
+  --live: #445973;
+  --area: 27%;
+  --wf2: #f47230;
+  --wf3: #00b894;
+  --wf4: #6a4ce2;
+  --wf5: #ee7fac;
+  --focus: #2563d6;
+
+  --fill-data: color-mix(in srgb, var(--data) var(--area), transparent);
+  --fill-warn: color-mix(in srgb, var(--warn) var(--area), transparent);
+  --fill-bad: color-mix(in srgb, var(--bad) var(--area), transparent);
+  --wf0: color-mix(in srgb, var(--ink3) 60%, transparent);
+  --jm: color-mix(in srgb, var(--data) 80%, var(--ink));
+
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", monospace;
+  --yw: 40px;
+  --pad: 18px;
+  /* A row of the grid a section's parts stand on, the gap between two
+     counted in: a part N rows tall is N of these less a gap. */
+  --unit: 275px;
+
+  position: relative;
+  font-family: "Metrics Geist Digits", var(--text-font);
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: var(--ink);
+  background: var(--page);
+  /* The page's colour to the window's edges, past the site's own margins. */
+  box-shadow: 0 0 0 100vmax var(--page);
+  clip-path: inset(-2px -100vmax -100vmax);
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+  container-type: inline-size;
+}
+
+.dark {
+  --page: #111215;
+  --ground: #191b20;
+  --box: #23262d;
+  --raised: #2c3039;
+  --box-edge: 0 0 0 1px rgba(255, 255, 255, 0.075),
+    0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --key-shadow: 0 1px 2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --key-on: #353a45;
+  --raised-edge: 0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 12px 32px -4px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --pill-edge: rgba(255, 255, 255, 0.28);
+  --pill-shadow: 0 6px 16px -2px rgba(0, 0, 0, 0.6),
+    0 1px 3px rgba(0, 0, 0, 0.45);
+  --ink: #f0f2f6;
+  --ink2: #aeb6c4;
+  --ink3: #919aad;
+  --ink-rgb: 255, 255, 255;
+  --tint: rgba(255, 255, 255, 0.045);
+  --tint2: rgba(255, 255, 255, 0.09);
+  --track: rgba(255, 255, 255, 0.075);
+  --weekend: rgba(255, 255, 255, 0.025);
+  --data: #5e9efe;
+  --data-ink: #75acff;
+  --data-wash: rgba(94, 158, 254, 0.14);
+  --wash-top: 0.2;
+  --ok: #72b063;
+  --warn: #e8ba50;
+  --bad: #e0494f;
+  --near-line: #e8ba50;
+  --warn-ink: #f0ba4c;
+  --warn-fig: #f2bd4e;
+  --bad-ink: #ff8a90;
+  --pending: #8a96b0;
+  --live: #b4c5dc;
+  --area: 30%;
+  --wf2: #e76624;
+  --wf3: #00a888;
+  --wf4: #9887ef;
+  --wf5: #e24d8b;
+  --focus: #78afff;
+}
+
+.hud *,
+.hud *::before,
+.hud *::after {
+  box-sizing: border-box;
+}
+
+/* The page's own buttons and links start from nothing; MUI's keep theirs. */
+.btn {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  text-align: inherit;
+  user-select: auto;
+}
+.hud .link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.hud :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.ic {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mono {
+  font-family: var(--mono);
+  letter-spacing: -0.01em;
+}
+
+/* ── The page column ── */
+.page {
+  --fig: 30px;
+  --fig-line: 32px;
+  max-width: 1680px;
+  margin: 0 auto;
+  padding: 24px 32px 56px;
+  display: grid;
+  gap: 28px;
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (max-width: 1500px) {
+  .page {
+    --pad: 16px;
+    padding: 20px 24px 48px;
+    gap: 24px;
+  }
+}
+@container (max-width: 700px) {
+  .page {
+    --pad: 14px;
+    padding: 16px 12px 40px;
+    gap: 20px;
+  }
+}
+/* On the narrowest phones a card's figure is set a size down, so that the
+   longest title keeps its last letters beside it. */
+@container (max-width: 400px) {
+  .page {
+    --pad: 12px;
+    --fig: 22px;
+    --fig-line: 24px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+/* ── The title row: what the page is, and what it is set to ── */
+.hubRow {
+  position: relative;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 10px;
+  min-height: 32px;
+  margin-bottom: -4px;
+}
+.hubTitle {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 26px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.hubHint {
+  margin: 3px 0 0;
+  color: var(--ink2);
+  font-size: 12.5px;
+  line-height: 17px;
+}
+.hubChoices,
+.hubInputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.hubChoices {
+  flex: 1 1 480px;
+  justify-content: flex-end;
+  column-gap: 20px;
+}
+.rangeControls {
+  display: inline-flex;
+}
+.rangeControls > button:first-of-type {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.rangeControls > button + button {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.rangeControls > button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  z-index: 1;
+}
+.hubUpdated {
+  color: var(--ink3);
+  font-size: 12.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 860px) {
+  .hubChoices {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .hubUpdated {
+    flex-basis: 100%;
+  }
+}
+@container (max-width: 360px) {
+  .hubChoices button[aria-haspopup="menu"] {
+    padding-inline: 6px 3px;
+    gap: 3px;
+    font-size: 13px;
+  }
+}
+
+/* ── A section: a ground set into the page, its title, its boxes ── */
+.sec {
+  min-width: 0;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--ground);
+  container-type: inline-size;
+}
+.secHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin: -4px 0 12px;
+  padding: 0 0 0 var(--pad);
+}
+.secTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.012em;
+  white-space: nowrap;
+}
+.info {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: var(--ink3);
+  opacity: 0.75;
+  cursor: help;
+  transition: opacity 0.12s ease-out, color 0.12s ease-out;
+}
+.info:hover,
+.info:focus-visible {
+  opacity: 1;
+  color: var(--ink);
+}
+.info svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+@container (max-width: 560px) {
+  .secHead {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
+/* Scope and percentile pills. */
+.scope,
+.pct {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--tint2);
+  color: var(--ink2);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: help;
+}
+.scope {
+  height: 22px;
+  margin-left: 6px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.scopeOrgs {
+  background: var(--ink2);
+  color: var(--box);
+}
+.pct {
+  height: 18px;
+  margin-left: 7px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  letter-spacing: 0;
+  vertical-align: 1px;
+  font-variant-numeric: tabular-nums;
+}
+.keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--track);
+}
+.key {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  line-height: 1;
+  color: var(--ink2);
+  white-space: nowrap;
+  transition: color 0.12s ease-out, background-color 0.12s ease-out;
+}
+.key:hover {
+  color: var(--ink);
+}
+.keyOn {
+  background: var(--key-on);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--key-shadow);
+}
+
+/* ── Parts ──
+   24 half-column tracks and half-row auto-rows allow half-unit spans;
+   --wm and --ws override spans at <=1255px and <=920px, 1 column at <=640px. */
+.blocks {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  grid-auto-rows: calc((var(--unit) - 12px) / 2);
+  gap: 12px;
+}
+.it {
+  --h: 40px;
+  position: relative;
+  grid-column: span var(--w, 6);
+  grid-row: span var(--rs, 2);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+@container (max-width: 1255px) {
+  .itS {
+    grid-column: span 12;
+  }
+  .itM {
+    grid-column: span 24;
+  }
+  .itOwn {
+    grid-column: span var(--wm);
+  }
+}
+@container (max-width: 920px) {
+  .itOwn {
+    grid-column: span var(--ws);
+  }
+}
+@container (max-width: 640px) {
+  .blocks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .it {
+    grid-column: span 1;
+  }
+}
+/* Reserve space for wrapped headers and legends on stacked charts. */
+@container (max-width: 732px) {
+  .commitPart {
+    grid-row: span 3;
+  }
+}
+@container (max-width: 385px) {
+  .loadPart {
+    grid-row: span 3;
+  }
+}
+@container (max-width: 700px) {
+  .sec {
+    padding: 12px;
+  }
+  .secHead {
+    margin-bottom: 10px;
+  }
+  .blocks {
+    gap: 10px;
+  }
+}
+
+.card,
+.block {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 10px;
+  background: var(--box);
+  box-shadow: var(--box-edge);
+  container-type: inline-size;
+}
+.card {
+  position: relative;
+  padding: 16px var(--pad) 14px;
+}
+.block {
+  overflow: hidden;
+}
+.block > * {
+  flex: none;
+}
+
+@font-face {
+  font-family: "Metrics Geist";
+  src: url("./fonts/geist-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* Give new charts and mixed text like captions Geist digits by default.
+   The rest of the text keeps the theme font. Both faces share one file. */
+@font-face {
+  font-family: "Metrics Geist Digits";
+  src: url("./fonts/geist-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0030-0039;
+}
+
+/* Keep units, punctuation and the entire tooltip in the same face. */
+.fig,
+.valueLine,
+.tip,
+.chip,
+.meterLimit,
+.yLabel,
+.xAxis,
+.lkValue,
+.jbar,
+.tv td.r {
+  font-family: "Metrics Geist", Helvetica, Arial, sans-serif;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.cardHead:has(.reading) {
+  --fig-line: calc(var(--fig) * 1.27);
+}
+.cardHead:has(> .reading) {
+  align-items: flex-start;
+}
+.readHeading,
+.cellName,
+.blockTitle {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: -0.006em;
+}
+.cardLabel {
+  min-width: 0;
+}
+.cellName {
+  margin: 0;
+  text-wrap: balance;
+}
+.caption {
+  margin: 2px 0 0;
+  color: var(--ink3);
+  font-size: 12px;
+  line-height: 16px;
+  text-wrap: pretty;
+}
+.cardHead:has(> .reading) .cardLabel {
+  /* Center short titles on the value, leaving longer titles room to wrap. */
+  min-height: var(--fig-line);
+  align-content: center;
+}
+.tipped {
+  cursor: help;
+}
+.fig {
+  font-size: var(--fig);
+  font-weight: 570;
+  line-height: var(--fig-line);
+  letter-spacing: -0.035em;
+  white-space: nowrap;
+  font-variant-numeric: proportional-nums lining-nums;
+}
+/* Suffixes beside a figure: word ("now", "ago"), unit ("7.5h"), sign ("%"). */
+.figWord {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: pre;
+  color: var(--ink3);
+}
+.figSym,
+.figUnit {
+  margin-left: 0.08em;
+  font-size: 0.69em;
+  font-weight: 505;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: inherit;
+}
+.figNone {
+  color: var(--ink3);
+}
+.over .fig {
+  color: var(--bad-ink);
+}
+.near .fig {
+  color: var(--warn-fig);
+}
+.over .fig .figWord,
+.over .fig .figSym,
+.near .fig .figWord,
+.near .fig .figSym {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.reading {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  cursor: help;
+  text-align: right;
+}
+.valueLine {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.readWord {
+  font-size: 12.5px;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+@container (max-width: 355px) {
+  .cardHead:has(.reading) {
+    gap: 10px;
+  }
+}
+@container (max-width: 300px) {
+  .cardHead:has(.reading) {
+    gap: 8px;
+  }
+  .valueLine:has(.readWord) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+}
+
+.commitFigures {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: clamp(24px, 3cqi, 42px);
+}
+@container (max-width: 515px) {
+  .cardHead:has(.commitFigures) {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .cardHead:has(.commitFigures) .cardLabel {
+    flex-basis: 100%;
+  }
+  .commitFigures {
+    margin-left: auto;
+    gap: clamp(6px, 4cqi, 20px);
+  }
+}
+
+/* Half-row "time since" card. */
+.since {
+  justify-content: space-between;
+}
+.since .cardHead {
+  min-height: 32px;
+  align-items: flex-start;
+}
+.since .xy {
+  flex: 1 1 22px;
+  min-height: 22px;
+  margin-top: 14px;
+}
+
+/* Limit bar with a tick and label at 90% of the track. */
+.meter {
+  --lim: 90%;
+  position: relative;
+  display: grid;
+  align-content: start;
+  margin-top: 6px;
+}
+.meter::after {
+  content: "";
+  position: absolute;
+  left: var(--lim);
+  margin-left: -0.5px;
+  top: 6px;
+  width: 1px;
+  height: 10px;
+  background: var(--zero);
+}
+.meterTrack {
+  height: 6px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+.meterFill {
+  display: block;
+  height: 100%;
+  min-width: 6px;
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--mark, var(--ok)) var(--area),
+    var(--box)
+  );
+  box-shadow: inset 0 0 0 1px var(--mark, var(--ok));
+}
+.near .meterFill {
+  --mark: var(--warn);
+}
+.over .meterFill {
+  --mark: var(--bad);
+}
+.meterLimit,
+.yLabel,
+.xAxis {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+.meterLimit {
+  justify-self: start;
+  margin-left: var(--lim);
+  transform: translateX(-50%);
+  margin-top: 5px;
+  white-space: nowrap;
+}
+
+/* ── Two-axis chart: plot on the left, scale gutter on the right ── */
+.xyWrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.xy {
+  position: relative;
+  flex: 1 0 var(--h);
+  margin: 14px var(--yw) 0 0;
+}
+.gridLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--grid);
+}
+.gridZero {
+  background: var(--zero);
+}
+.yLabel {
+  position: absolute;
+  right: calc(-1 * var(--yw));
+  min-width: calc(var(--yw) - 8px);
+  text-align: right;
+  transform: translateY(50%);
+  white-space: nowrap;
+}
+.yLabelZero {
+  transform: translateY(15%);
+}
+.yLabelLimit {
+  color: var(--bad-ink);
+  font-weight: 600;
+}
+/* Warning threshold label in the near-limit figure ink. */
+.yLabelNear {
+  color: var(--warn-fig);
+  font-weight: 600;
+}
+.yLabelStat {
+  color: var(--ink);
+  font-weight: 600;
+}
+.xAxis {
+  position: relative;
+  flex: none;
+  height: 20px;
+  margin: 0 var(--yw) 0 0;
+}
+.xTick {
+  position: absolute;
+  top: 6px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.xTick::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  width: 1px;
+  height: 3px;
+  background: var(--zero);
+}
+@container (max-width: 360px) {
+  .xTick:nth-child(even) {
+    display: none;
+  }
+}
+
+/* ── A time plot: marks stretched to the box, strokes keeping their width ── */
+.plot {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  cursor: crosshair;
+}
+.plotInline,
+.heat {
+  position: relative;
+  inset: auto;
+}
+.pv {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.pv path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+.pv .l {
+  stroke: var(--data);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.pv .ptRing {
+  stroke: var(--box);
+  stroke-width: 9;
+  stroke-linecap: round;
+}
+.pv .pt {
+  stroke: var(--data);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+.pv .lIn {
+  stroke: var(--ok);
+}
+.pv .lNear {
+  stroke: var(--warn);
+}
+.pv .lOver {
+  stroke: var(--bad);
+}
+.zoned .l {
+  stroke-width: 1.25;
+}
+.pv .a {
+  fill: var(--data);
+  opacity: var(--wash-top);
+}
+.pv .aIn {
+  fill: var(--ok);
+  opacity: var(--area);
+}
+.pv .aNear {
+  fill: var(--warn);
+  opacity: var(--area);
+}
+.pv .aOver {
+  fill: var(--bad);
+  opacity: var(--area);
+}
+/* Vertical fade under a line without a limit. */
+.wash {
+  -webkit-mask-image: linear-gradient(to bottom, #000, transparent);
+  mask-image: linear-gradient(to bottom, #000, transparent);
+}
+.pv .limitLine {
+  stroke: var(--bad);
+  stroke-width: 1.5;
+  stroke-dasharray: 7 4;
+}
+.pv .nearLine {
+  stroke: var(--near-line);
+  stroke-width: 1.5;
+  stroke-dasharray: 7 4;
+}
+.pv .trend {
+  stroke: var(--data);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.hollow {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 12px;
+  color: var(--ink3);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+.under,
+.dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.weekend {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--weekend);
+}
+.dayMark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--grid);
+}
+.baseLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--zero);
+}
+/* A veil dims unfinished lines. Columns and dots are already dimmed. */
+.fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dotted color-mix(in srgb, var(--live) 35%, transparent);
+  background: color-mix(in srgb, var(--box) 50%, transparent);
+  pointer-events: none;
+}
+.fillEdge {
+  background: none;
+}
+/* Soft diagonal stripes distinguish pending intervals from flat weekends.
+   Only the opacity pulses, keeping the pattern and data marks still. */
+.fill::after {
+  --wash: color-mix(in srgb, var(--live) 21%, transparent);
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+      135deg,
+      var(--live) 0%,
+      var(--wash) 8% 42%,
+      var(--live) 50%
+    )
+    0 0 / 8px 8px;
+  opacity: 0.125;
+  animation: breathe 3.6s ease-in-out var(--fill-delay, 0ms) infinite;
+}
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  50% {
+    opacity: 0.17;
+  }
+}
+
+.cols,
+.stack {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  align-items: end;
+  justify-items: center;
+  pointer-events: none;
+}
+.col {
+  width: min(100% - 2px, 20px);
+  min-width: 1px;
+  border-radius: 2.5px 2.5px 0 0;
+}
+.col,
+.wf1,
+.swBar,
+.swAll,
+.jbAll {
+  background: var(--fill-data);
+  box-shadow: inset 0 0 0 1px var(--data);
+}
+.colsTight .col {
+  width: min(100% - 1px, 20px);
+  border-radius: 1.5px 1.5px 0 0;
+}
+.colsWide .col {
+  width: min(100% - 4px, 32px);
+}
+.colFilling {
+  opacity: 0.55;
+}
+.colNone {
+  min-height: 0;
+  height: 0;
+  box-shadow: none;
+}
+
+/* Failure dots split across layered paths so overlapping dots darken across
+   layers without self-darkening within a path. */
+.pv .dotLayer {
+  stroke: var(--bad);
+  stroke-width: 5;
+  stroke-linecap: round;
+  opacity: 0.65;
+}
+.dotsMany .dotLayer {
+  stroke-width: 4;
+  opacity: 0.45;
+}
+.pv .dotLayer.dotFilling {
+  opacity: 0.33;
+}
+.dotsMany .dotLayer.dotFilling {
+  opacity: 0.23;
+}
+.dotOff {
+  position: absolute;
+  bottom: 100%;
+  width: 6px;
+  height: 6px;
+  margin: 0 0 -3px -3px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--bad);
+  opacity: 0.8;
+}
+.statLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  margin-bottom: -1px;
+  border-radius: 1px;
+  background: var(--data);
+  pointer-events: none;
+}
+
+.stackCol {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 1.5px;
+  width: min(100% - 4px, 22px);
+  min-width: min(2px, 100%);
+  height: 100%;
+}
+.stackDense .stackCol {
+  gap: 1px;
+  width: min(100% - 2px, 22px);
+}
+.stackFlow:not(.stackDense) .stackCol {
+  width: min(100% - 4px, max(22px, 82%));
+}
+.stackPart {
+  display: block;
+  flex: none;
+  min-height: 2px;
+}
+.stackPart:last-child {
+  border-radius: 2.5px 2.5px 0 0;
+}
+.green {
+  background: color-mix(in srgb, var(--ok) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--ok);
+}
+.flaky,
+.swWarn,
+.hbWarn,
+.cellWarn {
+  background: var(--fill-warn);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+.red,
+.swBad,
+.hbBad,
+.cellBad {
+  background: var(--fill-bad);
+  box-shadow: inset 0 0 0 1px var(--bad);
+}
+.pending {
+  background: color-mix(in srgb, var(--pending) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--pending);
+}
+.wf2 {
+  background: color-mix(in srgb, var(--wf2) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--wf2);
+}
+.wf3 {
+  background: color-mix(in srgb, var(--wf3) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--wf3);
+}
+.wf4 {
+  background: color-mix(in srgb, var(--wf4) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--wf4);
+}
+.wf5 {
+  background: color-mix(in srgb, var(--wf5) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--wf5);
+}
+.wf0 {
+  background: color-mix(in srgb, var(--wf0) var(--area), transparent);
+  box-shadow: inset 0 0 0 1px var(--wf0);
+}
+
+/* ── Synced hover marks across plots (hand, dot, column, value chip) ── */
+.hand {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--ink3);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transition: left 0.06s ease-out, opacity 0.1s ease-out;
+}
+.handOn {
+  opacity: 0.5;
+}
+.handSlot {
+  width: max(3px, 100% / var(--n));
+  margin-left: min(-1.5px, -50% / var(--n));
+  background: var(--data);
+}
+.handSlot.handOn {
+  opacity: 0.08;
+}
+.hdot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: var(--data);
+  box-shadow: 0 0 0 2px var(--box);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+  transition: left 0.06s ease-out, top 0.06s ease-out, opacity 0.1s ease-out;
+}
+.hdotIn {
+  background: var(--ok);
+}
+.hdotNear {
+  background: var(--warn);
+}
+.hdotOver {
+  background: var(--bad);
+}
+.hcol {
+  position: absolute;
+  bottom: 0;
+  width: min(100% / var(--n) - 2px, 20px);
+  min-width: 1px;
+  transform: translateX(-50%);
+  border-radius: 2.5px 2.5px 0 0;
+  background: color-mix(in srgb, var(--data) 55%, transparent);
+  box-shadow: inset 0 0 0 1px var(--data);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.hcolTight {
+  width: min(100% / var(--n) - 1px, 20px);
+  border-radius: 1.5px 1.5px 0 0;
+}
+.hcolWide {
+  width: min(100% / var(--n) - 4px, 32px);
+}
+.chip {
+  position: absolute;
+  top: 2px;
+  z-index: 4;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--edge);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(8px);
+  transition: left 0.06s ease-out, top 0.06s ease-out, opacity 0.1s ease-out;
+}
+.chipFlip {
+  transform: translateX(calc(-100% - 8px));
+}
+.chipDot {
+  transform: translate(9px, -50%);
+}
+.chipDot.chipFlip {
+  transform: translate(calc(-100% - 9px), -50%);
+}
+.chipSmall {
+  top: 0;
+  padding: 0 5px;
+  font-size: 10.5px;
+  transform: translateX(7px);
+}
+.chipSmall.chipFlip {
+  transform: translateX(calc(-100% - 7px));
+}
+.hdotOn,
+.hcolOn,
+.chipOn {
+  opacity: 1;
+}
+
+.legend {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 28px;
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink2);
+}
+.commitLegend {
+  margin-top: 12px;
+}
+@container (max-width: 575px) {
+  .commitLegend {
+    gap: 6px 12px;
+  }
+}
+.lk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.lkValue {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.legendKeys {
+  margin-left: auto;
+}
+.sw {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.swLine,
+.swIn,
+.swNear,
+.swOver {
+  height: 2px;
+  width: 12px;
+  border-radius: 1px;
+}
+.swLine {
+  background: var(--data);
+}
+.swIn {
+  background: var(--ok);
+}
+.swNear {
+  background: var(--warn);
+}
+.swOver {
+  background: var(--bad);
+}
+.swTrend {
+  height: 3px;
+  width: 12px;
+  border-radius: 1.5px;
+  background: var(--data);
+}
+.swDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bad);
+  opacity: 0.65;
+}
+.swMain,
+.jbMain {
+  background: color-mix(in srgb, var(--jm) 62%, transparent);
+  box-shadow: inset 0 0 0 1px var(--jm);
+}
+
+/* ── Tables and titled blocks ── */
+.blockHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 44px;
+  padding: 8px var(--pad) 4px;
+}
+.blockTitle {
+  align-self: flex-start;
+  margin: 8px auto 0 0;
+  white-space: nowrap;
+}
+.blockKeys {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink2);
+}
+.twrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tscroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+/* The rows fill their box to its edges, and their head stands over them: the
+   ring of a reader's focus is drawn inside the box, over the head, by the
+   mark that follows the rows. */
+.hud .tscroll:focus-visible {
+  outline: none;
+  border-radius: 0;
+}
+.tring {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.tscroll:focus-visible + .tring {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.hud .tv {
+  width: 100%;
+  border-collapse: collapse;
+  background: none;
+  color: inherit;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.hud .tv th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 32px;
+  padding: 0 12px;
+  background: var(--box);
+  box-shadow: inset 0 -1px 0 var(--line);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--ink3);
+  text-align: left;
+  white-space: nowrap;
+}
+.hud .tv td {
+  height: var(--row, 44px);
+  padding: 0 12px;
+  box-shadow: inset 0 1px 0 var(--line);
+  white-space: nowrap;
+  transition: background-color 0.12s ease-out;
+}
+.hud .tv tbody tr:first-child td {
+  box-shadow: none;
+}
+.hud .tv th:first-child,
+.hud .tv td:first-child {
+  padding-left: var(--pad);
+}
+.hud .tv th:last-child,
+.hud .tv td:last-child {
+  padding-right: var(--pad);
+}
+.hud .tv tbody tr:hover td {
+  background: var(--tint);
+}
+.hud .tv tbody tr.tpad td {
+  padding: 0;
+  box-shadow: none;
+  background: none;
+}
+.hud .tv .r {
+  text-align: right;
+}
+.grow {
+  width: 99%;
+  max-width: 0;
+}
+.clip {
+  display: block;
+  /* A button is as wide as its words unless it is told otherwise. */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Linked row name: neutral ink until row/link hover or focus. */
+.hud .name {
+  color: var(--ink);
+  text-decoration: underline transparent;
+  text-underline-offset: 3px;
+  transition: color 0.12s ease-out, text-decoration-color 0.12s ease-out;
+}
+.hud tr:hover .name,
+.hud .name:hover,
+.hud .name:focus-visible {
+  color: var(--data-ink);
+  text-decoration-color: color-mix(in srgb, var(--data-ink) 40%, transparent);
+}
+.muted,
+.hud .name.muted {
+  color: var(--ink3);
+}
+.lead,
+.jv {
+  font-weight: 500;
+}
+.tv .mono {
+  font-size: 12.5px;
+}
+.sub {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.two {
+  line-height: 17px;
+}
+.src {
+  font-size: 12px;
+  color: var(--ink3);
+}
+.hud .src .link {
+  color: var(--ink2);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--ink2) 40%, transparent);
+  text-underline-offset: 3px;
+}
+.hud .src .link:hover {
+  color: var(--data-ink);
+}
+/* A row's plot keeps its hover marks to itself: they stand over its own
+   columns, and under the table's head and its pill when the row scrolls
+   under them. */
+.trendCell .plot {
+  width: var(--trend-w, 260px);
+  height: 24px;
+  isolation: isolate;
+}
+.trendCell .col {
+  min-height: 2px;
+  border-radius: 1px 1px 0 0;
+}
+.trendCell .colNone {
+  min-height: 0;
+}
+@container (max-width: 1100px) {
+  .tv {
+    --trend-w: 180px;
+  }
+}
+/* "Jobs in Queue" gives up its Machine Type and Repo columns, and says
+   them under the job's name instead, wherever its block is two thirds of a
+   narrower section or less (832 px at most): five columns there would leave
+   the name no room. */
+.onlyM {
+  display: none;
+}
+@container (max-width: 840px) {
+  .hud .tv .hideM {
+    display: none;
+  }
+  .onlyM {
+    display: inline;
+  }
+}
+@container (max-width: 760px) {
+  .tv {
+    --trend-w: 120px;
+  }
+}
+@container (max-width: 520px) {
+  .hud .tv .hideP {
+    display: none;
+  }
+}
+@container (max-width: 470px) {
+  .hud .tv .hideX {
+    display: none;
+  }
+}
+/* Sortable column header button and sort direction icon. */
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  font-weight: 500;
+  color: inherit;
+  transition: color 0.12s ease-out;
+}
+.sortBtn:hover,
+.sorted .sortBtn {
+  color: var(--ink);
+}
+.srt {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -2px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pick {
+  cursor: pointer;
+}
+.hud .tv tr.picked td,
+.hud .tv tr.picked:hover td {
+  background: var(--data-wash);
+}
+.hud .tv tr.picked td:first-child {
+  box-shadow: inset 3px 0 0 var(--data), inset 0 1px 0 var(--line);
+}
+.pickx {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 280px;
+  height: 26px;
+  padding: 0 7px 0 11px;
+  border-radius: 999px;
+  background: var(--data-wash);
+  font-size: 12px;
+  color: var(--data-ink);
+  transition: background-color 0.12s ease-out;
+}
+.pickx:hover {
+  background: color-mix(in srgb, var(--data-ink) 16%, transparent);
+}
+.pickx .ic,
+.morePill .ic {
+  width: 13px;
+  height: 13px;
+}
+.pickx .clip {
+  min-width: 0;
+}
+
+/* Queue wait badge: amber from 1h, red from 4h. */
+.hb {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  line-height: 18px;
+}
+.hbWarn {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+.hbBad {
+  color: var(--bad-ink);
+  font-weight: 600;
+}
+
+.more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: auto;
+  padding: 0 var(--pad);
+  box-shadow: inset 0 1px 0 var(--line);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink2);
+}
+.moreSpace {
+  flex: 1;
+}
+/* Floating "N more" pill over the bottom edge of a scrolling table. */
+.morePill {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 2;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px 0 11px;
+  border: 1px solid var(--pill-edge);
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: var(--pill-shadow);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.morePill:hover {
+  background: linear-gradient(var(--tint2), var(--tint2)), var(--raised);
+}
+/* A pill keeps its shape under the focus ring. */
+.hud .scope:focus-visible,
+.hud .pct:focus-visible,
+.hud .pickx:focus-visible,
+.hud .morePill:focus-visible {
+  border-radius: 999px;
+}
+.foot,
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  box-shadow: inset 0 1px 0 var(--line);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+}
+.foot {
+  gap: 2px 16px;
+  min-height: 44px;
+  margin-top: auto;
+  padding: 4px var(--pad);
+}
+.footNote {
+  margin-left: auto;
+}
+.footLit {
+  color: var(--ink);
+}
+.note {
+  gap: 2px 6px;
+  padding: 6px var(--pad);
+}
+.hud .noteBtn {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.blockChart {
+  --h: 88px;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--pad) 4px;
+}
+.blockChart .xy {
+  flex: 0 0 var(--h);
+  margin-top: 8px;
+}
+.blockChart .xyWrap {
+  flex: none;
+}
+
+/* ── Queue times historical: a row a machine type, a column a bucket ── */
+.hgrid {
+  --lit: color-mix(in srgb, var(--ink) 12%, transparent);
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: calc(var(--rows) * 16px + 28px);
+  display: grid;
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+  /* A row is never lower than its name: past what fits (a long range lists
+     more machine types), the grid scrolls over its day names. */
+  grid-template-rows: repeat(var(--rows), minmax(13px, 1fr)) 20px;
+  column-gap: 8px;
+  align-items: center;
+  padding: 8px var(--pad) 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+.hgrid > * {
+  min-width: 0;
+}
+@container (max-width: 560px) {
+  .hgrid {
+    grid-template-columns: minmax(0, 110px) minmax(0, 1fr);
+  }
+}
+.hname {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--ink2);
+}
+.hname > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.heat {
+  align-self: stretch;
+}
+.cells {
+  position: absolute;
+  inset: 1px 0;
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  /* Let the gaps close before a fine rollup squeezes the cells away. */
+  column-gap: clamp(0px, 100% / var(--n) - 2px, 1px);
+  pointer-events: none;
+}
+.cell {
+  border-radius: 1.5px;
+}
+.cellCalm {
+  background: var(--track);
+}
+/* Grid pointer highlight: row/column band, ringed cell, dark row name. */
+.heat .handSlot {
+  background: var(--ink);
+}
+.heat .handSlot.handOn {
+  opacity: 0.1;
+}
+.heatHere::after,
+.heatLit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ink);
+  opacity: 0.1;
+  pointer-events: none;
+}
+.cellOn {
+  position: absolute;
+  min-width: 1px;
+  top: 1px;
+  bottom: 1px;
+  z-index: 3;
+  border-radius: 1.5px;
+  box-shadow: 0 0 0 1.5px var(--ink);
+  pointer-events: none;
+}
+.hnameOn {
+  color: var(--ink);
+}
+/* Cross-highlight from hovering a row in the queued-jobs table. */
+.hnameLit {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--lit);
+  box-shadow: 8px 0 0 var(--lit), -6px 0 0 var(--lit);
+  border-radius: 3px 0 0 3px;
+}
+.hgrid .xAxis {
+  margin: 0;
+  align-self: start;
+}
+/* Sticky day axis and corner under a scrolling heatmap grid. */
+.hgrid .xAxis,
+.hfoot {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--box);
+}
+.hfoot {
+  align-self: stretch;
+}
+
+/* ── Job charts: paired all-branch and main bars per job ── */
+.jrows {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--pad);
+  overflow: hidden;
+}
+.jrow {
+  flex: 1 1 0;
+  display: grid;
+  align-content: center;
+  row-gap: 4px;
+  min-height: 42px;
+  max-height: 64px;
+  box-shadow: inset 0 1px 0 var(--line);
+}
+.jrow:first-child {
+  box-shadow: none;
+}
+.jname {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--ink);
+}
+.jname .clip {
+  min-width: 0;
+}
+.jwf {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--ink3);
+}
+.jbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 9px;
+  font-size: 11.5px;
+  line-height: 9px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.jb {
+  flex: none;
+  height: 8px;
+  min-width: 2px;
+  border-radius: 0 3px 3px 0;
+}
+.jn {
+  color: var(--ink3);
+}
+
+/* ── What a mark says under the pointer, and what a name means ── */
+.tip {
+  position: absolute;
+  z-index: 45;
+  left: 0;
+  top: 0;
+  min-width: 192px;
+  max-width: 340px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--raised-edge);
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.1s ease-out;
+}
+.tipOn {
+  opacity: 1;
+  visibility: visible;
+}
+.tipTime {
+  margin-bottom: 2px;
+  color: var(--ink3);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tipRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+}
+.tipLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.tipLabel > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tipValue {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tipFacts {
+  margin-top: 2px;
+  color: var(--ink3);
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+/* A readout's table: names set left, figures set right and read down. The
+   card widens to hold its columns, never past the page: a long name gives
+   way first. */
+.tipWide {
+  max-width: min(440px, calc(100cqw - 16px));
+}
+.hud .tipTable {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  background: none;
+  color: inherit;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.hud .tipTable th,
+.hud .tipTable td {
+  padding: 0 0 0 16px;
+  font-weight: 600;
+  text-align: right;
+}
+.hud .tipTable thead th {
+  padding-bottom: 2px;
+  color: var(--ink3);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.hud .tipTable tbody th {
+  color: var(--ink2);
+  font-weight: 400;
+}
+.hud .tipTable .tipText {
+  text-align: left;
+}
+.hud .tipTable td.tipText {
+  max-width: min(176px, calc(100cqw - 270px));
+  overflow: hidden;
+  color: var(--ink2);
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+.hud .tipTable th:first-child {
+  padding-left: 0;
+}
+.hud .tipTable .tipFaint th,
+.hud .tipTable .tipFaint td {
+  color: var(--ink3);
+  font-weight: 400;
+}
+.tipNote {
+  margin-top: 8px;
+  padding-top: 8px;
+  box-shadow: inset 0 1px 0 var(--line);
+  color: var(--ink3);
+  font-size: 11.5px;
+  line-height: 16px;
+  max-width: 34ch;
+}
+.tipWords {
+  min-width: 0;
+  max-width: 280px;
+  color: var(--ink2);
+  font-size: 12px;
+  line-height: 17px;
+}
+.tipHead {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.tipTable .sw {
+  margin-right: 6px;
+}
+
+/* The highlighted interval and its quieter full-range comparison. */
+.tip.comparison {
+  width: max-content;
+  min-width: 160px;
+  max-width: min(244px, calc(100cqw - 16px));
+  overflow: hidden;
+  padding: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.readRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 11px 13px;
+}
+.readValue {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+.readSide {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--ink2);
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  text-wrap: balance;
+}
+.readNote {
+  color: var(--ink3);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 15px;
+}
+.readRow + .readRow {
+  background: color-mix(in srgb, var(--ink) 4.8%, var(--raised));
+  padding-block: 7px;
+  gap: 13px;
+}
+.readRow + .readRow .readValue {
+  font-size: 15px;
+  line-height: 16px;
+  letter-spacing: -0.015em;
+  font-weight: 500;
+  color: var(--ink2);
+}
+.readRow + .readRow .readNote {
+  font-size: 10.5px;
+  line-height: 14px;
+}
+.readRow + .readRow .readSide {
+  font-weight: 400;
+  color: var(--ink3);
+}
+.activity {
+  width: 195px;
+}
+.activity .readRow + .readRow {
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 2px;
+}
+.activity .readRow + .readRow .readValue {
+  white-space: normal;
+  font-size: 12px;
+}
+.comparison .tipNote {
+  width: 188px;
+  margin: 0;
+  padding: 7px 13px;
+  color: var(--ink2);
+  text-wrap: pretty;
+}
+
+/* ── A part still loading, or one that could not load ── */
+.shimmer {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--tint);
+}
+.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--tint2) 50%,
+    transparent
+  );
+  animation: sweep 1.5s ease-in-out infinite;
+}
+@keyframes sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+.shimmerFig {
+  align-self: flex-start;
+  width: 84px;
+  height: 30px;
+}
+.shimmerPlot {
+  flex: 1 1 var(--h);
+  min-height: 22px;
+  margin-top: 14px;
+}
+.shimmerRows {
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 4px var(--pad) var(--pad);
+}
+.failed {
+  flex: 1 1 var(--h);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 22px;
+  margin-top: 8px;
+  padding: 0 12px;
+  color: var(--ink3);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+.failedRows {
+  margin: 4px var(--pad) var(--pad);
+}
+.hud .retry {
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud *,
+  .hud *::before,
+  .hud *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.emptyRows {
+  flex: 1 1 0;
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 12px var(--pad);
+  color: var(--ink3);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}

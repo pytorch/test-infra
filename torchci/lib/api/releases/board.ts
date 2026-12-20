@@ -323,11 +323,14 @@ function branchIsCut(
   });
 }
 
-// The release is out once its final tag exists: the step that checks the pytorch tag
-// v{version} (not an RC tag, not a branch) is done. Steps left after that, like the
-// post-release ones, or a milestone item that was never moved, do not keep it in flight.
+// The release is out once its final tag exists (the step that checks the pytorch tag
+// v{version}, not an RC tag or a branch, is done) and every step of the release day and
+// after is done: the steps of the tag step's phase and of the later phases. Steps of the
+// earlier phases left open, like a milestone item that was never moved, do not keep it in
+// flight; nor do steps only for information, or steps whose window closes at GA, which
+// nothing checks after it.
 export function isReleased(config: ReleaseConfig, views: StepView[]): boolean {
-  return config.steps.some((step) => {
+  const tagStep = config.steps.find((step) => {
     const check = step.check as Record<string, unknown>;
     return (
       check.type === "github_ref_exists" &&
@@ -336,6 +339,21 @@ export function isReleased(config: ReleaseConfig, views: StepView[]): boolean {
       views.some((v) => v.id === step.id && v.status === "done")
     );
   });
+  if (!tagStep) return false;
+  const phases = config.phases.map((phase) => phase.id);
+  const releaseDay = new Set(phases.slice(phases.indexOf(tagStep.phase)));
+  const closedAtGa = new Set(
+    config.steps
+      .filter((step) => step.window?.closes === "ga")
+      .map((step) => step.id)
+  );
+  return views.every(
+    (v) =>
+      !releaseDay.has(v.phase) ||
+      v.informational ||
+      closedAtGa.has(v.id) ||
+      v.status === "done"
+  );
 }
 
 // A patch release is cancelled once the step that says so is done (the dev-discuss post

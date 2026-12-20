@@ -12,7 +12,7 @@ import os
 import re
 import sys
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from email.message import Message
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
@@ -234,13 +234,11 @@ def step_rows(
             continue
         if step.get("rc_scoped") and ga:
             continue
-        # The get-started page displays one current release. An older release must
-        # stop being checked when a newer one ships.
+        # The get-started page displays one current release. It is checked once the
+        # GitHub release is published, on release day itself since the page is updated
+        # then, and an older release stops being checked when a newer one ships.
         if step["id"] == "4.9" and (
-            not ga
-            or release != latest_ga
-            or ga_date is None
-            or today < ga_date + timedelta(days=1)
+            not ga or release != latest_ga or ga_date is None or today < ga_date
         ):
             continue
         for rc in rcs if step.get("rc_scoped") else [""]:

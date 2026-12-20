@@ -146,3 +146,113 @@ def test_dismiss_each_returns_counts_and_handles_empty_bot_errors_and_timeouts()
             failed=[],
             cancel_event=threading.Event(),
         )
+
+
+def _revoke_with(still_refused: Any, numbers: list[int], failed: list[int]) -> list[int]:
+    dismissed: list[int] = []
+
+    def dismiss(pr: Any, *, bot_login: str, message: str) -> list[int]:
+        dismissed.append(pr.number)
+        return [900 + pr.number]
+
+    ineligible_approvals.revoke_ineligible_approvals(
+        cast("Any", None),
+        numbers,
+        repo="pytorch/vision",
+        states={number: _land(number) for number in numbers},
+        bot_login=_BOT,
+        get_pr=lambda _client, _repo, number: cast("Any", _PR(number, _Head(f"sha{number}"))),
+        dismiss=dismiss,
+        failed=failed,
+        cancel_event=threading.Event(),
+        assessed_head=lambda _number: None,
+        still_refused=still_refused,
+    )
+    return dismissed
+
+
+def test_a_pr_no_longer_refused_on_its_fresh_read_keeps_its_approval(caplog):
+    asked: list[tuple[int, int]] = []
+
+    def still_refused(number: int, pr: Any) -> bool:
+        asked.append((number, pr.number))
+        return number != 2
+
+    failed: list[int] = []
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        dismissed = _revoke_with(still_refused, [1, 2], failed)
+
+    assert asked == [(1, 1), (2, 2)]
+    assert dismissed == [1]
+    assert failed == []
+    assert "PR #2 is no longer refused on a fresh read; left for the next pass" in caplog.text
+
+
+def test_a_refusal_that_cannot_be_rechecked_keeps_the_approval_and_fails_the_pr(caplog):
+    def still_refused(number: int, pr: Any) -> bool:
+        raise RuntimeError("lookup down")
+
+    failed: list[int] = []
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        dismissed = _revoke_with(still_refused, [1], failed)
+
+    assert dismissed == []
+    assert failed == [1]
+    assert "failed to revoke greenlight approval on PR #1" in caplog.text
+
+
+@dataclass(frozen=True)
+class _BaseRepo:
+    default_branch: str = "main"
+
+
+@dataclass(frozen=True)
+class _Base:
+    ref: str
+    repo: _BaseRepo = _BaseRepo()
+
+
+@dataclass(frozen=True)
+class _LivePR:
+    base: _Base
+    head: _Head = _Head("sha")
+    raw_data: dict[str, object] | None = None
+
+
+def _live(base: str, trunk: str | None = None) -> Any:
+    return _LivePR(_Base(base), raw_data={} if trunk is None else {"stack": {"base": {"ref": trunk}}})
+
+
+@pytest.mark.parametrize(
+    ("pr", "refused"),
+    [
+        pytest.param(_live("main"), False, id="now-on-main"),
+        pytest.param(_live("part-1", "main"), False, id="now-in-a-native-stack-on-main"),
+        pytest.param(_live("part-1", "release/2.9"), True, id="stack-on-another-trunk"),
+        pytest.param(_LivePR(_Base("gh/a/1/base"), _Head("sha"), {}), True, id="ghstack"),
+    ],
+)
+def test_base_recheck_rejudges_only_a_pr_refused_on_its_base_under_the_strict_rule(pr, refused):
+    check = ineligible_approvals.base_recheck({1}.__contains__, None)
+
+    assert check(1, pr) is refused
+    assert check(2, pr) is True
+
+
+def test_base_recheck_asks_the_resolver_and_lets_its_failure_through():
+    asked: list[int] = []
+
+    def resolve_for(number: int) -> Any:
+        asked.append(number)
+
+        def resolve(_pr: object) -> str | None:
+            raise RuntimeError("lookup down")
+
+        return resolve
+
+    check = ineligible_approvals.base_recheck(lambda _number: True, resolve_for)
+
+    with pytest.raises(RuntimeError, match="lookup down"):
+        check(7, _live("part-1"))
+    assert asked == [7]
+    assert check(8, _live("main")) is False

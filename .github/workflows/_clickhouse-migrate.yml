@@ -1,0 +1,83 @@
+name: "~ ClickHouse: Migrate (reusable)"
+
+# Plans, then optionally applies, the pending files in
+# clickhouse_db_schema/<folder> to the ClickHouse database of the same name.
+#
+#   plan     status + dry run, with HUD's hud_user credentials, which
+#            cannot change schemas.
+#   execute  apply --execute, with the migration user from the
+#            `clickhouse-migrate` environment. That environment only deploys
+#            from main, so no other ref can reach its secrets, even by
+#            editing this file. The plan finishes before execute asks for the
+#            environment, so a required reviewer sees the plan first.
+#
+# Both jobs pass --dangerously-and-irreversibly-migrate-database so that
+# migrate.py targets <folder>'s own database instead of the fortesting sandbox.
+
+on:
+  workflow_call:
+    inputs:
+      folder:
+        description: "Directory under clickhouse_db_schema/, named after its database"
+        required: true
+        type: string
+      execute:
+        description: "Apply the plan after it succeeds"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan ${{ inputs.folder }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+      CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+      CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+      FOLDER: ${{ inputs.folder }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Status
+        working-directory: clickhouse_db_schema
+        # Exits 2 when files are only pending, which is what a plan shows; 1 when an
+        # applied file was edited or is missing.
+        run: python3 -u migrate.py --folder "$FOLDER" --dangerously-and-irreversibly-migrate-database status || [ $? -eq 2 ]
+
+      - name: Dry run
+        working-directory: clickhouse_db_schema
+        # Prints what would run; fails if an applied file was edited or a table it creates already exists.
+        run: python3 -u migrate.py --folder "$FOLDER" --dangerously-and-irreversibly-migrate-database apply
+
+  execute:
+    name: Execute ${{ inputs.folder }}
+    needs: plan
+    if: inputs.execute
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: clickhouse-migrate
+    concurrency:
+      group: clickhouse-migrate-${{ inputs.folder }}
+      cancel-in-progress: false
+    env:
+      CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+      CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_MIGRATE_USERNAME }}
+      CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_MIGRATE_PASSWORD }}
+      FOLDER: ${{ inputs.folder }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Apply
+        working-directory: clickhouse_db_schema
+        run: python3 -u migrate.py --folder "$FOLDER" --dangerously-and-irreversibly-migrate-database apply --execute
+
+      - name: Status
+        working-directory: clickhouse_db_schema
+        # Fails unless every file is applied: 2 if one is pending, 1 if one was edited
+        # or is missing.
+        run: python3 -u migrate.py --folder "$FOLDER" --dangerously-and-irreversibly-migrate-database status

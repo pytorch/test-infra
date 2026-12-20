@@ -896,20 +896,23 @@ def insert_clickhouse_rows(table: str, rows: List[Dict[str, Any]]) -> None:
 RC_NAME = re.compile(r"rc(\d+)")
 
 
-def release_step_states(release: str) -> Dict[Tuple[str, str], str]:
+def release_step_events(release: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
     """
-    The current status of each (step, rc) of a release on the release portal: the latest
-    row of misc.release_event for each, read with argMax as the board reads it.
+    The latest status, check type and details for each (step, rc) of a release.
+    Read all three values from the same row of misc.release_event.
     """
     from urllib.parse import urlencode
 
     endpoint = os.environ["CLICKHOUSE_ENDPOINT"].rstrip("/")
     if not endpoint.startswith("http"):
         endpoint = f"https://{endpoint}"
-    query = """SELECT step_id, rc, argMax(toString(status), observed_at) AS status
-FROM misc.release_event
-WHERE release = {release:String}
-GROUP BY step_id, rc
+    query = """SELECT step_id, rc, latest.1 AS status, latest.2 AS check_type, latest.3 AS details
+FROM (
+    SELECT step_id, rc, argMax((toString(status), check_type, details), observed_at) AS latest
+    FROM misc.release_event
+    WHERE release = {release:String}
+    GROUP BY step_id, rc
+)
 FORMAT JSONEachRow"""
     request = Request(
         f"{endpoint}/?{urlencode({'query': query, 'param_release': release})}",
@@ -920,7 +923,12 @@ FORMAT JSONEachRow"""
     )
     with urlopen(request, timeout=30) as response:
         rows = [json.loads(line) for line in response if line.strip()]
-    return {(row["step_id"], row["rc"]): row["status"] for row in rows}
+    return {(row["step_id"], row["rc"]): row for row in rows}
+
+
+def release_step_states(release: str) -> Dict[Tuple[str, str], str]:
+    """The current portal status of each (step, rc) of a release."""
+    return {key: event["status"] for key, event in release_step_events(release).items()}
 
 
 def release_outcome(
@@ -928,34 +936,50 @@ def release_outcome(
 ) -> Optional[str]:
     """
     Whether the release portal shows the release as over, as torchci/lib/api/releases/
-    board.ts decides it: "Cancelled" once a cancels_release step is done, "Released" once
-    the step that checks the v{version} tag is done, "Done" once every step that is not
-    informational is done (an rc_scoped step at the newest RC); None while it is not over.
+    board.ts decides it: "Cancelled" once a cancels_release step is done; "Released" once
+    the step that checks the v{version} tag is done and so is every step of the release
+    day and after (the tag step's phase and the later ones), except those whose window
+    closes at GA; "Done" once every step is done. Steps that are informational do not
+    count, and an rc_scoped step is checked at the newest RC. None while it is not over.
     """
+    numbered = [
+        (int(match[1]), rc) for (_, rc) in states if (match := RC_NAME.fullmatch(rc))
+    ]
+    newest_rc = max(numbered)[1] if numbered else ""
 
-    def done(step: Dict[str, Any], rc: str = "") -> bool:
+    def done(step: Dict[str, Any]) -> bool:
+        rc = newest_rc if step.get("rc_scoped") else ""
         return states.get((step["id"], rc)) == "done"
 
     steps = config["steps"]
     if any(step.get("cancels_release") and done(step) for step in steps):
         return "Cancelled"
     counted = [step for step in steps if not step.get("informational")]
-    for step in counted:
-        check = step["check"]
-        if (
-            check["type"] == "github_ref_exists"
-            and check.get("kind") == "tag"
-            and check.get("ref") == "v{version}"
+    tag_step = next(
+        (
+            step
+            for step in counted
+            if step["check"]["type"] == "github_ref_exists"
+            and step["check"].get("kind") == "tag"
+            and step["check"].get("ref") == "v{version}"
             and done(step)
+        ),
+        None,
+    )
+    if tag_step is not None:
+        phases = [phase["id"] for phase in config.get("phases") or []]
+        if tag_step.get("phase") in phases:
+            release_day = set(phases[phases.index(tag_step["phase"]) :])
+        else:  # no phase order: every step counts
+            release_day = {step.get("phase") for step in counted}
+        if all(
+            done(step)
+            for step in counted
+            if step.get("phase") in release_day
+            and (step.get("window") or {}).get("closes") != "ga"
         ):
             return "Released"
-    numbered = [
-        (int(match[1]), rc) for (_, rc) in states if (match := RC_NAME.fullmatch(rc))
-    ]
-    rc = max(numbered)[1] if numbered else ""
-    if counted and all(
-        done(step, rc if step.get("rc_scoped") else "") for step in counted
-    ):
+    if counted and all(done(step) for step in counted):
         return "Done"
     return None
 
@@ -1285,8 +1309,10 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 scans.append(
                     lambda: record_release_only_changes_steps(release, config, write)
                 )
-                # The PR that tests the RC elsewhere (the tutorials PR) is opened at the
-                # cut too, and the step is done once it is merged.
+                # The PRs that test the RC elsewhere (the tutorials PR, opened at the
+                # cut) and that move it to the release (the tutorials stable binaries
+                # PR, after it ships); each step is done once its PR is merged, or with
+                # done_when green, once the PR is ready to land.
                 scans.append(
                     lambda: record_release_test_pr_steps(release, config, write)
                 )
@@ -1321,14 +1347,7 @@ def analyze_releases_in_flight(repo: GitRepo, write: bool) -> bool:
                 )
                 continue
             record_github_steps(
-                release,
-                load_resolved(release),
-                write,
-                (
-                    "github_ref_exists",
-                    "github_release_exists",
-                    "github_issue_state",
-                ),
+                release, load_resolved(release), write, SHIPPED_GITHUB_STEP_CHECK_TYPES
             )
         except Exception as err:
             print(f"::error::{release}: {err!r}")
@@ -1846,33 +1865,43 @@ def record_release_only_changes_steps(
 
 # ---------------------------------------------------------------- release test PRs
 # The PR that points another repo's CI at the release candidate, like
-# pytorch/tutorials#4008 ("Enable nightly build to test 2.16"): it carries a label
-# (release-test) and names the release in its title.
+# pytorch/tutorials#4008 ("Enable nightly build to test 2.16"), which carries a label
+# (release-test), or at the released binaries, like pytorch/tutorials#3959 ("Move to
+# stable binaries 2.14"), which has none; both name the release in their title.
 
 
 def find_release_test_prs(
-    repo_name: str, label: str, title_regex: str, release: str
+    repo_name: str, label: Optional[str], title_regex: str, release: str
 ) -> List[Dict[str, Any]]:
     """
-    The pull requests of repo_name labelled `label` whose title matches title_regex, with
-    {version} and {minor} filled in (escaped), oldest first.
+    The pull requests of repo_name whose title matches title_regex, with {version} and
+    {minor} filled in (escaped), oldest first: the ones labelled `label`, or without a
+    label, the ones a title search for the release's minor version finds.
     """
     pattern = re.compile(fill_step_template(title_regex, release, "", escape=True))
-    issues = fetch_multipage_json(
-        f"https://api.github.com/repos/{repo_name}/issues",
-        {
-            "labels": label,
-            "state": "all",
-            "sort": "created",
-            "direction": "asc",
-            "per_page": 100,
-        },
-    )
+    if label:
+        issues = fetch_multipage_json(
+            f"https://api.github.com/repos/{repo_name}/issues",
+            {
+                "labels": label,
+                "state": "all",
+                "sort": "created",
+                "direction": "asc",
+                "per_page": 100,
+            },
+        )
+    else:
+        minor = fill_step_template("{minor}", release, "")
+        query = f"repo:{repo_name} is:pr in:title {minor}"
+        params = {"q": quote(query), "sort": "created", "order": "asc", "per_page": 100}
+        found = fetch_json("https://api.github.com/search/issues", params)
+        issues = cast(Dict[str, Any], found)["items"]
     return [
         {
             "number": issue["number"],
             "title": issue["title"],
             "state": issue["state"],
+            "draft": issue.get("draft", False),
             "merged_at": issue["pull_request"].get("merged_at"),
             "html_url": issue["html_url"],
         }
@@ -1881,47 +1910,125 @@ def find_release_test_prs(
     ]
 
 
-def release_test_pr_step_rows(
+def gh_pr_signal(repo_name: str, number: int) -> Dict[str, Any]:
+    """The CI signal of a pull request's head commit: its latest check runs and statuses."""
+    api = f"https://api.github.com/repos/{repo_name}"
+    pull = cast(Dict[str, Any], fetch_json(f"{api}/pulls/{number}"))
+    sha = pull["head"]["sha"]
+    runs: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        params = {"per_page": 100, "page": page}
+        found = cast(
+            Dict[str, Any], fetch_json(f"{api}/commits/{sha}/check-runs", params)
+        )
+        runs.extend(found["check_runs"])
+        if len(found["check_runs"]) < 100:
+            break
+        page += 1
+    status = cast(Dict[str, Any], fetch_json(f"{api}/commits/{sha}/status"))
+    return {"sha": sha, "check_runs": runs, "statuses": status["statuses"]}
+
+
+def pr_signal_result(signal: Dict[str, Any]) -> Tuple[str, str]:
+    """
+    green when every check run and status of the head commit passed (success, neutral or
+    skipped), failing when one failed, pending while one runs or there are none yet; and a
+    summary of the counts that names the failing or pending checks.
+    """
+    passed = 0
+    pending: List[str] = []
+    failed: List[str] = []
+    for run in signal["check_runs"]:
+        if run.get("status") != "completed":
+            pending.append(run["name"])
+        elif run.get("conclusion") in ("success", "neutral", "skipped"):
+            passed += 1
+        else:
+            failed.append(run["name"])
+    for status in signal["statuses"]:
+        if status["state"] == "success":
+            passed += 1
+        elif status["state"] == "pending":
+            pending.append(status["context"])
+        else:
+            failed.append(status["context"])
+    if failed:
+        return "failing", f"{len(failed)} failing checks: {', '.join(failed[:5])}"
+    if pending:
+        return "pending", f"{len(pending)} checks running: {', '.join(pending[:5])}"
+    if not passed:
+        return "pending", "no checks have run yet"
+    return "green", f"all {passed} checks passed"
+
+
+def release_test_pr_status(
     release: str,
     repo_name: str,
-    label: str,
-    steps: List[Dict[str, Any]],
+    label: Optional[str],
+    done_when: str,
     prs: List[Dict[str, Any]],
-    config_sha: str,
-    run_id: str,
-    run_url: str,
-    observed_at: datetime,
-) -> List[Dict[str, Any]]:
+    signals: Dict[int, Dict[str, Any]],
+) -> Tuple[str, str, Optional[Dict[str, Any]]]:
     """
-    The misc.release_event rows for one scan of the release test PRs of a repo: one per
-    release portal step that checks release_test_pr, done once such a PR is merged (the
-    newest one, if there are several), and in progress until then (its evidence says
-    whether the PR is open, closed unmerged or not there yet).
+    The status, evidence and PR of a release_test_pr step. Done once such a PR is merged
+    (the newest one, if there are several); with done_when green, also once the newest
+    open PR is not a draft and every check of its head commit passed, so it is ready to
+    land (blocked while a check fails). In progress otherwise, with evidence that says
+    whether the PR is open, closed unmerged or not there yet.
     """
+
+    def named(pr: Dict[str, Any]) -> str:
+        return f"{repo_name}#{pr['number']} {pr['title']}"
+
     merged = sorted(
         (pr for pr in prs if pr.get("merged_at")), key=lambda pr: pr["merged_at"]
     )
     open_prs = [pr for pr in prs if pr["state"] == "open"]
     if merged:
         pr = merged[-1]
-        status = "done"
-        evidence = (
-            f"{repo_name}#{pr['number']} {pr['title']} merged on {pr['merged_at'][:10]}"
-        )
-    elif open_prs:
+        return "done", f"{named(pr)} merged on {pr['merged_at'][:10]}", pr
+    if open_prs:
         pr = open_prs[-1]
-        status = "in_progress"
-        evidence = f"{repo_name}#{pr['number']} {pr['title']} is open, not merged yet"
-    elif prs:
+        name = named(pr)
+        if done_when != "green":
+            return "in_progress", f"{name} is open, not merged yet", pr
+        if pr.get("draft"):
+            return "in_progress", f"{name} is a draft", pr
+        if pr["number"] not in signals:
+            return "in_progress", f"{name} is open; its checks were not read", pr
+        signal, summary = pr_signal_result(signals[pr["number"]])
+        if signal == "green":
+            return "done", f"{name} is open and ready to land: {summary}", pr
+        if signal == "failing":
+            return "blocked", f"{name} is open with {summary}", pr
+        return "in_progress", f"{name} is open, {summary}", pr
+    if prs:
         pr = prs[-1]
-        status = "in_progress"
-        evidence = (
-            f"{repo_name}#{pr['number']} {pr['title']} was closed without merging"
-        )
-    else:
-        pr = None
-        status = "in_progress"
-        evidence = f"no {repo_name} PR labelled {label} for {release} yet"
+        return "in_progress", f"{named(pr)} was closed without merging", pr
+    which = f"labelled {label}" if label else "with the release in its title"
+    return "in_progress", f"no {repo_name} PR {which} for {release} yet", None
+
+
+def release_test_pr_step_rows(
+    release: str,
+    repo_name: str,
+    label: Optional[str],
+    steps: List[Dict[str, Any]],
+    prs: List[Dict[str, Any]],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+    signals: Optional[Dict[int, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    The misc.release_event rows for one scan of the release test PRs of a repo: one per
+    release portal step that checks release_test_pr (release_test_pr_status), given the
+    CI signal of the open PRs whose checks were read.
+    """
+    minor = fill_step_template("{minor}", release, "")
+    search = f"label%3A{label}" if label else f"in%3Atitle+{minor}"
     details = json.dumps(
         {
             "repo": repo_name,
@@ -1938,29 +2045,35 @@ def release_test_pr_step_rows(
             ],
         }
     )
-    return [
-        {
-            "release": release,
-            "step_id": step["id"],
-            "rc": "",
-            "status": status,
-            "blocking": 0,
-            "evidence_text": evidence,
-            "evidence_url": (
-                pr["html_url"]
-                if pr
-                else f"https://github.com/{repo_name}/pulls?q=is%3Apr+label%3A{label}"
-            ),
-            "check_type": "release_test_pr",
-            "source": "collector",
-            "run_id": run_id,
-            "run_url": run_url,
-            "config_sha": config_sha,
-            "details": details,
-            "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
-        }
-        for step in steps
-    ]
+    rows = []
+    for step in steps:
+        done_when = step.get("check", {}).get("done_when", "merged")
+        status, evidence, pr = release_test_pr_status(
+            release, repo_name, label, done_when, prs, signals or {}
+        )
+        rows.append(
+            {
+                "release": release,
+                "step_id": step["id"],
+                "rc": "",
+                "status": status,
+                "blocking": 0,
+                "evidence_text": evidence,
+                "evidence_url": (
+                    pr["html_url"]
+                    if pr
+                    else f"https://github.com/{repo_name}/pulls?q=is%3Apr+{search}"
+                ),
+                "check_type": "release_test_pr",
+                "source": "collector",
+                "run_id": run_id,
+                "run_url": run_url,
+                "config_sha": config_sha,
+                "details": details,
+                "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            }
+        )
+    return rows
 
 
 def record_release_test_pr_steps(
@@ -1979,10 +2092,10 @@ def record_release_test_pr_steps(
         return
     run_id, run_url = workflow_run_info()
     # one search per distinct check; the steps that share it share its result
-    by_check: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    by_check: Dict[Tuple[str, Optional[str], str], List[Dict[str, Any]]] = {}
     for step in steps:
         check = step["check"]
-        key = (check["repo"], check["label"], check["title_regex"])
+        key = (check["repo"], check.get("label"), check["title_regex"])
         by_check.setdefault(key, []).append(step)
     rows: List[Dict[str, Any]] = []
     for (repo_name, label, title_regex), check_steps in by_check.items():
@@ -1991,6 +2104,12 @@ def record_release_test_pr_steps(
             print(
                 f"{pr['html_url']} ;{pr['title']};{pr['state']};merged_at={pr.get('merged_at')}"
             )
+        # Only a step done when its PR is green needs the CI of the newest open PR.
+        open_prs = [pr["number"] for pr in prs if pr["state"] == "open"]
+        wants_signal = any(s["check"].get("done_when") == "green" for s in check_steps)
+        signals = {}
+        if wants_signal and open_prs:
+            signals[open_prs[-1]] = gh_pr_signal(repo_name, open_prs[-1])
         rows += release_test_pr_step_rows(
             release,
             repo_name,
@@ -2001,6 +2120,7 @@ def record_release_test_pr_steps(
             run_id,
             run_url,
             datetime.now(timezone.utc),
+            signals,
         )
     for row in rows:
         print(f"step {row['step_id']}: {row['status']}: {row['evidence_text']}")
@@ -2016,8 +2136,8 @@ def record_release_test_pr_steps(
 # exists (github_release_exists), the tracker or validation issue is open or closed
 # (github_issue_state), the version on the default branch is past the release
 # (version_bumped), the tracker has no outstanding cherry-pick pull requests
-# (release_tracker_cherry_picks), or an issue has no unchecked checkboxes
-# (issue_checklist).
+# (release_tracker_cherry_picks), an issue has no unchecked checkboxes
+# (issue_checklist), or a workflow succeeded on a tag (tag_workflow_run).
 GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
     "github_release_exists",
@@ -2025,6 +2145,15 @@ GITHUB_STEP_CHECK_TYPES = (
     "version_bumped",
     "release_tracker_cherry_picks",
     "issue_checklist",
+    "tag_workflow_run",
+)
+# The steps scanned for a release after it shipped: the release tag, the GitHub release
+# and its assets, the workflows that run on the tag, and the issues closed on release day.
+SHIPPED_GITHUB_STEP_CHECK_TYPES = (
+    "github_ref_exists",
+    "github_release_exists",
+    "github_issue_state",
+    "tag_workflow_run",
 )
 SIMPLE_GITHUB_STEP_CHECK_TYPES = (
     "github_ref_exists",
@@ -2256,6 +2385,145 @@ def _minor_tuple(version: str) -> Optional[Tuple[int, int]]:
     return (int(match[1]), int(match[2])) if match else None
 
 
+def release_assets_result(
+    check: Dict[str, Any],
+    release: str,
+    branch: str,
+    tag: str,
+    published: Dict[str, Any],
+) -> Tuple[str, str, List[str]]:
+    """
+    Whether a published GitHub release lists every file of the check's `assets` as an
+    uploaded asset, and the Source code (zip) and (tar.gz) archives GitHub generates
+    from the tag. Returns the status, the evidence and the missing files.
+    """
+    assets = published.get("assets", [])
+    uploaded = {a.get("name") for a in assets if a.get("state") == "uploaded"}
+    expected = [fill_step_template(a, release, branch) for a in check["assets"]]
+    missing = [name for name in expected if name not in uploaded]
+    for label, key in (("zip", "zipball_url"), ("tar.gz", "tarball_url")):
+        if not published.get(key):
+            missing.append(f"Source code ({label})")
+    if missing:
+        return "in_progress", f"release {tag} is missing {', '.join(missing)}", missing
+    names = ", ".join(expected)
+    evidence = f"release {tag} has {names} and the Source code (zip, tar.gz) archives"
+    return "done", evidence, missing
+
+
+def gh_tag_workflow_runs(
+    repo_name: str, workflow: str, tag: str
+) -> List[Dict[str, Any]]:
+    """Every run of a workflow whose ref is the tag."""
+    url = (
+        f"https://api.github.com/repos/{repo_name}/actions/workflows/"
+        f"{quote(workflow, safe='')}/runs"
+    )
+    runs: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        params = {"branch": quote(tag, safe=""), "per_page": 100, "page": page}
+        found = cast(Dict[str, Any], fetch_json(url, params))["workflow_runs"]
+        runs.extend(found)
+        if len(found) < 100:
+            return [run for run in runs if run.get("head_branch") == tag]
+        page += 1
+
+
+def tag_workflow_result(
+    check: Dict[str, Any], tag: str, runs: List[Dict[str, Any]]
+) -> Tuple[str, str, str, Dict[str, Any]]:
+    """
+    The state of a workflow on a tag: the newest run of each event that started it (or of
+    each of the check's `events`), ignoring cancelled and skipped runs. Done when each of
+    them succeeded, blocked when one failed, in progress while one is running, todo while
+    there is none (or none yet for one of the events).
+    """
+    newest: Dict[str, Dict[str, Any]] = {}
+    for run in runs:
+        if run.get("conclusion") in ("cancelled", "skipped"):
+            continue
+        current = newest.get(run["event"])
+        if current is None or run["created_at"] > current["created_at"]:
+            newest[run["event"]] = run
+    events = check.get("events") or sorted(newest)
+    workflow = check["workflow"]
+    url = (
+        f"https://github.com/{check['repo']}/actions/workflows/{workflow}"
+        f"?query=branch%3A{quote(tag, safe='')}"
+    )
+    found = [newest[e] for e in events if e in newest]
+    details: Dict[str, Any] = {
+        "tag": tag,
+        "runs": [
+            {
+                "id": run["id"],
+                "event": run["event"],
+                "status": run.get("status"),
+                "conclusion": run.get("conclusion"),
+                "url": run.get("html_url"),
+            }
+            for run in found
+        ],
+    }
+    waiting = [e for e in events if e not in newest]
+    if not events or waiting:
+        what = f" ({', '.join(waiting)})" if waiting else ""
+        return "todo", f"no {workflow} run on {tag} yet{what}", url, details
+    running = [r for r in found if r.get("status") != "completed"]
+    failed = [r for r in found if r not in running and r.get("conclusion") != "success"]
+    summary = ", ".join(
+        f"{r['event']} run {r['id']} {r.get('conclusion') or r.get('status')}"
+        for r in found
+    )
+    evidence = f"{workflow} on {tag}: {summary}"
+    if failed:
+        return "blocked", evidence, failed[0].get("html_url") or url, details
+    if running:
+        return "in_progress", evidence, running[0].get("html_url") or url, details
+    return "done", evidence, found[-1].get("html_url") or url, details
+
+
+def tag_workflow_step_rows(
+    release: str,
+    config: Dict[str, Any],
+    runs_for: Callable[[str, str, str], List[Dict[str, Any]]],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """The misc.release_event rows of the release's tag_workflow_run steps."""
+    rows = []
+    for step in config["steps"]:
+        check = step["check"]
+        if check["type"] != "tag_workflow_run":
+            continue
+        tag = fill_step_template(check["tag"], release, config["branch"])
+        status, evidence, url, details = tag_workflow_result(
+            check, tag, runs_for(check["repo"], check["workflow"], tag)
+        )
+        rows.append(
+            {
+                "release": release,
+                "step_id": step["id"],
+                "rc": "",
+                "status": status,
+                "blocking": 0,
+                "evidence_text": evidence,
+                "evidence_url": url,
+                "check_type": "tag_workflow_run",
+                "source": "collector",
+                "run_id": run_id,
+                "run_url": run_url,
+                "config_sha": config_sha,
+                "details": json.dumps(details),
+                "observed_at": observed_at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            }
+        )
+    return rows
+
+
 def github_step_rows(
     release: str,
     config: Dict[str, Any],
@@ -2329,6 +2597,10 @@ def github_step_rows(
                     evidence = f"release {tag} is published in {check['repo']}"
                     url = published["html_url"]
                     details["published_at"] = published.get("published_at")
+                if published is not None and "assets" in check:
+                    status, evidence, details["missing"] = release_assets_result(
+                        check, release, branch, tag, published
+                    )
             elif ctype == "github_issue_state":
                 issue = issue_for(str(check["issue"]), check["repo"])
                 expect = check["expect"]
@@ -2486,6 +2758,9 @@ def record_github_steps(
     checklist_steps = [
         step for step in steps if step["check"]["type"] == "issue_checklist"
     ]
+    tag_workflow_steps = [
+        step for step in steps if step["check"]["type"] == "tag_workflow_run"
+    ]
     links: Optional[Dict[str, Any]] = None
     issue_repo = config["discovery"]["tracker_issue"]["repo"]
 
@@ -2601,6 +2876,15 @@ def record_github_steps(
             run_url,
             observed_at,
         )
+    rows += tag_workflow_step_rows(
+        release,
+        {**config, "steps": tag_workflow_steps},
+        gh_tag_workflow_runs,
+        os.environ.get("GITHUB_SHA", "0" * 40),
+        run_id,
+        run_url,
+        observed_at,
+    )
     for row in rows:
         suffix = f" {row['rc']}" if row["rc"] else ""
         print(f"step {row['step_id']}{suffix}: {row['status']}: {row['evidence_text']}")

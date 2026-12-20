@@ -35,21 +35,28 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from torchci.greenlight_decisions.loc import _REPO_PATTERN
-from torchci.greenlight_replay.checkout import SCRUBBED_GIT_VARS
-from torchci.greenlight_replay.stack_step import StackContext
-from torchci.greenlight_replay.verdict import (
-    schema_support_violation,
-    verdict_violation,
+from torchci.greenlight_decisions.query import DEFAULT_REPO
+from torchci.greenlight_replay.checkout import (
+    PYTORCH_CHECKOUT_DIRNAME,
+    SCRUBBED_GIT_VARS,
 )
+from torchci.greenlight_replay.policy_declines import (
+    canned_verdict,
+    is_repo_aware,
+    repo_aware_files,
+    require_file,
+    target_substitutions,
+)
+from torchci.greenlight_replay.stack_step import StackContext
+from torchci.greenlight_replay.verdict import schema_support_violation
 from torchci.greenlight_replay.workflow import (
     claude_args,
     diff_caps,
+    diff_file_cap,
     load,
     prompt,
     review_budgets,
@@ -112,6 +119,9 @@ class Policy:
     ``stack_context`` says which stack context each replay gets: the one the workflow's
     stack step collects, by the :mod:`.stack_step` pin it digests to, and none without
     the step.
+
+    ``repo_aware`` and the two fields after ``max_diff_files`` are :mod:`.policy_declines`'
+    subject; ``max_diff_files`` is None for a size gate without a file cap.
     """
 
     root: Path
@@ -127,6 +137,10 @@ class Policy:
     effort: str
     tools: str
     stack_context: StackContext = StackContext.NONE
+    repo_aware: bool = False
+    max_diff_files: int | None = None
+    stage_policy_script: Path | None = None
+    no_policy_verdict: dict[str, str] | None = None
 
 
 def materialize(ref: str, workdir: Path, *, repo: str = DEFAULT_POLICY_REPO) -> Policy:
@@ -150,7 +164,7 @@ def materialize(ref: str, workdir: Path, *, repo: str = DEFAULT_POLICY_REPO) -> 
     model, effort, tools = claude_args(document, workflow_path)
     max_lines, max_bytes = diff_caps(document, workflow_path)
     hooks_dir = root / HOOKS_RELPATH
-    schema_path = _require_file(hooks_dir / SCHEMA_FILENAME)
+    schema_path = require_file(hooks_dir / SCHEMA_FILENAME)
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     # Once per sweep, before anything is spent. An unsupported keyword is a property
     # of the policy, identical for every pull request in the corpus, so discovering it
@@ -161,26 +175,45 @@ def materialize(ref: str, workdir: Path, *, repo: str = DEFAULT_POLICY_REPO) -> 
         raise ValueError(f"{schema_path}: {unsupported}")
     context = stack_context(document, workflow_path)
     logger.info("stack context is %s for %s", context.value, ref)
+    template = prompt(document, workflow_path)
+    repo_aware = is_repo_aware(template)
+    stage_script, no_policy = (
+        repo_aware_files(document, workflow_path, hooks_dir, schema)
+        if repo_aware
+        else (None, None)
+    )
 
     return Policy(
         root=root,
-        prompt_template=prompt(document, workflow_path),
+        prompt_template=template,
         max_diff_lines=max_lines,
         max_diff_bytes=max_bytes,
         review_budget_minutes=review_budgets(document, workflow_path),
-        too_large_verdict=_too_large_verdict(hooks_dir / TOO_LARGE_FILENAME, schema),
+        too_large_verdict=canned_verdict(hooks_dir / TOO_LARGE_FILENAME, schema),
         schema_path=schema_path,
-        sanitize_script=_require_file(hooks_dir / SANITIZE_FILENAME),
+        sanitize_script=require_file(hooks_dir / SANITIZE_FILENAME),
         hooks_dir=hooks_dir,
         model=model,
         effort=effort,
         tools=tools,
         stack_context=context,
+        repo_aware=repo_aware,
+        max_diff_files=diff_file_cap(document, workflow_path),
+        stage_policy_script=stage_script,
+        no_policy_verdict=no_policy,
     )
 
 
-def render_prompt(policy: Policy, pr_number: int, head_sha: str) -> str:
-    """Resolve the two dispatch-input interpolations the prompt template carries.
+def render_prompt(
+    policy: Policy,
+    pr_number: int,
+    head_sha: str,
+    *,
+    repo: str = DEFAULT_REPO,
+    checkout_dirname: str = PYTORCH_CHECKOUT_DIRNAME,
+) -> str:
+    """Resolve the dispatch inputs a legacy prompt names and the ``target`` outputs a
+    repo-aware one does.
 
     Any other ``${{ ... }}`` aborts. An unresolved interpolation is not a crash, it is
     a successful-looking run: the reviewer is told it is reviewing PR
@@ -190,6 +223,7 @@ def render_prompt(policy: Policy, pr_number: int, head_sha: str) -> str:
     substitutions = {
         PR_NUMBER_EXPR: str(pr_number),
         HEAD_SHA_EXPR: head_sha,
+        **target_substitutions(repo, pr_number, head_sha, checkout_dirname),
     }
     unresolved: list[str] = []
 
@@ -349,9 +383,6 @@ def _git(argv: list[str], *, cwd: Path, ceiling: Path) -> None:
     into whatever ``GIT_DIR`` names -- on this machine, potentially the operator's own
     test-infra checkout -- after which ``git archive FETCH_HEAD`` would build the
     policy tree out of that repository rather than the mirror.
-
-    The list of variables to scrub is ``checkout.py``'s, imported rather than
-    restated -- which names redirect git is one rule for this package.
     """
     completed = subprocess.run(
         ["git", *argv],
@@ -367,30 +398,3 @@ def _git(argv: list[str], *, cwd: Path, ceiling: Path) -> None:
             f"{shlex.join(['git', *argv])} exited {completed.returncode}: "
             f"{stderr[:400]}"
         )
-
-
-def _too_large_verdict(path: Path, schema: Mapping[str, Any]) -> dict[str, str]:
-    """The canned decline, read from the tree and held to the tree's own schema.
-
-    Validated rather than merely shape-checked because this verdict is emitted with no
-    model ever running, so nothing downstream re-checks it. A policy PR that mistyped
-    ``status`` would have every oversized pull request land a blank ``new_decision`` --
-    the emit layer drops a status outside LAND/NO_LAND -- and nothing would say why.
-
-    The schema comes from the materialized tree, so a policy PR that widens the reason
-    enum widens what its own canned verdict may say.
-    """
-    _require_file(path)
-    verdict = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(verdict, dict):
-        raise ValueError(f"{path} did not parse as an object")
-    violation = verdict_violation(schema, verdict)
-    if violation:
-        raise ValueError(f"{path}: {violation}")
-    return dict(verdict)
-
-
-def _require_file(path: Path) -> Path:
-    if not path.is_file():
-        raise FileNotFoundError(f"policy tree has no {path}")
-    return path

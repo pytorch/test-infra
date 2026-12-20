@@ -101,11 +101,23 @@ open items of the milestone (step 3.1) and the open cherry-picks of the tracker 
 the final RC this way. A step its collector has not recorded, like a `manual_link` step, is not
 flagged, so it does not stay red for good.
 
+**A release is Released once its release day and post-release are over**: the step that
+checks the `v{version}` tag is done, and so is every step of the tag step's phase and the
+phases after it (release day and post-release), except informational steps and steps whose
+window closes at GA, which nothing checks after GA. The tag alone does not release it: until
+then the board shows it in the release-day or post-release phase, and the collectors keep
+checking those steps (the docs, the announcement, the get-started page, Docker Hub, the
+tracker issue). Steps of the earlier phases left open do not hold it back. 2.15.0 shipped
+before steps 4.10 to 4.16 existed and removes them.
+
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
-(its `cancels_release` step is done), Released (the step that checks the `v{version}` tag is
-done) or done (every step that is not informational is done, an `rc_scoped` one at the newest
-RC), the daily collectors (`github_analyze.py --in-flight`, `dev_discuss_scan.py`,
-`nightly_scan.py` and `triton_scan.py`) skip it, whether or not its milestone is still open.
+(its `cancels_release` step is done), Released (above) or done (every step that is not
+informational is done, an `rc_scoped` one at the newest RC), the daily collectors
+(`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py` and
+`triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
+`dev_discuss_scan.py` keeps a release that has a config file in flight after its tag, for the
+GA announcement (4.7). The nightly collector continues checking an unfinished release-channel
+validation (steps 4.17 and 4.18) after the GA tag.
 They read the state from `misc.release_event` as the board does (`finished_releases` in
 `tools/analytics/github_analyze.py`); a local run without ClickHouse credentials, or a run that
 cannot read the state, scans the release as before.
@@ -123,11 +135,12 @@ cannot read the state, scans the release as before.
 | `milestone_prs_on_branch` | `repo`, `milestone` | every closed PR of the milestone that landed on main after the branch cut is on the release branch (below) |
 | `reverts_missing_from_branch` | `repo`, `branch` | no revert on main is missing from the release branch (below) |
 | `release_only_changes` | `repo`, `title_regex` | a pull request into the release branch whose title matches `title_regex` is merged (below) |
-| `release_test_pr` | `repo`, `label`, `title_regex` | a pull request of `repo` labelled `label` whose title matches `title_regex` is merged (below) |
+| `release_test_pr` | `repo`, `title_regex`, optional `label` and `done_when` (`merged` or `green`) | a pull request of `repo` (labelled `label`, when set) whose title matches `title_regex` is merged, or with `done_when: green`, is open with every check passed (below) |
 | `github_ref_exists` | `repos`, `ref`, `kind` (`branch` or `tag`) | the ref exists in every repo |
-| `github_release_exists` | `repo`, `tag` | a non-draft GitHub Release exists for the exact tag |
-| `github_workflow_run` | `repo`, `workflow`, `ref` | the latest run on the ref succeeded |
-| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types` | every expected artifact is present; the detail is in the artifact matrix |
+| `github_release_exists` | `repo`, `tag`, `assets` (optional) | a non-draft GitHub Release exists for the exact tag; with `assets`, it lists each named file as an uploaded asset, and the Source code (zip) and (tar.gz) archives |
+| `tag_workflow_run` | `repo`, `workflow`, `tag`, `events` (optional) | the newest run of `workflow` on the tag for each of `events` (default: every event that ran it) succeeded (below) |
+| `github_workflow_run` | `repo`, `workflow`, `ref`, optional `channel` (`test`, `release`) and `use_only_dl_pytorch_org` (with `channel: release`) | the latest run on the ref succeeded; with `channel`, the latest Validate binaries run for that channel (below) |
+| `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `require_sha256` (below) | every expected artifact is present; the detail is in the artifact matrix |
 | `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
@@ -142,14 +155,25 @@ cannot read the state, scans the release as before.
 A new check type needs a collector implementation, an entry in `CHECK_TYPES` in the
 validator, and a row here.
 
-`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped` and
-`issue_checklist` are collected by `record_github_steps` in
-`tools/analytics/github_analyze.py`, part of the daily in-flight scan. A
+`github_ref_exists`, `github_release_exists`, `github_issue_state`, `version_bumped`,
+`issue_checklist` and `tag_workflow_run` are collected by `record_github_steps` in
+`tools/analytics/github_analyze.py`, part of the daily in-flight scan. The tag, release,
+issue and `tag_workflow_run` steps of the latest shipped release of each release line are
+scanned too, since they finish on or after release day. A
 `github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
 `{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
 `repo`; its evidence links to the issue, which is also where HUD takes the release's
 tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
 so a bare tag does not satisfy the check.
+
+On release day, step 4.13 checks `create_release.yml` on the `v<version>` tag: the run of
+the tag push, which builds the source distributions, and the run that publishing the GitHub
+release starts, which uploads them to it. Each must succeed; a cancelled or skipped run is
+ignored, and a re-run replaces a failed one. Step 4.14 checks the result: the GitHub
+release lists `pytorch-v<version>.tar.gz` and `torch-<version>.tar.gz` as uploaded assets,
+next to the Source code archives GitHub generates for the tag. The two can differ: for
+2.15.0 both `create_release.yml` runs failed and the source distributions were uploaded by
+hand, so 4.14 is done and 4.13 is blocked.
 
 The release notes are tracked by the review issue in meta-pytorch/torch-release-notes
 (`{release_notes_issue}`, e.g. `[2.16.0] Release notes review`, labelled
@@ -229,15 +253,21 @@ merged, and in progress until then (the evidence says whether the PR is open, cl
 not there yet). `--release X.Y.Z --release-only-changes` runs the scan for one release, with
 `--write-to-clickhouse` to record it.
 
-`release_test_pr` (step 2.13, minor releases) is checked by the same scan, once the release
-branch is cut. It looks for the pull request that points another repo's CI at the release
-candidate: for tutorials, the PR that pins `torch==X.Y.0` from the test channel in the nightly
-tutorials build, like pytorch/tutorials#4008 for 2.16. It is found by its label (`release-test`)
-and its title (`title_regex`, where `{minor}` and `{version}` match literally; the step's
-pattern matches `2.16` and `2.16.0` but not `2.160` or `2.16.1`). The step is done once the PR is merged, as
-the nightly tutorials build then runs against the RC, and in progress until then; the evidence
-links the PR and says whether it is open, closed unmerged, or not there yet. It sits next to
-the docs build of the RC (2.12). `--release X.Y.Z --release-test-pr` runs it for one release.
+`release_test_pr` (steps 2.13, 4.15 and 4.16, minor releases) is checked by the same scan, once
+the release branch is cut. Step 2.13 looks for the pull request that points another repo's CI at
+the release candidate: for tutorials, the PR that pins `torch==X.Y.0` from the test channel in the
+nightly tutorials build, like pytorch/tutorials#4008 for 2.16. It is found by its label
+(`release-test`) and its title (`title_regex`, where `{minor}` and `{version}` match literally;
+the step's pattern matches `2.16` and `2.16.0` but not `2.160` or `2.16.1`). The step has
+`done_when: green`: it is done once the PR is open, not a draft, and every check run and commit
+status on its head commit passed (success, neutral or skipped), so the RC is tested and the PR is
+ready to land; it is blocked while a check fails, and in progress while one runs (a merged PR is
+done too). Step 4.15 checks the same PR without `done_when`, so it is done once the PR is merged.
+Step 4.16 checks that tutorials moved to the released binaries, like pytorch/tutorials#3959 for
+2.14; those PRs carry no label, so a check without `label` finds them with a GitHub title search
+for the release's minor version, filtered by `title_regex`. A move pushed to tutorials without a
+PR (as for 2.15) is not found. The evidence links the PR and says whether it is open, closed
+unmerged, or not there yet. `--release X.Y.Z --release-test-pr` runs the three for one release.
 
 `reverts_missing_from_branch` is only meaningful between the branch cut and the release, so
 its step has a `window` (below). It finds the reverts on main that are not on the release
@@ -288,6 +318,34 @@ The step is in progress while that run is going, blocked when it failed, in prog
 green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`site`) of
 `docs_repo` (`pytorch/docs`), and done when both hold.
 
+Step 4.1 is done when the promoted wheels and libtorch archives are listed on
+download.pytorch.org (an `index_listing` check, like step 2.4 for the test channel).
+Steps 4.17 and 4.18 validate them. After the release-day stable version update, dispatch
+Validate binaries on the test-infra release branch with `channel=release` and `os=all`.
+Leave `version` empty and `torchonly`, `include-torchaudio`, `use-wheel-variants` and
+`use-extra-index-url` set to `false`.
+
+- Step 4.17 needs a run with `use-only-dl-pytorch-org=true`, which installs everything
+  from download.pytorch.org. Dispatch it after promotion (step 4.1).
+- Step 4.18 needs a run with `use-only-dl-pytorch-org=false`, which installs the stable
+  CUDA Linux, the CPU Windows and macOS, and the aarch64 wheels from PyPI. Dispatch it
+  after the PyPI upload (step 4.2).
+
+The check's `use_only_dl_pytorch_org` (release channel only) selects the run; a check
+without it accepts either.
+The collector uses the newest completed run whose title records those inputs and whose
+dispatch commit declares the expected `CURRENT_STABLE_VERSION`. On `release/2.16`, the
+matrix generator checks out the release branch when its job runs. A queued run or rerun
+can therefore use version settings changed after dispatch.
+
+PyTorch 2.15.0 keeps its original listing check and has no steps 4.17 and 4.18. The 2.15.1
+release was cancelled.
+[Release announcement](https://dev-discuss.pytorch.org/t/no-pytorch-2-15-1-release/3536)
+
+Steps 2.5 and 3.4 use `channel=test`,
+which includes older Validate binaries runs whose titles have no channel.
+[Validate binaries workflow](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml)
+
 A **blocked** step is the red flag: the collector writes it with the blocking flag, the board
 counts it in the blocking steps, shows the row in red and shows the release as blocked. A step
 with `blocks_until_branch_cut: true` (needs `types: [minor]`; steps 1.4 and 1.5) stops being
@@ -323,16 +381,19 @@ while the branch exists without it.
 `url_exists` is checked by `tools/analytics/url_exists_scan.py` in the daily workflow for
 every configured release, including releases after GA. It follows redirects and checks for
 HTTP 200; `contains` also requires the rendered text in the response body. The get-started
-step starts one calendar day after the GitHub release is published, and stops being checked
-when a newer configured release ships. A previously completed step is not rechecked. A
+step (4.9) starts on the day the GitHub release is published, and stops being checked when a
+newer configured release ships. Step 4.3 is done once test-infra main declares the release as
+`CURRENT_STABLE_VERSION` in `tools/scripts/generate_binary_build_matrix.py`, which the
+go-live PR sets (pytorch/test-infra#9820 for 2.16.0). A previously completed step is not rechecked. A
 timeout or server error writes no row, preserving the prior state. Informational checks
 are skipped. Step 2.12 is informational until the docs team supplies an RC-specific
 signal: the current preview URL cannot establish which RC's docs were built.
 
-Step 4.6 applies only to minor releases and uses `manual_link` for docs-team confirmation
-that GA docs are published and the stable documentation points to the release. A versioned
-docs page can answer 200 before GA, so its availability does not establish publication.
-Patch releases share the minor's docs URL and do not include this step.
+Step 4.6 applies only to minor releases. `url_exists` checks the stable documentation page's
+redirect to the release minor (`url=../<major>.<minor>/index.html`). A versioned docs page can
+answer 200 before GA, so its availability does not establish publication. The release-tag check
+is its dependency, so this redirect is not evaluated before the release exists. Patch releases
+share the minor's docs URL and do not include this step.
 
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
@@ -343,7 +404,8 @@ proposed rows without ClickHouse credentials.
 Daily for configured releases with open milestones, including those that have shipped.
 Each daily run regenerates expectations from a PyTorch checkout at the newest RC tag,
 or at the GA tag once it exists. This collector covers torch wheels, libtorch archives,
-RC Docker images in GitHub Container Registry, and promoted pytorch/pytorch Docker images.
+RC and GA Docker images in GitHub Container Registry, and the pytorch/pytorch Docker Hub
+images.
 It records individual artifacts in
 `misc.release_artifact_observation` and step status in `misc.release_event`.
 
@@ -353,12 +415,27 @@ installation-selector URLs and planned extraction builds. The selector generator
 test URLs for the current candidate. Release-channel exclusions come from
 `release_package_vars` in `release/release_versions.sh`; PyPI uses the staging workflow's
 platform selection and the release's archived default CUDA choice (or the configured
-default for the current candidate/stable release). RC Docker expectations use the test
-rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
-Container Registry package. Docker Hub expectations use the release rows and the promotion
-workflow's CPU exclusion, independently of libtorch. Each matrix must target the release's
+default for the current candidate/stable release). RC Docker expectations (step 2.17) use the
+test rows of test-infra's Docker matrix and inspect the public `pytorch/pytorch-test` GitHub
+Container Registry package. GA Docker expectations (step 4.4) use the release rows and
+inspect the public `pytorch/pytorch` package, which `docker-release.yml` pushes on the GA
+tag. Docker Hub expectations (step 4.19) use the same release rows without the CPU image,
+which `release-docker.yml` does not copy from GitHub Container Registry to Docker Hub,
+independently of libtorch. The GA images are built from the GA tag, so steps 4.4 and 4.19
+are not collected against an RC before the tag exists. 2.15.0 and 2.15.1 predate the split:
+their step 4.4 keeps the Docker Hub check and they have no step 4.19. Each matrix must target the release's
 configured candidate or stable version; otherwise the check leaves prior observations
 unchanged until the publishing policy is updated.
+
+Step 4.12 sets `require_sha256: true` on the release channel's download.pytorch.org
+wheels. It is `done` when every expected torch wheel is listed in
+`https://download.pytorch.org/whl/torch/` with a `#sha256=` fragment, which
+`release-post-promotion.yml` fills in after promotion. The event details list the wheels
+without one and the expected wheels that are not listed. The same scan records the
+release wheels and libtorch archives in `misc.release_artifact_observation` once per run,
+for step 4.1, which lists the same files. The collector
+also records the number of missing wheels and archives in the 4.12 event. It keeps scanning
+while that snapshot is incomplete, even when every wheel has a checksum.
 
 Artifacts are identified by source, channel, package, project, accelerator, Python, OS,
 architecture and variant. Expected files absent from a successful listing/check are
@@ -404,8 +481,8 @@ disappear from both rows and counts, including when a manual collection reuses a
 
 Scheduled collection stops when the milestone closes, the release is cancelled, or all
 applicable release-channel `index_listing` checks have recorded `done` after GA. A GA tag
-alone does not stop collection: download.pytorch.org, PyPI and Docker Hub publication must
-still be checked. Target discovery and explicit writing commands enforce this rule using
+alone does not stop collection: download.pytorch.org, PyPI, GitHub Container Registry and
+Docker Hub publication must still be checked. Target discovery and explicit writing commands enforce this rule using
 the existing release-state reader. If completion state cannot be read, a writing run stops
 without collecting or writing data. Collected history is retained; no new configuration
 snapshot mechanism is introduced. Explicit dry runs remain available for historical releases.

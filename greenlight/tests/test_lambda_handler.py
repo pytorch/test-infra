@@ -4,25 +4,27 @@ import base64
 import importlib
 import json
 import logging
+import math
 import os
-import secrets
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from greenlight import cli, discovery, lambda_handler, repo_scan
+from greenlight import cli, discovery, lambda_handler, lambda_state, repo_scan
 from greenlight.config import Config
-from greenlight.constants import FINGERPRINT_QUIET
 from greenlight.exit_codes import EXIT_OK
+from greenlight.guards import ScanDeadline
 from greenlight.merge_authz import MergeRulesSnapshot, compile_rule
 from greenlight.quota import QuotaGuard, RateLimitActiveError
-from greenlight.scan_memory import FingerprintCache, ScanMemory
-from greenlight.scan_store import DiscoveryRecord, EligibilityRecord, MemoryScanStore
+from greenlight.scan_memory import ScanMemory
+from greenlight.scan_store import DiscoveryRecord, EligibilityRecord, MemoryScanStore, StackFallbackRecord
 from greenlight.snapshot_cache import SnapshotCache, deserialize_merge_rules, serialize_merge_rules
+from tests.test_lambda_state import big_memory
 
 _PEM = "-----BEGIN RSA PRIVATE KEY-----\nline-one\nline-two\n-----END RSA PRIVATE KEY-----\n"
 _PEM_B64 = base64.b64encode(_PEM.encode("utf-8")).decode("ascii")
@@ -40,7 +42,7 @@ _MAX_ENV = lambda_handler._MAX_DISPATCHES_ENV
 _WORKERS_ENV = lambda_handler._MAX_WORKERS_ENV
 _TTL_ENV = lambda_handler._DISCOVERY_TTL_ENV
 # Pinned, not derived from the handler's constants: the default cap exists to keep a cold-start scan
-# inside the 300s Lambda timeout, so raising it must be a deliberate two-place edit.
+# inside the Lambda timeout, so raising it must be a deliberate two-place edit.
 _DEFAULT_MAX = 30
 _EXPECTED_PERMISSIONS = {"actions": "write", "pull_requests": "write", "contents": "read", "members": "read"}
 _SNAPSHOT = MergeRulesSnapshot(frozenset({"alice"}), (compile_rule("core", ("*",), frozenset({"alice"})),))
@@ -49,6 +51,16 @@ _TTL = Config().merge_rules_ttl_seconds
 
 def _worker(repo: object = _PRIMARY) -> dict[str, object]:
     return {"greenlight_worker": True, "repo": repo}
+
+
+class _Context:
+    """A Lambda context whose ``get_remaining_time_in_millis`` returns ``millis``."""
+
+    def __init__(self, millis: object) -> None:
+        self.millis = millis
+
+    def get_remaining_time_in_millis(self) -> object:
+        return self.millis
 
 
 class _Scan:
@@ -406,11 +418,35 @@ def test_worker_scan_arguments_match_the_cli_review_path(fakes, monkeypatch):
 
     lambda_handler.handler(_worker(), object())
 
-    worker_only = {"eligibility_caches", "memories", "build_github", "build_eligibility_github", "on_memory_checkpoint"}
+    worker_only = {
+        "eligibility_caches",
+        "memories",
+        "build_github",
+        "build_eligibility_github",
+        "on_memory_checkpoint",
+        "stack_resolver",
+        "deadline",
+        "on_eligibility_checkpoint",
+        "on_progress_checkpoint",
+    }
     cli_kwargs = {k: v for k, v in captured[0].keywords.items() if k not in worker_only}
     worker_kwargs = {k: v for k, v in fakes.scan.kwargs.items() if k not in worker_only}
     assert captured[0].func is repo_scan.scan_repo
     assert worker_kwargs == cli_kwargs
+
+
+def test_worker_scan_shares_the_native_stack_fallback_through_the_table(fakes):
+    fakes.store.save_stack_fallback(StackFallbackRecord("head_list", time.time() + 600))
+    lambda_handler.handler(_worker(), object())
+
+    resolver = fakes.scan.kwargs["stack_resolver"]
+    requester = MagicMock()
+    requester.requestJsonAndCheck.return_value = ({}, [{"number": 7, "stack": {"base": {"ref": "main"}}}])
+    pr = SimpleNamespace(raw_data={"head": {"label": "pytorch:part-2", "ref": "part-2"}})
+
+    assert resolver.trunk(SimpleNamespace(requester=requester), _PRIMARY, 7, pr) == "main"
+    requester.graphql_query.assert_not_called()
+    assert requester.requestJsonAndCheck.call_args.kwargs["parameters"]["head"] == "pytorch:part-2"
 
 
 @pytest.mark.parametrize(
@@ -465,7 +501,15 @@ def test_worker_skips_a_repo_leased_by_another_worker(fakes):
     assert fakes.store.leases([_PRIMARY])[_PRIMARY].expires_at > time.time()
 
 
-def test_worker_lease_outlives_the_function_timeout(fakes):
+@pytest.mark.parametrize(
+    ("context", "duration"),
+    [
+        pytest.param(_Context(600_000), 630.0, id="remaining-time"),
+        pytest.param(_Context(299_500.5), 329.5005, id="float-millis"),
+        pytest.param(object(), 330.0, id="no-remaining-time"),
+    ],
+)
+def test_worker_lease_outlives_the_function_timeout(fakes, context, duration):
     durations: list[float] = []
     real = fakes.store.acquire_lease
 
@@ -476,9 +520,79 @@ def test_worker_lease_outlives_the_function_timeout(fakes):
 
     fakes.store.acquire_lease = acquire
 
-    lambda_handler.handler(_worker(), object())
+    lambda_handler.handler(_worker(), context)
 
-    assert durations == [330.0]
+    assert durations == [pytest.approx(duration)]
+
+
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [
+        pytest.param(_Context(123_456), 123.456, id="int-millis"),
+        pytest.param(_Context(1_500.5), 1.5005, id="float-millis"),
+        pytest.param(_Context(0), 0.0, id="zero"),
+        pytest.param(object(), None, id="plain-object"),
+        pytest.param(SimpleNamespace(get_remaining_time_in_millis=5_000), None, id="not-callable"),
+        pytest.param(_Context(True), None, id="bool"),
+        pytest.param(_Context(math.nan), None, id="nan"),
+        pytest.param(_Context(math.inf), None, id="inf"),
+        pytest.param(_Context(-1), None, id="negative"),
+        pytest.param(_Context("5000"), None, id="string"),
+        pytest.param(_Context(None), None, id="none"),
+    ],
+)
+def test_remaining_seconds_reads_only_a_usable_remaining_time(context, expected):
+    assert lambda_handler._remaining_seconds(context) == expected
+
+
+def test_worker_without_a_usable_remaining_time_warns_and_runs_with_no_deadline(fakes, caplog):
+    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_handler"):
+        lambda_handler.handler(_worker(), object())
+
+    assert fakes.scan.kwargs["deadline"] is None
+    [record] = [r for r in caplog.records if "remaining time" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert _PRIMARY in record.getMessage()
+    assert "330s lease" in record.getMessage()
+    assert "no soft deadline" in record.getMessage()
+
+
+def test_worker_with_a_remaining_time_does_not_warn(fakes, caplog):
+    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_handler"):
+        lambda_handler.handler(_worker(), _Context(600_000))
+
+    assert "remaining time" not in caplog.text
+    assert isinstance(fakes.scan.kwargs["deadline"], ScanDeadline)
+
+
+def test_worker_samples_the_lease_and_the_deadline_after_a_slow_latch_read(fakes, monkeypatch):
+    clock = SimpleNamespace(wall=1_000.0, mono=50.0)
+    monkeypatch.setattr(lambda_handler, "time", SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono))
+
+    def slow_tripped_until() -> float:
+        clock.wall += 35.0
+        clock.mono += 35.0
+        return 0.0
+
+    started = clock.mono
+    context = SimpleNamespace(get_remaining_time_in_millis=lambda: 600_000 - (clock.mono - started) * 1000)
+    fakes.store.tripped_until = slow_tripped_until
+    leases: list[tuple[float, float]] = []
+    real = fakes.store.acquire_lease
+
+    def acquire(repo: str, owner: str, *, now: float, duration: float) -> bool:
+        leases.append((now, duration))
+        acquired: bool = real(repo, owner, now=now, duration=duration)
+        return acquired
+
+    fakes.store.acquire_lease = acquire
+
+    assert lambda_handler.handler(_worker(), context) == {"status": "ok", "repo": _PRIMARY}
+
+    assert leases == [(1_035.0, 595.0)]
+    deadline = fakes.scan.kwargs["deadline"]
+    assert deadline == ScanDeadline.from_remaining(565.0, start=85.0)
+    assert (deadline.scan_at, deadline.dispatch_at, deadline.hard_at) == (85.0 + 490.0, 85.0 + 525.0, 85.0 + 565.0)
 
 
 def test_worker_releases_the_lease_when_the_scan_fails(fakes):
@@ -560,29 +674,222 @@ def test_worker_memory_checkpoint_saves_before_the_scan_ends(fakes):
         lambda_handler.handler(_worker(), object())
 
 
-def _big_memory(count: int) -> ScanMemory:
-    memory = ScanMemory()
-    now = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
-    numbers = range(1, count + 1)
-    heads = {number: secrets.token_hex(20) for number in numbers}
-    tick = FingerprintCache(
-        memory,
-        reuse=False,
-        authorized_logins=frozenset({"alice"}),
-        updated_at=dict.fromkeys(numbers, now - FINGERPRINT_QUIET - timedelta(minutes=1)),
-        head_sha=heads,
-        now=now,
+def test_worker_memory_checkpoint_failure_propagates(fakes):
+    def save(repo: str, data: bytes, *, now: float) -> None:
+        raise OSError("table unavailable")
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        fakes.store.save_memory = save
+        with pytest.raises(OSError, match="table unavailable"):
+            kwargs["on_memory_checkpoint"](kwargs["memories"][_PRIMARY])
+        del fakes.store.save_memory
+
+    fakes.scan.hook = hook
+
+    assert lambda_handler.handler(_worker(), object())["status"] == "ok"
+
+
+class _MemorySaves:
+    """Records each ``save_memory`` the store is asked for; the first ``failures`` of them raise."""
+
+    def __init__(self, store: MemoryScanStore, failures: int = 0) -> None:
+        self.store, self.failures, self.real = store, failures, store.save_memory
+        self.attempts: list[bytes] = []
+        store.save_memory = self  # type: ignore[method-assign]
+
+    def __call__(self, repo: str, data: bytes, *, now: float) -> None:
+        self.attempts.append(data)
+        if len(self.attempts) <= self.failures:
+            raise OSError("throttled")
+        self.real(repo, data, now=now)
+
+    def saved(self) -> ScanMemory:
+        data = self.store.load_memory(_PRIMARY, now=time.time())
+        assert data is not None
+        return ScanMemory.from_bytes(data)
+
+
+_MARK = datetime(2026, 5, 6, 7, 8, 9)
+
+
+@pytest.mark.parametrize("context", [object(), _Context(600_000)], ids=["no-deadline", "deadline"])
+@pytest.mark.parametrize("mark", [None, _MARK], ids=["unmarked", "marked"])
+def test_worker_progress_checkpoint_saves_the_memory_mid_tick(fakes, context, mark):
+    saves = _MemorySaves(fakes.store)
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        memory = kwargs["memories"][_PRIMARY]
+        memory.last_settings_etag = "mid-tick"
+        kwargs["on_progress_checkpoint"](memory, mark_full_tick_at=mark)
+        assert len(saves.attempts) == 1
+        saved = saves.saved()
+        assert saved.last_settings_etag == "mid-tick"
+        assert saved._last_full_tick_started == mark
+        assert memory._last_full_tick_started is None
+        raise RuntimeError("after the checkpoint")
+
+    fakes.scan.hook = hook
+
+    with pytest.raises(RuntimeError, match="after the checkpoint"):
+        lambda_handler.handler(_worker(), context)
+
+
+def test_worker_progress_checkpoint_of_an_oversized_memory_keeps_the_ticks_fingerprints(fakes):
+    fakes.store.save_memory(_PRIMARY, big_memory(6000).to_bytes(), now=time.time())
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        memory = kwargs["memories"][_PRIMARY]
+        kwargs["on_progress_checkpoint"](memory)
+        data = fakes.store.load_memory(_PRIMARY, now=time.time())
+        assert data is not None
+        assert ScanMemory.from_bytes(data)._fingerprints == {}
+        assert len(memory._fingerprints) == 6000
+
+    fakes.scan.hook = hook
+
+    lambda_handler.handler(_worker(), _Context(600_000))
+
+
+def test_worker_progress_checkpoint_saves_past_the_dispatch_cutoff(fakes):
+    saves = _MemorySaves(fakes.store)
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        assert kwargs["deadline"].dispatch_expired()
+        kwargs["on_progress_checkpoint"](kwargs["memories"][_PRIMARY], mark_full_tick_at=_MARK)
+        assert len(saves.attempts) == 1
+        assert saves.saved()._last_full_tick_started == _MARK
+
+    fakes.scan.hook = hook
+
+    lambda_handler.handler(_worker(), _Context(0))
+
+    assert len(saves.attempts) == 2
+    assert saves.saved()._last_full_tick_started is None
+
+
+def test_worker_progress_checkpoint_failure_is_logged_and_the_scan_goes_on(fakes, caplog):
+    saves = _MemorySaves(fakes.store, failures=1)
+    reached: list[str] = []
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        kwargs["on_progress_checkpoint"](kwargs["memories"][_PRIMARY])
+        reached.append("after")
+
+    fakes.scan.hook = hook
+
+    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_handler"):
+        assert lambda_handler.handler(_worker(), _Context(600_000))["status"] == "ok"
+
+    assert reached == ["after"]
+    [record] = [r for r in caplog.records if "checkpoint the scan memory" in r.getMessage()]
+    assert _PRIMARY in record.getMessage()
+    assert record.exc_info is not None
+    assert "throttled" in caplog.text
+    assert len(saves.attempts) == 2
+    assert saves.attempts[0] == saves.attempts[1]
+
+
+def test_worker_final_save_skips_a_memory_unchanged_since_its_checkpoint(fakes):
+    saves = _MemorySaves(fakes.store)
+    fakes.scan.hook = lambda config, kwargs: kwargs["on_progress_checkpoint"](kwargs["memories"][_PRIMARY])
+
+    lambda_handler.handler(_worker(), _Context(600_000))
+
+    assert len(saves.attempts) == 1
+
+
+def test_worker_final_save_writes_a_memory_changed_since_its_checkpoint(fakes):
+    saves = _MemorySaves(fakes.store)
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        memory = kwargs["memories"][_PRIMARY]
+        kwargs["on_progress_checkpoint"](memory)
+        memory.last_settings_etag = "changed"
+
+    fakes.scan.hook = hook
+
+    lambda_handler.handler(_worker(), _Context(600_000))
+
+    assert len(saves.attempts) == 2
+    assert saves.saved().last_settings_etag == "changed"
+
+
+def test_worker_final_save_after_a_marked_checkpoint_writes_the_memory_as_it_is(fakes):
+    saves = _MemorySaves(fakes.store)
+    fakes.scan.hook = lambda config, kwargs: kwargs["on_progress_checkpoint"](
+        kwargs["memories"][_PRIMARY], mark_full_tick_at=_MARK
     )
-    for number in numbers:
-        tick.store(number, (heads[number], secrets.token_hex(32)))
-    tick.commit()
-    return memory
+
+    lambda_handler.handler(_worker(), _Context(600_000))
+
+    assert len(saves.attempts) == 2
+    assert saves.saved()._last_full_tick_started is None
+
+
+def test_worker_eligibility_checkpoint_saves_a_fresher_snapshot_once(fakes):
+    record = _store_eligibility(fakes, fetched_at=time.time() - 100)
+    saves: list[EligibilityRecord] = []
+    real = fakes.store.save_eligibility
+
+    def save(repo: str, rec: EligibilityRecord) -> None:
+        saves.append(rec)
+        real(repo, rec)
+
+    fakes.store.save_eligibility = save
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        kwargs["eligibility_caches"][(_PRIMARY, "merge_rules", "write")].seed(_SNAPSHOT, record.fetched_at + 60)
+        kwargs["on_eligibility_checkpoint"]()
+        saved = fakes.store.load_eligibility(_PRIMARY)
+        assert saved is not None
+        assert saved.fetched_at == record.fetched_at + 60
+        kwargs["on_eligibility_checkpoint"]()
+
+    fakes.scan.hook = hook
+
+    lambda_handler.handler(_worker(), _Context(600_000))
+
+    assert [rec.fetched_at for rec in saves] == [record.fetched_at + 60]
+
+
+def test_worker_eligibility_checkpoint_failure_is_logged_and_the_final_save_retries(fakes, caplog):
+    record = _store_eligibility(fakes, fetched_at=time.time() - 100)
+    attempts: list[float] = []
+    real = fakes.store.save_eligibility
+
+    def save(repo: str, rec: EligibilityRecord) -> None:
+        attempts.append(rec.fetched_at)
+        if len(attempts) == 1:
+            raise OSError("throttled")
+        real(repo, rec)
+
+    fakes.store.save_eligibility = save
+    reached: list[str] = []
+
+    def hook(config: Config, kwargs: dict[str, Any]) -> None:
+        kwargs["eligibility_caches"][(_PRIMARY, "merge_rules", "write")].seed(_SNAPSHOT, record.fetched_at + 60)
+        kwargs["on_eligibility_checkpoint"]()
+        reached.append("after")
+
+    fakes.scan.hook = hook
+
+    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_handler"):
+        assert lambda_handler.handler(_worker(), _Context(600_000))["status"] == "ok"
+
+    assert reached == ["after"]
+    [log] = [r for r in caplog.records if "checkpoint the eligibility snapshot" in r.getMessage()]
+    assert _PRIMARY in log.getMessage()
+    assert log.exc_info is not None
+    assert attempts == [record.fetched_at + 60, record.fetched_at + 60]
+    saved = fakes.store.load_eligibility(_PRIMARY)
+    assert saved is not None
+    assert saved.fetched_at == record.fetched_at + 60
 
 
 def test_worker_saves_an_oversized_memory_without_its_fingerprints(fakes, caplog):
-    big = _big_memory(6000)
+    big = big_memory(6000)
     big.last_settings_etag = "kept"
-    assert len(big.to_bytes()) > lambda_handler._MAX_MEMORY_BYTES
+    assert len(big.to_bytes()) > lambda_state.MAX_MEMORY_BYTES
 
     def hook(config: Config, kwargs: dict[str, Any]) -> None:
         kwargs["memories"][_PRIMARY] = big
@@ -590,12 +897,12 @@ def test_worker_saves_an_oversized_memory_without_its_fingerprints(fakes, caplog
     fakes.scan.hook = hook
     fakes.store.save_memory(_PRIMARY, big.to_bytes(), now=time.time())
 
-    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_handler"):
+    with caplog.at_level(logging.WARNING, logger="greenlight.lambda_state"):
         lambda_handler.handler(_worker(), object())
 
     data = fakes.store.load_memory(_PRIMARY, now=time.time())
     assert data is not None
-    assert len(data) < lambda_handler._MAX_MEMORY_BYTES
+    assert len(data) < lambda_state.MAX_MEMORY_BYTES
     saved = ScanMemory.from_bytes(data)
     assert saved.last_settings_etag == "kept"
     assert saved._fingerprints == {}
@@ -604,7 +911,7 @@ def test_worker_saves_an_oversized_memory_without_its_fingerprints(fakes, caplog
 
 
 def test_worker_keeps_the_fingerprints_of_a_memory_under_the_cap(fakes):
-    memory = _big_memory(10)
+    memory = big_memory(10)
     fakes.store.save_memory(_PRIMARY, memory.to_bytes(), now=time.time())
 
     lambda_handler.handler(_worker(), object())

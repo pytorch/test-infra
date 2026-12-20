@@ -65,9 +65,10 @@ OUTCOME_BUDGET_TRIP = "budget_trip"
 OUTCOME_UNREADABLE = "unreadable"
 
 # The outcomes whose verdict is the policy's own answer rather than a payload
-# nothing stood behind. TOO_LARGE is the canned size-gate decline, read out of
-# the policy tree rather than off the model, and a BUDGET_TRIP carrying a status
-# is a verdict recovered from the turn record: paid for and kept.
+# nothing stood behind. TOO_LARGE is every canned decline -- the size gate's and a
+# repo-aware tree's self-change and no-policy ones -- never off the model, and a
+# BUDGET_TRIP carrying a status is a verdict recovered from the turn record: paid
+# for and kept.
 #
 # SCHEMA_INVALID is absent deliberately. The policy's own schema rejected that
 # payload, and the field it rejects is often ``reason``, against an enum the

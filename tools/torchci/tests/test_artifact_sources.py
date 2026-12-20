@@ -156,6 +156,18 @@ class TestDownloadIndex(TestCase):
         self.assertEqual(files[0].size_bytes, 123)
         self.assertEqual(warnings, [])
 
+    def test_the_index_sha256_survives_the_head_request(self):
+        digest = "0123456789abcdef" * 4
+        html = f'<a href="/whl/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl#sha256={digest}">current</a>'.encode()
+        files, _ = download_wheels(
+            "2.16.0",
+            "release",
+            lambda _url, method="GET": (200, {}, html)
+            if method == "GET"
+            else (200, {"content-length": "123"}, b""),
+        )
+        self.assertEqual((files[0].size_bytes, files[0].sha256), (123, digest))
+
     def test_stale_index_entry_is_absent_after_404(self):
         html = b'<a href="/whl/test/cpu/torch-2.16.0%2Bcpu-cp311-cp311-linux_x86_64.whl">current</a>'
         files, warnings = download_wheels(
@@ -279,6 +291,40 @@ class TestGhcrDockerTags(TestCase):
         self.assertEqual(calls[2][2]["Authorization"], "Bearer registry-token")
         self.assertEqual(calls[3][2]["Authorization"], "Bearer registry-token")
         self.assertEqual(calls[4][2]["Authorization"], "Bearer registry-token")
+
+    def test_lists_the_named_package(self):
+        tag = "2.16.0-cuda13.5-cudnn9-runtime"
+        calls = []
+
+        def read(url, method="GET", headers=None):
+            calls.append(url)
+            if url.startswith("https://ghcr.io/token?"):
+                return 200, {}, b'{"token": "registry-token"}'
+            if url == "https://ghcr.io/v2/pytorch/pytorch/tags/list?n=100":
+                return 200, {}, json.dumps({"tags": [tag]}).encode()
+            if url == f"https://ghcr.io/v2/pytorch/pytorch/manifests/{tag}":
+                body = {
+                    "manifests": [
+                        {"platform": {"os": "linux", "architecture": "amd64"}},
+                        {"platform": {"os": "unknown", "architecture": "unknown"}},
+                    ]
+                }
+                return 200, {}, json.dumps(body).encode()
+            raise AssertionError(url)
+
+        files = ghcr_docker_files("2.16.0", read, package="pytorch")
+
+        self.assertIn("repository%3Apytorch%2Fpytorch%3Apull", calls[0])
+        self.assertEqual(
+            [(file.filename, file.arch, file.url) for file in files],
+            [
+                (
+                    tag,
+                    "x86_64",
+                    "https://github.com/orgs/pytorch/packages/container/package/pytorch",
+                )
+            ],
+        )
 
     def test_rejects_a_foreign_pagination_url(self):
         def read(url, method="GET", headers=None):

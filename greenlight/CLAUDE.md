@@ -69,21 +69,34 @@ PyTorch Green Light has one unit of work — the `review` phase:
   The listing alternates per process (`pr_listing`, `scan_memory`): a full tick lists every open
   PR, on every tick until one completes, and again 15 minutes (less 30 s of tolerance;
   `FULL_TICK_INTERVAL`, `FULL_TICK_TOLERANCE`) after the start of the last full tick that completed
-  (its listing and fingerprint fan-out finished without a rate-limit abort); the fast ticks between
+  (its listing and fingerprint fan-out finished without a rate-limit abort; README "Deployment" has
+  the capped scan's rule); the fast ticks between
   list the PRs updated inside the review window plus
   every open `Reverted`-labelled PR. A PR whose place in GitHub's updated order lags its
   `updated_at`, and an idle PR reverted only by its recorded row, wait for the next full tick; so
   does a PR idle longer than the review window whose review is unfinished: a failed, cancelled or
   stuck one is retried at the first full tick after its 45-minute timer, and an in-flight one whose
   fingerprint changed without bumping `updated_at` is re-dispatched there.
+  A repo with `change_source: clickhouse` (REPOS.md) lists in full every `full_tick_minutes` (240 by
+  default) and reads its fast ticks from HUD's ClickHouse webhook tables (`change_feed`), which also
+  list the idle unfinished and recorded-reverted PRs above; a stale table, a failed or timed-out query
+  or a repo with no webhook rows falls that tick back to the GitHub listing, in full once 15 minutes
+  have passed since the last full tick. A feed PR whose base is neither `main`, a ghstack head nor a
+  native stack whose `stack.base.ref` is `main` has its base read from GitHub (an accepted one kept in
+  `scan_memory` until its head, base or head branch changes, or the next full tick; a refused one read
+  again every tick). A feed tick also lists GitHub's open `Reverted` PRs and takes their labels, and a
+  feed `Reverted` label is confirmed on the live PR before the revert guard acts on it.
   Once a listing tick's fan-out finishes, the process keeps only the fingerprint results
-  (`scan_memory`) that tick reused and those it fetched (a hash only when read at the listed head)
+  (`scan_memory`) that tick reused and those it fetched (a hash only when read at the listed head),
+  plus those of the listed PRs it left unchecked,
   when the listed `updated_at` was at least `FINGERPRINT_QUIET` (2 minutes) old at the clock read
   after the listing, before the fan-out; each is keyed on that `updated_at`, the listed head and the
-  merge-authorized login set. A fast tick decides a PR whose key is unchanged on its kept result,
+  merge-authorized login set (`fingerprint_cache`), plus, on a feed tick, the PR's all-time count of
+  review, inline comment and conversation comment events. A fast tick decides a PR whose key is unchanged on its kept result,
   logging the decision as `cached`, and fingerprints afresh any PR that would dispatch, so a dispatch
   never carries a cached head or hash; full ticks never reuse a result. What the key cannot see waits
-  at most for the next full tick: an inline review comment edit (never bumps `updated_at`) or
+  at most for the next full tick (a feed tick's review and comment tables and event count also catch
+  a dismissal and an inline comment edit or deletion): an inline review comment edit (never bumps `updated_at`) or
   deletion (unmeasured), a conversation comment deletion that does not bump it (unmeasured; the one
   observed case bumped), an approver's login rename or account deletion, and a review dismissal that
   does not bump it. A bump that shows up only after the result was stored leaves the PR decided on
@@ -101,10 +114,12 @@ One valid merge rule must name the author and cover every file the PR changes (o
 `write_permission` repo, the author must be a User with write access, or maintain with
 `minimum_role: maintain`, modelled as one catch-all rule so it covers every file with no files read),
 and the PR must be on a base `merge_authz.accepts_base` accepts: `main`, a ghstack PR's, or a
-GitHub-native stack's whose trunk is `main`, matched by branch names. The `--pr` gate and the verdict
+GitHub-native stack's whose trunk is `main`, matched by branch names; on a `safety: gate` repo, `main`
+or a GitHub-native stack on it, never ghstack (`merge_authz.accepts_base_for`, GATE.md). The `--pr` gate and the verdict
 (`author_eligibility.has_eligible_author`, which also requires the reviewed head) check it from a PR read. The
 scan checks the same rule before it dispatches (`authority.Authority`): the base from the listing
-(`pr_listing`) and, for an author no catch-all rule names, one files read per PR per pass. A review it
+(`pr_listing`, `pr_bases`; on a gate repo a base the listing cannot prove gets one live read first) and,
+for an author no catch-all rule names, one files read per PR per pass. A review it
 dispatches is still recorded shadow after a retarget, a push past that head or a `--pr` race. A failed
 read leaves the PR undetermined and an inconclusive listing (empty, or a count mismatch) decides
 nothing: neither is dispatched or dismissed. Over 200 files is ineligible. A dismissal also needs the PR
@@ -112,7 +127,8 @@ still at the head its files were judged at. Any other non-draft PR the scan list
 revert-guarded but not dispatched;
 when it is inside the review window and not labelled `Stale`, and its latest recorded row is a
 `LAND`, the scan dismisses greenlight's approval. A row is stamped **shadow** when the repo's config is not served and `active` (`mode: shadow`,
-`mode: off`, or safety-only), by the verdict's record-time downgrade, `verdict --shadow`, a local
+`mode: off`, or safety-only), by the verdict's record-time downgrade (eligibility, and on a `gate` repo its
+rules check and App login: GATE.md), `verdict --shadow`, a local
 `--allow-untrusted-author` run, or the revert guard: a `REVERTED` row, which can only deny, is
 non-shadow on a PR that already has a recorded row and follows the PR's eligibility otherwise. A
 shadow verdict is never approved and always dismisses any prior greenlight approval; every shadow
@@ -130,7 +146,7 @@ not in the `review` scan itself.
 
 The `GL/*` labels only display the ledger: never read one to decide anything. `verdict` sets
 `GL/approved` / `GL/human` for a non-shadow verdict; the scan's label pass (`verdict_labels`, on
-listing ticks that reach their dispatch phase without a rate limit, after `_dispatch_pending`, before the error
+listing ticks that reach their dispatch phase unstopped, after the dispatches, before the error
 aggregation) supersedes and restores them, mirroring pytorch's land-time gate (`STATUS_LABELS.md`).
 Label writes are best-effort and must never fail the scan or lose the verdict row; the label pass's
 ClickHouse read fails the scan like the scan's other reads.
@@ -140,7 +156,14 @@ The `eval_hash` land-guard (`pr_hash.compute_pr_hash` /
 `misc.greenlight_pr_state` by `verdict`. The land-time gate lives on `pytorch/pytorch`
 (`.github/scripts/greenlight_guard.py`, called from `trymerge.py`): it reads the recorded row
 back over HTTP through `https://hud.pytorch.org/api/greenlight/pr_state` and gates on the stored
-`head_sha`, not on `eval_hash`.
+`head_sha`, not on `eval_hash`. The fingerprint covers the head SHA, the merge-authorized human
+comments and reviews, and from scheme 7 the PR description normalized by `pr_hash.normalize_pr_body`
+(ghstack's stack list, `ghstack-source-id:` and `Differential Revision:` lines, pytorchbot's
+`cc @...` line and the `@diff-train-skip-merge` marker line removed), so an edited description is
+reviewed again; on a `safety: gate` repo it also covers the PR's base branch, so a retarget is.
+A repo without pytorchbot (`safety: gate`) is guarded instead by a required workflow pinned by an org
+ruleset (`greenlight-gate.yml`, `gate_check.py`) and the scan's approval-backing check, which runs before
+`review.run()` (`approval_backing.py`, GATE.md).
 
 Add new logic inside `review.run()`, which **must keep raising on
 failure** (it does not catch). The CLI runs the `review` phase
@@ -171,8 +194,10 @@ minutes) and asynchronously invokes the function once per repo without a live le
 pytorch/pytorch included, takes the same worker path: take the repo's lease (`scan_store`), mint a
 token scoped to the repo and the dispatch repo, and run one scan on the one-shot path with no
 single-instance lock and both hang-guard layers off (`PYTORCH_GREENLIGHT_MAX_RUNTIME_SECONDS=0`;
-the watchdog's `os._exit` is wrong under Lambda), the function timeout as the backstop. Each repo's
-tick memory (kept fingerprints, a drain's progress), config ETag and eligibility snapshot live in
+the watchdog's `os._exit` is wrong under Lambda), under a soft deadline (`guards.ScanDeadline`)
+and a capped scan's per-PR pipeline (`scan_pipeline`) instead: README "Deployment". Each repo's
+tick memory (kept fingerprints, a drain's progress, a gate repo's approval-backing memory), config ETag
+and eligibility snapshot live in
 the DynamoDB table `PYTORCH_GREENLIGHT_STATE_TABLE` between invocations, and one rate limit seen
 by any worker latches every repo's GitHub requests until it resets (`quota`). A CLI one-shot keeps
 nothing between runs and always lists in full.

@@ -9,9 +9,11 @@ own ledger.
 The trailer patterns are the export's, imported rather than copied. Two definitions of
 "landed" would let the export and the replay disagree about which pull requests exist,
 silently and in opposite directions, and the format is load-bearing enough that a change
-to it degrades to an empty answer rather than to an error -- which is why
-``fetch_landings`` refuses a scan that matched nothing at all, as ``fetch_decisions``
-already does for the same reason.
+to it degrades to an empty answer rather than to an error -- which is why, on
+pytorch/pytorch, ``fetch_landings`` refuses a scan that matched nothing at all, as
+``fetch_decisions`` already does for the same reason. Other repos need not land through
+mergebot, so an empty scan is their expected answer: the frame then treats each row as a
+single landing, judged on the export's ``landed`` cell and staleness.
 
 ``fetch_first_verdicts`` exists because the export cannot answer its question.
 ``decision_version`` timestamps the verdict the export *selected*, which for a pull request
@@ -26,7 +28,7 @@ import re
 from datetime import datetime
 from typing import Mapping, NamedTuple, TYPE_CHECKING
 
-from torchci.greenlight_decisions.query import SYNTHETIC_PR_NUMBER
+from torchci.greenlight_decisions.query import DEFAULT_REPO, SYNTHETIC_PR_NUMBER
 from torchci.greenlight_decisions.rows import to_utc_naive
 from torchci.greenlight_decisions.sql import _LANDED_PATTERN, _REVERT_PATTERN
 
@@ -124,15 +126,17 @@ class Landing(NamedTuple):
 
 
 def fetch_landings(client: Client, repo: str) -> dict[int, list[Landing]]:
-    """Every landing and revert on ``main``, per pull request, oldest first.
+    """Mergebot's trailer landings and reverts on ``main`` per PR, oldest first.
 
     ``client`` is a ``clickhouse_connect`` client, as built by
     ``torchci.clickhouse.get_clickhouse_client``. The caller owns it; this does not close
     it. Timestamps come back as naive UTC, matching ``fetch_decisions``. Covers the whole
-    repository rather than the greenlight corpus: the caller holds the corpus, and a PR
-    absent from the result is a PR that never landed.
+    repository rather than the greenlight corpus: the caller holds the corpus. A PR
+    absent from the result never landed through mergebot; one landed through GitHub's
+    merge button carries no trailer, and the export's ``landed`` cell
+    (``p.merged OR landed_via_trailer``) is what records it.
 
-    Raises ``RuntimeError`` if the scan matched nothing at all -- see
+    On ``DEFAULT_REPO``, raises ``RuntimeError`` if the scan matched nothing at all -- see
     :func:`_require_trailer_scan_matched`.
     """
     parameters = {
@@ -176,14 +180,16 @@ def fetch_first_verdicts(client: Client, repo: str) -> dict[int, datetime]:
 def _require_trailer_scan_matched(
     landings: Mapping[int, list[Landing]], repo: str
 ) -> None:
-    """Refuse a scan that matched no pull request at all.
+    """Refuse a ``DEFAULT_REPO`` scan that matched no pull request at all.
 
     The same failure the export guards in ``fetch_decisions``, in the same direction: a
     change to the trailer mergebot writes degrades to silence rather than to an error, and
     here the silence empties the frame instead of mislabelling it. Every row would drop as
     ``not_landed`` or ``stale`` and the funnel would read like a finding about the corpus.
+    Only pytorch/pytorch is known to land through those trailers; any other repo may land
+    through GitHub's merge button alone, so its empty scan is returned as is.
     """
-    if landings:
+    if landings or repo != DEFAULT_REPO:
         return
     raise RuntimeError(
         f"The landing-trailer scan matched no pull request on {repo} {MAIN_REF}, so the "

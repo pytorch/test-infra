@@ -25,7 +25,7 @@ all_jobs AS (
         ) AS row_num
     FROM
         default .workflow_job j FINAL
-        join pushes p FINAL on j.head_sha = p.sha
+        join pushes p on j.head_sha = p.sha
     WHERE
         j.id in (
             SELECT id FROM materialized_views.workflow_job_by_head_sha

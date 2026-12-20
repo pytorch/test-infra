@@ -134,7 +134,7 @@ def test_a_304_re_parse_applies_the_current_validation():
 
     assert outcome.settings.kind == "invalid"
     assert outcome.settings.problem is not None
-    assert "safety: gate cannot be active" in outcome.settings.problem
+    assert "safety: gate with mode: active is only for" in outcome.settings.problem
     assert (outcome.etag, outcome.raw) == (_ETAG, stale)
 
 

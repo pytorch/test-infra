@@ -17,6 +17,8 @@ from test_cost_harness import BASE, Job, Run, workflow_path
 
 
 TEST_JOB_NAME = re.compile(r"(?:^|/ )test \(")
+# The step test-infra's reusable job workflows record for job-kind: test.
+DECLARED_TEST_STEP = "torchci-job v1 kind=test"
 
 
 def _day(seconds: float) -> str:
@@ -171,7 +173,7 @@ def expected_rows(
             span_env.append(all_runs[0].env)
 
         if not spans:
-            if TEST_JOB_NAME.search(job.name):
+            if TEST_JOB_NAME.search(job.name) or DECLARED_TEST_STEP in job.steps:
                 add(
                     job,
                     "",

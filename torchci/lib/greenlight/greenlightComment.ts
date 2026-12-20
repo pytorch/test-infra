@@ -3,12 +3,15 @@
 // batched query, then delegates the (pure) rendering to lib/greenlight/greenlightRender.
 // A PR with no state at all gets the eligibility line from greenlightEligibility, and
 // so does a PR whose only state is shadow, unless that line is "waiting". The same
-// line, unless "waiting", replaces a verdict reached on an earlier commit.
+// line, unless "waiting", replaces a verdict reached on an earlier commit. Only the
+// primary repo gets eligibility lines; every other greenlight repo renders its recorded
+// non-shadow state alone, firing no GitHub request.
 
 import { queryClickhouseSaved } from "lib/clickhouse";
 import { isOutdatedVerdict } from "lib/greenlight/greenlightCommitLine";
 import {
   greenlightRepoKey,
+  isGreenlightPrimaryRepo,
   isGreenlightRepo,
 } from "lib/greenlight/greenlightConfig";
 import {
@@ -79,9 +82,10 @@ async function eligibilityLine(
  * line is "waiting"; a left-behind verdict gives way to that line on the same terms,
  * and stays when its check throws. Omitted are PRs whose state or eligibility
  * renders to nothing, those whose own render threw, and those with no verdict
- * whose check threw. Empty (and issues no query) when the repo isn't a greenlight
- * repo or no PRs were passed. The caller wraps this so a ClickHouse error can
- * never break the Dr.CI comment.
+ * whose check threw. Outside the primary repo no eligibility is checked and no PR
+ * read: only non-shadow rows render. Empty (and issues no query) when the repo
+ * isn't a greenlight repo or no PRs were passed. The caller wraps this so a
+ * ClickHouse error can never break the Dr.CI comment.
  */
 export async function buildGreenlightSections(
   owner: string,
@@ -146,6 +150,10 @@ export async function buildGreenlightSections(
     }
   }
 
+  if (!isGreenlightPrimaryRepo(owner, repo)) {
+    return sections;
+  }
+
   const check = greenlightEligibilityGate(octokit, owner, repo);
   // For a PR that already has a row: a shadow-only one, whose finished review the
   // scan repeats only once the PR changes, or a verdict on an earlier commit, which
@@ -182,7 +190,8 @@ export async function buildGreenlightSections(
 }
 
 // The eligibility line for a pull_request.opened webhook, read off the PR the
-// payload carries; "" for any other event or repo. `context` is probot's.
+// payload carries; "" for any other event, or a repo other than the primary one.
+// `context` is probot's.
 export async function buildGreenlightOpenedLine(
   owner: string,
   repo: string,
@@ -192,7 +201,7 @@ export async function buildGreenlightOpenedLine(
   if (
     context.payload?.action !== "opened" ||
     !pr ||
-    !isGreenlightRepo(owner, repo)
+    !isGreenlightPrimaryRepo(owner, repo)
   ) {
     return "";
   }

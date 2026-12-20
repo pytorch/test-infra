@@ -12,7 +12,9 @@ read sandbox imposes is one of the things under test.
 
 import contextlib
 import csv
+import json
 import os
+import shutil
 import tempfile
 import threading
 from datetime import datetime
@@ -23,6 +25,7 @@ from unittest import mock
 import torchci.greenlight_replay.__main__ as cli
 from torchci.greenlight_replay import (
     collect as collect_module,
+    policy_prep as policy_prep_module,
     preflight as preflight_module,
     sweep as sweep_module,
 )
@@ -39,6 +42,10 @@ from torchci.greenlight_replay.runner import BEDROCK_SWITCH, Outcome
 POLICY_MODEL = "global.anthropic.claude-opus-5"
 POLICY_MARKER = "policy-marker"
 SANITIZE_RELPATH = ".claude/hooks/greenlight/sanitize-untrusted-checkout.sh"
+TRUSTED_POLICY_TEXT = "pytorch main's review policy\n"
+# A policy stage-policy.py accepts: one LAND bullet offering clean, one NO_LAND bullet.
+VALID_POLICY_TEXT = "# Review\n\n- LAND: `clean`\n- NO_LAND: `not_trivial`\n"
+SHIPPED_HOOKS = Path(__file__).resolve().parents[4] / ".claude/hooks/greenlight"
 SCRATCH_PREFIX = "greenlight-replay-test-"
 VERDICTS = frozenset({"LAND", "NO_LAND"})
 VALID_SCHEMA = '{"type": "object"}'
@@ -75,22 +82,32 @@ def run_result(status="LAND", outcome=Outcome.SUCCESS):
 
 
 class FakePool:
-    """Lays slots out as the real pool does: ``<workspace>/pytorch``, one per slot."""
+    """Lays slots out as the real pool does: ``<workspace>/<checkout>``, one per slot."""
 
-    def __init__(self, bare_clone, slots, repo_url=None):
+    def __init__(
+        self, bare_clone, slots, repo_url=None, checkout_dirname="pytorch", files=None
+    ):
         self.bare_clone = Path(bare_clone)
         self.slots = slots
         self.repo_url = repo_url
+        self.checkout_dirname = checkout_dirname
+        self.files = dict(files or {})
+        self.reads = []
         self.slot_root = self.bare_clone.parent / f"{self.bare_clone.name}-slots"
         self.cloned = False
         self.acquired = []
         self._lock = threading.Lock()
         self._free = [
-            self.slot_root / f"slot-{index}" / "pytorch" for index in range(slots)
+            self.slot_root / f"slot-{index}" / checkout_dirname
+            for index in range(slots)
         ]
 
     def ensure_clone(self):
         self.cloned = True
+
+    def read_file(self, commit, path, *, pr_number=None):
+        self.reads.append((commit, path, pr_number))
+        return self.files[(commit, path)]
 
     def acquire(self, head_sha, *, pr_number=None):
         with self._lock:
@@ -117,11 +134,12 @@ class PoolFactory:
 
     workspace_of = staticmethod(WorktreePool.workspace_of)
 
-    def __init__(self, made):
+    def __init__(self, made, files=None):
         self.made = made
+        self.files = files
 
-    def __call__(self, bare_clone, slots, repo_url=None):
-        pool = FakePool(bare_clone, slots, repo_url)
+    def __call__(self, bare_clone, slots, repo_url=None, checkout_dirname="pytorch"):
+        pool = FakePool(bare_clone, slots, repo_url, checkout_dirname, self.files)
         self.made.append(pool)
         return pool
 
@@ -143,6 +161,12 @@ class Fakes:
         too_large=False,
         outcomes=None,
         on_review=None,
+        trusted_policy=True,
+        policy_skill=None,
+        repo_aware=False,
+        trusted_text=TRUSTED_POLICY_TEXT,
+        canned_verdict=None,
+        repo_files=None,
     ):
         self.rows = [dict(row) for row in rows]
         self.statuses = dict(statuses or {})
@@ -155,9 +179,19 @@ class Fakes:
         self.too_large = too_large
         self.outcomes = dict(outcomes or {})
         self.on_review = on_review
+        self.trusted_policy = trusted_policy
+        self.policy_skill = policy_skill
+        self.repo_aware = repo_aware
+        self.trusted_text = trusted_text
+        self.canned_verdict = canned_verdict
+        self.input_kwargs = []
+        self.review_kwargs = []
+        self.trusted_calls = []
+        self.repo_files = dict(repo_files or {})
         self.checkpoint = {}
         self.pools = []
         self.materialized = []
+        self.trusted_urls = []
         self.workspaces = []
         self.reviewed = []
         self.comment_cutoffs = []
@@ -183,13 +217,15 @@ class Fakes:
             "write_replay_csv": self.write_replay_csv,
         }
         machinery = {
-            "materialize_policy": self.materialize_policy,
             "materialize_trusted_skills": self.materialize_trusted_skills,
-            "WorktreePool": PoolFactory(self.pools),
+            "WorktreePool": PoolFactory(self.pools, self.repo_files),
             "build_inputs": self.build_inputs,
-            "assert_hooks_present": self.assert_hooks_present,
             "run_review": self.run_review,
             "append_checkpoint": self.append_checkpoint,
+        }
+        policy_seams = {
+            "materialize_policy": self.materialize_policy,
+            "assert_hooks_present": self.assert_hooks_present,
         }
         # No network and no reviewer binary requirement in a unit test; both are
         # covered directly against preflight instead.
@@ -201,6 +237,7 @@ class Fakes:
             (collect_module, framing),
             (cli, entry_point),
             (sweep_module, machinery),
+            (policy_prep_module, policy_seams),
             (preflight_module, gates),
         ):
             for name, replacement in names.items():
@@ -219,7 +256,7 @@ class Fakes:
         }
 
     def rederive_first_landing(self, client, repo, row, first_land_ts):
-        # The canned message frame.is_size_gate_decline matches on.
+        # A canned message frame.is_canned_decline matches on.
         return {
             **row,
             "decision": "NO_LAND",
@@ -247,6 +284,10 @@ class Fakes:
         for name in self.policy_claude:
             (root / ".claude" / name).mkdir(parents=True, exist_ok=True)
         (root / POLICY_MARKER).write_text(ref, encoding="utf-8")
+        if self.policy_skill is not None:
+            skill = root / ".claude/skills/greenlight-review/SKILL.md"
+            skill.parent.mkdir(parents=True, exist_ok=True)
+            skill.write_text(self.policy_skill, encoding="utf-8")
         script = root / SANITIZE_RELPATH
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
@@ -258,32 +299,58 @@ class Fakes:
         script.chmod(0o755)
         schema = root / ".claude/hooks/greenlight/verdict-schema.json"
         schema.write_text(self.policy_schema, encoding="utf-8")
-        return SimpleNamespace(
+        policy = SimpleNamespace(
             root=root,
             model=self.policy_model,
             ref=ref,
             sanitize_script=script,
             schema_path=schema,
+            repo_aware=False,
         )
+        if self.repo_aware:
+            # The tree's own script runs, so it needs the real schema beside it.
+            for name in ("stage-policy.py", "verdict-schema.json"):
+                shutil.copy(SHIPPED_HOOKS / name, schema.parent / name)
+            policy.repo_aware = True
+            policy.stage_policy_script = schema.parent / "stage-policy.py"
+            policy.no_policy_verdict = json.loads(
+                (SHIPPED_HOOKS / "no-policy-verdict.json").read_text(encoding="utf-8")
+            )
+        return policy
 
     def assert_hooks_present(self, policy):
         if self.hooks_missing:
             raise RuntimeError("hook scripts are missing")
 
-    def materialize_trusted_skills(self, dest):
+    def materialize_trusted_skills(self, dest, repo_url=None, **kwargs):
+        self.trusted_urls.append(repo_url)
+        self.trusted_calls.append({"repo_url": repo_url, **kwargs})
         dest = Path(dest)
         (dest / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+        if self.trusted_policy:
+            policy = dest / ".github" / "greenlight" / "SKILL.md"
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(self.trusted_text, encoding="utf-8")
         return dest
 
-    def build_inputs(self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol):
+    def build_inputs(
+        self, repo, pr, base_ref, head_sha, comments_before, run_dir, pol, **kwargs
+    ):
         with self.lock:
             self.comment_cutoffs.append(comments_before)
-        return SimpleNamespace(too_large=self.too_large, diff_lines=10, diff_bytes=400)
+            self.input_kwargs.append(kwargs)
+        return SimpleNamespace(
+            too_large=self.too_large,
+            canned_verdict=self.canned_verdict,
+            diff_lines=10,
+            diff_bytes=400,
+        )
 
     def run_review(self, policy, workspace, inputs, run_dir, **kwargs):
         pr_number = kwargs["pr_number"]
         with self.lock:
             self.workspaces.append(Path(workspace))
+            self.review_kwargs.append(kwargs)
             self.reviewed.append(pr_number)
             self.models.append(kwargs["model"])
             self.run_dirs.append(Path(run_dir))
@@ -318,6 +385,7 @@ class Fakes:
             "repo": row.get("repo", ""),
             "base_ref": row.get("base_ref", ""),
             "decision_head_sha": row.get("decision_head_sha", ""),
+            "base_sha": row.get("base_sha", ""),
         }
 
     def load_checkpoint(self, path):

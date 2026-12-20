@@ -8,6 +8,7 @@
 --               Can be one of: "All", "Impatience", "Failures", or " " (to get everything)
 WITH issue_comments AS (
     SELECT
+        issue_comment.id,
         issue_comment.user.login,
         issue_comment.author_association,
         issue_comment.body,
@@ -45,13 +46,16 @@ WITH issue_comments AS (
 filtered_merges AS (
     SELECT
         m.skip_mandatory_checks,
-        LENGTH(m.failed_checks) AS failed_checks_count,
-        LENGTH(m.ignore_current_checks) AS ignored_checks_count,
-        LENGTH(m.pending_checks) AS pending_checks_count,
+        -- The lists' lengths, read as their size0 subcolumns (which a table
+        -- alias does not reach) and not from the lists themselves
+        failed_checks.size0 AS failed_checks_count,
+        ignore_current_checks.size0 AS ignored_checks_count,
+        pending_checks.size0 AS pending_checks_count,
         m.ignore_current,
         m.is_failed,
         m.pr_num,
-        m.merge_commit_sha
+        m.merge_commit_sha,
+        m.comment_id
     FROM
         merges m
     WHERE
@@ -73,7 +77,8 @@ all_merges AS (
         max(c.created_at) AS time
     FROM
         filtered_merges m
-    INNER JOIN issue_comments c ON m.pr_num = c.pr_num
+    -- Join on comment_id (not pr_num) so re-landed PRs keep each merge's time.
+    INNER JOIN issue_comments c ON m.comment_id = c.id
     GROUP BY
         m.skip_mandatory_checks,
         m.failed_checks_count,

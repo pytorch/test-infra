@@ -55,7 +55,7 @@ from dev_discuss_scan import github_get  # noqa: E402
 from github_analyze import (  # noqa: E402
     insert_clickhouse_rows,
     release_outcome,
-    release_step_states,
+    release_step_events,
     workflow_run_info,
     write_step_summary,
 )
@@ -99,6 +99,27 @@ def open_release_milestones() -> Set[str]:
         page += 1
 
 
+def index_steps(config: Dict[str, Any], rc: str) -> List[Dict[str, Any]]:
+    channel = "test" if rc else "release"
+    return [
+        step
+        for step in config["steps"]
+        if not step.get("informational")
+        and step["check"]["type"] == "index_listing"
+        and step["check"]["channel"] == channel
+        and (rc or step.get("window", {}).get("closes") != "ga")
+    ]
+
+
+def listing_is_complete(step: Dict[str, Any], event: Dict[str, Any]) -> bool:
+    if event.get("status") != "done":
+        return False
+    if not step["check"].get("require_sha256"):
+        return True
+    details = json.loads(event.get("details") or "{}")
+    return isinstance(details, dict) and details.get("missing_artifacts") == 0
+
+
 def collection_stop_reason(
     target: Dict[str, str], milestones: Set[str]
 ) -> Optional[str]:
@@ -110,21 +131,19 @@ def collection_stop_reason(
     if not os.environ.get("CLICKHOUSE_ENDPOINT"):
         return None
     config = load_resolved(release)
-    states = release_step_states(release)
+    events = release_step_events(release)
+    states = {key: event["status"] for key, event in events.items()}
     if release_outcome(config, states) == "Cancelled":
         return "release is cancelled"
-    final_steps = [
-        step
-        for step in config["steps"]
-        if not step.get("informational")
-        and step["check"]["type"] == "index_listing"
-        and step["check"]["channel"] == "release"
-    ]
+    final_steps = index_steps(config, "")
     # The portal's Released status alone is insufficient: publication is after GA.
     if (
         not target["rc"]
         and final_steps
-        and all(states.get((step["id"], "")) == "done" for step in final_steps)
+        and all(
+            listing_is_complete(step, events.get((step["id"], ""), {}))
+            for step in final_steps
+        )
     ):
         return "final artifact publication is complete"
     return None
@@ -228,6 +247,7 @@ def observed_wheels(
                 file.size_bytes,
                 file.uploaded_at,
                 200,
+                file.sha256,
             )
         )
     return observed
@@ -275,12 +295,13 @@ def collect_step(
         expected = docker_expectations(release)
         return expected, observed_docker(docker_files(release), release), warnings
     if source == "ghcr":
-        if channel != "test":
-            raise ValueError("GHCR Docker collection is only defined for RC artifacts")
-        expected = ghcr_docker_expectations(release)
+        expected = ghcr_docker_expectations(release, channel)
+        package = "pytorch-test" if channel == "test" else "pytorch"
         return (
             expected,
-            observed_docker(ghcr_docker_files(release), release, source),
+            observed_docker(
+                ghcr_docker_files(release, package=package), release, source
+            ),
             warnings,
         )
     excluded = promotion_exclusions(release) if channel == "release" else []
@@ -490,6 +511,53 @@ def observation_rows(
     return rows, event
 
 
+def checksum_event(
+    release: str,
+    step: Dict[str, Any],
+    expected: List[ExpectedArtifact],
+    observed: List[ListedArtifact],
+) -> Dict[str, Any]:
+    """The require_sha256 status: every expected wheel is listed with a SHA256."""
+    observed_by_key = {artifact.key: artifact for artifact in observed}
+    missing_artifacts = sum(
+        artifact.key not in observed_by_key for artifact in expected
+    )
+    expected = [
+        artifact for artifact in expected if artifact.key.package_type == "wheel"
+    ]
+    unlisted = [
+        f"{a.key.accelerator} py{a.key.python} {a.key.os}-{a.key.arch}"
+        for a in expected
+        if a.key not in observed_by_key
+    ]
+    listed = [observed_by_key[a.key] for a in expected if a.key in observed_by_key]
+    without = [artifact.url for artifact in listed if artifact.sha256 is None]
+    run_id, run_url = workflow_run_info()
+    observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return {
+        "release": release,
+        "rc": "",
+        "run_id": run_id,
+        "run_url": run_url,
+        "observed_at": observed_at,
+        "step_id": step["id"],
+        "status": "todo" if without or unlisted else "done",
+        "blocking": 0,
+        "evidence_text": f"{len(listed) - len(without)}/{len(expected)} expected wheels listed with a SHA256; {len(without)} without one; {len(unlisted)} not listed",
+        "evidence_url": "https://download.pytorch.org/whl/torch/",
+        "check_type": "index_listing",
+        "source": "collector",
+        "config_sha": os.environ.get("GITHUB_SHA", "0" * 40),
+        "details": json.dumps(
+            {
+                "without_sha256": without,
+                "not_listed": unlisted,
+                "missing_artifacts": missing_artifacts,
+            }
+        ),
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -562,13 +630,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output.write(
                     "\n".join(f"- {problem}" for problem in attribution_problems) + "\n"
                 )
-    for step in config["steps"]:
+    # Steps 4.1 and 4.12 list the same release artifacts; record them once per run so
+    # the artifact page's newest snapshot does not count each file twice.
+    recorded: Set[Tuple[str, str, Tuple[str, ...]]] = set()
+    steps = [(step, target["rc"]) for step in index_steps(config, target["rc"])]
+    # Promotion to download.pytorch.org and PyPI precedes the GA tag, which is cut
+    # from the final RC, so until the tag exists the newest RC's matrix is the
+    # expectation. The GHCR and Docker Hub images are built from the GA tag itself.
+    if target["rc"]:
+        steps += [
+            (step, "")
+            for step in index_steps(config, "")
+            if step["check"]["index"] not in ("dockerhub", "ghcr")
+        ]
+    for step, rc in steps:
         check = step["check"]
-        if check["type"] != "index_listing" or step.get("informational"):
-            continue
-        if (check["channel"] == "test") != bool(target["rc"]):
-            continue
-        if unattributed and needs_rc_evidence(step):
+        if unattributed and rc and needs_rc_evidence(step):
             continue
         try:
             expected, observed, warnings = collect_step(
@@ -585,7 +662,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"::warning::{warning}")
             rows, event = observation_rows(
                 args.release,
-                target["rc"],
+                rc,
                 step,
                 expected,
                 observed,
@@ -597,6 +674,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(
                     f"::warning::{args.release} step {step['id']}: {event['evidence_text']}"
                 )
+            if check.get("require_sha256"):
+                event = checksum_event(args.release, step, expected, observed)
+            listing = (
+                check["index"],
+                check["channel"],
+                tuple(sorted(check["package_types"])),
+            )
+            if listing in recorded:
+                rows = []
+            elif rows:
+                recorded.add(listing)
             print(
                 json.dumps({"table": "misc.release_artifact_observation", "rows": rows})
             )

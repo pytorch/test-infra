@@ -42,6 +42,7 @@ from test_inputs import (
 )
 from torchci.greenlight_replay import (
     policy as policy_mod,
+    policy_declines,
     stack,
     stack_step,
     workflow as workflow_mod,
@@ -592,6 +593,23 @@ class PinTest(unittest.TestCase):
         (step,) = shipped_steps()
         self.assertEqual(stack_step.step_digest(step), stack_step.STEP_SHA256)
 
+    def test_every_pin_names_the_context_its_step_collects(self):
+        self.assertEqual(
+            stack_step.STACK_CONTEXT_BY_PIN,
+            {
+                stack_step.STEP_SHA256: stack_step.StackContext.BOTH,
+                stack_step.PYTORCH_ONLY_STEP_SHA256: stack_step.StackContext.BOTH,
+                stack_step.GHSTACK_ONLY_STEP_SHA256: stack_step.StackContext.GHSTACK,
+            },
+        )
+
+    def test_the_step_reads_the_reviewed_repo_from_the_target_outputs(self):
+        (step,) = shipped_steps()
+        for name in ("REPO", "OWNER", "NAME"):
+            self.assertEqual(
+                step["env"][name], f"${{{{ steps.target.outputs.{name.lower()} }}}}"
+            )
+
     def test_the_step_sets_the_window_the_port_reads_above(self):
         (step,) = shipped_steps()
         self.assertIn(f"\nwindow={stack_step.SIBLINGS_ABOVE}\n", step["run"])
@@ -624,8 +642,11 @@ class StepScriptTest(unittest.TestCase):
     def serve(self, name, answer):
         (self.root / name).write_text(json.dumps(answer), encoding="utf-8")
 
-    def run_step(self, pr=None, graphql=None):
-        """Run the step for ``PR_NUMBER``, ``pr`` being what ``gh pr view`` reports."""
+    def run_step(self, pr=None, graphql=None, repo="pytorch/pytorch"):
+        """Run the step for ``repo#PR_NUMBER``, ``pr`` being what ``gh pr view`` reports.
+
+        ``repo`` arrives as the target step's validated outputs do, whole and split.
+        """
         shutil.rmtree(self.stack_dir, ignore_errors=True)
         self.stack_json.unlink(missing_ok=True)
         (self.root / "calls").unlink(missing_ok=True)
@@ -641,6 +662,9 @@ class StepScriptTest(unittest.TestCase):
         env = dict(
             os.environ,
             PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
+            REPO=repo,
+            OWNER=repo.partition("/")[0],
+            NAME=repo.partition("/")[2],
             PR_NUMBER=str(PR_NUMBER),
             GH_TOKEN="unused",
             FAKE_GH_DIR=str(self.root),
@@ -689,6 +713,17 @@ class StepScriptTest(unittest.TestCase):
             written = (self.stack_dir / f"{number}.diff").read_text(encoding="utf-8")
             endpoint = f"{self.COMPARE}/{head_oid(below)}...{head_oid(number)}"
             self.assertEqual(written, f"diff of {endpoint}\n")
+
+    def test_another_repo_is_read_through_its_own_name(self):
+        completed_run = self.run_step(
+            graphql=stack_response(self.stack_of_three()), repo="pytorch/test-infra"
+        )
+        self.assertEqual(completed_run.returncode, 0, completed_run.stderr)
+        calls = self.calls()
+        self.assertIn(f"pr view {PR_NUMBER} --repo pytorch/test-infra", calls)
+        self.assertIn("-f owner=pytorch -f name=test-infra", calls)
+        self.assertIn("repos/pytorch/test-infra/compare/", calls)
+        self.assertNotIn("pytorch/pytorch", calls)
 
     def test_outside_a_stack_nothing_is_written(self):
         response = stack_response([])
@@ -778,6 +813,8 @@ class GateTest(unittest.TestCase):
             policy_mod.SCHEMA_FILENAME,
             policy_mod.TOO_LARGE_FILENAME,
             policy_mod.SANITIZE_FILENAME,
+            policy_declines.STAGE_POLICY_FILENAME,
+            policy_declines.NO_POLICY_FILENAME,
         ):
             shutil.copy(REPO_ROOT / policy_mod.HOOKS_RELPATH / name, hooks / name)
         with mock.patch.object(policy_mod, "_checkout"):
@@ -803,6 +840,12 @@ class GateTest(unittest.TestCase):
                 policy = self.materialize(lambda steps, step: None)
         self.assertIs(policy.stack_context, stack_step.StackContext.GHSTACK)
         self.assertIn("stack context is on, ghstack only", "\n".join(logs.output))
+
+    def test_the_pytorch_only_step_replays_with_both_kinds_of_context(self):
+        pytorch_only = stack_step.PYTORCH_ONLY_STEP_SHA256
+        with mock.patch.object(workflow_mod, "step_digest", return_value=pytorch_only):
+            policy = self.materialize(lambda steps, step: None)
+        self.assertIs(policy.stack_context, stack_step.StackContext.BOTH)
 
     def test_any_other_digest_is_refused_naming_the_pin(self):
         with mock.patch.object(workflow_mod, "step_digest", return_value="0" * 64):

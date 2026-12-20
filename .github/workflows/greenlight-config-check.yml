@@ -1,0 +1,35 @@
+name: greenlight-config-check
+
+# Checks this repo's GreenLight config and review policy with the PR's own GreenLight code, which lives beside them.
+# greenlight-policy-replay-request.yml runs after each pull request run that passes.
+on:
+  pull_request:
+    paths:
+      - .github/greenlight/**
+      - .github/workflows/greenlight-config-check.yml
+  push:
+    branches:
+      - main
+    paths:
+      - .github/greenlight/**
+      - .github/workflows/greenlight-config-check.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: GreenLight config and policy check
+        uses: ./.github/actions/greenlight-config-check

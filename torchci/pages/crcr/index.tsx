@@ -55,6 +55,7 @@ import type {
   HealthPrRow,
   NightlyHealthJobRow,
   NightlyMetricsRow,
+  ReleaseMetricsRow,
 } from "lib/crcr/overview";
 import { mergeCrcrOverviewData } from "lib/crcr/overview";
 import { CRCR_TIME_RANGES } from "lib/crcr/timeRanges";
@@ -83,13 +84,14 @@ interface HealthPrDetailRow {
   is_overdue: number;
 }
 
-type EventTab = "pr" | "nightly";
+type EventTab = "pr" | "nightly" | "release";
 
 type Level = "L1" | "L2" | "L3" | "L4";
 
 const OVERVIEW_SECTION_LABELS: Record<CrcrOverviewSection, string> = {
   prSummary: "Pull request summary",
   nightlySummary: "Nightly summary",
+  releaseSummary: "Release summary",
   prHealth: "Pull request relay health",
   nightlyHealth: "Nightly relay health",
   promotionReadiness: "Promotion readiness",
@@ -543,6 +545,87 @@ function NightlyTable({
   );
 }
 
+function ReleaseTable({ releaseData }: { releaseData: ReleaseMetricsRow[] }) {
+  return (
+    <TableContainer component={Paper} elevation={1}>
+      <Table size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell>
+              <strong>Release candidate</strong>
+            </TableCell>
+            <TableCell align="center">
+              <strong>Pass Rate</strong>
+            </TableCell>
+            <TableCell align="right">
+              <strong>Downstreams</strong>
+            </TableCell>
+            <TableCell align="right">
+              <strong>Success</strong>
+            </TableCell>
+            <TableCell align="right">
+              <strong>Failures</strong>
+            </TableCell>
+            <TableCell align="right">
+              <strong>Total</strong>
+            </TableCell>
+            <TableCell align="right">
+              <strong>SHA</strong>
+            </TableCell>
+            <TableCell align="right">
+              <strong>Last Run</strong>
+            </TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {releaseData.map((row) => (
+            <TableRow key={`${row.release}-${row.rc}`} hover>
+              <TableCell>{row.rc.toUpperCase()}</TableCell>
+              <TableCell align="center">
+                <PassRateChip rate={row.pass_rate} />
+              </TableCell>
+              <TableCell align="right">{row.repos}</TableCell>
+              <TableCell align="right">{row.successes}</TableCell>
+              <TableCell align="right">
+                <Typography
+                  component="span"
+                  sx={{
+                    color: row.failures > 0 ? "error.main" : "text.primary",
+                    fontWeight: row.failures > 0 ? 500 : 400,
+                  }}
+                  variant="body2"
+                >
+                  {row.failures}
+                </Typography>
+              </TableCell>
+              <TableCell align="right">{row.total}</TableCell>
+              <TableCell align="right">
+                {row.latest_sha ? (
+                  <Link
+                    href={`https://github.com/pytorch/pytorch/commit/${row.latest_sha}`}
+                    rel="noopener"
+                    sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}
+                    target="_blank"
+                  >
+                    {row.latest_sha.slice(0, 7)}
+                  </Link>
+                ) : (
+                  "–"
+                )}
+              </TableCell>
+              <TableCell align="right">
+                <Typography color="text.secondary" variant="body2">
+                  {timeAgo(row.last_run)}
+                </Typography>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+}
+
 function StatCard({
   label,
   value,
@@ -859,6 +942,7 @@ function CrcrNightlyHealthCard({
 export default function CrcrSummaryPage() {
   const [days, setDays] = useState(7);
   const [activeTab, setActiveTab] = useState<EventTab>("pr");
+  const [selectedRelease, setSelectedRelease] = useState<string | null>(null);
 
   const overviewUrl = `/api/crcr/overview?days=${days}`;
   const { data: overview, error: overviewError } = useSWR<CrcrOverviewResponse>(
@@ -874,6 +958,12 @@ export default function CrcrSummaryPage() {
     useSWR<CrcrOverviewResponse>(nightlyOverviewUrl, fetcherHandleError, {
       refreshInterval: 60_000,
     });
+  const releaseOverviewUrl =
+    activeTab === "release" ? "/api/crcr/overview?view=release" : null;
+  const { data: releaseOverview, error: releaseOverviewError } =
+    useSWR<CrcrOverviewResponse>(releaseOverviewUrl, fetcherHandleError, {
+      refreshInterval: 60_000,
+    });
   const { data: allowlist, error: alError } = useSWR<AllowlistResponse>(
     "/api/crcr/allowlist",
     fetcherHandleError,
@@ -885,8 +975,22 @@ export default function CrcrSummaryPage() {
     nightlyOverviewUrl,
     nightlyOverview
   );
+  const releaseOverviewData = useRetainedOverviewData(
+    releaseOverviewUrl,
+    releaseOverview
+  );
   const ciData = overviewData?.prSummary;
   const nightlyData = nightlyOverviewData?.nightlySummary;
+  const releaseData = releaseOverviewData?.releaseSummary ?? [];
+  const releaseVersions = Array.from(
+    new Set(releaseData.map((row) => row.release))
+  );
+  const activeRelease = releaseVersions.includes(selectedRelease ?? "")
+    ? selectedRelease
+    : releaseVersions[0] ?? null;
+  const visibleReleaseData = releaseData.filter(
+    (row) => row.release === activeRelease
+  );
   const healthPrs = overviewData?.prHealth;
   const nightlyHealthJobs = overviewData?.nightlyHealth;
   const overviewErrorMessage = Object.entries(overview?.errors ?? {})
@@ -896,6 +1000,12 @@ export default function CrcrSummaryPage() {
     )
     .join("; ");
   const nightlyErrorMessage = Object.entries(nightlyOverview?.errors ?? {})
+    .map(
+      ([section, message]) =>
+        `${OVERVIEW_SECTION_LABELS[section as CrcrOverviewSection]}: ${message}`
+    )
+    .join("; ");
+  const releaseErrorMessage = Object.entries(releaseOverview?.errors ?? {})
     .map(
       ([section, message]) =>
         `${OVERVIEW_SECTION_LABELS[section as CrcrOverviewSection]}: ${message}`
@@ -1091,8 +1201,17 @@ export default function CrcrSummaryPage() {
   const nightlyHasError =
     activeTab === "nightly" &&
     (!!nightlyOverviewError || !!nightlyErrorMessage);
+  const releaseIsLoading =
+    activeTab === "release" && !releaseOverview && !releaseOverviewError;
+  const releaseHasError =
+    activeTab === "release" &&
+    (!!releaseOverviewError || !!releaseErrorMessage);
   const hasError =
-    !!overviewError || !!alError || !!overviewErrorMessage || nightlyHasError;
+    !!overviewError ||
+    !!alError ||
+    !!overviewErrorMessage ||
+    nightlyHasError ||
+    releaseHasError;
 
   return (
     <>
@@ -1102,22 +1221,24 @@ export default function CrcrSummaryPage() {
       <Stack spacing={3} sx={{ p: 3, maxWidth: 1400, mx: "auto" }}>
         <Box display="flex" justifyContent="space-between" alignItems="center">
           <Typography variant="h4">Cross-Repository CI Summary</Typography>
-          <FormControl size="small" sx={{ minWidth: 140 }}>
-            <InputLabel>Time Range</InputLabel>
-            <Select
-              value={days}
-              label="Time Range"
-              onChange={(e: SelectChangeEvent<number>) =>
-                setDays(Number(e.target.value))
-              }
-            >
-              {CRCR_TIME_RANGES.map(({ days: rangeDays, label }) => (
-                <MenuItem key={rangeDays} value={rangeDays}>
-                  {label}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
+          {activeTab !== "release" && (
+            <FormControl size="small" sx={{ minWidth: 140 }}>
+              <InputLabel>Time Range</InputLabel>
+              <Select
+                value={days}
+                label="Time Range"
+                onChange={(e: SelectChangeEvent<number>) =>
+                  setDays(Number(e.target.value))
+                }
+              >
+                {CRCR_TIME_RANGES.map(({ days: rangeDays, label }) => (
+                  <MenuItem key={rangeDays} value={rangeDays}>
+                    {label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+          )}
         </Box>
 
         <Typography variant="body2" color="text.secondary">
@@ -1227,6 +1348,7 @@ export default function CrcrSummaryPage() {
             }
             value="nightly"
           />
+          <Tab label="Release" value="release" />
         </Tabs>
 
         {activeTab === "pr" && (
@@ -1359,6 +1481,100 @@ export default function CrcrSummaryPage() {
                   No nightly CI results reported yet. Repos will appear here
                   once their nightly workflows are set up and report back via
                   the callback action.
+                </Typography>
+              </Paper>
+            ) : null}
+          </>
+        )}
+
+        {activeTab === "release" && (
+          <>
+            <Paper
+              elevation={0}
+              sx={{
+                mt: 1,
+                p: 2,
+                bgcolor: "action.hover",
+                borderLeft: "3px solid",
+                borderColor: "info.main",
+              }}
+            >
+              <Typography variant="body2">
+                Release validation results from downstream workflows. Each row
+                shows the latest completed run for every downstream repository
+                against a release candidate, using its final job attempts.
+              </Typography>
+            </Paper>
+
+            {releaseIsLoading ? (
+              <Skeleton variant="rectangular" height={240} sx={{ mt: 2 }} />
+            ) : releaseVersions.length > 0 ? (
+              <>
+                <Stack
+                  alignItems="center"
+                  direction="row"
+                  flexWrap="wrap"
+                  gap={1}
+                  sx={{ mt: 2 }}
+                >
+                  <Typography color="text.secondary" variant="body2">
+                    Releases:
+                  </Typography>
+                  {releaseVersions.map((release) => (
+                    <Link
+                      component="button"
+                      key={release}
+                      onClick={() => setSelectedRelease(release)}
+                      sx={{
+                        fontWeight:
+                          activeRelease === release ? "bold" : "normal",
+                      }}
+                      underline={activeRelease === release ? "always" : "hover"}
+                    >
+                      {release}
+                    </Link>
+                  ))}
+                </Stack>
+                <Typography variant="h6" sx={{ mt: 2 }}>
+                  PyTorch {activeRelease} release candidates
+                </Typography>
+                {releaseOverview === undefined ? (
+                  <Skeleton variant="rectangular" height={240} sx={{ mt: 2 }} />
+                ) : visibleReleaseData.length > 0 ? (
+                  <ReleaseTable releaseData={visibleReleaseData} />
+                ) : !releaseHasError ? (
+                  <Paper
+                    elevation={0}
+                    sx={{
+                      mt: 2,
+                      p: 3,
+                      textAlign: "center",
+                      border: "1px dashed",
+                      borderColor: "divider",
+                    }}
+                  >
+                    <Typography variant="body2" color="text.secondary">
+                      No release validation results reported yet. Results will
+                      appear here when downstream release workflows report
+                      callbacks for a release candidate.
+                    </Typography>
+                  </Paper>
+                ) : null}
+              </>
+            ) : !releaseHasError ? (
+              <Paper
+                elevation={0}
+                sx={{
+                  mt: 2,
+                  p: 3,
+                  textAlign: "center",
+                  border: "1px dashed",
+                  borderColor: "divider",
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  No releases are available yet. This tab will show release
+                  validation as release workflows begin reporting callbacks.
                 </Typography>
               </Paper>
             ) : null}

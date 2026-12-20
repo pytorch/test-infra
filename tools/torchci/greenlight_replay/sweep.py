@@ -14,34 +14,32 @@ remaining ones are not worth paying for.
 
 from __future__ import annotations
 
-import contextlib
-import json
 import logging
-import signal
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import as_completed, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from torchci.greenlight_decisions.__main__ import parse_as_of
-from torchci.greenlight_replay.checkout import WorktreePool
+from torchci.greenlight_decisions.query import DEFAULT_REPO
+from torchci.greenlight_replay.checkout import PYTORCH_CHECKOUT_DIRNAME, WorktreePool
 from torchci.greenlight_replay.emit import append_checkpoint
 from torchci.greenlight_replay.inputs import build_inputs, ReplayInputs
-from torchci.greenlight_replay.policy import materialize as materialize_policy, Policy
+from torchci.greenlight_replay.policy import Policy
+from torchci.greenlight_replay.policy_declines import Layout, layout, stage
+from torchci.greenlight_replay.policy_prep import prepare_policy
 from torchci.greenlight_replay.preflight import preflight
-from torchci.greenlight_replay.runner import (
-    bedrock_enabled,
-    DEFAULT_MODEL,
-    Outcome,
-    run_review,
-    RunResult,
-    schema_support_violation,
-)
-from torchci.greenlight_replay.settings import assert_hooks_present
+from torchci.greenlight_replay.runner import Outcome, run_review, RunResult
 from torchci.greenlight_replay.trusted_skills import materialize_trusted_skills
-from torchci.greenlight_replay.workspace import install_policy_half, sanitize_checkout
+from torchci.greenlight_replay.workspace import (
+    check_policy_source,
+    install_policy_half,
+    sanitize_checkout,
+    TRUSTED_POLICY_SKILL,
+    trusted_policy_source,
+)
 
 
 # A run directory is passed to the reviewer as its own ``--add-dir``, and
@@ -50,16 +48,11 @@ from torchci.greenlight_replay.workspace import install_policy_half, sanitize_ch
 # than a child -- adding the workspace would otherwise cover every run directory
 # beneath it at once. restrict-read.py does not help: it allows anything under
 # the /tmp/greenlight- prefix, other pull requests' run directories included.
-POLICY_DIRNAME = "policy"
-BARE_CLONE_DIRNAME = "pytorch.git"
-TRUSTED_SKILLS_DIRNAME = "pytorch-main-skills"
 RUNS_DIRNAME = "runs"
-
-# The workflow names a Bedrock inference profile and a CLI off Bedrock names a
-# model, so off Bedrock the profile is translated into a model. Mapped rather than
-# defaulted: a policy pull request that switches models would otherwise replay
-# silently on the model it replaced and read as a clean sweep of the new policy.
-LOCAL_MODELS = {"global.anthropic.claude-opus-5": DEFAULT_MODEL}
+# Where a repo-aware sweep stages the reviewed repo's policy once, for every slot to copy.
+STAGED_SKILL_RELPATH = "staged-policy/SKILL.md"
+# Where --skill-ref's SKILL.md is laid out as a trusted checkout's, for the staging to read.
+SKILL_SOURCE_DIRNAME = "skill-source"
 
 # Outcomes the warm-up cannot recover from, because none of them depends on
 # which pull request was reviewed: the model the gateway resolved, the schema the
@@ -76,11 +69,6 @@ FATAL_OUTCOMES = frozenset(
 ESTIMATED_COST_USD = 1.33
 ESTIMATED_MINUTES = 10.0
 
-# Above this share of attempted runs reaching no verdict, the new columns
-# describe the harness rather than the policy, and that has to show in the exit
-# status. Mirrors the decision export's LOC_FAILURE_ABORT_RATIO.
-RUN_FAILURE_ABORT_RATIO = 0.5
-
 logger = logging.getLogger(__name__)
 
 
@@ -90,7 +78,10 @@ class SweepAborted(RuntimeError):
 
 @dataclass(frozen=True)
 class Sweep:
-    """Everything one re-review needs that does not vary between pull requests."""
+    """Everything one re-review needs that does not vary between pull requests.
+
+    ``staged_skill`` and ``policy_missing`` are a repo-aware tree's staging result.
+    """
 
     policy: Policy
     pool: WorktreePool
@@ -102,6 +93,9 @@ class Sweep:
     repo: str
     timeout_s: int
     interrupted: threading.Event
+    checkout_dirname: str = PYTORCH_CHECKOUT_DIRNAME
+    staged_skill: Path | None = None
+    policy_missing: bool = False
     checkpoint_lock: threading.Lock = field(default_factory=threading.Lock)
     workspace_lock: threading.Lock = field(default_factory=threading.Lock)
     prepared: set[Path] = field(default_factory=set)
@@ -121,93 +115,108 @@ def open_sweep(
     model: str | None,
     context_window: int,
     interrupted: threading.Event,
+    skill_ref: str | None = None,
+    skill_pr: int | None = None,
+    trusted_skills_ref: str | None = None,
 ) -> Sweep:
-    """Materialize the policy, the shared clone and the trusted skills tree.
+    """Materialize the policy, the trusted skills tree and the shared clone.
 
     ``model`` overrides what the policy's own inference profile maps to; without
     one an unrecognised profile stops a sweep off Bedrock here, before the clone
-    and before anything is spent.
+    and before anything is spent. So does a review skill no slot could get, and
+    a repo-aware tree failing to stage pytorch/pytorch's. A sweep whose repo has no
+    policy clones nothing: every pull request in it is a canned decline.
+
+    ``skill_ref`` names a commit in ``repo`` whose ``.github/greenlight/SKILL.md``
+    every slot reviews under in place of main's, read out of the shared clone and
+    staged as the tree stages main's. ``trusted_skills_ref`` pins the trusted
+    checkout to a commit of ``repo`` rather than its ``main``, where
+    :func:`trusted_checkout_repo` says the trusted checkout is ``repo``'s.
     """
     preflight(workdir, policy_ref)
-    policy, model = prepare_policy(policy_ref, workdir, model)
-    pool = WorktreePool(
-        workdir / BARE_CLONE_DIRNAME,
-        parallelism,
-        repo_url=f"https://github.com/{repo}.git",
+    policy, resolved_model = prepare_policy(policy_ref, workdir, model)
+    trusted_repo = trusted_checkout_repo(policy, repo, trusted_skills_ref)
+    paths = layout(policy, repo)
+    trusted_skills = materialize_trusted_skills(
+        workdir / paths.trusted_skills_dirname,
+        repo_url=paths.trusted_repo_url,
+        ref=trusted_skills_ref or "main",
     )
-    pool.ensure_clone()
+    if trusted_skills_ref is not None:
+        logger.info("trusted checkout: %s at %s", trusted_repo, trusted_skills_ref)
+    pool = None
+    skill_source = trusted_skills
+    if skill_ref is not None:
+        pool = _pool(workdir, paths, repo, parallelism)
+        pool.ensure_clone()
+        skill = pool.read_file(skill_ref, TRUSTED_POLICY_SKILL, pr_number=skill_pr)
+        skill_source = workdir / SKILL_SOURCE_DIRNAME / skill_ref
+        (skill_source / TRUSTED_POLICY_SKILL).parent.mkdir(parents=True, exist_ok=True)
+        (skill_source / TRUSTED_POLICY_SKILL).write_bytes(skill)
+        logger.info(
+            "every slot reviews under %s's %s at %s (%d bytes)",
+            repo,
+            TRUSTED_POLICY_SKILL,
+            skill_ref,
+            len(skill),
+        )
+    staged_skill, policy_missing = None, False
+    if policy.repo_aware:
+        staged_skill = workdir / STAGED_SKILL_RELPATH
+        policy_missing = stage(policy, repo, skill_source, staged_skill)
+    elif skill_ref is not None:
+        staged_skill = trusted_policy_source(skill_source)
+    else:
+        check_policy_source(policy.root, trusted_skills)
+    if pool is None:
+        pool = _pool(workdir, paths, repo, parallelism)
+    if not policy_missing:
+        pool.ensure_clone()
     return Sweep(
         policy=policy,
         pool=pool,
-        trusted_skills=materialize_trusted_skills(workdir / TRUSTED_SKILLS_DIRNAME),
-        model=model,
+        trusted_skills=trusted_skills,
+        model=resolved_model,
         context_window=context_window,
         workdir=workdir,
         checkpoint_path=checkpoint_path,
         repo=repo,
         timeout_s=timeout_s,
         interrupted=interrupted,
+        checkout_dirname=paths.checkout_dirname,
+        staged_skill=staged_skill,
+        policy_missing=policy_missing,
     )
 
 
-def prepare_policy(
-    policy_ref: str, workdir: Path, model: str | None
-) -> tuple[Policy, str]:
-    """Materialize the policy and refuse anything about it a sweep cannot survive.
+def trusted_checkout_repo(
+    policy: Policy, repo: str, trusted_skills_ref: str | None
+) -> str:
+    """The repo whose trusted checkout a sweep of ``repo`` under ``policy`` pins.
 
-    Every fault found here is a property of the policy rather than of any pull
-    request, so each would otherwise fail every review in the sweep identically.
-    Safe to run twice: ``materialize`` clears its destination and re-extracts, so
-    a dry run doing this does not spoil the real run that follows it.
+    A legacy tree keeps pytorch/pytorch's trusted checkout whatever ``repo`` is, so a
+    ``trusted_skills_ref``, a commit of ``repo``, cannot be honoured there for any
+    other repo; raises rather than pinning pytorch/pytorch to a commit it may not hold.
     """
-    policy = materialize_policy(policy_ref, workdir / POLICY_DIRNAME)
-    check_schema(policy)
-    # A hook that cannot exec does not deny, it silently does not run.
-    assert_hooks_present(policy)
-    model = model or local_model(policy.model)
-    logger.info(
-        "policy %s asks for %s; running %s locally", policy_ref, policy.model, model
-    )
-    return policy, model
-
-
-def local_model(profile: str) -> str:
-    """The local CLI's name for the Bedrock inference profile the policy asks for.
-
-    On Claude Code's Bedrock provider (``runner.bedrock_enabled``) the profile is
-    itself the model id the CLI takes, so it passes through unchanged. Anywhere
-    else it is mapped, and raises rather than falling back. The runner asserts
-    that the model which answered is the one it asked for, so a profile passed
-    through to another backend fails every run; a profile quietly replaced by
-    the default reviews the new policy on the old policy's model and reads as a
-    clean sweep, which is worse.
-    """
-    if bedrock_enabled():
-        return profile
-    try:
-        return LOCAL_MODELS[profile]
-    except KeyError:
+    if policy.repo_aware:
+        return repo
+    if trusted_skills_ref is not None and repo != DEFAULT_REPO:
         raise ValueError(
-            f"the policy asks for {profile!r}; this harness maps only "
-            f"{', '.join(sorted(LOCAL_MODELS))}. Pass --model to name one"
-        ) from None
+            f"--trusted-skills-ref {trusted_skills_ref} names a commit of {repo}, but "
+            f"the policy is a legacy tree, which keeps {DEFAULT_REPO}'s trusted "
+            "checkout whatever --repo says; use a repo-aware policy ref or drop "
+            "--trusted-skills-ref"
+        )
+    return DEFAULT_REPO
 
 
-def check_schema(policy: Policy) -> None:
-    """Refuse a verdict schema the runner could not read or could not interpret.
-
-    Both are properties of the policy rather than of any pull request, so either
-    fails every review in the sweep identically -- and a keyword the validator
-    does not implement fails them twice, since each gets retried first. Checked
-    once here instead, before anything is spent.
-    """
-    try:
-        schema = json.loads(Path(policy.schema_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"{policy.schema_path} is not readable JSON: {exc}") from exc
-    unsupported = schema_support_violation(schema)
-    if unsupported is not None:
-        raise ValueError(f"{policy.schema_path} cannot be interpreted: {unsupported}")
+def _pool(workdir: Path, paths: Layout, repo: str, parallelism: int) -> WorktreePool:
+    return WorktreePool(
+        workdir / paths.bare_clone_dirname,
+        parallelism,
+        repo_url=f"https://github.com/{repo}.git",
+        checkout_dirname=paths.checkout_dirname,
+    )
 
 
 def run_sweep(
@@ -270,7 +279,14 @@ def run_one(sweep: Sweep, row: Mapping[str, str]) -> Outcome | None:
         head_sha = row["decision_head_sha"]
         run_dir = sweep.workdir / RUNS_DIRNAME / str(number)
         run_dir.mkdir(parents=True, exist_ok=True)
-        replay_inputs = row_inputs(sweep.repo, row, run_dir, sweep.policy)
+        replay_inputs = row_inputs(
+            sweep.repo,
+            row,
+            run_dir,
+            sweep.policy,
+            tree_declines=True,
+            policy_missing=sweep.policy_missing,
+        )
 
         def review(workspace: Path) -> RunResult:
             return run_review(
@@ -283,12 +299,14 @@ def run_one(sweep: Sweep, row: Mapping[str, str]) -> Outcome | None:
                 timeout_s=sweep.timeout_s,
                 model=sweep.model,
                 context_window=sweep.context_window,
+                repo=sweep.repo,
+                checkout_dirname=sweep.checkout_dirname,
             )
 
-        if replay_inputs.too_large:
-            # The size gate declined: no reviewer runs, so no slot, blob fetch or
-            # clean walk is spent reaching the canned verdict. run_review returns
-            # before reading the workspace here, so one never acquired can be named.
+        if replay_inputs.too_large or replay_inputs.canned_verdict is not None:
+            # A gate declined: no reviewer runs, so no slot, blob fetch or clean walk
+            # is spent reaching the canned verdict. run_review returns before reading
+            # the workspace here, so one never acquired can be named.
             result = review(sweep.policy.root)
         else:
             with sweep.pool.checkout(head_sha, pr_number=number) as worktree:
@@ -308,13 +326,19 @@ def run_one(sweep: Sweep, row: Mapping[str, str]) -> Outcome | None:
 
 
 def row_inputs(
-    repo: str, row: Mapping[str, str], run_dir: Path, policy: Policy
+    repo: str,
+    row: Mapping[str, str],
+    run_dir: Path,
+    policy: Policy,
+    *,
+    tree_declines: bool,
+    policy_missing: bool = False,
 ) -> ReplayInputs:
     """Build one sampled row's reviewer inputs into ``run_dir``.
 
     The collect job records the GitHub calls this makes and every replay job is
     answered from that record, so both ask through here: a call made any other way
-    is one the record does not hold.
+    is one the record does not hold. ``tree_declines`` is :func:`.build_inputs`'.
     """
     return build_inputs(
         repo,
@@ -324,6 +348,9 @@ def row_inputs(
         parse_as_of(row["decision_version"]),
         run_dir,
         policy,
+        tree_declines=tree_declines,
+        policy_missing=policy_missing,
+        base_sha=row.get("base_sha", ""),
     )
 
 
@@ -337,52 +364,15 @@ def prepare_workspace(sweep: Sweep, worktree: Path) -> Path:
     workspace = WorktreePool.workspace_of(worktree)
     with sweep.workspace_lock:
         if workspace not in sweep.prepared:
-            install_policy_half(sweep.policy.root, worktree)
+            install_policy_half(
+                sweep.policy.root,
+                worktree,
+                sweep.trusted_skills,
+                staged_skill=sweep.staged_skill,
+                checkout_dirname=sweep.checkout_dirname,
+            )
             sweep.prepared.add(workspace)
     return workspace
-
-
-@contextlib.contextmanager
-def interrupt_guard() -> Iterator[threading.Event]:
-    """Turn the first SIGINT into a stop flag so the checkpoint still becomes a CSV.
-
-    The default handler goes back in place as the flag is set, so a second Ctrl-C
-    kills the sweep outright rather than waiting on an in-flight reviewer that
-    can hold the process for another half hour.
-    """
-    interrupted = threading.Event()
-
-    def handle(signum: int, frame: Any) -> None:
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        interrupted.set()
-        logger.warning(
-            "interrupted; finishing the in-flight runs, then writing what is "
-            "checkpointed. Ctrl-C again to stop now"
-        )
-
-    previous = signal.signal(signal.SIGINT, handle)
-    try:
-        yield interrupted
-    finally:
-        signal.signal(signal.SIGINT, previous)
-
-
-def runs_are_trustworthy(
-    results: Mapping[int, Mapping[str, str]], errors: Mapping[int, str]
-) -> bool:
-    """Whether enough runs reached a verdict for the new columns to mean anything.
-
-    One awkward pull request degrades one row and is expected. The gateway being
-    down degrades every row while the file still looks like a replay, so that
-    case has to be visible in the exit status.
-    """
-    attempted = len(results) + len(errors)
-    if not attempted:
-        return True
-    failed = len(errors) + sum(
-        1 for entry in results.values() if not entry.get("new_decision")
-    )
-    return failed / attempted <= RUN_FAILURE_ABORT_RATIO
 
 
 def pr_number(row: Mapping[str, Any]) -> int:

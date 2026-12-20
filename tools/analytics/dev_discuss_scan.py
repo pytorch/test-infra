@@ -94,12 +94,17 @@ def releases_in_flight(release_lines: int = 3) -> List[str]:
     """
     The releases in flight, newest first: the open milestones of pytorch/pytorch titled
     with a version (X.Y.Z) of the latest release lines, whose tag v<version> does not
-    exist. The latest lines are those of main's version.txt (2.16.0a0) and the two before
-    it, like the releases github_analyze.py --in-flight scans. The milestone of a release
-    that has shipped is often left open, which is why the tag decides, and an old
-    milestone of a release that never shipped (2.8.1) is not a release in flight, and
-    neither is one the release portal shows as Cancelled or Done (finished_releases).
+    exist, or that have a release portal config. The latest lines are those of main's
+    version.txt (2.16.0a0) and the two before it, like the releases github_analyze.py
+    --in-flight scans. The milestone of a release that has shipped is often left open,
+    which is why the tag decides for a release without a config; an old milestone of a
+    release that never shipped (2.8.1) is not a release in flight either. A configured
+    release stays in flight after its tag, since the GA announcement (4.7) is posted
+    after it, until the release portal shows it as over (finished_releases): Released
+    once its release-day and post-release steps are done, Cancelled or Done.
     """
+    from torchci.release_portal_config import RELEASES_DIR
+
     request = Request(
         "https://raw.githubusercontent.com/pytorch/pytorch/main/version.txt",
         headers={"User-Agent": "pytorch-test-infra-release-portal"},
@@ -125,7 +130,8 @@ def releases_in_flight(release_lines: int = 3) -> List[str]:
     in_flight = [
         version
         for version in versions
-        if github_get(f"repos/pytorch/pytorch/git/ref/tags/v{version}", allow_404=True)
+        if (RELEASES_DIR / f"{version}.yml").exists()
+        or github_get(f"repos/pytorch/pytorch/git/ref/tags/v{version}", allow_404=True)
         is None
     ]
     finished = finished_releases(in_flight)

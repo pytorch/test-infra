@@ -1,37 +1,35 @@
-"""Fingerprint orchestration and recheck-refusal posting for the review scan.
+"""Fingerprint orchestration for the review scan.
 
-The concurrent fingerprint machinery, the per-PR decision seam, the reuse of cached fingerprint
-results, and the ``@greenlight recheck`` refusal comment live here; ``scan_dispatch`` dispatches the
-candidates, and ``review.run`` owns the authz gates, candidate listing, recency filter, and client
-lifecycle, and drives these helpers.
+The concurrent fingerprint machinery and the worker clients it borrows (``WorkerClients``), the per-PR
+decision seam, and the reuse of cached fingerprint results live here; ``scan_dispatch`` dispatches the
+candidates, ``review_finish`` posts the ``@greenlight recheck`` refusal comment, and ``review.run`` owns
+the authz gates, candidate listing, recency filter, and client lifecycle, and drives these helpers.
 """
 
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from greenlight import comment_format
 from greenlight.decision import Decision, decide
-from greenlight.github_client import is_rate_limit_error
+from greenlight.github_client import close_client, is_rate_limit_error
 from greenlight.guards import IterationTimeout
-from greenlight.review_gate import CHANGES_REQUESTED, ReviewSkip
+from greenlight.review_gate import ReviewSkip
 
 if TYPE_CHECKING:
-    import queue
-    import threading
     from collections.abc import Callable, Sequence
     from concurrent.futures import Future
     from datetime import timedelta
 
     from github import Github
 
-    from greenlight.github_types import VerdictPR
-    from greenlight.scan_memory import FingerprintCache
+    from greenlight.fingerprint_cache import FingerprintCache
     from greenlight.state import PRState
 
     # The fingerprint seam takes (client, repo, number, authorized_logins, skip_on_approval) and returns
@@ -73,6 +71,52 @@ def _staleness_key_for_state(recorded: PRState | None) -> tuple[bool, datetime]:
     return (True, recorded.version)
 
 
+class WorkerClients:
+    """The fingerprint workers' clients; borrowing one, handing it back and closing the idle ones share one lock.
+
+    Once ``close_idle`` has run, a task yet to borrow gets no client, and a task still running closes its
+    own client when it is done.
+    """
+
+    def __init__(self, build: Callable[[], Github]) -> None:
+        self.pool: queue.Queue[Github] = queue.Queue()
+        self._build = build
+        self._lock = threading.Lock()
+        self._closing = False
+
+    def add(self) -> None:
+        self.pool.put(self._build())
+
+    def borrow(self) -> Github | None:
+        with self._lock:
+            if self._closing:
+                return None
+            try:
+                return self.pool.get_nowait()
+            except queue.Empty:
+                logger.error("no idle fingerprint client to borrow; the PR is skipped this pass", exc_info=True)
+                return None
+
+    def release(self, client: Github) -> None:
+        with self._lock:
+            if not self._closing:
+                self.pool.put(client)
+                return
+        close_client(client)
+
+    def close_idle(self) -> None:
+        idle: list[Github] = []
+        with self._lock:
+            self._closing = True
+            while True:
+                try:
+                    idle.append(self.pool.get_nowait())
+                except queue.Empty:
+                    break
+        for client in idle:
+            close_client(client)
+
+
 def _fingerprint_task(
     fingerprint: FingerprintFn,
     client_pool: queue.Queue[Github],
@@ -81,10 +125,18 @@ def _fingerprint_task(
     authorized_logins: frozenset[str],
     skip_on_approval: bool,
     cancel_event: threading.Event,
+    release: Callable[[Github], None] | None = None,
+    borrow: Callable[[], Github | None] | None = None,
 ) -> FingerprintResult | _Cancelled:
+    """Fingerprint one PR on a client borrowed from ``client_pool``, handed back by ``release`` (default: put back).
+
+    ``borrow`` (default: a blocking take from ``client_pool``) returning None skips the PR as cancelled.
+    """
     if cancel_event.is_set():
         return _CANCELLED
-    client = client_pool.get()
+    client = client_pool.get() if borrow is None else borrow()
+    if client is None:
+        return _CANCELLED
     try:
         return fingerprint(client, repo, number, authorized_logins, skip_on_approval)
     except Exception as exc:
@@ -92,7 +144,10 @@ def _fingerprint_task(
             cancel_event.set()
         raise
     finally:
-        client_pool.put(client)
+        if release is None:
+            client_pool.put(client)
+        else:
+            release(client)
 
 
 def _judge(
@@ -339,45 +394,3 @@ def _fingerprint_until_dispatchable(
     # so returning these in whichever order the pool happened to finish would hand the last slot
     # to the fastest task rather than the stalest PR.
     return [found[number] for number in ranked if number in found]
-
-
-def post_refusals(
-    client: Github,
-    repo: str,
-    skips: Sequence[tuple[int, ReviewSkip]],
-    *,
-    bot_login: str,
-    get_pr: Callable[[Github, str, int], VerdictPR],
-    upsert_comment: Callable[..., None],
-) -> None:
-    """Post one recheck-refusal comment per collected skip on the ``--pr`` path.
-
-    Runs on the main thread after the concurrent fingerprint loop (PyGithub clients are not
-    thread-safe). A refusal is a courtesy comment, not the scan's product, so a per-PR post
-    failure is logged and swallowed rather than failing the scan; ``IterationTimeout`` still
-    propagates so the per-iteration watchdog can abort. With no ``bot_login`` the write cannot be
-    author-scoped, so posting is skipped with an error rather than crashing the scan.
-    """
-    if not skips:
-        return
-    if not bot_login:
-        logger.error("cannot post %d recheck refusal comment(s): BOT_LOGIN is required to post", len(skips))
-        return
-    for pr_number, skip in skips:
-        if skip.reason != CHANGES_REQUESTED:
-            logger.warning("not posting refusal for PR #%d: unexpected skip reason %r", pr_number, skip.reason)
-            continue
-        try:
-            pr = get_pr(client, repo, pr_number)
-            upsert_comment(
-                pr,
-                marker=comment_format.RECHECK_REFUSAL_MARKER,
-                body=comment_format.recheck_changes_requested_body(skip.detail),
-                author_login=bot_login,
-            )
-        except IterationTimeout:
-            raise
-        except Exception as exc:
-            logger.error("failed to post recheck refusal for PR #%d: %s", pr_number, exc, exc_info=True)
-            continue
-        logger.info("posted recheck refusal for PR #%d (%s)", pr_number, skip.reason)

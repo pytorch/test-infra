@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 import queue
@@ -25,6 +26,7 @@ from greenlight import (
     state_emit,
     verdict_labels,
 )
+from greenlight.change_feed import ChangeFeed
 from greenlight.comment_format import RECHECK_REFUSAL_MARKER
 from greenlight.constants import (
     DEFAULT_DISPATCH_REF,
@@ -39,9 +41,10 @@ from greenlight.constants import (
     STATUS_LAND,
     STATUS_NO_LAND,
     STATUS_REVERTED,
+    TARGET_BRANCH,
     TARGET_REPO,
 )
-from greenlight.guards import IterationTimeout
+from greenlight.guards import IterationTimeout, ScanDeadline
 from greenlight.pr_listing import OpenPR
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry
 from greenlight.review_gate import CHANGES_REQUESTED, HUMAN_APPROVED, ReviewSkip
@@ -106,6 +109,7 @@ def _open_pr(
     labels: tuple[str, ...] = (),
     author: str = "albanD",
     base_accepted: bool | None = True,
+    base_ref: str | None = TARGET_BRANCH,
 ) -> OpenPR:
     return OpenPR(
         repo=TARGET_REPO,
@@ -117,6 +121,7 @@ def _open_pr(
         updated_at=updated_at,
         base_accepted=base_accepted,
         labels=labels,
+        base_ref=base_ref,
     )
 
 
@@ -139,8 +144,19 @@ class _FakeHead:
 
 
 @dataclass(frozen=True)
+class _FakeBaseRepo:
+    default_branch: str = "main"
+
+
+@dataclass(frozen=True)
 class _FakeRef:
     ref: str
+    repo: _FakeBaseRepo = field(default_factory=_FakeBaseRepo)
+
+
+@dataclass(frozen=True)
+class _FakeLabel:
+    name: str
 
 
 @dataclass(frozen=True)
@@ -165,6 +181,7 @@ class _FakePR:
     base: _FakeRef = field(default_factory=lambda: _FakeRef("main"))
     raw_data: dict[str, object] = field(default_factory=dict)
     changed_files: int | None = None
+    labels: tuple[_FakeLabel, ...] = ()
 
     def __post_init__(self) -> None:
         if self.changed_files is None:
@@ -249,6 +266,7 @@ class _Scan:
     updated_calls: list[datetime]
     error: Exception | None
     repos_seen: set[str] = field(default_factory=set)
+    feed_calls: list[tuple[str, frozenset[str], datetime]] = field(default_factory=list)
 
 
 def _run_scan(
@@ -272,6 +290,8 @@ def _run_scan(
     head_refs: dict[int, str] | None = None,
     base_refs: dict[int, str] | None = None,
     stack_trunks: dict[int, str] | None = None,
+    reread_base_refs: dict[int, str] | None = None,
+    stack_resolver: Any = None,
     bot_login: str = "",
     config_kwargs: dict[str, object] | None = None,
     reverted: frozenset[int] = frozenset(),
@@ -287,6 +307,11 @@ def _run_scan(
     label_prs: Callable[[verdict_labels.LabelPass], None] | None = None,
     entry: RepoEntry = BUILTIN_PYTORCH,
     optional: bool = True,
+    feed: ChangeFeed | None = None,
+    feed_reverted: Sequence[OpenPR] = (),
+    get_pr_errors: dict[int, Exception] | None = None,
+    live_labels: dict[int, tuple[str, ...]] | None = None,
+    deadline: ScanDeadline | None = None,
 ) -> _Scan:
     states = states or {}
     repos_seen: set[str] = set()
@@ -320,6 +345,15 @@ def _run_scan(
     emit_shadow: list[tuple[int, bool]] = []
     reverted_shadow: list[tuple[int, bool]] = []
     updated_calls: list[datetime] = []
+    feed_calls: list[tuple[str, frozenset[str], datetime]] = []
+    listed_labels = {
+        pr.number: pr.labels for pr in [*listed, *updated, *(feed.prs if feed is not None else ()), *feed_reverted]
+    } | fetched_labels
+    live_labels = listed_labels | (live_labels or {})
+
+    def fake_read_feed(feed_repo, authors, cutoff):
+        feed_calls.append((feed_repo, authors, cutoff))
+        return feed
 
     def fake_fetch(_client, listed_repo, authors):
         repos_seen.add(listed_repo)
@@ -328,6 +362,10 @@ def _run_scan(
         if listing_error is not None:
             raise listing_error
         return list(listed)
+
+    def fake_fetch_reverted(_client, _repo, authors):
+        listed_authors.append(authors)
+        return list(feed_reverted)
 
     def fake_fetch_updated(_client, _repo, authors, cutoff):
         updated_calls.append(cutoff)
@@ -368,7 +406,13 @@ def _run_scan(
         # head, base, stack and files the --pr gate's eligibility check reads; it records each files
         # read.
         pr_fetches.append(number)
+        error = (get_pr_errors or {}).get(number)
+        if error is not None:
+            raise error
         trunk = stack_trunks.get(number)
+        base_ref = base_refs.get(number, "main")
+        if reread_base_refs is not None and number in reread_base_refs and pr_fetches.count(number) > 1:
+            base_ref = reread_base_refs[number]
         return _FakePR(
             number,
             _FakeHead(f"headsha{number}", head_refs.get(number, "feature-branch")),
@@ -376,8 +420,9 @@ def _run_scan(
             files=files.get(number, ()),
             files_error=files_errors.get(number),
             files_read=files_fetched,
-            base=_FakeRef(base_refs.get(number, "main")),
+            base=_FakeRef(base_ref),
             raw_data={} if trunk is None else {"stack": {"base": {"ref": trunk}}},
+            labels=tuple(_FakeLabel(name) for name in live_labels.get(number, ())),
         )
 
     def fake_upsert(pr, *, marker, body, author_login, run_id=None):
@@ -434,6 +479,8 @@ def _run_scan(
             build_github=lambda _token, **_kwargs: _CLIENT,
             fetch=fake_fetch,
             fetch_updated=fake_fetch_updated,
+            read_feed=fake_read_feed,
+            fetch_reverted=fake_fetch_reverted,
             fetch_labels=fake_fetch_labels,
             fingerprint=fake_fingerprint,
             read_state=fake_read_state,
@@ -449,6 +496,8 @@ def _run_scan(
             resolve_merge_rules=fake_resolve_merge_rules,
             now=clock or (lambda: now),
             memory=memory,
+            stack_resolver=stack_resolver,
+            deadline=deadline,
         )
 
     # A pass that must fail is still observed: every fake has recorded into the lists by the time
@@ -485,6 +534,7 @@ def _run_scan(
         updated_calls=updated_calls,
         error=error,
         repos_seen=repos_seen,
+        feed_calls=feed_calls,
     )
 
 
@@ -592,6 +642,50 @@ def test_poke_drops_the_ingestion_delay_but_keeps_the_credentials(make_config):
     assert poke_config.drci_poke_delay_seconds == 0.0
     assert poke_config.drci_token == "drci-key"
     assert poke_config.drci_internal_token == "hud-key"
+
+
+def test_a_deadline_bounds_each_poke_and_the_capped_scan_checkpoints_its_memory(make_config):
+    pokes: list[tuple[int, object]] = []
+    saved: list[ScanMemory] = []
+    deadline = ScanDeadline(
+        authority_at=220.0,
+        scan_at=225.0,
+        dispatch_at=260.0,
+        hard_at=300.0,
+        poke_tail_reserve=20.0,
+        monotonic=lambda: 100.0,
+    )
+
+    def poke_drci(_repo: str, pr_number: int, _config: object, *, max_seconds: float) -> None:
+        pokes.append((pr_number, max_seconds))
+
+    def checkpoint(memory: ScanMemory, /, *, mark_full_tick_at: datetime | None = None) -> None:
+        saved.append(memory)
+
+    memory = ScanMemory()
+    review.run(
+        make_config(github_token="t", drci_token="drci-key"),
+        max_dispatches=5,
+        build_github=lambda _token, **_kwargs: _CLIENT,
+        fetch=lambda _client, _repo, _authors: [_open_pr(1)],
+        fingerprint=lambda _client, _repo, number, _authorized, _skip: (f"headsha{number}", _HASH_A),
+        read_state=lambda _repo, _numbers: {},
+        read_reverted=_no_reverted,
+        dispatch=lambda *_args, **_kwargs: None,
+        emit_dispatched=lambda **_kwargs: None,
+        poke_drci=poke_drci,
+        label_prs=_no_label_pass,
+        resolve_merge_rules=_merge_rules,
+        now=lambda: _NOW,
+        memory=memory,
+        deadline=deadline,
+        on_progress_checkpoint=checkpoint,
+    )
+
+    # The poke gets the time left before the poke cutoff (280 - 100), and the tick's memory is saved
+    # once its fingerprints are done.
+    assert pokes == [(1, 180.0)]
+    assert saved == [memory]
 
 
 def test_run_default_poke_seam_is_drci_poke():
@@ -924,10 +1018,12 @@ def test_reverted_row_still_excludes_after_the_label_is_removed(make_config):
     assert scan.poked == []
 
 
-def test_reverted_pr_target_is_not_exempt_and_is_dropped_silently(make_config):
+@pytest.mark.parametrize("max_dispatches", [None, 1], ids=["uncapped", "capped"])
+def test_reverted_pr_target_is_not_exempt_and_is_dropped_silently(make_config, max_dispatches):
     scan = _run_scan(
         make_config,
         pr=5,
+        max_dispatches=max_dispatches,
         fingerprints={5: ("headsha5", _HASH_A)},
         fetched_labels={5: ("Reverted",)},
         bot_login="greenlight-app[bot]",
@@ -992,18 +1088,20 @@ def test_reverted_without_app_bot_login_raises(make_config):
         )
 
 
-def test_max_caps_only_dispatches(make_config):
+def test_max_caps_only_dispatches(make_config, monkeypatch):
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1), _open_pr(2), _open_pr(3)],
-        fingerprints={1: ("headsha1", _HASH_B), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
-        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 2: _state(2, STATUS_LAND, _HASH_A, _NEW)},
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_A)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
         max_dispatches=1,
     )
 
-    # PR2 skips (decided, same hash); PR1 and PR3 both dispatch, but the cap of 1 must go to
-    # the stalest (never-reviewed PR3) and the skip must not consume the single slot.
-    assert scan.dispatched == [(3, "headsha3", _HASH_A, DEFAULT_DISPATCH_REF)]
+    # The LAND PR1 is decided first and skips (same hash) without taking the single slot; PR2 is the
+    # next decided candidate and takes it, and the cap then stops PR3 from being fingerprinted at all.
+    assert scan.fingerprinted == [1, 2]
+    assert scan.dispatched == [(2, "headsha2", _HASH_A, DEFAULT_DISPATCH_REF)]
 
 
 def test_max_zero_dispatches_nothing(make_config):
@@ -1036,24 +1134,32 @@ def test_max_early_stop_limits_fingerprints(make_config):
         max_dispatches=1,
     )
 
-    # 29 equally stale never-reviewed PRs: staleness ties break on listing order, so PR1 takes the
-    # single slot. Early-stop fingerprints only the first worker-sized batch, never all 29.
-    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
-    assert sorted(scan.fingerprinted) == list(range(1, review_finish._FINGERPRINT_WORKERS + 1))
+    # 29 never-reviewed PRs walked in listing order: the first finished fingerprint takes the single
+    # slot and closes submission, so only PRs among the first worker-sized group are ever fingerprinted.
+    assert 1 <= len(scan.fingerprinted) <= review_finish._FINGERPRINT_WORKERS
+    assert set(scan.fingerprinted) <= set(range(1, review_finish._FINGERPRINT_WORKERS + 1))
+    assert len(scan.dispatched) == 1
+    assert scan.dispatched[0][0] in scan.fingerprinted
 
 
-def test_max_dispatches_most_stale_first(make_config):
+def test_max_dispatches_in_decision_order_land_prs_first(make_config, monkeypatch):
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     scan = _run_scan(
         make_config,
         listed=[_open_pr(1), _open_pr(2), _open_pr(3)],
-        fingerprints={1: ("headsha1", _HASH_B), 2: ("headsha2", _HASH_A), 3: ("headsha3", _HASH_B)},
-        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW), 3: _state(3, STATUS_LAND, _HASH_A, _OLD)},
+        fingerprints={1: ("headsha1", _HASH_B), 2: ("headsha2", _HASH_B), 3: ("headsha3", _HASH_B)},
+        states={
+            1: _state(1, STATUS_LAND, _HASH_A, _NEW),
+            2: _state(2, STATUS_NO_LAND, _HASH_A, _NOW),
+            3: _state(3, STATUS_LAND, _HASH_A, _OLD),
+        },
         max_dispatches=2,
     )
 
-    # Same inputs as the --max-None fairness test but capped at 2: the two stalest dispatchable
-    # (never-reviewed PR2, then oldest-recorded PR3) dispatch in staleness order; PR1 is deferred.
-    assert [number for number, *_ in scan.dispatched] == [2, 3]
+    # Capped at 2, the candidates go out in decision order, not stalest first across the tick: the LAND
+    # PRs 1 and 3 are walked and decided before PR2, and once both are queued the cap leaves PR2 alone.
+    assert [number for number, *_ in scan.dispatched] == [1, 3]
+    assert 2 not in scan.fingerprinted
 
 
 def test_max_continues_past_non_dispatch_batches(make_config):
@@ -1081,12 +1187,13 @@ def test_max_continues_past_non_dispatch_batches(make_config):
     assert sorted(scan.fingerprinted) == numbers
 
 
-def test_max_fingerprint_failure_still_raises(make_config, caplog):
+def test_max_fingerprint_failure_still_raises(make_config, caplog, monkeypatch):
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     numbers = list(range(1, 30))
     dispatched: list[int] = []
 
     def boom_fingerprint(_client, _repo, number, _authorized, _skip):
-        if number == 3:
+        if number == 1:
             raise RuntimeError("fingerprint boom")
         return (f"headsha{number}", _HASH_A)
 
@@ -1095,7 +1202,7 @@ def test_max_fingerprint_failure_still_raises(make_config, caplog):
 
     with (
         caplog.at_level(logging.ERROR, logger="greenlight"),
-        pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[3\]"),
+        pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[1\]"),
     ):
         review.run(
             make_config(github_token="t"),
@@ -1111,11 +1218,11 @@ def test_max_fingerprint_failure_still_raises(make_config, caplog):
             now=lambda: _NOW,
         )
 
-    # PR3 sits in the first (only) launched batch, so its fingerprint failure is attempted and
-    # surfaces as the aggregate RuntimeError; the healthy stalest PR1 still dispatches first, and the
-    # never-fingerprinted PRs beyond that batch are absent from the sorted failed list.
-    assert dispatched == [1]
-    assert "skipping PR #3" in caplog.text
+    # PR1 is decided first and its fingerprint fails, surfacing in the aggregate RuntimeError; the
+    # healthy PR2 still takes the single slot, and the never-fingerprinted PRs after it are absent from
+    # the failed list.
+    assert dispatched == [2]
+    assert "skipping PR #1" in caplog.text
 
 
 def test_pr_targets_single_pr_bypasses_listing(make_config):
@@ -1921,21 +2028,24 @@ def test_rate_limit_on_last_task_skips_dispatch_with_no_abandoned(make_config, m
     assert "abandoned" not in message
 
 
-def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeypatch):
+def test_a_rate_limit_on_the_capped_path_stops_every_dispatch_after_it(make_config, monkeypatch):
     from github import RateLimitExceededException
 
     monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
     fingerprinted: list[int] = []
     dispatched: list[int] = []
+    pr1_dispatched = threading.Event()
 
     def fingerprint(_client, _repo, number, _authorized, _skip):
         fingerprinted.append(number)
         if number == 2:
+            assert pr1_dispatched.wait(timeout=5)
             raise RateLimitExceededException(403)
         return (f"headsha{number}", _HASH_A)
 
     def fake_dispatch(_client, number, _head_sha, _eval_hash, _ref, *, shadow, repo):
         dispatched.append(number)
+        pr1_dispatched.set()
 
     with pytest.raises(RuntimeError, match=r"1 PR\(s\) failed during scan: \[2\]"):
         review.run(
@@ -1951,12 +2061,11 @@ def test_rate_limit_abandonment_breaks_max_dispatch_batches(make_config, monkeyp
             now=lambda: _NOW,
         )
 
-    # The capped path (_fingerprint_until_dispatchable) fingerprints in worker-sized batches (size 1
-    # here). PR1 completes, PR2 hits the rate limit and trips the cancel event, so the batch loop
-    # breaks before submitting PR3 -- the cap of 5 is never the limiter, the cancellation is. The
-    # tripped event then gates the dispatch phase, so PR1 is deferred rather than dispatched.
+    # PR1 is decided and dispatched while the walk goes on, before the token is throttled. PR2 then
+    # hits the rate limit and trips the cancel event, which closes fingerprint submission -- the cap
+    # of 5 is never the limiter -- so PR3 is never fingerprinted, let alone dispatched.
     assert fingerprinted == [1, 2]
-    assert dispatched == []
+    assert dispatched == [1]
 
 
 def test_normal_scan_dispatches_when_not_rate_limited(make_config, monkeypatch, caplog):
@@ -2018,14 +2127,29 @@ def test_fetch_failure_still_closes_main_client(make_config):
 
 
 def test_deferred_dispatch_is_logged(make_config, caplog):
+    both_in_flight = threading.Barrier(2, timeout=5)
+
+    def fingerprint(_client, _repo, number, _authorized, _skip):
+        both_in_flight.wait()
+        return (f"h{number}", _HASH_A)
+
     with caplog.at_level(logging.INFO, logger="greenlight"):
-        _run_scan(
-            make_config,
-            listed=[_open_pr(1), _open_pr(2)],
-            fingerprints={1: ("h1", _HASH_A), 2: ("h2", _HASH_A)},
+        review.run(
+            make_config(github_token="t"),
             max_dispatches=1,
+            build_github=lambda _token, **_kwargs: _CLIENT,
+            fetch=lambda _client, _repo, _authors: [_open_pr(1), _open_pr(2)],
+            fingerprint=fingerprint,
+            read_state=lambda _repo, _numbers: {},
+            read_reverted=_no_reverted,
+            dispatch=lambda *_args, **_kwargs: None,
+            label_prs=_no_label_pass,
+            resolve_merge_rules=_merge_rules,
+            now=lambda: _NOW,
         )
 
+    # Both fingerprints are in flight when the first candidate takes the single slot, so the second
+    # candidate is deferred to the next tick, and the log says why.
     assert "dispatched review for PR #" in caplog.text
     assert "deferred PR #" in caplog.text
     assert "--max cap reached" in caplog.text
@@ -2121,7 +2245,8 @@ def test_run_resolves_the_rules_once_and_threads_the_authorized_set_to_fingerpri
 def test_default_fingerprint_forwards_to_fingerprint_pr(monkeypatch):
     captured: dict[str, object] = {}
 
-    def fake_fingerprint_pr(client, repo, pr_number, *, authorized_logins, allow_skip, skip_on_approval):
+    def fake_fingerprint_pr(client, repo, pr_number, *, authorized_logins, allow_skip, skip_on_approval, include_base):
+        captured["include_base"] = include_base
         captured["client"] = client
         captured["repo"] = repo
         captured["pr_number"] = pr_number
@@ -2142,6 +2267,17 @@ def test_default_fingerprint_forwards_to_fingerprint_pr(monkeypatch):
     # allow_skip is always True; skip_on_approval is forwarded verbatim from the caller.
     assert captured["allow_skip"] is True
     assert captured["skip_on_approval"] is True
+    assert captured["include_base"] is False
+
+
+def test_a_gate_repo_fingerprints_the_base_and_a_pytorchbot_repo_does_not():
+    gate = review.fingerprint_for(_VISION, review._default_fingerprint)
+    assert isinstance(gate, functools.partial)
+    assert gate.func is review._default_fingerprint
+    assert gate.keywords == {"include_base": True}
+    assert review.fingerprint_for(BUILTIN_PYTORCH, review._default_fingerprint) is review._default_fingerprint
+    custom = lambda *_args: ("h", _HASH_A)  # noqa: E731
+    assert review.fingerprint_for(_VISION, custom) is custom
 
 
 def test_utcnow_is_naive_utc():
@@ -2387,10 +2523,12 @@ def test_pr_target_gate_refuses_a_path_scoped_author_whose_rule_does_not_cover_t
     assert "refusing --pr 5" in caplog.text
 
 
-def test_allow_untrusted_author_reviews_an_uncovered_path_scoped_pr_in_shadow(make_config):
+@pytest.mark.parametrize("max_dispatches", [None, 1], ids=["uncapped", "capped"])
+def test_allow_untrusted_author_reviews_an_uncovered_path_scoped_pr_in_shadow(make_config, max_dispatches):
     scan = _run_scan(
         make_config,
         pr=5,
+        max_dispatches=max_dispatches,
         fingerprints={5: ("headsha5", _HASH_A)},
         author=_SCOPED_AUTHOR,
         files={5: (_TORCH_FILE,)},
@@ -2439,7 +2577,7 @@ def test_pr_target_gate_refuses_any_author_on_a_base_trymerge_refuses(make_confi
     assert scan.files_fetched == []
     assert scan.fingerprinted == []
     assert scan.dispatched == []
-    assert f"--pr 5 by {author}: trymerge refuses its base" in caplog.text
+    assert f"--pr 5 by {author}: its base {pr_refs['base_refs'][5]!r} is not accepted" in caplog.text
 
 
 @pytest.mark.parametrize(("author", "base", "changed", "shadow"), _AUTHORITATIVE_VS_SHADOW)
@@ -2751,10 +2889,12 @@ def test_a_pr_listed_on_a_base_trymerge_refuses_is_dispatched_for_no_author(make
     assert scan.dispatch_shadow == [(3, False)]
 
 
-def test_a_refused_pr_target_by_an_author_outside_every_rule_still_has_its_revert_revoked(make_config):
+@pytest.mark.parametrize("max_dispatches", [None, 1], ids=["uncapped", "capped"])
+def test_a_refused_pr_target_by_an_author_outside_every_rule_still_has_its_revert_revoked(make_config, max_dispatches):
     scan = _run_scan(
         make_config,
         pr=5,
+        max_dispatches=max_dispatches,
         fingerprints={5: ("headsha5", _HASH_A)},
         author="Dave",
         fetched_labels={5: ("Reverted",)},
@@ -3516,7 +3656,7 @@ def test_a_scan_without_a_memory_logs_no_fingerprint_cache_counts(make_config, c
     assert "fingerprints:" not in caplog.text
 
 
-def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_cache_hits(make_config):
+def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_cache_hits(make_config, monkeypatch):
     cached = [_open_pr(1, updated_at=_FRESH), _open_pr(2, updated_at=_FRESH)]
     uncached = [_open_pr(n, updated_at=_FRESH) for n in range(3, 3 + 2 * review_finish._FINGERPRINT_WORKERS)]
     states = {
@@ -3527,6 +3667,7 @@ def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_
         pr.number: (f"headsha{pr.number}", _HASH_A) for pr in cached
     }
     memory = _warm_memory(make_config, cached, cached_fingerprints, states)
+    monkeypatch.setattr(review_finish, "_FINGERPRINT_WORKERS", 1)
 
     scan = _run_scan(
         make_config,
@@ -3537,11 +3678,11 @@ def test_a_capped_fast_tick_spends_its_dispatch_cap_on_fingerprinted_prs_not_on_
         memory=memory,
     )
 
-    # Their older LANDs rank the cached PRs stalest, yet they settle before anything is submitted, so the
-    # first worker-sized batch goes to the changed uncached PRs and the cap of one stops submission there.
-    # Submitted with the rest, PRs 1 and 2 would take two of that batch's slots.
+    # Their older LANDs rank the cached PRs stalest and they are walked first, yet they settle without a
+    # fingerprint, so the one worker goes to the changed uncached PR3 and its candidate takes the cap of
+    # one, closing submission. Submitted, PRs 1 and 2 would have taken the worker first.
     assert scan.dispatched == [(3, "headsha3", _HASH_B, DEFAULT_DISPATCH_REF)]
-    assert sorted(scan.fingerprinted) == list(range(3, 3 + review_finish._FINGERPRINT_WORKERS))
+    assert scan.fingerprinted == [3]
 
 
 def test_after_a_rate_limit_a_fast_tick_still_settles_its_cache_hits_and_abandons_the_rest(make_config, caplog):
@@ -3610,7 +3751,7 @@ def test_run_default_label_seam_is_the_label_pass():
     assert inspect.signature(review.run).parameters["label_prs"].default is verdict_labels.label_listed_prs
 
 
-@pytest.mark.parametrize("max_dispatches", [pytest.param(None, id="uncapped"), pytest.param(1, id="capped")])
+@pytest.mark.parametrize("max_dispatches", [pytest.param(None, id="uncapped"), pytest.param(5, id="capped")])
 def test_a_listing_tick_hands_the_label_pass_each_set_it_reads(make_config, max_dispatches):
     passes: list[verdict_labels.LabelPass] = []
     clock = _advancing_clock(_NOW, timedelta(seconds=1))
@@ -3873,6 +4014,215 @@ def test_a_repo_whose_status_comment_is_greenlights_is_never_poked(make_config):
     assert [row[0] for row in scan.emitted] == ["pytorch/vision"]
 
 
+@pytest.mark.parametrize(
+    "pr_refs",
+    [
+        pytest.param({"head_refs": {5: "gh/carol/7/head"}, "base_refs": {5: "gh/carol/7/base"}}, id="ghstack"),
+        pytest.param(
+            {"base_refs": {5: "carol/part-1"}, "stack_trunks": {5: "release/2.9"}}, id="native-stack-on-another-trunk"
+        ),
+    ],
+)
+def test_a_gate_repos_pr_target_gate_refuses_a_ghstack_or_a_stack_on_another_trunk(make_config, caplog, pr_refs):
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_VISION,
+            pr=5,
+            fingerprints={5: ("headsha5", _HASH_A)},
+            author=_SCOPED_AUTHOR,
+            files={5: (_DOCS_FILE,)},
+            **pr_refs,
+        )
+
+    # GitHub lands a native stack onto its trunk, and nothing on a gate repo lands a ghstack.
+    assert (scan.files_fetched, scan.fingerprinted, scan.dispatched) == ([], [], [])
+    assert f"--pr 5 by {_SCOPED_AUTHOR}: its base {pr_refs['base_refs'][5]!r} is not accepted" in caplog.text
+
+
+def test_a_gate_repos_pr_target_gate_admits_a_pr_in_a_native_stack_on_main(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+        base_refs={5: "carol/part-1"},
+        stack_trunks={5: "main"},
+    )
+
+    assert scan.files_fetched == [5]
+    assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_a_gate_repos_pr_target_gate_admits_a_pr_on_main(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        pr=5,
+        fingerprints={5: ("headsha5", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={5: (_DOCS_FILE,)},
+    )
+
+    assert scan.dispatch_shadow == [(5, False)]
+
+
+def test_a_gate_repos_listing_reads_each_unproven_base_live_whatever_the_author(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[
+            _open_pr(1),
+            _open_pr(2, base_ref="gh/albanD/1/base"),
+            _open_pr(3, base_accepted=None, base_ref=None),
+            replace(_open_pr(4, base_ref="albanD/part-1"), stack_trunk="main"),
+            _open_pr(5, base_ref="albanD/part-1"),
+        ],
+        fingerprints={n: (f"headsha{n}", _HASH_A) for n in range(1, 6)},
+        base_refs={2: "gh/albanD/1/base", 4: "albanD/part-1", 5: "albanD/part-1"},
+        stack_trunks={4: "main", 5: "main"},
+    )
+
+    # The catch-all author's PRs listed on main (1) or in a native stack on main (4) cost no read; every
+    # other base is read live before the author is judged: a ghstack (2) is refused, the issues-endpoint
+    # PR on main (3) and the stack whose trunk only the live read shows on main (5) are accepted.
+    assert sorted(set(scan.pr_fetches)) == [2, 3, 5]
+    assert sorted(scan.fingerprinted) == [1, 3, 4, 5]
+    assert sorted(scan.dispatch_shadow) == [(1, False), (3, False), (4, False), (5, False)]
+
+
+def test_a_gate_repos_catch_all_author_on_a_refused_live_base_loses_greenlights_approval(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, base_ref="albanD/part-1", updated_at=_FRESH)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        base_refs={1: "albanD/part-1"},
+        stack_trunks={1: "release/2.9"},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.fingerprinted == []
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_gate_repos_failed_live_base_read_is_undetermined_and_keeps_greenlights_approval(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, base_ref="albanD/part-1", updated_at=_FRESH)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        get_pr_errors={1: RuntimeError("boom")},
+        bot_login=_APP_BOT,
+        raises=RuntimeError,
+    )
+
+    assert scan.dismissals == []
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
+
+
+def test_a_gate_repos_base_refused_pr_whose_base_is_accepted_on_the_fresh_read_keeps_its_approval(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, base_ref="albanD/part-1", updated_at=_FRESH)],
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        base_refs={1: "albanD/part-1"},
+        reread_base_refs={1: "main"},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.pr_fetches == [1, 1]
+    assert scan.dismissals == []
+
+
+class _SpyResolver:
+    """Records which lookup the scan builds per PR: ``for_pr`` (pytorchbot) or ``gate.for_pr`` (gate)."""
+
+    def __init__(self, trunk: str | None, asked: list[tuple[str, int]], name: str = "parent") -> None:
+        self._trunk = trunk
+        self._asked = asked
+        self._name = name
+        self.gate = self if name == "gate" else _SpyResolver(trunk, asked, "gate")
+
+    def for_pr(self, _client: object, _repo: str, number: int) -> Callable[[object], str | None]:
+        self._asked.append((self._name, number))
+        return lambda _pr: self._trunk
+
+
+@pytest.mark.parametrize(("entry", "lookup"), [(_VISION, "gate"), (BUILTIN_PYTORCH, "parent")])
+def test_the_scan_looks_up_a_native_stacks_trunk_through_the_resolver_its_repos_rule_needs(make_config, entry, lookup):
+    asked: list[tuple[str, int]] = []
+    scan = _run_scan(
+        make_config,
+        entry=entry,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR, base_ref="carol/part-1", base_accepted=True)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,)},
+        base_refs={1: "carol/part-1"},
+        stack_resolver=_SpyResolver("main", asked),
+    )
+
+    assert {name for name, _number in asked} == {lookup}
+    assert scan.dispatch_shadow == [(1, False)]
+
+
+def test_a_gate_repos_file_ineligible_pr_is_dismissed_without_a_base_recheck(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR, updated_at=_FRESH)],
+        fingerprints={},
+        author=_SCOPED_AUTHOR,
+        files={1: (_TORCH_FILE,)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        reread_base_refs={1: "release/2.9"},
+        bot_login=_APP_BOT,
+    )
+
+    # Only a PR refused on its base is re-judged before its dismissal; a file-ineligible one is not.
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_pytorchbot_repos_base_refused_pr_is_dismissed_without_a_base_recheck(make_config):
+    scan = _run_scan(
+        make_config,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR, updated_at=_FRESH)],
+        fingerprints={},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,)},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        base_refs={1: _REFUSED_BASE},
+        reread_base_refs={1: "main"},
+        bot_login=_APP_BOT,
+    )
+
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_gate_repos_files_read_refuses_a_pr_retargeted_off_main_after_the_listing(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_VISION,
+        listed=[_open_pr(1, author=_SCOPED_AUTHOR), _open_pr(2, author=_SCOPED_AUTHOR)],
+        fingerprints={1: ("headsha1", _HASH_A), 2: ("headsha2", _HASH_A)},
+        author=_SCOPED_AUTHOR,
+        files={1: (_DOCS_FILE,), 2: (_DOCS_FILE,)},
+        head_refs={2: "gh/carol/7/head"},
+        base_refs={2: "gh/carol/7/base"},
+    )
+
+    assert scan.files_fetched == [1]
+    assert scan.fingerprinted == [1]
+    assert scan.dispatch_shadow == [(1, False)]
+
+
 def test_safety_only_runs_the_revert_guard_and_the_revoke_and_nothing_optional(make_config):
     scan = _run_scan(
         make_config,
@@ -3931,6 +4281,69 @@ def test_safety_only_skips_files_reads_for_non_land_prs_while_revoking_ineligibl
     assert scan.dispatched == []
 
 
+@pytest.mark.parametrize(
+    ("max_dispatches", "fetches"),
+    [pytest.param(5, [1, 1, 2, 2], id="capped"), pytest.param(None, [1, 2, 1, 2], id="uncapped")],
+)
+def test_ineligible_land_prs_are_revoked_after_each_check_when_capped_else_after_every_check(
+    make_config, max_dispatches, fetches
+):
+    scan = _run_scan(
+        make_config,
+        max_dispatches=max_dispatches,
+        listed=[_open_pr(n, updated_at=_FRESH, author=_SCOPED_AUTHOR) for n in (1, 2)],
+        fingerprints={},
+        states={n: _state(n, STATUS_LAND, _HASH_A, _NEW) for n in (1, 2)},
+        files={1: (_TORCH_FILE,), 2: (_TORCH_FILE,)},
+        bot_login=_APP_BOT,
+    )
+
+    # Capped, a PR's files read is followed by its dismissal's read before the next PR is checked; the
+    # uncapped scan checks every PR first. Either way each PR is dismissed exactly once.
+    assert scan.pr_fetches == fetches
+    assert [number for number, _bot, _message in scan.dismissals] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("optional", "max_dispatches", "now", "stopped"),
+    [
+        pytest.param(True, 5, 260.0, True, id="capped-at-the-dispatch-cutoff"),
+        pytest.param(False, None, 260.0, False, id="safety-only-at-the-dispatch-cutoff"),
+        pytest.param(False, None, 280.0, True, id="safety-only-at-the-poke-cutoff"),
+    ],
+)
+def test_land_prs_past_their_cutoff_are_left_to_the_next_tick(
+    make_config, caplog, optional, max_dispatches, now, stopped
+):
+    deadline = ScanDeadline(
+        authority_at=220.0,
+        scan_at=225.0,
+        dispatch_at=260.0,
+        hard_at=300.0,
+        poke_tail_reserve=20.0,
+        monotonic=lambda: now,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            optional=optional,
+            max_dispatches=max_dispatches,
+            listed=[_open_pr(1, updated_at=_FRESH, author=_SCOPED_AUTHOR)],
+            fingerprints={},
+            states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+            files={1: (_TORCH_FILE,)},
+            bot_login=_APP_BOT,
+            deadline=deadline,
+        )
+
+    # A capped scan stops at the dispatch cutoff; a safety-only one has no dispatches, so it checks and
+    # revokes until the poke cutoff, still leaving the tail that persists the state.
+    assert scan.files_fetched == ([] if stopped else [1])
+    assert [number for number, _bot, _message in scan.dismissals] == ([] if stopped else [1])
+    assert ("soft deadline reached: 1 LAND PR(s) left unchecked until the next tick" in caplog.text) is stopped
+
+
 def test_the_review_refuses_a_repo_that_is_off(make_config):
     with pytest.raises(ValueError, match="pytorch/vision is off"):
         review.run(
@@ -3938,3 +4351,327 @@ def test_the_review_refuses_a_repo_that_is_off(make_config):
             entry=replace(_VISION, mode="off"),
             resolve_merge_rules=lambda: _SNAPSHOT,
         )
+
+
+_CLICKHOUSE = replace(BUILTIN_PYTORCH, change_source="clickhouse")
+_WINDOW = timedelta(hours=24)
+
+
+def _feed(*prs: OpenPR, counts: dict[int, int] | None = None) -> ChangeFeed:
+    return ChangeFeed(prs=list(prs), event_counts=counts if counts is not None else {pr.number: 0 for pr in prs})
+
+
+def _marked_at(age: timedelta) -> ScanMemory:
+    memory = ScanMemory()
+    memory.mark_full_tick(_NOW - age)
+    return memory
+
+
+@pytest.mark.parametrize(
+    ("entry", "memory", "pr"),
+    [
+        pytest.param(_CLICKHOUSE, None, None, id="clickhouse-without-memory"),
+        pytest.param(BUILTIN_PYTORCH, "warm", None, id="github"),
+        pytest.param(_CLICKHOUSE, "warm", 1, id="clickhouse-pr-target"),
+    ],
+)
+def test_the_change_feed_is_never_read_without_memory_on_github_or_for_a_pr_target(make_config, entry, memory, pr):
+    scan = _run_scan(
+        make_config,
+        entry=entry,
+        memory=None if memory is None else _marked_at(timedelta(minutes=5)),
+        pr=pr,
+        listed=[_open_pr(1, updated_at=_FRESH)],
+        updated=[_open_pr(1, updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(_open_pr(9, updated_at=_FRESH)),
+    )
+
+    assert scan.feed_calls == []
+    assert 9 not in scan.fingerprinted
+
+
+def test_a_clickhouse_repo_without_memory_lists_in_full_from_github(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        listed=[_open_pr(1, updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(),
+    )
+
+    assert scan.listed_calls == 1
+    assert scan.updated_calls == []
+    assert scan.feed_calls == []
+
+
+@pytest.mark.parametrize(
+    "age",
+    [
+        pytest.param(None, id="cold"),
+        pytest.param(timedelta(minutes=240) - FULL_TICK_TOLERANCE, id="full-tick-minutes-passed"),
+        pytest.param(-timedelta(seconds=1), id="clock-stepped-back"),
+    ],
+)
+def test_a_clickhouse_repo_lists_in_full_from_github_once_its_full_tick_minutes_are_due(make_config, age):
+    memory = ScanMemory() if age is None else _marked_at(age)
+
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=memory,
+        listed=[_open_pr(1, updated_at=_FRESH)],
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(),
+    )
+
+    assert scan.listed_calls == 1
+    assert scan.feed_calls == []
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+    assert memory.full_tick_due(_NOW + timedelta(minutes=239), interval=timedelta(minutes=240)) is False
+
+
+def test_a_clickhouse_repo_reads_its_fast_tick_from_the_change_feed_and_marks_no_full_tick(make_config, caplog):
+    memory = _marked_at(timedelta(minutes=20))
+
+    with caplog.at_level(logging.INFO, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            fingerprints={2: ("headsha2", _HASH_A)},
+            feed=_feed(_open_pr(2, updated_at=_FRESH)),
+        )
+
+    assert scan.feed_calls == [(TARGET_REPO, cohort.evaluation_cohort(_AUTHORIZED), _NOW - _WINDOW)]
+    assert scan.listed_calls == 0
+    assert scan.updated_calls == []
+    assert scan.read_calls == [(TARGET_REPO, [2])]
+    assert scan.dispatched == [(2, "headsha2", _HASH_A, DEFAULT_DISPATCH_REF)]
+    assert "found 1 open PR(s)" in caplog.text
+    assert "(ClickHouse fast tick)" in caplog.text
+    # The 15-minute full tick is overdue, but a fast tick never marks one.
+    assert memory.full_tick_due(_NOW)
+
+
+@pytest.mark.parametrize(
+    ("age", "full"),
+    [
+        pytest.param(timedelta(minutes=5), False, id="fast"),
+        pytest.param(FULL_TICK_INTERVAL - FULL_TICK_TOLERANCE, True, id="promoted-to-full"),
+    ],
+)
+def test_an_unavailable_change_feed_falls_back_to_github_promoting_a_due_full_tick(make_config, caplog, age, full):
+    memory = _marked_at(age)
+    listing = [_open_pr(1, updated_at=_FRESH)]
+
+    with caplog.at_level(logging.WARNING, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            listed=listing,
+            updated=listing,
+            fingerprints={1: ("headsha1", _HASH_A)},
+            feed=None,
+        )
+
+    assert len(scan.feed_calls) == 1
+    assert scan.listed_calls == (1 if full else 0)
+    assert scan.updated_calls == ([] if full else [_NOW - _WINDOW])
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+    assert f"change feed unavailable for {TARGET_REPO}; listing from GitHub" in caplog.text
+    assert memory._last_full_tick_started == (_NOW if full else _NOW - age)
+
+
+def test_the_change_feeds_event_counts_key_the_fingerprint_cache(make_config):
+    listing = _open_pr(1, updated_at=_FRESH)
+    memory = _warm_memory(make_config, [listing], {1: ("headsha1", _HASH_A)}, _LANDED)
+
+    def feed_tick(count: int) -> list[int]:
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            fingerprints={1: ("headsha1", _HASH_A)},
+            states=_LANDED,
+            feed=_feed(listing, counts={1: count}),
+        )
+        return scan.fingerprinted
+
+    # The GitHub full tick stored the result under 0 events; the feed counts 2, then the same 2, then 3.
+    assert feed_tick(2) == [1]
+    assert feed_tick(2) == []
+    assert feed_tick(3) == [1]
+
+
+def test_a_feed_pr_on_a_native_stack_over_main_has_its_base_read_live_and_accepted(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None)),
+        base_refs={1: "stack-below"},
+        stack_trunks={1: "main"},
+    )
+
+    assert scan.pr_fetches[0] == 1
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+
+
+def test_a_feed_pr_on_a_base_trymerge_refuses_loses_its_author_as_a_pulls_listed_one_does(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={},
+        states={1: _state(1, STATUS_LAND, _HASH_A, _NEW)},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None)),
+        base_refs={1: _REFUSED_BASE},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.read_calls == [(TARGET_REPO, [1])]
+    assert scan.fingerprinted == []
+    assert scan.dispatched == []
+    assert [number for number, _bot, _message in scan.dismissals] == [1]
+
+
+def test_a_feed_pr_whose_base_read_fails_is_dropped_from_the_tick_and_fails_the_scan(make_config, caplog):
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        scan = _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=_marked_at(timedelta(minutes=5)),
+            fingerprints={2: ("headsha2", _HASH_A)},
+            feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None), _open_pr(2, updated_at=_FRESH)),
+            get_pr_errors={1: RuntimeError("boom")},
+            raises=RuntimeError,
+        )
+
+    assert str(scan.error) == "1 PR(s) failed during scan: [1]"
+    assert scan.read_calls == [(TARGET_REPO, [2])]
+    assert scan.dispatched == [(2, "headsha2", _HASH_A, DEFAULT_DISPATCH_REF)]
+    (record,) = [r for r in caplog.records if "failed to read the base of PR #1" in r.getMessage()]
+    assert record.exc_info is not None
+
+
+def test_a_rate_limited_base_read_trips_the_cancel_event_and_skips_the_remaining_reads(make_config):
+    from github import RateLimitExceededException
+
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={3: ("headsha3", _HASH_A)},
+        feed=_feed(
+            _open_pr(1, updated_at=_FRESH, base_accepted=None),
+            _open_pr(2, updated_at=_FRESH, base_accepted=None),
+            _open_pr(3, updated_at=_FRESH),
+        ),
+        get_pr_errors={1: RateLimitExceededException(403)},
+        raises=RuntimeError,
+    )
+
+    assert scan.pr_fetches == [1]
+    assert str(scan.error).startswith("2 PR(s) failed during scan: [1, 2]")
+    assert scan.read_calls == [(TARGET_REPO, [3])]
+    assert scan.dispatched == []
+
+
+def test_an_iteration_timeout_during_a_base_read_propagates(make_config):
+    _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, base_accepted=None)),
+        get_pr_errors={1: IterationTimeout("iteration exceeded")},
+        raises=IterationTimeout,
+    )
+
+
+def test_a_feed_pr_listed_reverted_but_not_live_stays_a_candidate(make_config):
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={1: ("headsha1", _HASH_A)},
+        feed=_feed(_open_pr(1, updated_at=_FRESH, labels=("Reverted",))),
+        live_labels={1: ()},
+        bot_login=_APP_BOT,
+    )
+
+    assert scan.dismissals == []
+    assert scan.reverted_emitted == []
+    assert scan.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]
+
+
+def test_a_reverted_label_the_feed_never_received_is_still_excluded_from_githubs_listing(make_config):
+    unlabelled = _open_pr(1, updated_at=_FRESH)
+    scan = _run_scan(
+        make_config,
+        entry=_CLICKHOUSE,
+        memory=_marked_at(timedelta(minutes=5)),
+        fingerprints={1: ("headsha1", _HASH_A), 5: ("headsha5", _HASH_A)},
+        feed=_feed(unlabelled),
+        feed_reverted=[
+            replace(unlabelled, labels=("Reverted",), base_accepted=None),
+            _open_pr(5, labels=("Reverted",), base_accepted=None),
+        ],
+        bot_login=_APP_BOT,
+    )
+
+    assert sorted(emitted[1] for emitted in scan.reverted_emitted) == [1, 5]
+    assert scan.dispatched == []
+
+
+def test_a_feed_prs_resolved_base_is_reused_by_the_next_fast_tick_and_reread_after_a_full_tick(make_config):
+    memory = _marked_at(timedelta(minutes=5))
+    stacked = replace(_open_pr(1, updated_at=_FRESH, base_accepted=None), base_ref="stack-below", head_ref="stack-top")
+
+    def tick(**kwargs: Any) -> _Scan:
+        return _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            listed=[_open_pr(1, updated_at=_FRESH)],
+            fingerprints={1: ("headsha1", _HASH_A)},
+            states=_LANDED,
+            feed=_feed(stacked),
+            base_refs={1: "stack-below"},
+            head_refs={1: "stack-top"},
+            stack_trunks={1: "main"},
+            **kwargs,
+        )
+
+    assert tick().pr_fetches == [1]
+    assert tick().pr_fetches == []
+    # A GitHub full tick (the full_tick_minutes passed) forgets it, so the next feed tick reads it again.
+    assert tick(now=_NOW + timedelta(minutes=240)).listed_calls == 1
+    assert tick(now=_NOW + timedelta(minutes=241)).pr_fetches == [1]
+
+
+def test_a_feed_prs_refused_base_is_read_again_on_the_next_fast_tick(make_config):
+    memory = _marked_at(timedelta(minutes=5))
+    stacked = replace(_open_pr(1, updated_at=_FRESH, base_accepted=None), base_ref="stack-below", head_ref="stack-top")
+
+    def tick(trunk: str) -> _Scan:
+        return _run_scan(
+            make_config,
+            entry=_CLICKHOUSE,
+            memory=memory,
+            fingerprints={1: ("headsha1", _HASH_A)},
+            feed=_feed(stacked),
+            base_refs={1: "stack-below"},
+            head_refs={1: "stack-top"},
+            stack_trunks={1: trunk},
+        )
+
+    refused = tick(_REFUSED_BASE)
+    accepted = tick("main")
+
+    assert (refused.pr_fetches[:1], accepted.pr_fetches[:1]) == ([1], [1])
+    assert refused.dispatched == []
+    assert accepted.dispatched == [(1, "headsha1", _HASH_A, DEFAULT_DISPATCH_REF)]

@@ -3,10 +3,12 @@
 The hook is a standalone script outside the greenlight package, so it is exercised as a
 subprocess under the same interpreter (the way claude-code-action invokes it) rather than
 imported. Deny-by-default: a Read/Glob/Grep target is allowed only when its os.path.realpath
-lands under $GITHUB_WORKSPACE/pytorch, .claude/skills, .claude/hooks, or the /tmp/greenlight-*
-scratch prefix, and never when it carries a .git component or a '..'. A path-less Glob/Grep is
-not denied but rewritten to default path=./pytorch. exit 0 allows, exit 2 blocks. Living
-outside the greenlight package, these tests do not affect --cov=greenlight.
+lands under $GITHUB_WORKSPACE/pytorch (the default checkout directory), .claude/skills,
+.claude/hooks, or the /tmp/greenlight-* scratch prefix, and never when it carries a .git component
+or a '..'. A path-less Glob/Grep is not denied but rewritten to default path=./pytorch. exit 0
+allows, exit 2 blocks. The checkout directory argument is covered in
+test_restrict_read_checkout_dir.py. Living outside the greenlight package, these tests do not
+affect --cov=greenlight.
 """
 
 import json
@@ -21,7 +23,9 @@ _SCRATCH_DIFF = "/tmp/greenlight-pr.diff"  # noqa: S108
 _SCRATCH_ABSENT_JSON = "/tmp/greenlight-pr.json"  # noqa: S108
 
 
-def _run(event: dict[str, object], *, workspace: Path | None) -> subprocess.CompletedProcess[str]:
+def _run(
+    event: dict[str, object], *, workspace: Path | None, args: tuple[str, ...] = ()
+) -> subprocess.CompletedProcess[str]:
     assert _SCRIPT.is_file(), f"hook script not found at {_SCRIPT}"
     env = dict(os.environ)
     if workspace is None:
@@ -29,7 +33,7 @@ def _run(event: dict[str, object], *, workspace: Path | None) -> subprocess.Comp
     else:
         env["GITHUB_WORKSPACE"] = str(workspace)
     return subprocess.run(  # noqa: S603
-        [sys.executable, str(_SCRIPT)],
+        [sys.executable, str(_SCRIPT), *args],
         input=json.dumps(event),
         capture_output=True,
         text=True,

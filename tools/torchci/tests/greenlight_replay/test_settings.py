@@ -7,7 +7,9 @@ to confirm the reason the harness treats them the way it does still holds.
 
 import dataclasses
 import json
+import os
 import shlex
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -145,6 +147,63 @@ class TestHookCommandQuoting(SettingsTestCase):
         # It is not rejected upstream, which is exactly why the quoting has to hold.
         spaced = self.scratch("greenlight-settings- with space-")
         self.assertIsNone(remap.run_dir_violation(str(spaced)))
+
+
+class TestRestrictReadCheckout(SettingsTestCase):
+    """The read sandbox serves the checkout directory the workflow chose: a repo-aware
+    tree's script is told it unless it is ``pytorch``, its default, and a legacy tree's
+    script, which serves ``pytorch`` alone, is never handed one."""
+
+    def read_command(self, policy, checkout_dirname):
+        written = settings.write_settings(policy, self.run_dir, checkout_dirname)
+        (command,) = [
+            hook["command"]
+            for entry in json.loads(written.read_text())["hooks"]["PreToolUse"]
+            for hook in entry["hooks"]
+            if "restrict-read.py" in hook["command"]
+        ]
+        return shlex.split(command)
+
+    def test_only_a_repo_aware_tree_off_pytorch_passes_the_directory(self):
+        repo_aware = dataclasses.replace(self.policy, repo_aware=True)
+        script = str(self.policy.hooks_dir / "restrict-read.py")
+        cases = {
+            "legacy, target": (self.policy, "target", ["python3", script]),
+            "repo-aware, pytorch": (repo_aware, "pytorch", ["python3", script]),
+            "repo-aware, target": (repo_aware, "target", ["python3", script, "target"]),
+        }
+        for name, (policy, dirname, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.read_command(policy, dirname), expected)
+
+    def test_the_real_hook_then_reads_the_named_checkout_and_nothing_beside_it(self):
+        # Outside /tmp/greenlight-*, which the hook allows wholesale as scratch.
+        workspace = self.scratch("replay-settings-workspace-")
+        for name in ("target", "pytorch"):
+            (workspace / name).mkdir()
+            (workspace / name / "a.py").write_text("x\n")
+        repo_aware = dataclasses.replace(self.policy, repo_aware=True)
+        argv = self.read_command(repo_aware, "target")
+        for name, exit_code in (("target", 0), ("pytorch", 2)):
+            with self.subTest(name):
+                request = {
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": str(workspace / name / "a.py")},
+                }
+                completed = subprocess.run(
+                    argv,
+                    input=json.dumps(request),
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "GITHUB_WORKSPACE": str(workspace)},
+                    check=False,
+                )
+                self.assertEqual(completed.returncode, exit_code, completed.stderr)
+
+    def test_a_directory_the_hook_would_refuse_is_refused_here(self):
+        repo_aware = dataclasses.replace(self.policy, repo_aware=True)
+        with self.assertRaises(ValueError):
+            settings.write_settings(repo_aware, self.run_dir, "../x")
 
 
 class TestMissingHook(SettingsTestCase):

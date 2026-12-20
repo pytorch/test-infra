@@ -6,7 +6,8 @@ reading, splitting and apply (migrate.migrations, migrate.cmd_apply), and
 checks what only a real apply shows: 000008's Enum8 widening and MODIFY QUERY
 run on the objects 000004 and 000005 created, 000008 can run again, rows
 written before it read back unchanged, and a refresh of test_cost_mv appends
-rows with every trigger.
+rows with every trigger; 000009 can run again, and a refresh counts a job
+declared with job-kind: test.
 
 The view reads ci.runs, ci.tests, ci.owners, default.workflow_job and
 default.workflow_run by name. Each test builds two fresh databases instead of
@@ -70,6 +71,9 @@ SOURCE_TABLES = [
     created_at DateTime64(9),
     started_at DateTime64(9),
     completed_at DateTime64(9),
+    steps Array(Tuple(
+        completed_at DateTime64(9), conclusion String, name String, number Int64,
+        started_at DateTime64(9), status String)),
     _inserted_at DateTime DEFAULT now()
 )
 ENGINE = MergeTree
@@ -259,7 +263,9 @@ class TestCostMigration(E2ECase):
         )
 
     def test_000008_widens_the_trigger_and_the_view_writes_it(self):
-        files = ci_migrations(self.database, self.sources)
+        files = [
+            m for m in ci_migrations(self.database, self.sources) if m.version <= 8
+        ]
         self.assertEqual(files[-1].name, "000008-test-cost-pr-trigger.sql")
         before = [m for m in files if m.version < 8]
         apply(self.db, before)
@@ -334,6 +340,63 @@ class TestCostMigration(E2ECase):
             {r["t"] for r in got}, {"push:main", "other", "pull_request", "ciflow"}
         )
         self.assertEqual(self.stored(), old)
+
+    def test_000009_counts_declared_test_jobs(self):
+        files = ci_migrations(self.database, self.sources)
+        self.assertEqual(files[-1].name, "000009-test-cost-job-kind.sql")
+        apply(self.db, files)
+        # migrate.py re-executes a failed file from its first statement.
+        for sql in files[-1].statements:
+            migrate.run_statement(self.db, files[-1], sql)
+
+        # Jobs without reports, an hour each: named like a test job, declared
+        # one with job-kind: test, declared a build.
+        jobs = [
+            (1, "pull", "linux-jammy / test (default, 1, 1, linux.2xlarge)", []),
+            (
+                2,
+                "test_linux_job_v3",
+                "test-cpu / linux-py3.11-cpu",
+                ["torchci-job v1 kind=test"],
+            ),
+            (3, "build", "build / linux-wheel", ["torchci-job v1 kind=build"]),
+        ]
+        start = "toDateTime64(today(), 9)"
+        server(self.sources).run(
+            "INSERT INTO workflow_job (id, run_id, repository_full_name, labels, name, "
+            "status, conclusion, runner_name, created_at, started_at, completed_at, steps) VALUES "
+            + ", ".join(
+                f"({job}, {job}, '{REPO}', ['linux.2xlarge'], '{name}', 'completed', "
+                f"'success', 'runner-{job}', {start}, {start}, {start} + 3600, ["
+                + ", ".join(
+                    f"({start}, 'success', '{step}', {i}, {start}, 'completed')"
+                    for i, step in enumerate(["Set up job", *steps, "Run script"], 1)
+                )
+                + "])"
+                for job, _, name, steps in jobs
+            )
+        )
+        server(self.sources).run(
+            "INSERT INTO workflow_run (id, path, event, head_branch) VALUES "
+            + ", ".join(
+                f"({job}, '.github/workflows/{workflow}.yml', 'pull_request', 'my-feature')"
+                for job, workflow, _, _ in jobs
+            )
+        )
+        self.db.run(f"SYSTEM REFRESH VIEW {VIEW}")
+        self.db.run(f"SYSTEM WAIT VIEW {VIEW}")
+        got = rows(
+            self.db,
+            "SELECT workflow_path, test_file, sum(occupancy_runner_milliseconds) AS occupancy "
+            "FROM test_cost WHERE day = today() GROUP BY ALL ORDER BY ALL",
+        )
+        self.assertEqual(
+            [(r["workflow_path"], r["test_file"], int(r["occupancy"])) for r in got],
+            [
+                (".github/workflows/pull.yml", "", 3_600_000),
+                (".github/workflows/test_linux_job_v3.yml", "", 3_600_000),
+            ],
+        )
 
 
 if __name__ == "__main__":

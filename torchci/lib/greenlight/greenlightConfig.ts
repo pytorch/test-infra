@@ -33,6 +33,17 @@ export function isGreenlightRepo(owner: string, repo: string): boolean {
   return GREENLIGHT_REPOS.includes(greenlightRepoKey(owner, repo));
 }
 
+// The one greenlight repo whose eligibility (merge_rules.yaml, size, waiting) Dr.CI
+// checks over the GitHub API; on every other greenlight repo it renders only the
+// recorded state, firing no GitHub request. Must equal TARGET_REPO in
+// greenlight/src/greenlight/constants.py (greenlight/tests/test_render_sync.py).
+export const GREENLIGHT_PRIMARY_REPO = "pytorch/pytorch";
+
+// Whether Dr.CI checks greenlight eligibility for this repo.
+export function isGreenlightPrimaryRepo(owner: string, repo: string): boolean {
+  return greenlightRepoKey(owner, repo) === GREENLIGHT_PRIMARY_REPO;
+}
+
 // greenlight's bare login, the form a merge_rules.yaml entry would take. isBot
 // misses it: only the REST-side "pytorchgreenlight[bot]" is bot-shaped. Must equal
 // GREENLIGHT_APP_SLUG in greenlight/src/greenlight/cohort.py.

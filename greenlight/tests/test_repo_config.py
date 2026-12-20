@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, NoReturn
 import pytest
 from github import GithubException, RateLimitExceededException, UnknownObjectException
 
-from greenlight import github_client, repo_config
-from greenlight.constants import CONFIG_MAX_BYTES, REPO_CONFIG_PATH, TARGET_REPO
+from greenlight import github_client, repo_config, repo_config_yaml
+from greenlight.constants import CONFIG_MAX_BYTES, GATE_ACTIVE_REPOS, REPO_CONFIG_PATH, TARGET_REPO
 from greenlight.guards import IterationTimeout
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry, Settings
 
@@ -78,8 +78,10 @@ def test_bare_off_is_the_mode_off_not_a_boolean():
         pytest.param(_file(safety="none"), "safety 'none' is not one of", id="bad-value"),
         pytest.param(_file(safety="pytorchbot"), "safety: pytorchbot is only for", id="pytorchbot"),
         pytest.param(_file(status_comment="drci"), "status_comment: drci is only for", id="drci"),
-        pytest.param(_file(mode="active"), "safety: gate cannot be active", id="active-gate"),
-        pytest.param(_file(mode="active", extra="1"), "safety: gate cannot be active", id="unknown-key-no-rescue"),
+        pytest.param(_file(mode="active"), "safety: gate with mode: active is only for []", id="active-gate"),
+        pytest.param(
+            _file(mode="active", extra="1"), "safety: gate with mode: active is only for", id="unknown-key-no-rescue"
+        ),
         pytest.param(
             _file(minimum_role="maintain"),
             "minimum_role is only for eligibility: write_permission",
@@ -140,6 +142,55 @@ def test_a_non_primary_file_with_an_unknown_key_is_safety_only(caplog):
     assert settings.problem in caplog.text
 
 
+def _gate_active_allowed(monkeypatch: pytest.MonkeyPatch, *repos: str) -> None:
+    monkeypatch.setattr(repo_config, "GATE_ACTIVE_REPOS", frozenset(repos))
+
+
+def test_no_repo_may_be_an_active_gate_repo_out_of_the_box():
+    assert not GATE_ACTIVE_REPOS
+
+
+def test_an_active_gate_repo_in_the_allowlist_is_served(monkeypatch):
+    _gate_active_allowed(monkeypatch, _VISION)
+
+    settings = repo_config.parse_settings(_VISION, _file(mode="active"))
+
+    entry = RepoEntry(_VISION, "greenlight", "gate", "merge_rules", "active")
+    assert settings == Settings(_VISION, "valid", entry, served=True)
+    assert entry.strict_base is True
+
+
+def test_the_gate_active_allowlist_matches_the_repo_case_insensitively(monkeypatch):
+    _gate_active_allowed(monkeypatch, _VISION)
+
+    assert repo_config.parse_settings("PyTorch/Vision", _file(mode="active")).served is True
+
+
+def test_an_active_gate_repo_outside_the_allowlist_is_refused(monkeypatch):
+    _gate_active_allowed(monkeypatch, "pytorch/test-infra")
+
+    settings = repo_config.parse_settings(_VISION, _file(mode="active"))
+
+    problem = "invalid config, refused: safety: gate with mode: active is only for ['pytorch/test-infra']"
+    assert settings == Settings(_VISION, "invalid", None, served=False, problem=problem)
+
+
+@pytest.mark.parametrize("mode", ["shadow", "off"])
+def test_a_gate_repo_outside_the_allowlist_may_be_shadow_or_off(mode):
+    assert repo_config.parse_settings(_VISION, _file(mode=mode)).served is True
+
+
+def test_the_allowlist_never_lets_a_pytorchbot_safety_through(monkeypatch):
+    _gate_active_allowed(monkeypatch, _VISION)
+
+    assert repo_config.parse_settings(_VISION, _file(safety="pytorchbot", mode="active")).kind == "invalid"
+
+
+@pytest.mark.parametrize(("safety", "strict"), [("gate", True), ("pytorchbot", False)])
+def test_only_a_gate_entry_takes_the_strict_base_rule(safety, strict):
+    assert dataclasses.replace(BUILTIN_PYTORCH, safety=safety).strict_base is strict
+
+
 def test_the_primarys_mode_comes_from_the_file_and_its_other_fields_are_pinned(caplog):
     text = _file(status_comment="greenlight", eligibility="write_permission", extra="1")
     with caplog.at_level(logging.ERROR, logger="greenlight"):
@@ -198,6 +249,211 @@ def test_an_invalid_primary_file_is_safety_only_under_the_builtin(text, reason):
     assert settings.problem is not None
     assert settings.problem.startswith("invalid config, safety-only under the built-in entry: ")
     assert reason in settings.problem
+
+
+_PYTORCH_ACTIVE = _PYTORCH_FILE.format(mode="active")
+
+
+@pytest.mark.parametrize(
+    ("fields", "change_source", "full_tick_minutes"),
+    [
+        pytest.param({}, "github", 240, id="absent"),
+        pytest.param({"change_source": "github"}, "github", 240, id="github"),
+        pytest.param({"change_source": "clickhouse"}, "clickhouse", 240, id="clickhouse-default-tick"),
+        pytest.param({"change_source": "clickhouse", "full_tick_minutes": "60"}, "clickhouse", 60, id="tick-min"),
+        pytest.param({"change_source": "clickhouse", "full_tick_minutes": "1440"}, "clickhouse", 1440, id="tick-max"),
+    ],
+)
+def test_a_non_primary_file_sets_its_change_source_and_full_tick(caplog, fields, change_source, full_tick_minutes):
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        settings = repo_config.parse_settings(_VISION, _file(**fields))
+
+    entry = RepoEntry(_VISION, "greenlight", "gate", "merge_rules", "shadow", "write", change_source, full_tick_minutes)
+    assert settings == Settings(_VISION, "valid", entry, served=True)
+    assert caplog.text == ""
+
+
+_BAD_CHANGE_KEYS = [
+    pytest.param(
+        {"change_source": "gitlab"}, "change_source 'gitlab' is not one of ['github', 'clickhouse']", id="bad-source"
+    ),
+    pytest.param({"change_source": "5"}, "change_source must be a string, got int", id="source-not-a-string"),
+    pytest.param(
+        {"change_source": "clickhouse", "full_tick_minutes": "59"},
+        "full_tick_minutes 59 is not an integer from 60 to 1440",
+        id="tick-below",
+    ),
+    pytest.param(
+        {"change_source": "clickhouse", "full_tick_minutes": "1441"},
+        "full_tick_minutes 1441 is not an integer from 60 to 1440",
+        id="tick-above",
+    ),
+    pytest.param(
+        {"change_source": "clickhouse", "full_tick_minutes": "abc"},
+        "full_tick_minutes must be an integer from 60 to 1440, got str",
+        id="tick-not-a-number",
+    ),
+    pytest.param(
+        {"change_source": "clickhouse", "full_tick_minutes": "90.5"},
+        "full_tick_minutes must be an integer from 60 to 1440, got float",
+        id="tick-float",
+    ),
+    pytest.param(
+        {"change_source": "clickhouse", "full_tick_minutes": "true"},
+        "full_tick_minutes must be an integer from 60 to 1440, got str",
+        id="tick-bare-true-is-a-string",
+    ),
+    pytest.param(
+        {"full_tick_minutes": "120"}, "full_tick_minutes is only for change_source: clickhouse", id="tick-no-source"
+    ),
+    pytest.param(
+        {"change_source": "github", "full_tick_minutes": "120"},
+        "full_tick_minutes is only for change_source: clickhouse",
+        id="tick-github",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fields", "reason"), _BAD_CHANGE_KEYS)
+def test_a_bad_change_key_refuses_a_non_primary_repo(caplog, fields, reason):
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        settings = repo_config.parse_settings(_VISION, _file(**fields))
+
+    assert settings == Settings(_VISION, "invalid", None, served=False, problem=f"invalid config, refused: {reason}")
+    assert settings.problem is not None
+    assert settings.problem in caplog.text
+    assert "unknown key" not in caplog.text
+
+
+def test_a_tick_on_a_bad_source_reports_both_on_a_non_primary_repo():
+    settings = repo_config.parse_settings(_VISION, _file(change_source="gitlab", full_tick_minutes="120"))
+
+    assert settings.problem == (
+        "invalid config, refused: change_source 'gitlab' is not one of ['github', 'clickhouse']; "
+        "full_tick_minutes is only for change_source: clickhouse"
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "entry"),
+    [
+        pytest.param("change_source: github\n", BUILTIN_PYTORCH, id="github"),
+        pytest.param(
+            "change_source: clickhouse\n",
+            dataclasses.replace(BUILTIN_PYTORCH, change_source="clickhouse"),
+            id="clickhouse-default-tick",
+        ),
+        pytest.param(
+            "change_source: clickhouse\nfull_tick_minutes: 120\n",
+            dataclasses.replace(BUILTIN_PYTORCH, change_source="clickhouse", full_tick_minutes=120),
+            id="clickhouse-tick",
+        ),
+    ],
+)
+def test_the_primary_reads_its_change_keys_from_the_file(caplog, extra, entry):
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        settings = repo_config.parse_settings(TARGET_REPO, _PYTORCH_ACTIVE + extra)
+
+    assert settings == Settings(TARGET_REPO, "valid", entry, served=True)
+    assert caplog.text == ""
+
+
+@pytest.mark.parametrize(
+    ("extra", "entry", "findings"),
+    [
+        pytest.param(
+            "change_source: gitlab\n",
+            BUILTIN_PYTORCH,
+            ["change_source 'gitlab' is not one of ['github', 'clickhouse']; ignored, it stays 'github'"],
+            id="bad-source",
+        ),
+        pytest.param(
+            "change_source: 5\n",
+            BUILTIN_PYTORCH,
+            ["change_source must be a string, got int; ignored, it stays 'github'"],
+            id="source-not-a-string",
+        ),
+        pytest.param(
+            "change_source: clickhouse\nfull_tick_minutes: 59\n",
+            dataclasses.replace(BUILTIN_PYTORCH, change_source="clickhouse"),
+            ["full_tick_minutes 59 is not an integer from 60 to 1440; ignored, it stays 240"],
+            id="tick-below",
+        ),
+        pytest.param(
+            "change_source: clickhouse\nfull_tick_minutes: 1441\n",
+            dataclasses.replace(BUILTIN_PYTORCH, change_source="clickhouse"),
+            ["full_tick_minutes 1441 is not an integer from 60 to 1440; ignored, it stays 240"],
+            id="tick-above",
+        ),
+        pytest.param(
+            "change_source: clickhouse\nfull_tick_minutes: abc\n",
+            dataclasses.replace(BUILTIN_PYTORCH, change_source="clickhouse"),
+            ["full_tick_minutes must be an integer from 60 to 1440, got str; ignored, it stays 240"],
+            id="tick-not-a-number",
+        ),
+        pytest.param(
+            "full_tick_minutes: 120\n",
+            BUILTIN_PYTORCH,
+            ["full_tick_minutes is only for change_source: clickhouse; ignored, it stays 240"],
+            id="tick-no-source",
+        ),
+        pytest.param(
+            "change_source: gitlab\nfull_tick_minutes: 120\n",
+            BUILTIN_PYTORCH,
+            [
+                "change_source 'gitlab' is not one of ['github', 'clickhouse']; ignored, it stays 'github'",
+                "full_tick_minutes is only for change_source: clickhouse; ignored, it stays 240",
+            ],
+            id="tick-falls-back-with-a-bad-source",
+        ),
+    ],
+)
+def test_the_primary_ignores_a_bad_change_key_and_keeps_its_default(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, extra: str, entry: RepoEntry, findings: list[str]
+) -> None:
+    with caplog.at_level(logging.ERROR, logger="greenlight"):
+        settings = repo_config.parse_settings(TARGET_REPO, _PYTORCH_ACTIVE + extra)
+
+    assert settings == Settings(TARGET_REPO, "valid", entry, served=True)
+    assert [record.getMessage() for record in caplog.records] == [
+        f"{TARGET_REPO} {REPO_CONFIG_PATH}: {finding}" for finding in findings
+    ]
+    path = tmp_path / "config.yml"
+    path.write_text(_PYTORCH_ACTIVE + extra)
+    assert repo_config.check_file(path, TARGET_REPO) == findings
+
+
+def test_an_invalid_primary_mode_keeps_the_builtin_change_keys_and_reports_them(tmp_path: Path) -> None:
+    text = _PYTORCH_FILE.format(mode="paused") + "change_source: clickhouse\nfull_tick_minutes: 30\n"
+    path = tmp_path / "config.yml"
+    path.write_text(text)
+
+    assert repo_config.parse_settings(TARGET_REPO, text).entry == BUILTIN_PYTORCH
+    assert repo_config.check_file(path, TARGET_REPO) == [
+        "mode 'paused' is not one of ['shadow', 'active', 'off']",
+        "full_tick_minutes 30 is not an integer from 60 to 1440; ignored, it stays 240",
+    ]
+
+
+def test_check_file_reports_the_change_keys_of_a_non_primary_repo(tmp_path: Path) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(_file(change_source="clickhouse", full_tick_minutes="120"))
+    assert repo_config.check_file(path, _VISION) == []
+    path.write_text(_file(change_source="clickhouse", full_tick_minutes="10"))
+    assert repo_config.check_file(path, _VISION) == ["full_tick_minutes 10 is not an integer from 60 to 1440"]
+    path.write_text(_file(full_tick_minutes="120"))
+    assert repo_config.check_file(path, _VISION) == ["full_tick_minutes is only for change_source: clickhouse"]
+    path.write_text(_file(change_source="svn", extra="1"))
+    assert repo_config.check_file(path, _VISION) == [
+        "change_source 'svn' is not one of ['github', 'clickhouse']",
+        "unknown key(s) ['extra']",
+    ]
+
+
+def test_a_bool_is_not_an_integer_for_an_int_field():
+    assert repo_config_yaml.int_problem("n", {"n": True}, 1, 2) == "n must be an integer from 1 to 2, got bool"
+    assert repo_config_yaml.int_problem("n", {"n": 2}, 1, 2) is None
+    assert repo_config_yaml.int_problem("n", {}, 1, 2) is None
 
 
 class _Content:
@@ -420,6 +676,26 @@ def test_record_entry_raises_with_no_usable_entry(monkeypatch, settings, why):
     with pytest.raises(ValueError, match="has no valid GreenLight settings") as excinfo:
         repo_config.record_entry("tok", settings.repo)
     assert why in str(excinfo.value)
+
+
+def _record_entry_reading(monkeypatch: pytest.MonkeyPatch, text: str) -> tuple[RepoEntry, bool]:
+    monkeypatch.setattr(repo_config, "fetch_settings", _real_fetch_settings)
+    monkeypatch.setattr(github_client, "build_authz_client", lambda token: _ContentsClient(_Content(text)))
+    return repo_config.record_entry("tok", _VISION)
+
+
+def test_record_entry_refuses_an_active_gate_file_outside_the_allowlist(monkeypatch):
+    with pytest.raises(ValueError, match="safety: gate with mode: active is only for"):
+        _record_entry_reading(monkeypatch, _file(mode="active"))
+
+
+def test_record_entry_serves_an_active_gate_file_in_the_allowlist(monkeypatch):
+    _gate_active_allowed(monkeypatch, _VISION)
+
+    entry, served = _record_entry_reading(monkeypatch, _file(mode="active"))
+
+    assert (entry, served) == (RepoEntry(_VISION, "greenlight", "gate", "merge_rules", "active"), True)
+    assert entry.strict_base is True
 
 
 def test_marker_entry_uses_what_the_file_says(monkeypatch):
