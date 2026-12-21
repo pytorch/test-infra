@@ -4,11 +4,10 @@
 # Owners without write access to this repo are left out here (GitHub would ignore
 # them); OWNERS.md names them.
 
-# Default owners for workflows, the scripts and tools they run, and agent settings no line below
-# names, new files included (more specific lines below win)
+# Default owners for workflows, their scripts and agent settings no line below names, new files
+# included (more specific lines below win)
 /.github/workflows/                                              @jeanschmidt @huydhn @izaitsevfb
 /.github/scripts/                                                @jeanschmidt @huydhn @izaitsevfb
-/tools/                                                          @jeanschmidt @huydhn @izaitsevfb
 /.claude/                                                        @jeanschmidt @huydhn @izaitsevfb
 
 # Nova workflows: shared actions and reusable workflows (more specific lines below win)
@@ -136,6 +135,8 @@
 /CLAUDE.local.md                                                 @jeanschmidt @huydhn @izaitsevfb
 /pyproject.toml                                                  @jeanschmidt @huydhn @izaitsevfb
 /uv.toml                                                         @jeanschmidt @huydhn @izaitsevfb
+/tools/*                                                         @jeanschmidt @huydhn @izaitsevfb
+/tools/torchci/__init__.py                                       @jeanschmidt @huydhn @izaitsevfb
 
 # CI data pipeline
 /clickhouse_db_schema/                                           @huydhn @georgehong @izaitsevfb
