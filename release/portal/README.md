@@ -113,8 +113,8 @@ before steps 4.10 to 4.16 existed and removes them.
 **A release that is over is no longer scanned.** Once the board shows a release as Cancelled
 (its `cancels_release` step is done), Released (above) or done (every step that is not
 informational is done, an `rc_scoped` one at the newest RC), the daily collectors
-(`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py` and
-`triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
+(`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py`, `crcr_scan.py`
+and `triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
 `dev_discuss_scan.py` keeps a release that has a config file in flight after its tag, for the
 GA announcement (4.7). The nightly collector continues checking an unfinished release-channel
 validation (steps 4.17 and 4.18) after the GA tag.
@@ -141,7 +141,7 @@ cannot read the state, scans the release as before.
 | `tag_workflow_run` | `repo`, `workflow`, `tag`, `events` (optional) | the newest run of `workflow` on the tag for each of `events` (default: every event that ran it) succeeded (below) |
 | `github_workflow_run` | `repo`, `workflow`, `ref`, optional `channel` (`test`, `release`) and `use_only_dl_pytorch_org` (with `channel: release`) | the latest run on the ref succeeded; with `channel`, the latest Validate binaries run for that channel (below) |
 | `index_listing` | `index` (`download.pytorch.org`, `pypi`, `dockerhub`, `ghcr`), `channel` (`test`, `release`), `package_types`, optional `require_sha256` (below) | every expected artifact is present; the detail is in the artifact matrix |
-| `crcr_summary` | none | downstream CI results for the RC (phase 2 of the portal) |
+| `crcr_summary` | none | every downstream repo that opted in to release runs has reported for the RC sent downstream; informational, so a failing repo does not block (below) |
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
 | `rc_binaries` | `repo` | the wheel, libtorch and docker builds of the newest release candidate tag of the release are green (below) |
@@ -397,6 +397,17 @@ share the minor's docs URL and do not include this step.
 
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
+
+`crcr_summary` is checked by `tools/analytics/crcr_scan.py` (the scan job of the CRCR release
+dispatch workflow, after the dispatch) for each release in flight, at the newest RC that any
+downstream repo has reported. That is the RC `crcr_release_dispatch.py` sent, which it does
+not record. A release or RC that was not sent is not written, and one just sent shows nothing
+until a repo reports. It lists every repo at
+L2 or above with `release` in its allowlist `events`, from the reports in
+`default.crcr_workflow_job`; a repo that reported nothing is `no_result`. Each job counts at
+its newest report across runs, so a resent run that has not finished keeps the earlier
+results; a repo fails when any job did not end in `success`, `skipped` or `neutral`. The step
+is informational: done once every repo has reported.
 
 ### Artifact collection
 
