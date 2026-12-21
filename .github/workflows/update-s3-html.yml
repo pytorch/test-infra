@@ -5,7 +5,14 @@ on:
     # Update the indices every hour
     - cron: "0 * * * *"
   workflow_dispatch:
-
+  # Called by the pytorch/pytorch binary build workflows once an RC's wheels are
+  # uploaded. Secrets are not passed, so the caller only updates S3, not R2.
+  workflow_call:
+    inputs:
+      prefixes:
+        description: 'JSON list of prefixes to update, e.g. ["whl/test"]'
+        required: true
+        type: string
 
 permissions:
   id-token: write
@@ -17,7 +24,7 @@ jobs:
     environment: pytorchbot-env
     strategy:
       matrix:
-        prefix: ["whl", "whl/test", "whl/nightly", "libtorch", "libtorch/nightly", "whl/preview/forge", "source_code/test"]
+        prefix: ${{ fromJSON(inputs.prefixes || '["whl", "whl/test", "whl/nightly", "libtorch", "libtorch/nightly", "whl/preview/forge", "source_code/test"]') }}
       fail-fast: False
     container:
       image: continuumio/miniconda3:23.10.0-1
@@ -32,7 +39,8 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: pytorch/test-infra
-          ref: ${{ github.ref }}
+          # When called from another repo, github.ref is the caller's ref.
+          ref: ${{ github.repository == 'pytorch/test-infra' && github.ref || 'main' }}
       - name: Update s3 html index
         shell: bash
         env:

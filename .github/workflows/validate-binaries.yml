@@ -29,6 +29,11 @@ on:
         default: false
         required: false
         type: boolean
+      version:
+        description: 'Version to validate'
+        default: ""
+        required: false
+        type: string
       include-test-ops:
         description: 'Include Test Ops tests (only Linux)'
         default: false
