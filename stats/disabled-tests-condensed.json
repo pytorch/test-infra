@@ -96,13 +96,6 @@
       "xpu"
     ]
   ],
-  "test_benchmark_sub_kernels_captures_on_current_stream (__main__.MultiKernelTestOnlyCuda)": [
-    "209983",
-    "https://github.com/pytorch/pytorch/issues/209983",
-    [
-      "xpu"
-    ]
-  ],
   "test_blockwise_mxfp8_special_scales_M_128_xpu (__main__.TestFP8MatmulDeviceXPU)": [
     "206152",
     "https://github.com/pytorch/pytorch/issues/206152",
