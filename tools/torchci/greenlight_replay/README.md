@@ -332,9 +332,10 @@ beside its CLI pin in `greenlight-policy-replay.yml`; the two change together.
 
 Six deviations, taken deliberately:
 
-- **Different serving.** CI runs the model through Bedrock at a 200k context
-  window. This runs it through a local gateway at 1M. Same model, different
-  serving path and different window. A Bedrock run on CI's CLI removes both.
+- **Different serving.** CI runs the model through Bedrock at the context
+  window set beside its CLI pin in `greenlight-policy-replay.yml` (1M today).
+  This runs it through a local gateway. Same model, different serving path. A
+  Bedrock run on CI's CLI removes it.
 - **Different CLI build.** The local `claude` is whatever is installed, not the
   build `anthropics/claude-code-action` pins, which the CI replay installs.
 - **Different comment set.** The reviewer sees only comments created strictly

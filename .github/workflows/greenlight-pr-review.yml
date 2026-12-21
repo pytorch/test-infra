@@ -836,7 +836,7 @@ jobs:
       - name: Run Green Light review
         if: steps.sizecheck.outputs.too_large != 'true' && steps.selfcheck.outputs.self_change != 'true' && steps.policycheck.outputs.policy_missing != 'true'
         timeout-minutes: 37
-        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507 # Claude Code 2.1.280
+        uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
         with:
           # Passing github_token skips the action's OIDC app-token exchange, which
           # requires a default-branch match and otherwise silently skips the agent.
@@ -852,7 +852,7 @@ jobs:
           # written above, so it cannot disturb the hook registrations there.
           settings: '{"outputStyle": "Concise"}'
           claude_args: >-
-            --model global.anthropic.claude-opus-5-5
+            --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write"
           prompt: |
