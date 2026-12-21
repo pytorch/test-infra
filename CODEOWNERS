@@ -4,6 +4,9 @@
 # Owners without write access to this repo are left out here (GitHub would ignore
 # them); OWNERS.md names them.
 
+# Default owners for workflows no line below names, new ones included (more specific lines below win)
+/.github/workflows/                                              @jeanschmidt @huydhn @izaitsevfb
+
 # Nova workflows: shared actions and reusable workflows (more specific lines below win)
 /.github/actions/                                                @atalman @huydhn @scotts @zklaus
 /docker/                                                         @atalman @huydhn @scotts @zklaus
@@ -122,6 +125,9 @@
 /.github/workflows/greenlight-*.yml                              @jeanschmidt @huydhn @izaitsevfb
 /.github/workflows/_greenlight-*.yml                             @jeanschmidt @huydhn @izaitsevfb
 /.github/greenlight/                                             @jeanschmidt @huydhn @izaitsevfb
+/CODEOWNERS                                                      @jeanschmidt @huydhn @izaitsevfb
+/.github/CODEOWNERS                                              @jeanschmidt @huydhn @izaitsevfb
+/docs/CODEOWNERS                                                 @jeanschmidt @huydhn @izaitsevfb
 
 # CI data pipeline
 /clickhouse_db_schema/                                           @huydhn @georgehong @izaitsevfb
