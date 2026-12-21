@@ -151,12 +151,12 @@ jobs:
           role-duration-seconds: 3600
 
       - name: Root-cause analysis
-        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507 # Claude Code 2.1.280
+        uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
         with:
           use_bedrock: "true"
           show_full_output: "true"
           claude_args: >-
-            --model global.anthropic.claude-opus-5-5
+            --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write"
             --disallowedTools "Agent,Task"
@@ -334,12 +334,12 @@ jobs:
           role-duration-seconds: 3600
 
       - name: Upstream vLLM issue review
-        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507 # Claude Code 2.1.280
+        uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
         with:
           use_bedrock: "true"
           show_full_output: "true"
           claude_args: >-
-            --model global.anthropic.claude-opus-5-5
+            --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write,Bash"
             --disallowedTools "Agent,Task"
@@ -510,7 +510,7 @@ jobs:
             --report "${RUNNER_TEMP}/triage/report.json" \
             --output "${RUNNER_TEMP}/late-reports.json" \
             --analyzer-version "${GITHUB_SHA::12}" \
-            --analyzer-model claude-opus-5-5 2>&1 | tee -a "${GITHUB_STEP_SUMMARY}"
+            --analyzer-model claude-opus-5-6 2>&1 | tee -a "${GITHUB_STEP_SUMMARY}"
           if [[ -s "${RUNNER_TEMP}/late-reports.json" ]]; then
             echo "has_reports=true" >> "${GITHUB_OUTPUT}"
           fi

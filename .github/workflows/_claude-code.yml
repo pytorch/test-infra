@@ -15,7 +15,7 @@ on:
       model:
         description: 'Bedrock model ID'
         type: string
-        default: 'global.anthropic.claude-opus-5-5'
+        default: 'global.anthropic.claude-opus-5-6'
       timeout_minutes:
         description: 'Job timeout in minutes'
         type: number
@@ -216,7 +216,7 @@ jobs:
             console.log(`Set commit author to: ${name} <${email}>`);
 
       - name: Run Claude Code
-        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507 # Claude Code 2.1.280
+        uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
         with:
           allowed_bots: "*"
           use_bedrock: "true"
