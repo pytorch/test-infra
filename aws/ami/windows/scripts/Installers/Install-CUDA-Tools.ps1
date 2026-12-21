@@ -36,8 +36,8 @@ Switch ($cudaVersion) {
   }
   "13.5" {
     $cudnn_subfolder="cudnn-windows-x86_64-9.28.1.4_cuda13-archive"
-    $toolkitBaseUrl = "https://developer.download.nvidia.com/compute/cuda/13.5.0/local_installers"
-    $toolkitInstaller = "cuda_13.5.0_windows_x86_64.exe"
+    $toolkitBaseUrl = "https://developer.download.nvidia.com/compute/cuda/13.5.1/local_installers"
+    $toolkitInstaller = "cuda_13.5.1_windows_x86_64.exe"
     $installerArgs = ""
   }
   default {
