@@ -309,6 +309,21 @@ variable "role_runner_arn" {
   type        = string
 }
 
+variable "role_runner_bootstrap_arn" {
+  description = "Role of the runner bootstrap instance profile, used by the boot scripts before the runner starts."
+  type        = string
+}
+
+variable "runner_job_profile_arn" {
+  description = "ARN of the instance profile runners hold while running jobs."
+  type        = string
+}
+
+variable "runner_bootstrap_profile_arn" {
+  description = "ARN of the instance profile runners boot with, the only one that can read the runner configuration."
+  type        = string
+}
+
 variable "scale_config_org" {
   description = "Organization to fetch scale config from."
   type        = string

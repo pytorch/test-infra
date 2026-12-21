@@ -36,7 +36,10 @@ export class Config {
   readonly retryScaleUpRecordDelayS: number;
   readonly retryScaleUpRecordJitterPct: number;
   readonly retryScaleUpRecordQueueUrl: string | undefined;
+  readonly reuseFinalizeQueueUrl: string | undefined;
+  readonly runnerBootstrapProfileArn: string | undefined;
   readonly runnerGroupName: string | undefined;
+  readonly runnerJobProfileArn: string | undefined;
   readonly runnersExtraLabels: undefined | string;
   readonly scaleConfigOrg: string;
   readonly scaleConfigRepo: string;
@@ -103,6 +106,9 @@ export class Config {
     /* istanbul ignore next */
     this.retryScaleUpRecordJitterPct = Number(process.env.RETRY_SCALE_UP_RECORD_JITTER_PCT || '0');
     this.retryScaleUpRecordQueueUrl = process.env.RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL;
+    this.reuseFinalizeQueueUrl = process.env.REUSE_FINALIZE_QUEUE_URL || undefined;
+    this.runnerBootstrapProfileArn = process.env.RUNNER_BOOTSTRAP_PROFILE_ARN || undefined;
+    this.runnerJobProfileArn = process.env.RUNNER_JOB_PROFILE_ARN || undefined;
     this.scaleUpChronRecordQueueUrl = process.env.SCALE_UP_CHRON_HUD_QUERY_URL;
     this.scaleUpChronHudBotToken = process.env.SCALE_UP_CHRON_HUD_BOT_TOKEN;
     this.scaleUpMaxQueueTimeMinutes = process.env.SCALE_UP_MAX_QUEUE_TIME_MINUTES

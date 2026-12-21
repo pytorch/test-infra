@@ -14,7 +14,7 @@ import {
 } from './gh-runners';
 import { ScaleDownMetrics, sendMetricsAtTimeout, sendMetricsTimeoutVars } from './metrics';
 import { listRunners, resetRunnersCaches, terminateRunner } from './runners';
-import { getRepo, groupBy, Repo, RunnerInfo, isGHRateLimitError, shuffleArrayInPlace } from './utils';
+import { getRepo, getRepoKey, groupBy, Repo, RunnerInfo, isGHRateLimitError, shuffleArrayInPlace } from './utils';
 import { ParameterMetadata } from '@aws-sdk/client-ssm';
 
 export async function scaleDown(): Promise<void> {
@@ -107,6 +107,13 @@ export async function scaleDown(): Promise<void> {
         .filter((runner) => runner.instanceManagement?.toLowerCase() === 'pet')
         .map((runner) => runner.instanceId),
     );
+    // A reused instance boots a fresh root volume and registers again under the same name, so its previous
+    // registration shows offline while the new boot is still configuring the runner.
+    const bootstrappingInstanceIds = new Set(
+      ec2Runners
+        .filter((runner) => !runnerMinimumTimeExceeded(runner) && runner.ephemeralRunnerFinished === undefined)
+        .map((runner) => runner.instanceId),
+    );
 
     if (Config.Instance.enableOrganizationRunners) {
       for (const org of foundOrgs) {
@@ -118,6 +125,10 @@ export async function scaleDown(): Promise<void> {
         for (const ghRunner of offlineGhRunners) {
           if (petInstanceIds.has(ghRunner.name)) {
             metrics.runnerGhOfflineSkippedPetOrg(org);
+            continue;
+          }
+          if (bootstrappingInstanceIds.has(ghRunner.name)) {
+            console.info(`Skipping offline runner ${ghRunner.id} (${ghRunner.name}) for org ${org}: still booting`);
             continue;
           }
           try {
@@ -142,6 +153,12 @@ export async function scaleDown(): Promise<void> {
         for (const ghRunner of offlineGhRunners) {
           if (petInstanceIds.has(ghRunner.name)) {
             metrics.runnerGhOfflineSkippedPetRepo(repo);
+            continue;
+          }
+          if (bootstrappingInstanceIds.has(ghRunner.name)) {
+            console.info(
+              `Skipping offline runner ${ghRunner.id} (${ghRunner.name}) for repo ${getRepoKey(repo)}: still booting`,
+            );
             continue;
           }
           try {

@@ -18,6 +18,18 @@ output "iam_profile_name_runner" {
   value = aws_iam_instance_profile.runner.name
 }
 
+output "iam_profile_arn_runner" {
+  value = aws_iam_instance_profile.runner.arn
+}
+
+output "role_runner_bootstrap_arn" {
+  value = aws_iam_role.runner_bootstrap.arn
+}
+
+output "iam_profile_arn_runner_bootstrap" {
+  value = aws_iam_instance_profile.runner_bootstrap.arn
+}
+
 output "security_groups_ids_vpcs" {
   value = aws_security_group.runners_sg[*].id
 }

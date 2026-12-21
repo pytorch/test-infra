@@ -9,6 +9,14 @@ import { Metrics, ScaleUpMetrics } from './metrics';
 import { getJoinedStressTestExperiment, redisCached, redisLocked } from './cache';
 import moment from 'moment';
 import { RetryableScalingError } from './scale-up';
+import {
+  REUSE_FINALIZE_INITIAL_DELAY_S,
+  REUSE_TASK_ID_TAG,
+  ReuseActionRequest,
+  awsErrorName,
+  getAssociatedInstanceProfiles,
+  sendReuseFinalizeMessage,
+} from './reuse-finalize';
 
 export class NoRunnersAvailable extends Error {
   constructor() {
@@ -421,7 +429,7 @@ export async function terminateRunner(runner: RunnerInfo, metrics: Metrics): Pro
   }
 }
 
-async function addSSMParameterRunnerConfig(
+export async function addSSMParameterRunnerConfig(
   instancesId: string[],
   runnerParameters: RunnerInputParameters,
   customAmiExperiment: boolean,
@@ -536,7 +544,15 @@ async function getCreateRunnerSubnetSequence(
 export async function tryReuseRunner(
   runnerParameters: RunnerInputParameters,
   metrics: ScaleUpMetrics,
+  actionRequest: ReuseActionRequest,
 ): Promise<RunnerInfo> {
+  if (!Config.Instance.reuseFinalizeQueueUrl || !Config.Instance.runnerJobProfileArn) {
+    console.info(
+      '[tryReuseRunner]: REUSE_FINALIZE_QUEUE_URL or RUNNER_JOB_PROFILE_ARN is not set, not reusing runners',
+    );
+    throw new NoRunnersAvailable();
+  }
+
   const filters: ListRunnerFilters = {
     applicationDeployDatetime: Config.Instance.datetimeDeploy,
     containsTags: ['GithubRunnerID', 'EphemeralRunnerFinished'],
@@ -622,6 +638,38 @@ export async function tryReuseRunner(
           }
           const ec2 = ec2M.get(runner.awsRegion) as EC2;
 
+          const current = await expBackOff(() => {
+            return metrics.trackRequestRegion(
+              runner.awsRegion,
+              metrics.ec2DescribeInstancesAWSCallSuccess,
+              metrics.ec2DescribeInstancesAWSCallFailure,
+              () => {
+                return ec2.describeInstances({ InstanceIds: [runner.instanceId] });
+              },
+            );
+          });
+          const currentTags =
+            current.Reservations?.flatMap((r) => r.Instances ?? []).find((i) => i.InstanceId === runner.instanceId)
+              ?.Tags ?? [];
+          const currentFinished = currentTags.find((t) => t.Key === 'EphemeralRunnerFinished')?.Value;
+          if (
+            currentTags.some((t) => t.Key === REUSE_TASK_ID_TAG) ||
+            currentFinished === undefined ||
+            (runner.ephemeralRunnerFinished !== undefined && currentFinished !== `${runner.ephemeralRunnerFinished}`)
+          ) {
+            throw new Error(`Runner ${runner.instanceId} is no longer available for reuse`);
+          }
+
+          const associations = await getAssociatedInstanceProfiles(ec2, runner.instanceId);
+          const jobAssociationId = associations[0]?.AssociationId;
+          if (
+            associations.length !== 1 ||
+            associations[0].IamInstanceProfile?.Arn !== Config.Instance.runnerJobProfileArn ||
+            jobAssociationId === undefined
+          ) {
+            throw new Error(`Runner ${runner.instanceId} is not associated with the job instance profile`);
+          }
+
           // should come before removing other tags, this is useful so
           // there is always a tag present for scaleDown to know that
           // it can/will be reused and avoid deleting it
@@ -655,7 +703,23 @@ export async function tryReuseRunner(
           });
           console.debug(`[tryReuseRunner]: Reuse of runner ${runner.instanceId}: Tags deleted`);
 
-          await expBackOff(() => {
+          const parameterName = getParameterNameForRunner(runnerParameters.environment, runner.instanceId);
+          try {
+            await expBackOff(() => {
+              return metrics.trackRequestRegion(
+                runner.awsRegion,
+                metrics.ssmdeleteParameterAWSCallSuccess,
+                metrics.ssmdeleteParameterAWSCallFailure,
+                () => {
+                  return ssm.deleteParameter({ Name: parameterName });
+                },
+              );
+            });
+          } catch (e) {
+            if (awsErrorName(e) !== 'ParameterNotFound') throw e;
+          }
+
+          const replaceTask = await expBackOff(() => {
             return metrics.trackRequestRegion(
               runner.awsRegion,
               metrics.ec2CreateReplaceRootVolumeTaskSuccess,
@@ -668,17 +732,47 @@ export async function tryReuseRunner(
               },
             );
           });
+          const replaceRootVolumeTaskId = replaceTask.ReplaceRootVolumeTask?.ReplaceRootVolumeTaskId;
+          if (!replaceRootVolumeTaskId) {
+            throw new Error(`createReplaceRootVolumeTask for ${runner.instanceId} returned no task id`);
+          }
+          const startedAt = Math.floor(Date.now() / 1000);
           console.debug(`[tryReuseRunner]: Reuse of runner ${runner.instanceId}: Replace volume task created`);
 
-          await addSSMParameterRunnerConfig(
-            [runner.instanceId],
-            runnerParameters,
-            false,
-            ssm,
+          await expBackOff(() => {
+            return metrics.trackRequestRegion(
+              runner.awsRegion,
+              metrics.ec2CreateTagsAWSCallSuccess,
+              metrics.ec2CreateTagsAWSCallFailure,
+              () => {
+                return ec2.createTags({
+                  Resources: [runner.instanceId],
+                  Tags: [{ Key: REUSE_TASK_ID_TAG, Value: replaceRootVolumeTaskId }],
+                });
+              },
+            );
+          });
+
+          await sendReuseFinalizeMessage(
             metrics,
-            runner.awsRegion,
+            {
+              instanceId: runner.instanceId,
+              awsRegion: runner.awsRegion,
+              replaceRootVolumeTaskId,
+              jobAssociationId,
+              runnerType: runnerParameters.runnerType,
+              actionRequest: {
+                id: actionRequest.id,
+                eventType: actionRequest.eventType,
+                repositoryOwner: actionRequest.repositoryOwner,
+                repositoryName: actionRequest.repositoryName,
+                installationId: actionRequest.installationId,
+              },
+              startedAt,
+            },
+            REUSE_FINALIZE_INITIAL_DELAY_S,
           );
-          console.debug(`[tryReuseRunner]: Reuse of runner ${runner.instanceId}: Ssm parameter created`);
+          console.debug(`[tryReuseRunner]: Reuse of runner ${runner.instanceId}: Finalize message sent`);
         },
         undefined,
         180,

@@ -15,18 +15,29 @@ locals {
     s3_location_runner_distribution = var.s3_location_runner_binaries_linux
     run_as_root_user                = var.runner_as_root ? "root" : ""
     arm_patch                       = local.arm_patch
+    job_profile_arn                 = aws_iam_instance_profile.runner.arn
+    job_role_name                   = aws_iam_role.runner.name
+    bootstrap_role_name             = aws_iam_role.runner_bootstrap.name
   })
   install_config_runner_linux_arm64 = templatefile(local.userdata_install_config_runner_linux, {
     environment                     = var.environment
     s3_location_runner_distribution = var.s3_location_runner_binaries_linux_arm64
     run_as_root_user                = var.runner_as_root ? "root" : ""
     arm_patch                       = local.arm_patch
+    job_profile_arn                 = aws_iam_instance_profile.runner.arn
+    job_role_name                   = aws_iam_role.runner.name
+    bootstrap_role_name             = aws_iam_role.runner_bootstrap.name
   })
   install_config_runner_windows = templatefile(local.userdata_install_config_runner_windows, {
     environment                     = var.environment
     s3_location_runner_distribution = var.s3_location_runner_binaries_windows
     run_as_root_user                = var.runner_as_root ? "root" : ""
     arm_patch                       = local.arm_patch
+    job_profile_arn                 = aws_iam_instance_profile.runner.arn
+    job_role_name                   = aws_iam_role.runner.name
+    bootstrap_role_name             = aws_iam_role.runner_bootstrap.name
+    enable_cloudwatch_agent         = var.enable_cloudwatch_agent
+    ssm_key_cloudwatch_agent_config = var.enable_cloudwatch_agent ? aws_ssm_parameter.cloudwatch_agent_config_runner_windows[0].name : ""
   })
 }
 
@@ -79,7 +90,7 @@ resource "aws_launch_template" "linux_runner" {
   name = "${var.environment}-action-linux-runner"
 
   iam_instance_profile {
-    name = aws_iam_instance_profile.runner.name
+    name = aws_iam_instance_profile.runner_bootstrap.name
   }
 
   instance_initiated_shutdown_behavior = "terminate"
@@ -136,7 +147,7 @@ resource "aws_launch_template" "linux_runner_nvidia" {
   name = "${var.environment}-action-linux-runner-nvidia"
 
   iam_instance_profile {
-    name = aws_iam_instance_profile.runner.name
+    name = aws_iam_instance_profile.runner_bootstrap.name
   }
 
   instance_initiated_shutdown_behavior = "terminate"
@@ -193,7 +204,7 @@ resource "aws_launch_template" "linux_arm64_runner" {
   name = "${var.environment}-action-linux-arm64-runner"
 
   iam_instance_profile {
-    name = aws_iam_instance_profile.runner.name
+    name = aws_iam_instance_profile.runner_bootstrap.name
   }
 
   instance_initiated_shutdown_behavior = "terminate"
@@ -265,7 +276,7 @@ resource "aws_launch_template" "windows_runner" {
   }
 
   iam_instance_profile {
-    name = aws_iam_instance_profile.runner.name
+    name = aws_iam_instance_profile.runner_bootstrap.name
   }
 
   instance_initiated_shutdown_behavior = "terminate"

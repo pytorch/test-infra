@@ -26,6 +26,7 @@ const mockEC2 = {
   createTags: jest.fn().mockResolvedValue({}),
   deleteTags: jest.fn().mockResolvedValue({}),
   createReplaceRootVolumeTask: jest.fn().mockResolvedValue({}),
+  describeIamInstanceProfileAssociations: jest.fn().mockResolvedValue({}),
   describeInstances: jest.fn().mockResolvedValue({}),
   describeInstanceAttribute: jest.fn().mockResolvedValue({ BlockDeviceMappings: [] }),
   modifyInstanceAttribute: jest.fn().mockResolvedValue({}),
@@ -54,6 +55,12 @@ jest.mock('@aws-sdk/client-ec2', () => ({
 }));
 jest.mock('@aws-sdk/client-ssm', () => ({
   SSM: jest.fn().mockImplementation(() => mockSSM),
+}));
+const mockSQS = {
+  sendMessageBatch: jest.fn().mockResolvedValue({}),
+};
+jest.mock('@aws-sdk/client-sqs', () => ({
+  SQS: jest.fn().mockImplementation(() => mockSQS),
 }));
 jest.mock('@aws-sdk/client-cloudwatch', () => ({
   CloudWatch: jest.requireActual('@aws-sdk/client-cloudwatch').CloudWatch,
@@ -150,6 +157,41 @@ function createExpectedRunInstancesLinux(
 }
 
 const metrics = new ScaleUpMetrics();
+
+function expectReuseFinalizeStarted(runnerParameters: RunnerInputParameters) {
+  expect(mockEC2.describeIamInstanceProfileAssociations).toBeCalledWith({
+    Filters: [
+      { Name: 'instance-id', Values: ['i-0113'] },
+      { Name: 'state', Values: ['associated'] },
+    ],
+  });
+  expect(mockSSM.deleteParameter).toBeCalledWith({ Name: 'wg113-i-0113' });
+  expect(mockEC2.createTags).toBeCalledWith({
+    Resources: ['i-0113'],
+    Tags: [{ Key: 'ReuseTaskId', Value: 'replacevol-0113' }],
+  });
+  expect(mockSSM.putParameter).not.toBeCalled();
+  expect(mockSQS.sendMessageBatch).toBeCalledTimes(1);
+  const sqsCall = mockSQS.sendMessageBatch.mock.calls[0][0];
+  expect(sqsCall.QueueUrl).toEqual('https://sqs.us-east-1.amazonaws.com/123/gi-ci-reuse-finalize');
+  expect(sqsCall.Entries).toHaveLength(1);
+  expect(sqsCall.Entries[0].DelaySeconds).toEqual(30);
+  expect(JSON.parse(sqsCall.Entries[0].MessageBody)).toEqual({
+    instanceId: 'i-0113',
+    awsRegion: 'us-east-1',
+    replaceRootVolumeTaskId: 'replacevol-0113',
+    jobAssociationId: 'iip-assoc-job',
+    runnerType: runnerParameters.runnerType,
+    actionRequest: {
+      id: 1,
+      eventType: 'workflow_job',
+      repositoryOwner: 'jeanschmidt',
+      repositoryName: 'regularizationTheory',
+      installationId: 113,
+    },
+    startedAt: 1653609600,
+  });
+}
 
 beforeEach(async () => {
   jest.resetModules();
@@ -604,6 +646,15 @@ describe('tryReuseRunner', () => {
     }),
     environment: 'gi-ci',
     minimumRunningTimeInMinutes: 45,
+    reuseFinalizeQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123/gi-ci-reuse-finalize',
+    runnerJobProfileArn: 'arn:aws:iam::123:instance-profile/job-profile',
+  };
+  const actionRequest = {
+    id: 1,
+    eventType: 'workflow_job',
+    repositoryOwner: 'jeanschmidt',
+    repositoryName: 'regularizationTheory',
+    installationId: 113,
   };
 
   beforeEach(() => {
@@ -613,6 +664,16 @@ describe('tryReuseRunner', () => {
     jest.spyOn(Config, 'Instance', 'get').mockImplementation(() => config as unknown as Config);
 
     mockEC2.describeInstances.mockClear();
+    mockEC2.describeIamInstanceProfileAssociations.mockClear().mockResolvedValue({
+      IamInstanceProfileAssociations: [
+        { AssociationId: 'iip-assoc-job', IamInstanceProfile: { Arn: config.runnerJobProfileArn } },
+      ],
+    });
+    mockEC2.createReplaceRootVolumeTask
+      .mockClear()
+      .mockResolvedValue({ ReplaceRootVolumeTask: { ReplaceRootVolumeTaskId: 'replacevol-0113' } });
+    mockSSM.deleteParameter.mockClear().mockResolvedValue({});
+    mockSQS.sendMessageBatch.mockClear().mockResolvedValue({});
   });
 
   describe('repo', () => {
@@ -641,7 +702,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       const mockDescribeInstances = mockEC2.describeInstances;
@@ -651,7 +711,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      await expect(tryReuseRunner(runnerParameters, metrics)).rejects.toThrow(NoRunnersAvailable);
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeInstances).toBeCalledWith({
         Filters: [
@@ -683,7 +743,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       mockEC2.describeInstances.mockClear().mockImplementation(mockDescribeInstances);
@@ -715,7 +774,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      await expect(tryReuseRunner(runnerParameters, metrics)).rejects.toThrow(NoRunnersAvailable);
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeInstances).toBeCalledWith({
         Filters: [
@@ -747,7 +806,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       mockEC2.describeInstances.mockClear().mockImplementation(mockDescribeInstances);
@@ -783,7 +841,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      await expect(tryReuseRunner(runnerParameters, metrics)).rejects.toThrow(NoRunnersAvailable);
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeInstances).toBeCalledWith({
         Filters: [
@@ -847,7 +905,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      expect(await tryReuseRunner(runnerParameters, metrics)).toEqual({
+      expect(await tryReuseRunner(runnerParameters, metrics, actionRequest)).toEqual({
         awsRegion: 'us-east-1',
         az: 'us-east-1a',
         ephemeralRunnerFinished: ephemeralRunnerFinished,
@@ -882,13 +940,7 @@ describe('tryReuseRunner', () => {
         DeleteReplacedRootVolume: true,
         InstanceId: 'i-0113',
       });
-      expect(mockSSM.putParameter).toBeCalledWith({
-        Name: 'wg113-i-0113',
-        Value: expect.any(String),
-        Type: 'SecureString',
-        Policies: expect.any(String),
-        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-0113' }],
-      });
+      expectReuseFinalizeStarted(runnerParameters);
     });
 
     it('has a runner, and fail', async () => {
@@ -902,7 +954,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       const ephemeralRunnerFinished = Math.floor(
@@ -933,7 +984,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      await expect(tryReuseRunner(runnerParameters, metrics)).rejects.toThrow(NoRunnersAvailable);
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeInstances).toBeCalledWith({
         Filters: [
@@ -954,6 +1005,184 @@ describe('tryReuseRunner', () => {
       });
       expect(mockEC2.deleteTags).not.toBeCalled();
       expect(mockEC2.createReplaceRootVolumeTask).not.toBeCalled();
+    });
+  });
+
+  describe('root volume replacement start', () => {
+    const runnerParameters: RunnerInputParameters = {
+      runnerConfig: runnerConfigFn,
+      environment: 'wg113',
+      repoName: 'jeanschmidt/regularizationTheory',
+      runnerType: {
+        instance_type: 'c5.2xlarge',
+        os: 'linux',
+        disk_size: 100,
+        runnerTypeName: 'linuxCpu',
+        is_ephemeral: true,
+      },
+    };
+
+    const ephemeralRunnerFinished = () =>
+      Math.floor(moment(new Date()).subtract(10, 'minutes').utc().toDate().getTime() / 1000).toString();
+
+    function instanceWithTags(tags: Array<{ Key: string; Value: string }>) {
+      return {
+        Reservations: [
+          {
+            Instances: [
+              {
+                LaunchTime: moment(new Date()).subtract(5, 'minutes').utc().toDate(),
+                InstanceId: 'i-0113',
+                Placement: { AvailabilityZone: 'us-east-1a' },
+                Tags: tags,
+              },
+            ],
+          },
+        ],
+        $metadata: {},
+      };
+    }
+
+    function candidateTags() {
+      return [
+        { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
+        { Key: 'Application', Value: 'github-action-runner' },
+        { Key: 'GithubRunnerID', Value: '1234' },
+        { Key: 'EphemeralRunnerFinished', Value: ephemeralRunnerFinished() },
+      ];
+    }
+
+    beforeEach(() => {
+      mockSSM.putParameter.mockClear().mockResolvedValue({});
+      mockEC2.createTags.mockClear().mockResolvedValue({});
+      mockEC2.deleteTags.mockClear().mockResolvedValue({});
+      mockEC2.describeInstances.mockClear().mockResolvedValue(instanceWithTags(candidateTags()));
+    });
+
+    function expectInstanceUntouched() {
+      expect(mockEC2.createTags).not.toBeCalled();
+      expect(mockEC2.deleteTags).not.toBeCalled();
+      expect(mockSSM.deleteParameter).not.toBeCalled();
+      expect(mockEC2.createReplaceRootVolumeTask).not.toBeCalled();
+      expect(mockSQS.sendMessageBatch).not.toBeCalled();
+    }
+
+    it.each([
+      ['REUSE_FINALIZE_QUEUE_URL', { reuseFinalizeQueueUrl: undefined }],
+      ['RUNNER_JOB_PROFILE_ARN', { runnerJobProfileArn: undefined }],
+    ])('does not reuse when %s is not set', async (_name, override) => {
+      jest.spyOn(Config, 'Instance', 'get').mockImplementation(() => ({ ...config, ...override } as unknown as Config));
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.describeInstances).not.toBeCalled();
+      expect(mockEC2.describeIamInstanceProfileAssociations).not.toBeCalled();
+      expectInstanceUntouched();
+    });
+
+    it.each([
+      ['another profile', [{ AssociationId: 'iip-assoc-x', IamInstanceProfile: { Arn: 'arn:other' } }]],
+      ['no association', []],
+      [
+        'more than one association',
+        [
+          { AssociationId: 'iip-assoc-job', IamInstanceProfile: { Arn: config.runnerJobProfileArn } },
+          { AssociationId: 'iip-assoc-job2', IamInstanceProfile: { Arn: config.runnerJobProfileArn } },
+        ],
+      ],
+      ['an association without id', [{ IamInstanceProfile: { Arn: config.runnerJobProfileArn } }]],
+    ])('skips a candidate with %s', async (_name, associations) => {
+      mockEC2.describeIamInstanceProfileAssociations.mockResolvedValue({
+        IamInstanceProfileAssociations: associations,
+      });
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.describeIamInstanceProfileAssociations).toBeCalledTimes(1);
+      expectInstanceUntouched();
+    });
+
+    it('re-reads the candidate inside the lock before changing it', async () => {
+      expect((await tryReuseRunner(runnerParameters, metrics, actionRequest)).instanceId).toEqual('i-0113');
+
+      expect(mockEC2.describeInstances).toBeCalledWith({ InstanceIds: ['i-0113'] });
+      const reReadOrder = mockEC2.describeInstances.mock.invocationCallOrder[1];
+      expect(reReadOrder).toBeLessThan(mockEC2.describeIamInstanceProfileAssociations.mock.invocationCallOrder[0]);
+      expect(reReadOrder).toBeLessThan(mockEC2.createTags.mock.invocationCallOrder[0]);
+      expectReuseFinalizeStarted(runnerParameters);
+    });
+
+    it.each([
+      [
+        'already carries a ReuseTaskId tag',
+        instanceWithTags([...candidateTags(), { Key: 'ReuseTaskId', Value: 'replacevol-other' }]),
+      ],
+      [
+        'no longer carries the EphemeralRunnerFinished tag',
+        instanceWithTags([
+          { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
+          { Key: 'Application', Value: 'github-action-runner' },
+        ]),
+      ],
+      ['is no longer returned by EC2', { Reservations: [], $metadata: {} }],
+      [
+        'finished another job since it was listed',
+        instanceWithTags([
+          { Key: 'Repo', Value: 'jeanschmidt/regularizationTheory' },
+          { Key: 'Application', Value: 'github-action-runner' },
+          { Key: 'GithubRunnerID', Value: '5678' },
+          { Key: 'EphemeralRunnerFinished', Value: `${Math.floor(Date.now() / 1000)}` },
+        ]),
+      ],
+    ])('skips a candidate that %s when re-read', async (_name, reRead) => {
+      const listing = instanceWithTags(candidateTags());
+      mockEC2.describeInstances.mockImplementation(async (params: { InstanceIds?: string[] }) => {
+        return params.InstanceIds === undefined ? listing : reRead;
+      });
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.describeInstances).toBeCalledWith({ InstanceIds: ['i-0113'] });
+      expect(mockEC2.describeIamInstanceProfileAssociations).not.toBeCalled();
+      expectInstanceUntouched();
+    });
+
+    it('ignores a missing runner config parameter', async () => {
+      mockSSM.deleteParameter.mockRejectedValue(Object.assign(new Error('not found'), { name: 'ParameterNotFound' }));
+
+      expect((await tryReuseRunner(runnerParameters, metrics, actionRequest)).instanceId).toEqual('i-0113');
+
+      expectReuseFinalizeStarted(runnerParameters);
+    });
+
+    it('gives up the candidate when deleting the runner config parameter fails', async () => {
+      mockSSM.deleteParameter.mockRejectedValue(Object.assign(new Error('denied'), { name: 'AccessDeniedException' }));
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.createReplaceRootVolumeTask).not.toBeCalled();
+      expect(mockSQS.sendMessageBatch).not.toBeCalled();
+    });
+
+    it('gives up the candidate when the replace task has no id', async () => {
+      mockEC2.createReplaceRootVolumeTask.mockResolvedValue({ ReplaceRootVolumeTask: {} });
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.createTags).not.toBeCalledWith(
+        expect.objectContaining({ Tags: [expect.objectContaining({ Key: 'ReuseTaskId' })] }),
+      );
+      expect(mockSQS.sendMessageBatch).not.toBeCalled();
+      expect(mockSSM.putParameter).not.toBeCalled();
+    });
+
+    it('gives up the candidate when the finalize message cannot be sent', async () => {
+      mockSQS.sendMessageBatch.mockRejectedValue(new Error('sqs down'));
+
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
+
+      expect(mockEC2.createReplaceRootVolumeTask).toBeCalledTimes(1);
+      expect(mockSSM.putParameter).not.toBeCalled();
     });
   });
 
@@ -983,7 +1212,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       mockEC2.describeInstances.mockClear().mockImplementation(mockDescribeInstances);
@@ -993,7 +1221,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      await expect(tryReuseRunner(runnerParameters, metrics)).rejects.toThrow(NoRunnersAvailable);
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeInstances).toBeCalledWith({
         Filters: [
@@ -1026,7 +1254,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       const mockDescribeInstances = mockEC2.describeInstances;
@@ -1059,7 +1286,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      expect(await tryReuseRunner(runnerParameters, metrics)).toEqual({
+      expect(await tryReuseRunner(runnerParameters, metrics, actionRequest)).toEqual({
         awsRegion: 'us-east-1',
         az: 'us-east-1a',
         ephemeralRunnerFinished: ephemeralRunnerFinished,
@@ -1094,13 +1321,7 @@ describe('tryReuseRunner', () => {
         DeleteReplacedRootVolume: true,
         InstanceId: 'i-0113',
       });
-      expect(mockSSM.putParameter).toBeCalledWith({
-        Name: 'wg113-i-0113',
-        Value: expect.any(String),
-        Type: 'SecureString',
-        Policies: expect.any(String),
-        Tags: [{ Key: 'RunnerInstanceId', Value: 'i-0113' }],
-      });
+      expectReuseFinalizeStarted(runnerParameters);
     });
 
     it('has a runner, and fail', async () => {
@@ -1114,7 +1335,6 @@ describe('tryReuseRunner', () => {
       mockEC2.deleteTags.mockClear().mockResolvedValue({});
 
       //createReplaceRootVolumeTask
-      mockEC2.createReplaceRootVolumeTask.mockClear().mockResolvedValue({});
 
       // describeInstances
       const mockDescribeInstances = mockEC2.describeInstances;
@@ -1146,7 +1366,7 @@ describe('tryReuseRunner', () => {
       };
       mockDescribeInstances.mockClear().mockResolvedValue(mockRunningInstances);
 
-      await expect(tryReuseRunner(runnerParameters, metrics)).rejects.toThrow(NoRunnersAvailable);
+      await expect(tryReuseRunner(runnerParameters, metrics, actionRequest)).rejects.toThrow(NoRunnersAvailable);
 
       expect(mockEC2.describeInstances).toBeCalledWith({
         Filters: [

@@ -12,7 +12,6 @@ curl -sSLo C:\amazon-cloudwatch-agent.msi https://s3.amazonaws.com/amazoncloudwa
 $cloudwatchParams = '/i', 'C:\amazon-cloudwatch-agent.msi', '/qn', '/L*v', 'C:\CloudwatchInstall.log'
 Start-Process "msiexec.exe" $cloudwatchParams -Wait -NoNewWindow
 Remove-Item C:\amazon-cloudwatch-agent.msi
-& 'C:\Program Files\Amazon\AmazonCloudWatchAgent\amazon-cloudwatch-agent-ctl.ps1' -a fetch-config -m ec2 -s -c ssm:${ssm_key_cloudwatch_agent_config}
 # %{~ endif ~}
 ## --- cloudwatch-agent ----
 

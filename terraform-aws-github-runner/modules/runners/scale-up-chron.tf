@@ -55,10 +55,12 @@ resource "aws_lambda_function" "scale_up_chron" {
       MUST_HAVE_ISSUES_LABELS              = join(",", var.must_have_issues_labels)
       REDIS_ENDPOINT                       = var.redis_endpoint
       REDIS_SECRET_ID                      = var.redis_secret_arn
+      REUSE_FINALIZE_QUEUE_URL             = aws_sqs_queue.reuse_finalize.url
       RETRY_SCALE_UP_CHRON_RECORD_QUEUE_URL      = var.sqs_build_queue_retry.url
       RETRY_SCALE_UP_RECORD_DELAY_S        = "60"
       RETRY_SCALE_UP_RECORD_JITTER_PCT     = "0.5"
       RUNNER_EXTRA_LABELS                  = var.runner_extra_labels
+      RUNNER_JOB_PROFILE_ARN               = var.runner_job_profile_arn
       SCALE_CONFIG_ORG                     = var.scale_config_org
       SCALE_CONFIG_REPO                    = var.scale_config_repo
       SCALE_CONFIG_REPO_PATH               = var.scale_config_repo_path
@@ -116,7 +118,12 @@ resource "aws_lambda_function" "scale_up_chron" {
     subnet_ids = var.lambda_subnet_ids
   }
 
-  depends_on = [aws_iam_role_policy.scale_up_chron_redis_secret]
+  depends_on = [
+    aws_iam_role_policy.scale_up_chron,
+    aws_iam_role_policy.scale_up_chron_redis_secret,
+    aws_lambda_function.reuse_finalize,
+    aws_sqs_queue.reuse_finalize,
+  ]
 }
 
 resource "aws_cloudwatch_log_group" "scale_up_chron" {
@@ -162,7 +169,10 @@ resource "aws_iam_role_policy" "scale_up_chron" {
   name   = "${var.environment}-lambda-scale-up-chron-policy"
   role   = aws_iam_role.scale_up_chron[0].name
   policy = templatefile("${path.module}/policies/lambda-scale-up-chron.json", {
-    arn_runner_instance_role = var.role_runner_arn
+    arn_runner_instance_role         = var.role_runner_arn
+    arn_runner_bootstrap_role        = var.role_runner_bootstrap_arn
+    arn_ssm_runner_config_parameters = local.arn_ssm_runner_config_parameters
+    sqs_reuse_finalize_arn           = aws_sqs_queue.reuse_finalize.arn
   })
 }
 

@@ -1028,6 +1028,7 @@ describe('scaleUp', () => {
 
     await scaleUp('aws:sqs', payload, metrics);
     expect(mockedCreateRunner).not.toBeCalled();
+    expect(tryReuseRunner).toBeCalledWith(expect.objectContaining({ runnerType: runnerType1 }), metrics, payload);
   });
 
   it('dont have mustHaveIssuesLabels', async () => {

@@ -214,6 +214,84 @@ get_labels_from_config() {
   echo $target | sed 's/,/\n/g'
 }
 
+hand_off_to_job_profile() {
+  local association_id
+  association_id=$(aws ec2 describe-iam-instance-profile-associations --region "$REGION" \
+    --filters "Name=instance-id,Values=$INSTANCE_ID" "Name=state,Values=associated" \
+    --query 'IamInstanceProfileAssociations[].AssociationId' --output text) || return 1
+  if [[ ! "$association_id" =~ ^iip-assoc-[0-9a-f]+$ ]]; then
+    echo "Expected exactly one associated instance profile, got '$association_id'"
+    return 1
+  fi
+  aws ec2 replace-iam-instance-profile-association --region "$REGION" \
+    --association-id "$association_id" --iam-instance-profile "Arn=${job_profile_arn}" || return 1
+}
+
+job_credentials_active() {
+  local imds_token roles bootstrap_status caller_arn
+  imds_token=$(curl -sf -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60") || return 1
+  roles=$(curl -sf -H "X-aws-ec2-metadata-token: $imds_token" "http://169.254.169.254/latest/meta-data/iam/security-credentials/") || return 1
+  [ "$roles" == "${job_role_name}" ] || return 1
+  bootstrap_status=$(curl -s -o /dev/null -w '%%{http_code}' -H "X-aws-ec2-metadata-token: $imds_token" "http://169.254.169.254/latest/meta-data/iam/security-credentials/${bootstrap_role_name}") || return 1
+  [ "$bootstrap_status" == "404" ] || return 1
+  caller_arn=$(aws sts get-caller-identity --region "$REGION" --query Arn --output text) || return 1
+  [[ "$caller_arn" == *":assumed-role/${job_role_name}/"* ]]
+}
+
+wait_for_job_credentials() {
+  local deadline=$((SECONDS + 60))
+  until job_credentials_active; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "Timed out waiting for the job instance profile credentials"
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+SSM_AGENT_UNITS="amazon-ssm-agent snap.amazon-ssm-agent.amazon-ssm-agent"
+STOPPED_SSM_AGENT_UNITS=""
+
+ssm_agent_unit_state() {
+  local state
+  state=$(systemctl show -p ActiveState "$1") || return 1
+  echo "$${state#ActiveState=}"
+}
+
+ssm_agent_state_running() {
+  [[ "$1" =~ ^(active|activating|reloading|deactivating)$ ]]
+}
+
+stop_ssm_agents() {
+  local unit state
+  for unit in $SSM_AGENT_UNITS; do
+    state=$(ssm_agent_unit_state "$unit") || return 1
+    if ssm_agent_state_running "$state"; then
+      STOPPED_SSM_AGENT_UNITS="$STOPPED_SSM_AGENT_UNITS $unit"
+      systemctl stop "$unit" || return 1
+      state=$(ssm_agent_unit_state "$unit") || return 1
+      if ssm_agent_state_running "$state"; then
+        echo "$unit is still $state after stopping it"
+        return 1
+      fi
+    fi
+  done
+}
+
+restart_ssm_agents() {
+  local unit state
+  for unit in $SSM_AGENT_UNITS; do
+    state=$(ssm_agent_unit_state "$unit") || return 1
+    if [[ " $STOPPED_SSM_AGENT_UNITS " == *" $unit "* ]] || ssm_agent_state_running "$state"; then
+      systemctl restart "$unit" || return 1
+      if ! systemctl is-active --quiet "$unit"; then
+        echo "$unit is not active after restarting it"
+        return 1
+      fi
+    fi
+  done
+}
+
 cd /home/$USER_NAME
 mkdir actions-runner && cd actions-runner
 
@@ -224,6 +302,10 @@ rm -rf actions-runner.tar.gz
 install_hooks
 
 ${arm_patch}
+
+# Agents that hold AWS credentials stay stopped while the bootstrap profile is attached;
+# any agent stopped here or started meanwhile is restarted once the instance runs with the job profile.
+stop_ssm_agents
 
 echo wait for configuration
 # The config carries the runner registration token: keep it out of the xtrace output in the boot logs.
@@ -271,6 +353,13 @@ set -x
 # Set tag as runner id for scale down later
 GH_RUNNER_ID=$(jq '.agentId' .runner)
 retry aws ec2 create-tags --region $REGION --resource $INSTANCE_ID --tags "Key=GithubRunnerID,Value=$GH_RUNNER_ID"
+
+hand_off_to_job_profile
+# The credential checks send the IMDSv2 session token: keep it out of the xtrace output in the boot logs.
+set +x
+wait_for_job_credentials
+set -x
+restart_ssm_agents
 
 chown -R $USER_NAME:$USER_NAME .
 OVERWRITE_SERVICE_USER=${run_as_root_user}
