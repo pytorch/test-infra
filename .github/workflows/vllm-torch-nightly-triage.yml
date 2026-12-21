@@ -155,11 +155,14 @@ jobs:
         with:
           use_bedrock: "true"
           show_full_output: "true"
+          # The action starts in auto mode unless told otherwise, and auto mode can
+          # approve calls outside --allowedTools; headless default mode denies them.
           claude_args: >-
             --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write"
             --disallowedTools "Agent,Task"
+            --permission-mode default
           prompt: |
             Read .claude/skills/vllm-pytorch-ci-triage/SKILL.md and apply its
             root-cause analysis guidance -- in particular "Group by root cause", the
@@ -338,11 +341,14 @@ jobs:
         with:
           use_bedrock: "true"
           show_full_output: "true"
+          # The action starts in auto mode unless told otherwise, and auto mode can
+          # approve calls outside --allowedTools; headless default mode denies them.
           claude_args: >-
             --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write,Bash"
             --disallowedTools "Agent,Task"
+            --permission-mode default
           prompt: |
             Read .claude/skills/vllm-upstream-dedup/SKILL.md and follow it exactly.
             The skill is the source of truth for the review rules, status values,
