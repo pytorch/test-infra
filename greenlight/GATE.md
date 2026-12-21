@@ -323,9 +323,11 @@ CODEOWNERS files themselves, at every location GitHub reads: `.github/CODEOWNERS
 `.github/CODEOWNERS` would override an owned root file. In test-infra the reviewer's own code sits in
 the repo it reviews, so without that protection a PR could change the reviewer that reviews it.
 
-**Checks that need write access**, run once on the first gate repo during its onboarding, before it
-is active, each recorded here when done (they validate the gate itself; later repos record their
-evidence in their own activation PR):
+**Checks that need write access**, run once on the first gate repo during its onboarding, each recorded
+here when done (they validate the gate itself; later repos record their evidence in their own
+activation PR). Checks 1 to 3, 6 and 9 run in shadow, before the repo is active; checks 4, 5, 7, 8 and
+10 need GreenLight's approvals, which only an active verdict posts, so they run right after the first
+repo's controlled activation, before any other repo goes active:
 
 1. `read_gate_rules` answers enforced on the repo once its ruleset is in place, and
    `protection.enabled` reads false under rulesets alone.
@@ -367,7 +369,8 @@ evidence in their own activation PR):
 4. GreenLight's App is installed on the repo; its own `.github/greenlight/config.yml` (`safety: gate`,
    `mode: shadow`) and review policy land on its default branch ([REPOS.md](REPOS.md)).
 5. In shadow, confirm the scan's rules line for the repo reads enforced (it names any missing rule; the
-   record job does not run the check on a shadow verdict), and run the checks above.
+   record job does not run the check on a shadow verdict). On the first gate repo, run the shadow checks
+   above now and the approval checks right after step 6; later repos run none of them again.
 6. A config PR on the repo flips its file to `active`, linking the shadow evidence above; no test-infra
    PR or Lambda release is needed. What keeps a repo's maintainers from going active alone is the org
    ruleset (step 3, an org owner's change): without it the scan refuses an active repo's dispatches and
