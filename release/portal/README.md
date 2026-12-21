@@ -398,15 +398,16 @@ share the minor's docs URL and do not include this step.
 Run `python3 tools/analytics/url_exists_scan.py --release 2.15.0` to print the
 proposed rows without ClickHouse credentials.
 
-`crcr_summary` is checked by `tools/analytics/crcr_scan.py` (GitHub Analytics Daily) for the RC
-`crcr_release_dispatch.py` sends: the newest RC, whose binary builds succeeded, of the newest
-release in flight with an RC. While a newer RC's builds are incomplete, it is not sent yet, so
-the previous RC is still scanned and the portal shows that one instead of the newer RC as all
-`no_result`. It lists every repo at L2 or above with `release` in its allowlist `events`,
-from the reports in `default.crcr_workflow_job`; a repo that reported nothing is `no_result`.
-Each workflow counts at its newest run and each job at its final attempt; a repo fails when
-any job did not end in `success`, `skipped` or `neutral`. The step is informational: done once
-every repo has reported.
+`crcr_summary` is checked by `tools/analytics/crcr_scan.py` (the scan job of the CRCR release
+dispatch workflow, after the dispatch) for each release in flight, at the newest RC that any
+downstream repo has reported. That is the RC `crcr_release_dispatch.py` sent, which it does
+not record. A release or RC that was not sent is not written, and one just sent shows nothing
+until a repo reports. It lists every repo at
+L2 or above with `release` in its allowlist `events`, from the reports in
+`default.crcr_workflow_job`; a repo that reported nothing is `no_result`. Each job counts at
+its newest report across runs, so a resent run that has not finished keeps the earlier
+results; a repo fails when any job did not end in `success`, `skipped` or `neutral`. The step
+is informational: done once every repo has reported.
 
 ### Artifact collection
 

@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from unittest import main, mock, TestCase
 
@@ -68,18 +69,30 @@ class TestRepoResult(TestCase):
         self.assertEqual(entry["result"], "no_result")
         self.assertEqual(entry["owner"], "vLLM oncall")
 
-    def test_each_workflow_at_its_newest_run_and_final_attempt(self):
+    def test_each_job_at_its_newest_report(self):
         rows = [
-            job(name="old", run_id="100", completed_at="2026-12-14 09:00:00"),
-            job(name="test", run_id="101", conclusion="failure"),
-            job(name="test", run_id="101", attempt=2, conclusion="success"),
-            job(name="b", workflow="Build", run_id="102"),
+            job(name="test", run_id="100", conclusion="failure"),
+            job(
+                name="test", run_id="100", attempt=2, completed_at="2026-12-15 11:00:00"
+            ),
+            job(name="b", workflow="Build", run_id="101"),
         ]
         jobs = scan.canonical_jobs(rows)
         self.assertEqual(
             [(j["job_name"], j["run_id"], j["run_attempt"]) for j in jobs],
-            [("b", "102", 1), ("test", "101", 2)],
+            [("b", "101", 1), ("test", "100", 2)],
         )
+
+    def test_a_resent_run_that_has_not_finished_keeps_earlier_failures(self):
+        rows = [
+            job(name="test", run_id="100", conclusion="failure"),
+            job(name="build", run_id="100"),
+            job(name="build", run_id="101", completed_at="2026-12-16 10:00:00"),
+        ]
+        entry = scan.repo_result(VLLM, "rc9", rows)
+        self.assertEqual(entry["result"], "failed")
+        self.assertEqual(entry["summary"], "1/2 jobs failed")
+        self.assertEqual([j["name"] for j in entry["failing_jobs"]], ["test"])
 
     def test_a_failure_is_not_hidden_by_a_newer_workflow(self):
         rows = [
@@ -137,34 +150,53 @@ def ref(number):
     }
 
 
-class TestSentCandidate(TestCase):
-    def test_newest_rc_whose_builds_succeeded(self):
+class TestReportedCandidate(TestCase):
+    def reported(self, reported_rcs):
         refs = [ref(2), ref(10), ref(9), {"ref": "refs/tags/v2.16.0-rc9-x"}]
+
+        def query(sql, params):
+            return [job()] if params["rc"] in reported_rcs else []
+
         with mock.patch(f"{MODULE}.github_get", return_value=refs), mock.patch(
-            f"{MODULE}.builds_not_ready",
-            side_effect=lambda tag, sha: "not yet" if tag == "v2.16.0-rc10" else None,
-        ):
-            self.assertEqual(scan.sent_candidate("2.16.0"), ("rc9", "9" * 40))
+            f"{MODULE}.query_clickhouse", side_effect=query
+        ) as q:
+            found = scan.reported_candidate("2.16.0")
+        return found, [c.args[1]["rc"] for c in q.call_args_list]
+
+    def test_newest_rc_with_reports(self):
+        found, asked = self.reported({"rc10", "rc9"})
+        self.assertEqual(found, ("rc10", [job()]))
+        self.assertEqual(asked, ["rc10"])
+
+    def test_an_rc_nobody_reported_is_skipped(self):
+        found, asked = self.reported({"rc9"})
+        self.assertEqual(found, ("rc9", [job()]))
+        self.assertEqual(asked, ["rc10", "rc9"])
+
+    def test_none_when_nothing_was_reported(self):
+        self.assertEqual(self.reported(set())[0], None)
 
 
 class TestMain(TestCase):
-    def test_writes_the_dispatched_release(self):
+    def test_writes_each_release_in_flight_with_reports(self):
         config = {"steps": [{"id": "2.11", "check": {"type": "crcr_summary"}}]}
-        with mock.patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "x"}), mock.patch(
-            f"{MODULE}.releases_in_flight", return_value=["2.17.0", "2.16.0"]
-        ), mock.patch(
-            f"{MODULE}.rc_tags", side_effect=lambda r: [1] if r == "2.16.0" else []
-        ), mock.patch(
-            f"{MODULE}.sent_candidate", return_value=("rc9", "s" * 40)
-        ), mock.patch(
-            "torchci.release_portal_config.load_resolved", return_value=config
-        ), mock.patch(f"{MODULE}.fetch_allowlist", return_value=ALLOWLIST), mock.patch(
-            f"{MODULE}.query_clickhouse", return_value=[job()]
-        ) as query, mock.patch(f"{MODULE}.insert_clickhouse_rows") as insert:
-            self.assertEqual(scan.main(["--write-to-clickhouse"]), 0)
-        query.assert_called_once_with(
-            scan.RESULTS_SQL, {"sha": "s" * 40, "release": "2.16.0", "rc": "rc9"}
-        )
+        found = {"2.16.0": ("rc9", [job()]), "2.15.1": None}
+        with tempfile.TemporaryDirectory() as releases:
+            for release in ("2.16.0", "2.15.1"):  # 2.17.0 has no config yet
+                Path(releases, f"{release}.yml").touch()
+            with mock.patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "x"}), mock.patch(
+                f"{MODULE}.releases_in_flight",
+                return_value=["2.17.0", "2.16.0", "2.15.1"],
+            ), mock.patch(
+                "torchci.release_portal_config.RELEASES_DIR", Path(releases)
+            ), mock.patch(
+                "torchci.release_portal_config.load_resolved", return_value=config
+            ), mock.patch(
+                f"{MODULE}.reported_candidate", side_effect=found.get
+            ), mock.patch(
+                f"{MODULE}.fetch_allowlist", return_value=ALLOWLIST
+            ), mock.patch(f"{MODULE}.insert_clickhouse_rows") as insert:
+                self.assertEqual(scan.main(["--write-to-clickhouse"]), 0)
         (row,) = insert.call_args.args[1]
         self.assertEqual(
             (row["release"], row["step_id"], row["rc"], row["status"]),

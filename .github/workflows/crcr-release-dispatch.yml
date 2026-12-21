@@ -8,6 +8,8 @@ name: CRCR release dispatch
 # The relay trusts this workflow by its OIDC token (the repository and this file on
 # main). If the path or name of this file changes, change release_dispatchers in
 # aws/lambda/cross_repo_ci_relay/config/ci_providers.yml too.
+#
+# The scan job then records the downstream CI results (crcr_summary, step 2.11).
 
 on:
   # The schedule is commented out util it is tested and ready to be used.
@@ -19,6 +21,7 @@ on:
     paths:
       - .github/workflows/crcr-release-dispatch.yml
       - tools/analytics/crcr_release_dispatch.py
+      - tools/analytics/crcr_scan.py
   workflow_dispatch:
     inputs:
       tag:
@@ -70,3 +73,38 @@ jobs:
           args+=(--dry-run)
         fi
         python3 tools/analytics/crcr_release_dispatch.py "${args[@]}"
+
+  scan:
+    needs: dispatch
+    if: ${{ !cancelled() && github.repository == 'pytorch/test-infra' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout test-infra
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      run: python3 -m pip install PyYAML==6.0.3
+
+    - name: Record the downstream CI results of the release candidates
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        # A pull request or a dry run only shows the status.
+        WRITE_TO_CLICKHOUSE: ${{ github.event_name != 'pull_request' && !inputs.dry_run }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
+      run: |
+        set -eu
+        write=""
+        if [ "${WRITE_TO_CLICKHOUSE}" = "true" ]; then
+          write="--write-to-clickhouse"
+        fi
+        python3 tools/analytics/crcr_scan.py ${write}

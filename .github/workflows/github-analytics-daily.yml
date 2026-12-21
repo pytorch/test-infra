@@ -11,7 +11,6 @@ on:
       - tools/analytics/dev_discuss_scan.py
       - tools/analytics/triton_scan.py
       - tools/analytics/nightly_scan.py
-      - tools/analytics/crcr_scan.py
       - tools/analytics/url_exists_scan.py
       - tools/analytics/index_listing_scan.py
       - tools/analytics/artifact_*.py
@@ -239,38 +238,6 @@ jobs:
           write="--write-to-clickhouse"
         fi
         python3 tools/analytics/nightly_scan.py ${write}
-
-  # Records the downstream CI results of the RC (crcr_summary, step 2.11).
-  crcr-scan:
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Checkout test-infra
-      uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-
-    - name: Install dependencies
-      run: python3 -m pip install PyYAML==6.0.3
-
-    - name: Record the downstream CI results of the release candidates
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-        # A pull request only shows the status; it must not write to ClickHouse.
-        WRITE_TO_CLICKHOUSE: ${{ github.event_name != 'pull_request' }}
-        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
-        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
-        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
-      run: |
-        set -eu
-        write=""
-        if [ "${WRITE_TO_CLICKHOUSE}" = "true" ]; then
-          write="--write-to-clickhouse"
-        fi
-        python3 tools/analytics/crcr_scan.py ${write}
 
   # Check configured release URLs, such as the get-started page, including
   # releases after GA. PR runs print proposed rows; scheduled runs record them.
