@@ -5,14 +5,10 @@ on:
     # Update the indices every hour
     - cron: "0 * * * *"
   workflow_dispatch:
-  # Called by the pytorch/pytorch binary build workflows once an RC's wheels are
-  # uploaded. Secrets are not passed, so the caller only updates S3, not R2.
+  # Called by the pytorch/pytorch binary build workflows once wheels are
+  # uploaded; a called run updates only whl/test and whl/nightly. Secrets are
+  # not passed, so it updates S3 only, not R2.
   workflow_call:
-    inputs:
-      prefixes:
-        description: 'JSON list of prefixes to update, e.g. ["whl/test"]'
-        required: true
-        type: string
 
 permissions:
   id-token: write
@@ -24,21 +20,11 @@ jobs:
     environment: pytorchbot-env
     strategy:
       matrix:
-        prefix: ${{ fromJSON(inputs.prefixes || '["whl", "whl/test", "whl/nightly", "libtorch", "libtorch/nightly", "whl/preview/forge", "source_code/test"]') }}
+        prefix: ${{ fromJSON(github.repository == 'pytorch/test-infra' && '["whl", "whl/test", "whl/nightly", "libtorch", "libtorch/nightly", "whl/preview/forge", "source_code/test"]' || '["whl/test", "whl/nightly"]') }}
       fail-fast: False
     container:
       image: continuumio/miniconda3:23.10.0-1
     steps:
-      - name: Check the prefix a caller asked for
-        if: ${{ inputs.prefixes != '' }}
-        shell: bash
-        env:
-          PREFIX: ${{ matrix.prefix }}
-        run: |
-          if [[ "${PREFIX}" != "whl/test" && "${PREFIX}" != "whl/nightly" ]]; then
-            echo "::error::workflow_call may only update whl/test or whl/nightly, got '${PREFIX}'"
-            exit 1
-          fi
       - name: configure aws credentials
         id: aws_creds
         uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
