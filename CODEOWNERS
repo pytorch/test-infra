@@ -169,20 +169,20 @@
 /.github/workflows/update_test_file_ratings.yml                  @jeanschmidt @huydhn @atalman
 
 # Benchmarks infra
-/aws/lambda/benchmark-results-uploader/                          @huydhn @atalman
-/aws/lambda/benchmark_regression_summary_report/                 @huydhn @atalman
-/aws/lambda/servicelab-ingestor/                                 @huydhn @atalman
-/.github/actions/upload-benchmark-results/                       @huydhn @atalman
-/.github/actions/gather-benchmark-metadata/                      @huydhn @atalman
-/torchci/components/benchmark/                                   @huydhn @atalman
-/torchci/components/benchmark_v3/                                @huydhn @atalman
-/torchci/components/tritonbench/                                 @huydhn @atalman
-/torchci/pages/benchmark/                                        @huydhn @atalman
-/clickhouse_db_schema/benchmark*                                 @huydhn @atalman
-/.github/workflows/servicelab-ingestor-lambda.yml                @huydhn @atalman
-/.github/workflows/upload_benchmark_results.yml                  @huydhn @atalman
-/.github/workflows/test_upload_benchmark_results.yml             @huydhn @atalman
-/.github/workflows/test_gather_benchmark_info.yml                @huydhn @atalman
+/aws/lambda/benchmark-results-uploader/                          @huydhn @atalman @zxiiro @mtarsel
+/aws/lambda/benchmark_regression_summary_report/                 @huydhn @atalman @zxiiro @mtarsel
+/aws/lambda/servicelab-ingestor/                                 @huydhn @atalman @zxiiro @mtarsel
+/.github/actions/upload-benchmark-results/                       @huydhn @atalman @zxiiro @mtarsel
+/.github/actions/gather-benchmark-metadata/                      @huydhn @atalman @zxiiro @mtarsel
+/torchci/components/benchmark/                                   @huydhn @atalman @zxiiro @mtarsel
+/torchci/components/benchmark_v3/                                @huydhn @atalman @zxiiro @mtarsel
+/torchci/components/tritonbench/                                 @huydhn @atalman @zxiiro @mtarsel
+/torchci/pages/benchmark/                                        @huydhn @atalman @zxiiro @mtarsel
+/clickhouse_db_schema/benchmark*                                 @huydhn @atalman @zxiiro @mtarsel
+/.github/workflows/servicelab-ingestor-lambda.yml                @huydhn @atalman @zxiiro @mtarsel
+/.github/workflows/upload_benchmark_results.yml                  @huydhn @atalman @zxiiro @mtarsel
+/.github/workflows/test_upload_benchmark_results.yml             @huydhn @atalman @zxiiro @mtarsel
+/.github/workflows/test_gather_benchmark_info.yml                @huydhn @atalman @zxiiro @mtarsel
 
 # Observability and alerting
 /clickhouse_db_schema/grafana_alerts/                            @jeanschmidt @jathu @atalman
@@ -256,29 +256,29 @@
 /.github/workflows/test-docker-build-remote-buildkit.yml         @jeanschmidt @huydhn @zxiiro @mtarsel
 
 # CRCR (Cross-Repo CI Relay), including vLLM triage
-/aws/lambda/cross_repo_ci_relay/                                 @atalman @albanD @jeanschmidt
-/.github/actions/cross-repo-ci-relay-callback/                   @atalman @albanD @jeanschmidt
-/torchci/components/crcr/                                        @atalman @albanD @jeanschmidt
-/torchci/pages/crcr/                                             @atalman @albanD @jeanschmidt
-/torchci/lib/crcr/                                               @atalman @albanD @jeanschmidt
-/torchci/lib/crcrAllowlist.ts                                    @atalman @albanD @jeanschmidt
-/tools/torchci/crcr_sync_level.py                                @atalman @albanD @jeanschmidt
-/tools/torchci/vllm_*.py                                         @atalman @albanD @jeanschmidt
-/.claude/skills/vllm-pytorch-ci-triage/                          @atalman @albanD @jeanschmidt
-/.claude/skills/vllm-upstream-dedup/                             @atalman @albanD @jeanschmidt
-/aws/lambda/buildkite-webhook-handler/                           @atalman @albanD @jeanschmidt
-/clickhouse_db_schema/vllm/                                      @atalman @albanD @jeanschmidt
-/.github/workflows/crcr-sync-level.yml                           @atalman @albanD @jeanschmidt
-/.github/workflows/cross-repo-ci-relay-tests.yml                 @atalman @albanD @jeanschmidt
-/.github/workflows/update-crcr-terrafile.yml                     @atalman @albanD @jeanschmidt
-/.github/workflows/vllm-torch-nightly-triage.yml                 @atalman @albanD @jeanschmidt
+/aws/lambda/cross_repo_ci_relay/                                 @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.github/actions/cross-repo-ci-relay-callback/                   @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/torchci/components/crcr/                                        @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/torchci/pages/crcr/                                             @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/torchci/lib/crcr/                                               @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/torchci/lib/crcrAllowlist.ts                                    @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/tools/torchci/crcr_sync_level.py                                @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/tools/torchci/vllm_*.py                                         @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.claude/skills/vllm-pytorch-ci-triage/                          @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.claude/skills/vllm-upstream-dedup/                             @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/aws/lambda/buildkite-webhook-handler/                           @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/clickhouse_db_schema/vllm/                                      @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.github/workflows/crcr-sync-level.yml                           @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.github/workflows/cross-repo-ci-relay-tests.yml                 @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.github/workflows/update-crcr-terrafile.yml                     @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
+/.github/workflows/vllm-torch-nightly-triage.yml                 @atalman @albanD @jeanschmidt @jewelkm89 @subinz1
 
 # CRCR: release candidate dispatch
-/aws/lambda/cross_repo_ci_relay/callback/release_dispatch_handler.py @atalman @scotts
-/aws/lambda/cross_repo_ci_relay/utils/release_tag.py             @atalman @scotts
-/aws/lambda/cross_repo_ci_relay/tests/test_release_*.py          @atalman @scotts
-/tools/analytics/crcr_release_dispatch.py                        @atalman @scotts
-/.github/workflows/crcr-release-dispatch.yml                     @atalman @scotts
+/aws/lambda/cross_repo_ci_relay/callback/release_dispatch_handler.py @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/aws/lambda/cross_repo_ci_relay/utils/release_tag.py             @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/aws/lambda/cross_repo_ci_relay/tests/test_release_*.py          @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/tools/analytics/crcr_release_dispatch.py                        @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/.github/workflows/crcr-release-dispatch.yml                     @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
 
 # Claude GHA
 /.github/workflows/_claude-code.yml                              @izaitsevfb @huydhn @drisspg
@@ -287,47 +287,47 @@
 
 # Release and distribution
 /tools/quick_start/                                              @atalman @scotts @albanD @NicolasHug
-/release/                                                        @atalman @scotts
-/s3_management/                                                  @atalman @scotts
-/aws/websites/download.pytorch.org/                              @atalman @scotts
-/aws/lambda/whl_metadata_upload_pep658/                          @atalman @scotts
-/tools/scripts/release_manage_runner_groups.py                   @atalman @scotts
-/.claude/skills/release-*/                                       @atalman @scotts
-/.claude/skills/r2-outage-toggle/                                @atalman @scotts
-/.github/workflows/release-*.yml                                 @atalman @scotts
-/.github/workflows/validate-release-binaries.yml                 @atalman @scotts
-/.github/workflows/generate_release_matrix.yml                   @atalman @scotts
-/.github/workflows/generate_docker_release_matrix.yml            @atalman @scotts
-/.github/workflows/update-s3-html.yml                            @atalman @scotts
-/.github/workflows/update-s3-dependencies.yml                    @atalman @scotts
-/.github/workflows/build-pypi-cache.yml                          @atalman @scotts
-/.github/workflows/sync-triton-wheels-to-test.yml                @atalman @scotts
-/.github/workflows/trigger_nightly*.yml                          @atalman @scotts
-/.github/workflows/deploy_lambda_whl_metadata_upload_pep658.yml  @atalman @scotts
+/release/                                                        @atalman @scotts @zxiiro @mtarsel
+/s3_management/                                                  @atalman @scotts @zxiiro @mtarsel
+/aws/websites/download.pytorch.org/                              @atalman @scotts @zxiiro @mtarsel
+/aws/lambda/whl_metadata_upload_pep658/                          @atalman @scotts @zxiiro @mtarsel
+/tools/scripts/release_manage_runner_groups.py                   @atalman @scotts @zxiiro @mtarsel
+/.claude/skills/release-*/                                       @atalman @scotts @zxiiro @mtarsel
+/.claude/skills/r2-outage-toggle/                                @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/release-*.yml                                 @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/validate-release-binaries.yml                 @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/generate_release_matrix.yml                   @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/generate_docker_release_matrix.yml            @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/update-s3-html.yml                            @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/update-s3-dependencies.yml                    @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/build-pypi-cache.yml                          @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/sync-triton-wheels-to-test.yml                @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/trigger_nightly*.yml                          @atalman @scotts @zxiiro @mtarsel
+/.github/workflows/deploy_lambda_whl_metadata_upload_pep658.yml  @atalman @scotts @zxiiro @mtarsel
 
 # Release and distribution: release portal
-/release/portal/                                                 @atalman @scotts
-/tools/torchci/release_portal_config.py                          @atalman @scotts
-/tools/analytics/release_pipeline_report.py                      @atalman @scotts
-/tools/analytics/artifact_*.py                                   @atalman @scotts
-/tools/analytics/index_listing_scan.py                           @atalman @scotts
-/torchci/pages/release/                                          @atalman @scotts
-/torchci/lib/api/releases/                                       @atalman @scotts
-/clickhouse_db_schema/misc.release_*/                            @atalman @scotts
+/release/portal/                                                 @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/tools/torchci/release_portal_config.py                          @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/tools/analytics/release_pipeline_report.py                      @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/tools/analytics/artifact_*.py                                   @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/tools/analytics/index_listing_scan.py                           @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/torchci/pages/release/                                          @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/torchci/lib/api/releases/                                       @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
+/clickhouse_db_schema/misc.release_*/                            @atalman @scotts @zxiiro @mtarsel @jewelkm89 @subinz1
 
 # Developer tools and linters
-/tools/linter/                                                   @atalman @huydhn
-/tools/clang-tidy-checks/                                        @atalman @huydhn
-/tools/clang-build/                                              @atalman @huydhn
-/tools/gcc-build/                                                @atalman @huydhn
-/setup-ssh/                                                      @atalman @huydhn
-/tools/device-farm-runner/                                       @atalman @huydhn
-/tools/job-cancel-restart/                                       @atalman @huydhn
-/.github/workflows/lint.yml                                      @atalman @huydhn
-/.github/workflows/tflint.yml                                    @atalman @huydhn
-/.github/workflows/clang-tidy-*.yml                              @atalman @huydhn
-/.github/workflows/build-clang.yml                               @atalman @huydhn
-/.github/workflows/build-gcc.yml                                 @atalman @huydhn
+/tools/linter/                                                   @atalman @huydhn @zxiiro @mtarsel
+/tools/clang-tidy-checks/                                        @atalman @huydhn @zxiiro @mtarsel
+/tools/clang-build/                                              @atalman @huydhn @zxiiro @mtarsel
+/tools/gcc-build/                                                @atalman @huydhn @zxiiro @mtarsel
+/setup-ssh/                                                      @atalman @huydhn @zxiiro @mtarsel
+/tools/device-farm-runner/                                       @atalman @huydhn @zxiiro @mtarsel
+/tools/job-cancel-restart/                                       @atalman @huydhn @zxiiro @mtarsel
+/.github/workflows/lint.yml                                      @atalman @huydhn @zxiiro @mtarsel
+/.github/workflows/tflint.yml                                    @atalman @huydhn @zxiiro @mtarsel
+/.github/workflows/clang-tidy-*.yml                              @atalman @huydhn @zxiiro @mtarsel
+/.github/workflows/build-clang.yml                               @atalman @huydhn @zxiiro @mtarsel
+/.github/workflows/build-gcc.yml                                 @atalman @huydhn @zxiiro @mtarsel
 /tools/stronghold/                                               @atalman @izaitsevfb
 /.github/actions/bc-lint/                                        @atalman @izaitsevfb
 /.github/workflows/bc-linter-tests.yml                           @atalman @izaitsevfb
