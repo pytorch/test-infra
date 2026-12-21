@@ -29,6 +29,16 @@ jobs:
     container:
       image: continuumio/miniconda3:23.10.0-1
     steps:
+      - name: Check the prefix a caller asked for
+        if: ${{ inputs.prefixes != '' }}
+        shell: bash
+        env:
+          PREFIX: ${{ matrix.prefix }}
+        run: |
+          if [[ "${PREFIX}" != "whl/test" && "${PREFIX}" != "whl/nightly" ]]; then
+            echo "::error::workflow_call may only update whl/test or whl/nightly, got '${PREFIX}'"
+            exit 1
+          fi
       - name: configure aws credentials
         id: aws_creds
         uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
@@ -47,6 +57,7 @@ jobs:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          PREFIX: ${{ matrix.prefix }}
         run: |
             set -ex
 
@@ -57,4 +68,4 @@ jobs:
             pip install -r s3_management/requirements.txt
 
             # Run index update workflow
-            python s3_management/manage_v2.py ${{ matrix.prefix }}
+            python s3_management/manage_v2.py "${PREFIX}"
