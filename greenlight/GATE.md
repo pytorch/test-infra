@@ -310,8 +310,10 @@ Checked read-only on 2026-11-17:
 repo's PRs end to end before the repo is active: without it the gate holds after every push on an
 approved PR and fails at its timeout. The workflow reviews any configured `pytorch/*` repo named by its
 `repo` input ([REPOS.md](REPOS.md#reviewing-a-repos-prs)); during onboarding, before the repo goes
-active, record here that a shadow dispatch for the repo (`repo` input set) ran all three jobs against
-it, staged that repo's own `.github/greenlight/SKILL.md` from its `main`, and recorded its verdict.
+active, the onboarding owner links, in the repo's own PR that flips its config to `active`, a shadow
+dispatch for the repo (`repo` input set) that ran all three jobs against it, staged that repo's own
+`.github/greenlight/SKILL.md` from its `main`, and recorded its verdict. Going active needs no change
+to test-infra.
 
 Activating `pytorch/test-infra` itself also needs CODEOWNERS protection, with code-owner review
 required on `main`, on GreenLight's privileged execution paths (`.github/actions/setup-uv`,
@@ -321,8 +323,9 @@ CODEOWNERS files themselves, at every location GitHub reads: `.github/CODEOWNERS
 `.github/CODEOWNERS` would override an owned root file. In test-infra the reviewer's own code sits in
 the repo it reviews, so without that protection a PR could change the reviewer that reviews it.
 
-**Checks that need write access**, run on the first gate repo during its onboarding, before it is
-active, each recorded here when done:
+**Checks that need write access**, run once on the first gate repo during its onboarding, before it
+is active, each recorded here when done (they validate the gate itself; later repos record their
+evidence in their own activation PR):
 
 1. `read_gate_rules` answers enforced on the repo once its ruleset is in place, and
    `protection.enabled` reads false under rulesets alone.
@@ -350,9 +353,12 @@ active, each recorded here when done:
 
 ## Onboarding a gate repo
 
-1. The `greenlight-scan` Lambda's pinned release accepts `safety: gate` with `mode: active` (for the repos
-   in `GATE_ACTIVE_REPOS`) and runs the backing check before any gate repo is `active`; an older release
-   refuses it and has no backing check.
+1. The `greenlight-scan` Lambda's pinned release accepts `safety: gate` with `mode: active` for any
+   configured repo and runs the backing check before any gate repo is `active`; an older release refuses
+   it (or accepts it only for an allowlist of repos) and may have no backing check. Until that release is
+   deployed and verified, keep every gate repo in `mode: shadow` and run manual
+   `greenlight-pr-review.yml` dispatches with `shadow` set: the workflow runs test-infra's `main`, so
+   it would record an active verdict before the scan could back it.
 2. The repo's default branch is `main` and uses rulesets only (no classic protection), with at least 1
    required approval, no restriction on who can dismiss reviews, and no merge queue.
 3. An org owner adds the repo to the gate's organization ruleset: the workflows rule at a pinned SHA of
@@ -362,10 +368,11 @@ active, each recorded here when done:
    `mode: shadow`) and review policy land on its default branch ([REPOS.md](REPOS.md)).
 5. In shadow, confirm the scan's rules line for the repo reads enforced (it names any missing rule; the
    record job does not run the check on a shadow verdict), and run the checks above.
-6. A test-infra PR adds the repo to `GATE_ACTIVE_REPOS` (`greenlight/src/greenlight/constants.py`, under
-   GreenLight's code owners: a repo's maintainers cannot go active alone), then a config PR on the repo
-   flips its file to `active`. For pytorch/test-infra, whose config file lives beside GreenLight's code, a
-   CODEOWNERS line on `/.github/greenlight/` comes first.
+6. A config PR on the repo flips its file to `active`, linking the shadow evidence above; no test-infra
+   PR or Lambda release is needed. What keeps a repo's maintainers from going active alone is the org
+   ruleset (step 3, an org owner's change): without it the scan refuses an active repo's dispatches and
+   the verdict posts no approval. For pytorch/test-infra, whose config file lives beside GreenLight's
+   code, a CODEOWNERS line on `/.github/greenlight/` comes first.
 
 **Moving the pin**: review the full diff, between the old and the new SHA, of the workflow and of
 `greenlight/`, then edit the ruleset's SHA in place.
@@ -375,8 +382,8 @@ active, each recorded here when done:
 Each of these leaves a gate repo with no scan work at all, so its approvals would stand unchecked; switch
 the repo to `mode: off` and wait for its drain to complete first:
 
-- **Rolling the Lambda back** past the release that accepts `gate` with `active`: once this release has
-  run, the repo's stored last valid config is the active one too, and an older release refuses both.
-- **Removing the repo from `GATE_ACTIVE_REPOS`** while its file says `active`: the same refusal.
+- **Rolling the Lambda back** past the release that accepts `gate` with `active` for any repo: once this
+  release has run, the repo's stored last valid config is the active one too, and an older release
+  refuses both (an allowlist-bound release refuses every repo outside its allowlist).
 - **Moving its default branch off `main`**: the scan's identity check then refuses the repo, drain
   included.
