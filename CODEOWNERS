@@ -4,8 +4,11 @@
 # Owners without write access to this repo are left out here (GitHub would ignore
 # them); OWNERS.md names them.
 
-# Default owners for workflows no line below names, new ones included (more specific lines below win)
+# Default owners for workflows, workflow scripts and agent settings no line below names, new files
+# included (more specific lines below win)
 /.github/workflows/                                              @jeanschmidt @huydhn @izaitsevfb
+/.github/scripts/                                                @jeanschmidt @huydhn @izaitsevfb
+/.claude/                                                        @jeanschmidt @huydhn @izaitsevfb
 
 # Nova workflows: shared actions and reusable workflows (more specific lines below win)
 /.github/actions/                                                @atalman @huydhn @scotts @zklaus
@@ -128,6 +131,8 @@
 /CODEOWNERS                                                      @jeanschmidt @huydhn @izaitsevfb
 /.github/CODEOWNERS                                              @jeanschmidt @huydhn @izaitsevfb
 /docs/CODEOWNERS                                                 @jeanschmidt @huydhn @izaitsevfb
+/CLAUDE.md                                                       @jeanschmidt @huydhn @izaitsevfb
+/CLAUDE.local.md                                                 @jeanschmidt @huydhn @izaitsevfb
 
 # CI data pipeline
 /clickhouse_db_schema/                                           @huydhn @georgehong @izaitsevfb
