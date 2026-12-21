@@ -219,6 +219,11 @@ jobs:
         uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
         with:
           allowed_bots: "*"
+          # The action skips fork PRs unless this is true. On an open fork PR,
+          # Claude pushes to a pr-N branch in this repository, which also holds
+          # the fork's commits. restrict_untrusted_prs (on by default) denies
+          # common code-running commands when the PR author lacks write access.
+          allow_fork_prs: "true"
           use_bedrock: "true"
           claude_args: "--model ${{ inputs.model }} ${{ inputs.additional_claude_args }} ${{ steps.ghstack-check.outputs.extra_claude_args }}"
           settings: ${{ inputs.settings }}
