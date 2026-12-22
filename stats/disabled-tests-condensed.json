@@ -42,13 +42,6 @@
       "inductor"
     ]
   ],
-  "test_async_autotuner_cache_same_inputs (__main__.TestMaxAutotuneAsyncPipelined)": [
-    "208551",
-    "https://github.com/pytorch/pytorch/issues/208551",
-    [
-      "rocm"
-    ]
-  ],
   "test_autocast_torch_bf16 (__main__.TestXpuAutocast)": [
     "205204",
     "https://github.com/pytorch/pytorch/issues/205204",
@@ -679,31 +672,9 @@
       "xpu"
     ]
   ],
-  "test_event_record_after_input_mutation_non_escaping_cross_stream_wait_cuda (__main__.TestStreamsCUDA)": [
-    "205509",
-    "https://github.com/pytorch/pytorch/issues/205509",
-    [
-      "linux"
-    ]
-  ],
-  "test_event_record_after_input_mutation_non_escaping_generator_finally_cuda (__main__.TestStreamsCUDA)": [
-    "205474",
-    "https://github.com/pytorch/pytorch/issues/205474",
-    [
-      "linux"
-    ]
-  ],
   "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_True_cuda (__main__.TestStreamsCUDA)": [
     "204333",
     "https://github.com/pytorch/pytorch/issues/204333",
-    [
-      "linux",
-      "rocm"
-    ]
-  ],
-  "test_event_record_after_input_mutation_non_escaping_removed_from_container_container_set_cuda (__main__.TestStreamsCUDA)": [
-    "204469",
-    "https://github.com/pytorch/pytorch/issues/204469",
     [
       "linux",
       "rocm"
@@ -988,6 +959,11 @@
     "https://github.com/pytorch/pytorch/issues/188714",
     []
   ],
+  "test_main_loop_scaling_shape1_use_fast_accum_True_scaling_block_sizes2_cuda (__main__.TestFP8LoweringCUDA)": [
+    "188715",
+    "https://github.com/pytorch/pytorch/issues/188715",
+    []
+  ],
   "test_main_loop_scaling_shape2_use_fast_accum_False_scaling_block_sizes1_cuda (__main__.TestFP8LoweringCUDA)": [
     "188716",
     "https://github.com/pytorch/pytorch/issues/188716",
@@ -1107,14 +1083,6 @@
   "test_non_contiguous_tensors_nn_LinearCrossEntropyLoss_mps_float16 (__main__.TestModuleMPS)": [
     "209120",
     "https://github.com/pytorch/pytorch/issues/209120",
-    [
-      "mac",
-      "macos"
-    ]
-  ],
-  "test_noncontiguous_samples_nn_functional_linear_cross_entropy_chunked_none_mps_float32 (__main__.TestCommonMPS)": [
-    "208549",
-    "https://github.com/pytorch/pytorch/issues/208549",
     [
       "mac",
       "macos"
