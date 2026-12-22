@@ -1548,7 +1548,9 @@ export default function CrcrSummaryPage() {
                   {activeRelease !== null ? (
                     <Link
                       component={NextLink}
-                      href={`/release/${encodeURIComponent(activeRelease)}/crcr`}
+                      href={`/release/${encodeURIComponent(
+                        activeRelease
+                      )}/crcr`}
                       underline="hover"
                     >
                       View downstream results
