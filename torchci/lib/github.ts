@@ -33,16 +33,39 @@ export async function getOsdcMigrationOctokit(
 
 // Read-only PR status app with a separate rate limit for CI-comment and
 // status reconciliation. Periodic status reads never fall back to PyTorchBot.
+// Until the PR_STATUS_* pair is fully configured, a complete pair under the
+// app's previous PRE_REVIEW_* names is used instead; the two pairs are never
+// mixed. A failing legacy pair reads as unconfigured, so callers with their own
+// fallback keep it.
 export async function getPrStatusOctokit(
   owner: string,
   repo: string
 ): Promise<Octokit | null> {
-  const appId = process.env.PR_STATUS_APP_ID;
-  const privateKey = process.env.PR_STATUS_PRIVATE_KEY;
-  if (!appId || !privateKey) {
+  const appId = process.env.PR_STATUS_APP_ID?.trim();
+  const privateKey = process.env.PR_STATUS_PRIVATE_KEY?.trim();
+  if (appId && privateKey) {
+    return getAppOctokit(owner, repo, appId, privateKey);
+  }
+  if (appId || privateKey) {
+    console.warn(
+      "Only one of PR_STATUS_APP_ID and PR_STATUS_PRIVATE_KEY is set; ignoring both"
+    );
+  }
+
+  const legacyAppId = process.env.PRE_REVIEW_APP_ID?.trim();
+  const legacyPrivateKey = process.env.PRE_REVIEW_PRIVATE_KEY?.trim();
+  if (!legacyAppId || !legacyPrivateKey) {
     return null;
   }
-  return getAppOctokit(owner, repo, appId, privateKey);
+  try {
+    return await getAppOctokit(owner, repo, legacyAppId, legacyPrivateKey);
+  } catch (e) {
+    console.error(
+      "PR status app unavailable with the legacy PRE_REVIEW_* credentials",
+      e
+    );
+    return null;
+  }
 }
 
 async function getAppOctokit(
