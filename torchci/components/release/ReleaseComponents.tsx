@@ -20,6 +20,7 @@ const RELEASE_LINK_ORDER = [
   "build_matrix",
   "hud",
   "artifacts",
+  "crcr",
 ] as const;
 
 const STATUS_LABEL: Record<ReleaseStatus, string> = {
@@ -42,6 +43,7 @@ const STATUS_COLOR: Record<
 const LINK_LABELS: Record<string, string> = {
   artifacts: "Artifacts",
   build_matrix: "Build matrix",
+  crcr: "CRCR",
   docs: "Docs",
   hud: "HUD",
   libtorch: "LibTorch",

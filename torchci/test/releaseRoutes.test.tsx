@@ -81,6 +81,7 @@ const board: ReleaseBoard = {
   current_rc: "rc3",
   links: {
     artifacts: "https://hud.pytorch.org/release/2.16.0/artifacts",
+    crcr: "https://hud.pytorch.org/release/2.16.0/crcr",
     docs: null,
     hud: "https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50",
     milestone: "https://github.com/pytorch/pytorch/milestone/1",
@@ -340,6 +341,9 @@ describe("release routes", () => {
     expect(html).toContain("release-stat-blocked");
     expect(html).toContain("Build RC binaries");
     expect(html).toContain("Artifacts");
+    expect(html).toMatch(
+      /href="https:\/\/hud\.pytorch\.org\/release\/2\.16\.0\/crcr"[^>]*>CRCR<\/a>/
+    );
     expect(html).toContain(
       'href="https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50"'
     );
