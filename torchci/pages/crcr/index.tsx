@@ -1535,9 +1535,26 @@ export default function CrcrSummaryPage() {
                     </Link>
                   ))}
                 </Stack>
-                <Typography variant="h6" sx={{ mt: 2 }}>
-                  PyTorch {activeRelease} release candidates
-                </Typography>
+                <Stack
+                  alignItems={{ sm: "center" }}
+                  direction={{ xs: "column", sm: "row" }}
+                  justifyContent="space-between"
+                  spacing={0.5}
+                  sx={{ mt: 2 }}
+                >
+                  <Typography variant="h6">
+                    PyTorch {activeRelease} release candidates
+                  </Typography>
+                  {activeRelease !== null ? (
+                    <Link
+                      component={NextLink}
+                      href={`/release/${encodeURIComponent(activeRelease)}/crcr`}
+                      underline="hover"
+                    >
+                      View downstream results
+                    </Link>
+                  ) : null}
+                </Stack>
                 {releaseOverview === undefined ? (
                   <Skeleton variant="rectangular" height={240} sx={{ mt: 2 }} />
                 ) : visibleReleaseData.length > 0 ? (
