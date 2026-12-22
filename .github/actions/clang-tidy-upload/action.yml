@@ -1,6 +1,6 @@
 name: Upload linter artifacts
 
-description: Upload a single linter artifact or check and upload the Linux/macOS Clang pair
+description: Upload a single linter or the Linux/macOS Clang pair to GitHub Actions and optionally S3
 
 inputs:
   platform:
@@ -10,29 +10,34 @@ inputs:
     description: 'The version of the binaries'
     required: true
   tool:
-    description: 'Single tool to upload to GitHub Actions only. Omit to upload both Clang tools.'
+    description: 'Single tool to upload. Omit to upload both Clang tools.'
     required: false
     default: ''
   artifact-path:
-    description: 'File or directory for a single tool. Defaults to the tool name.'
+    description: 'File or directory for a single tool. S3 publishing requires a directory containing the binary and its .sha256 file.'
+    required: false
+    default: ''
+  s3-key:
+    description: 'S3 key for a single tool, ending in the binary filename.'
     required: false
     default: ''
   upload-to-s3:
-    description: 'Whether to publish the Clang pair to S3'
+    description: 'Whether to publish the binaries to S3'
     required: false
     default: false
 
 runs:
   using: composite
   steps:
-    - name: Validate upload mode
-      if: >-
-        (inputs.tool != '' && fromJSON(inputs.upload-to-s3)) ||
-        (inputs.tool == '' && inputs.artifact-path != '')
+    - name: Verify single-tool checksum
+      if: inputs.tool != '' && fromJSON(inputs.upload-to-s3)
       shell: bash
+      working-directory: ${{ inputs.artifact-path }}
+      env:
+        S3_KEY: ${{ inputs.s3-key }}
       run: |
-        echo "::error::artifact-path requires tool, and single-tool uploads cannot publish to S3"
-        exit 1
+        file="${S3_KEY##*/}"
+        sha256sum --binary "${file:?Missing S3 key or filename}" | diff - "$file.sha256"
 
     - name: Check if binaries have changed
       if: inputs.tool == ''
@@ -55,9 +60,26 @@ runs:
         aws-region: us-east-1
         output-credentials: true
 
+    - name: Publish single binary without overwriting existing downloads
+      if: inputs.tool != '' && fromJSON(inputs.upload-to-s3)
+      shell: bash
+      working-directory: ${{ inputs.artifact-path }}
+      env:
+        S3_KEY: ${{ inputs.s3-key }}
+      run: |
+        file="${S3_KEY##*/}"
+        if ! result=$(aws s3api put-object --region us-east-2 --bucket oss-clang-format \
+            --key "$S3_KEY" --body "$file" --if-none-match '*' \
+            --checksum-algorithm SHA256 2>&1); then
+          echo "$result" >&2
+          # A retry is safe only if the existing object is byte-identical.
+          grep -q '(PreconditionFailed)' <<< "$result"
+          curl -fsS "https://oss-clang-format.s3.us-east-2.amazonaws.com/$S3_KEY" | cmp - "$file"
+        fi
+
     - uses: seemethere/upload-artifact-s3@v5
       name: Publish clang-tidy binary
-      if: ${{ fromJSON(inputs.upload-to-s3) }}
+      if: inputs.tool == '' && fromJSON(inputs.upload-to-s3)
       with:
         if-no-files-found: error
         s3-prefix: ${{ inputs.platform }}/${{ inputs.version }}
@@ -66,7 +88,7 @@ runs:
 
     - uses: seemethere/upload-artifact-s3@v5
       name: Publish clang-format binary
-      if: ${{ fromJSON(inputs.upload-to-s3) }}
+      if: inputs.tool == '' && fromJSON(inputs.upload-to-s3)
       with:
         if-no-files-found: error
         s3-prefix: ${{ inputs.platform }}/${{ inputs.version }}

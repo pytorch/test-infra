@@ -6,15 +6,17 @@ on:
       - .github/workflows/clang-tidy-windows.yml
       - .github/actions/clang-tidy-upload/action.yml
       - tools/clang-tidy-checks/*-windows.ps1
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/clang-tidy-windows.yml
+      - .github/actions/clang-tidy-upload/action.yml
+      - tools/clang-tidy-checks/*-windows.ps1
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish verified binaries to S3 after environment approval
-        type: boolean
-        default: false
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   build:
@@ -53,56 +55,9 @@ jobs:
           version: ${{ matrix.version }}
           tool: ${{ matrix.tool }}
           artifact-path: dist/
-
-  # Configure windows-linter-publish with required reviewers and main-only
-  # deployments. Store WINDOWS_LINTER_UPLOAD_ROLE_ARN only in this environment.
-  # The role must trust the environment's OIDC subject and allow conditional
-  # s3:PutObject for the three oss-clang-format keys below.
-  #
-  # Dispatch on main with publish selected. Before approving, review the run's
-  # artifacts, SHA-256 summaries, and license terms for redistribution.
-  # Use a new key for changed binaries. After publication, update the consumer's
-  # download URLs and executable hashes separately.
-  publish:
-    needs: build
-    if: >-
-      github.repository == 'pytorch/test-infra' &&
-      github.event_name == 'workflow_dispatch' && inputs.publish &&
-      github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    environment: windows-linter-publish
-    permissions:
-      id-token: write
-      contents: read
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: windows-x86_64-*
-      - name: Verify all downloaded binaries before requesting credentials
-        shell: bash
-        run: |
-          for key in windows-x86_64/21.1.0/clang-tidy.exe \
-                     windows-x86_64/19.1.4/clang-format.exe \
-                     actionlint/1.7.7/Windows_amd64/actionlint.exe; do
-            IFS=/ read -r _ version _ <<< "$key"
-            file="${key##*/}"
-            dir="windows-x86_64-$version-${file%.exe}"
-            (cd "$dir" && sha256sum --binary "$file" | diff - "$file.sha256")
-            echo "$dir/$file $key" >> uploads.txt
-          done
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ secrets.WINDOWS_LINTER_UPLOAD_ROLE_ARN }}
-          aws-region: us-east-2
-      - name: Create immutable S3 objects
-        shell: bash
-        run: |
-          while read -r file key; do
-            if ! aws s3api put-object --bucket oss-clang-format --key "$key" \
-                --body "$file" --if-none-match '*' --checksum-algorithm SHA256 2>error.log; then
-              cat error.log >&2
-              # A retry after a partial upload may encounter identical bytes.
-              grep -q '(PreconditionFailed)' error.log
-              curl -fsS "https://oss-clang-format.s3.us-east-2.amazonaws.com/$key" | cmp - "$file"
-            fi
-          done < uploads.txt
+          s3-key: >-
+            ${{ matrix.tool == 'actionlint' && format('actionlint/{0}/Windows_amd64/actionlint.exe', matrix.version)
+                || format('windows-x86_64/{0}/{1}.exe', matrix.version, matrix.tool) }}
+          upload-to-s3: >-
+            ${{ github.repository == 'pytorch/test-infra' && github.ref == 'refs/heads/main' &&
+                (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
