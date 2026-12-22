@@ -5,7 +5,8 @@ on:
     paths:
       - .github/workflows/release-wheel-variants.yml
       - release/pypi/upload_variant_to_staging.sh
-      - release/pypi/mirror_nvidia_variants.py
+      - release/pypi/resolve_nvidia_variants.py
+      - release/pypi/update_variant_index.py
       - release/variant_configs/**
   workflow_dispatch:
     inputs:
@@ -55,6 +56,8 @@ on:
 permissions:
   id-token: write
   contents: read
+env:
+  NVIDIA_VARIANTS_INDEX: https://pypi.nvidia.com/nvidia-variants/0.2.0.0/
 jobs:
   generate-matrix:
     runs-on: ubuntu-22.04
@@ -249,16 +252,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  mirror-nvidia-variants:
+  nvidia-packages:
     # The CUDA variants of torch require NVIDIA packages (cuda-toolkit, nvidia-cudnn, ...)
-    # that are wheel variants on https://pypi.nvidia.com/nvidia-variants/0.2.0.0/. This
-    # copies the ones they need next to torch, so whl/test/variant serves them too.
+    # that are wheel variants on the NVIDIA variant index. This lists the ones they need,
+    # with their NVIDIA dependencies; update-index gives each a whl/test/variant page that
+    # links to that index, so no wheel is copied.
     if: ${{ inputs.package_name != 'torchvision' && contains(inputs.architectures || 'cpu,cu132,cu134,cu135', 'cu') }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 240
-    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && 'pytorchbot-env' || '' }}
+    timeout-minutes: 30
     outputs:
-      packages: ${{ steps.mirror.outputs.packages }}
+      packages: ${{ steps.resolve.outputs.packages }}
     steps:
       - name: Checkout test-infra
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -272,37 +275,27 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install awscli==1.44.20 "packaging>=24.2"
+        run: pip install "packaging>=24.2"
 
-      - name: Configure AWS credentials
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}
-        uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
-        with:
-          role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_test_build_wheels
-          aws-region: us-east-1
-          role-duration-seconds: 14400 # 4 hours
-
-      - name: Mirror the NVIDIA wheel variants
-        id: mirror
+      - name: List the NVIDIA packages
+        id: resolve
         env:
-          DRY_RUN: ${{ github.event_name == 'pull_request' && 'enabled' || (inputs.dry_run && 'enabled' || 'disabled') }}
           PYTORCH_RELEASE: ${{ inputs.pytorch_release || '2.16' }}
         run: |
-          args=(--variant-config "test-infra/release/variant_configs/torch-${PYTORCH_RELEASE}/torch_variant_config.toml"
-                --packages-out packages.txt)
-          if [[ "${DRY_RUN}" != "disabled" ]]; then
-            args+=(--dry-run)
-          fi
-          python test-infra/release/pypi/mirror_nvidia_variants.py "${args[@]}"
+          python test-infra/release/pypi/resolve_nvidia_variants.py \
+            --variant-config "test-infra/release/variant_configs/torch-${PYTORCH_RELEASE}/torch_variant_config.toml" \
+            --index "${NVIDIA_VARIANTS_INDEX}" --packages-out packages.txt
           echo "packages=$(paste -sd ' ' packages.txt)" >> "${GITHUB_OUTPUT}"
 
   update-index:
     # Runs once every upload has finished: merges the variants.json of the new variant
-    # wheels into <name>-<version>-variants.json and regenerates the pages of the packages
-    # this run published with release/pypi/update_variant_index.py, which only writes under
-    # whl/test/variant. The hourly update-s3-html.yml run does not cover whl/test/variant.
-    needs: [promote-variants, mirror-nvidia-variants]
-    if: ${{ always() && needs.promote-variants.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.mirror-nvidia-variants.result) }}
+    # wheels into <name>-<version>-variants.json and regenerates, with
+    # release/pypi/update_variant_index.py (which only writes under whl/test/variant), the
+    # pages of the packages this run published and the pages of the NVIDIA packages, which
+    # link to the NVIDIA variant index. The hourly update-s3-html.yml run does not cover
+    # whl/test/variant.
+    needs: [promote-variants, nvidia-packages]
+    if: ${{ always() && needs.promote-variants.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.nvidia-packages.result) }}
     runs-on: ubuntu-22.04
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && 'pytorchbot-env' || '' }}
     env:
@@ -379,17 +372,29 @@ jobs:
           aws-region: us-east-1
 
       - name: Update the whl/test/variant index
-        if: ${{ env.DRY_RUN == 'disabled' }}
         env:
           PACKAGE_NAME: ${{ inputs.package_name }}
-          NVIDIA_PACKAGES: ${{ needs.mirror-nvidia-variants.outputs.packages }}
+          NVIDIA_PACKAGES: ${{ needs.nvidia-packages.outputs.packages }}
         run: |
-          packages=()
-          if [[ "${PACKAGE_NAME}" != torchvision ]]; then
-            packages+=(torch)
+          args=()
+          read -ra linked <<< "${NVIDIA_PACKAGES}"
+          if [[ ${#linked[@]} -gt 0 ]]; then
+            args+=(--linked-index "${NVIDIA_VARIANTS_INDEX}" --linked "${linked[@]}")
           fi
-          if [[ "${PACKAGE_NAME}" == torchvision || "${PACKAGE_NAME}" == all ]]; then
-            packages+=(torchvision)
+          if [[ "${DRY_RUN}" == "disabled" ]]; then
+            if [[ "${PACKAGE_NAME}" != torchvision ]]; then
+              args=(torch "${args[@]}")
+            fi
+            if [[ "${PACKAGE_NAME}" == torchvision || "${PACKAGE_NAME}" == all ]]; then
+              args=(torchvision "${args[@]}")
+            fi
+          else
+            # Dry runs have no AWS credentials to list the uploaded wheels, so they only
+            # print the NVIDIA pages and the root page
+            args+=(--dry-run)
           fi
-          read -ra mirrored <<< "${NVIDIA_PACKAGES}"
-          python test-infra/release/pypi/update_variant_index.py "${packages[@]}" "${mirrored[@]}"
+          if [[ ${#args[@]} -eq 0 || "${args[*]}" == "--dry-run" ]]; then
+            echo "Nothing to update"
+            exit 0
+          fi
+          python test-infra/release/pypi/update_variant_index.py "${args[@]}"

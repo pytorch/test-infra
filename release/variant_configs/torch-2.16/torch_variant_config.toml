@@ -10,8 +10,8 @@
 # The NVIDIA requirements name the wheel variants on
 # https://pypi.nvidia.com/nvidia-variants/0.2.0.0/ (variant label cu13). Those drop the
 # -cu13 suffix of the PyPI names (nvidia-cudnn-cu13 becomes nvidia-cudnn) and install the
-# same files. release/pypi/mirror_nvidia_variants.py copies them into
-# download.pytorch.org/whl/test/variant/.
+# same files. download.pytorch.org/whl/test/variant/ serves them through pages that link
+# to that index (release/pypi/update_variant_index.py --linked).
 #
 # deps_remove_list entries match as prefixes of the requirement string, so "triton" also
 # removes triton-rocm and triton-xpu.
