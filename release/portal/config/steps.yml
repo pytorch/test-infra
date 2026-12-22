@@ -63,7 +63,8 @@
 #   {version} 2.16.0   {minor} 2.16   {branch} release/2.16   {rc} rc1
 #   {tracker_issue} {validation_issue} {release_notes_issue} {google_colab_issue} {milestone}
 #                                                    (from the release file or discovery)
-#   {tracker_issue_url} {validation_issue_url}       (the same issues as links)
+#   {tracker_issue_url} {validation_issue_url} {release_notes_issue_url}
+#   {google_colab_issue_url}                         (the same issues as links)
 #   {triton_version} 3.9.0                           (`versions.triton` of the release file)
 #
 # Schema and merge rules: release/portal/README.md. Validate with

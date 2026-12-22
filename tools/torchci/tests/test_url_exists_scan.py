@@ -9,7 +9,12 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analytics"))
 
-from analytics.url_exists_scan import probe_url, release_refs, step_rows  # noqa: E402
+from analytics.url_exists_scan import (  # noqa: E402
+    link_values,
+    probe_url,
+    release_refs,
+    step_rows,
+)
 from torchci.release_portal_config import discover_links, load_resolved  # noqa: E402
 
 
@@ -445,6 +450,72 @@ class TestRows(TestCase):
             [("https://example.test/72/123", "https://github.com/issues/456")],
         )
         self.assertEqual(rows[0]["status"], "done")
+
+    def test_google_colab_link_templates_render(self):
+        config = deepcopy(CONFIG)
+        config["steps"] = [
+            {
+                "id": "1.1",
+                "check": {
+                    "type": "url_exists",
+                    "url": "https://example.test/{google_colab_issue}",
+                    "contains": "{google_colab_issue_url}",
+                },
+            }
+        ]
+        observed = []
+
+        def check(url, contains):
+            observed.append((url, contains))
+            return True, "HTTP 200"
+
+        rows = step_rows(
+            RELEASE,
+            config,
+            [],
+            False,
+            None,
+            False,
+            None,
+            {},
+            date(2026, 11, 30),
+            check,
+            lambda _config: {
+                "google_colab_issue": {
+                    "number": 6191,
+                    "url": "https://github.com/googlecolab/colabtools/issues/6191",
+                }
+            },
+        )
+        self.assertEqual(
+            observed,
+            [
+                (
+                    "https://example.test/6191",
+                    "https://github.com/googlecolab/colabtools/issues/6191",
+                )
+            ],
+        )
+        self.assertEqual(rows[0]["status"], "done")
+
+    def test_google_colab_numeric_override_uses_its_repository(self):
+        self.assertEqual(
+            link_values(
+                {"google_colab_issue": 6191},
+                {"google_colab_issue": "googlecolab/colabtools"},
+            ),
+            {
+                "milestone": None,
+                "tracker_issue": None,
+                "tracker_issue_url": None,
+                "validation_issue": None,
+                "validation_issue_url": None,
+                "release_notes_issue": None,
+                "release_notes_issue_url": None,
+                "google_colab_issue": 6191,
+                "google_colab_issue_url": "https://github.com/googlecolab/colabtools/issues/6191",
+            },
+        )
 
     def test_unavailable_discovered_link_skips_only_affected_step(self):
         config = deepcopy(CONFIG)

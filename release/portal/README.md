@@ -115,6 +115,9 @@ before steps 4.10 to 4.16 existed and removes them.
 informational is done, an `rc_scoped` one at the newest RC), the daily collectors
 (`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py`, `crcr_scan.py`
 and `triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
+An informational GitHub issue check with `after_release_tag: true` is the exception: it does
+not change the board outcome, but the GitHub collector keeps scanning the release until the
+issue has been observed.
 `dev_discuss_scan.py` keeps a release that has a config file in flight after its tag, for the
 GA announcement (4.7). The nightly collector continues checking an unfinished release-channel
 validation (steps 4.17 and 4.18) after the GA tag.
@@ -188,7 +191,9 @@ release day.
 
 Step 4.8 is informational. After the release tag exists, it finds the Google Colab
 upgrade issue whose title names the release. It confirms that PyTorch opened the
-notification; it does not imply that Colab has completed the upgrade.
+notification; it does not imply that Colab has completed the upgrade. A pending issue does
+not block the board from showing Released, but it keeps the GitHub collector scanning until
+the notification is observed.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -547,9 +552,11 @@ matrix. A value is a URL, or `{test, release}` for one that moves when the relea
 ### Template variables
 
 Check parameters can use `{version}`, `{minor}`, `{branch}`, `{rc}`, `{tracker_issue}`,
-`{validation_issue}`, `{release_notes_issue}`, `{milestone}`, `{tracker_issue_url}` and
-`{validation_issue_url}`. The last six come from the release file or discovery. `{triton_version}` is `versions.triton`. Any other
-`{name}` is an error.
+`{validation_issue}`, `{release_notes_issue}`, `{google_colab_issue}`, `{milestone}` and
+the corresponding `{tracker_issue_url}`, `{validation_issue_url}`,
+`{release_notes_issue_url}` and `{google_colab_issue_url}` values. The issue and milestone
+values come from the release file or discovery. `{triton_version}` is `versions.triton`. Any
+other `{name}` is an error.
 
 ## releases/&lt;version&gt;.yml
 

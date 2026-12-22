@@ -2355,6 +2355,35 @@ class FinishedReleases(TestCase):
         self.assertEqual([c.args[1] for c in milestone.call_args_list], ["2.16.0"])
         self.assertEqual([c.args[0] for c in record.call_args_list], ["2.16.0"])
 
+    def test_pending_post_tag_information_step_keeps_release_scanned(self):
+        config = {
+            **self.CONFIG,
+            "steps": [
+                {
+                    **step,
+                    "check": {
+                        "type": "github_issue_state",
+                        "after_release_tag": True,
+                    },
+                }
+                if step["id"] == "4.8"
+                else step
+                for step in self.CONFIG["steps"]
+            ],
+        }
+        states = {("4.5", ""): "done", ("5.1", ""): "done"}
+        with (
+            patch.dict(os.environ, {"CLICKHOUSE_ENDPOINT": "clickhouse"}),
+            patch("torchci.release_portal_config.load_resolved", return_value=config),
+            patch.object(github_analyze, "release_step_states", return_value=states),
+        ):
+            self.assertEqual(github_analyze.finished_releases(["2.15.0"]), {})
+            states[("4.8", "")] = "done"
+            self.assertEqual(
+                github_analyze.finished_releases(["2.15.0"]),
+                {"2.15.0": "Released"},
+            )
+
     def test_the_other_collectors_skip_finished_releases(self):
         import analytics.dev_discuss_scan as dev_discuss_scan
 

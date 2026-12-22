@@ -56,6 +56,8 @@ TEMPLATE_VARIABLES = (
     "milestone",
     "tracker_issue_url",
     "validation_issue_url",
+    "release_notes_issue_url",
+    "google_colab_issue_url",
     "triton_version",
 )
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
