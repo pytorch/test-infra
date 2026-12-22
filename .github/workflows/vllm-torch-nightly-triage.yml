@@ -150,19 +150,38 @@ jobs:
           # the 30-min model timeout plus setup.
           role-duration-seconds: 3600
 
+      # Use Claude Code 2.1.354 for Opus 5.6; the action stays pinned and runs it
+      # instead of the 2.1.280 it bundles (see _claude-code.yml).
+      - name: Install Claude Code
+        id: install-claude
+        shell: bash
+        env:
+          CLAUDE_CODE_VERSION: "2.1.354"
+        run: |
+          for attempt in 1 2 3; do
+            curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 5
+          done
+          version=$("$HOME/.local/bin/claude" --version)
+          echo "$version"
+          if [[ "$version" != "$CLAUDE_CODE_VERSION "* ]]; then
+            echo "::error::Expected Claude Code $CLAUDE_CODE_VERSION, got: $version"
+            exit 1
+          fi
+          echo "path=$HOME/.local/bin/claude" >> "$GITHUB_OUTPUT"
+
       - name: Root-cause analysis
-        uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
+        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507
         with:
+          path_to_claude_code_executable: ${{ steps.install-claude.outputs.path }}
           use_bedrock: "true"
           show_full_output: "true"
-          # The action starts in auto mode unless told otherwise, and auto mode can
-          # approve calls outside --allowedTools; headless default mode denies them.
           claude_args: >-
             --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write"
             --disallowedTools "Agent,Task"
-            --permission-mode default
           prompt: |
             Read .claude/skills/vllm-pytorch-ci-triage/SKILL.md and apply its
             root-cause analysis guidance -- in particular "Group by root cause", the
@@ -336,19 +355,38 @@ jobs:
           # the 30-min model timeout plus setup.
           role-duration-seconds: 3600
 
+      # Use Claude Code 2.1.354 for Opus 5.6; the action stays pinned and runs it
+      # instead of the 2.1.280 it bundles (see _claude-code.yml).
+      - name: Install Claude Code
+        id: install-claude
+        shell: bash
+        env:
+          CLAUDE_CODE_VERSION: "2.1.354"
+        run: |
+          for attempt in 1 2 3; do
+            curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 5
+          done
+          version=$("$HOME/.local/bin/claude" --version)
+          echo "$version"
+          if [[ "$version" != "$CLAUDE_CODE_VERSION "* ]]; then
+            echo "::error::Expected Claude Code $CLAUDE_CODE_VERSION, got: $version"
+            exit 1
+          fi
+          echo "path=$HOME/.local/bin/claude" >> "$GITHUB_OUTPUT"
+
       - name: Upstream vLLM issue review
-        uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # Claude Code 2.1.354
+        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507
         with:
+          path_to_claude_code_executable: ${{ steps.install-claude.outputs.path }}
           use_bedrock: "true"
           show_full_output: "true"
-          # The action starts in auto mode unless told otherwise, and auto mode can
-          # approve calls outside --allowedTools; headless default mode denies them.
           claude_args: >-
             --model global.anthropic.claude-opus-5-6
             --effort high
             --allowedTools "Read,Glob,Grep,Write,Bash"
             --disallowedTools "Agent,Task"
-            --permission-mode default
           prompt: |
             Read .claude/skills/vllm-upstream-dedup/SKILL.md and follow it exactly.
             The skill is the source of truth for the review rules, status values,
