@@ -15,7 +15,7 @@ on:
       model:
         description: 'Bedrock model ID'
         type: string
-        default: 'global.anthropic.claude-opus-5-5'
+        default: 'global.anthropic.claude-opus-5-6'
       timeout_minutes:
         description: 'Job timeout in minutes'
         type: number
@@ -215,9 +215,33 @@ jobs:
             core.exportVariable('GIT_AUTHOR_EMAIL', email);
             console.log(`Set commit author to: ${name} <${email}>`);
 
+      # Use Claude Code 2.1.354 for Opus 5.6: Bedrock refuses the model before
+      # 2.1.323, and 2.1.345 still caps its output at 32k. Newer action releases
+      # skip fork PRs and refuse bot requests on PRs by non-write authors, so the
+      # action stays pinned and runs this CLI instead of the 2.1.280 it bundles.
+      - name: Install Claude Code
+        id: install-claude
+        shell: bash
+        env:
+          CLAUDE_CODE_VERSION: "2.1.354"
+        run: |
+          for attempt in 1 2 3; do
+            curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 5
+          done
+          version=$("$HOME/.local/bin/claude" --version)
+          echo "$version"
+          if [[ "$version" != "$CLAUDE_CODE_VERSION "* ]]; then
+            echo "::error::Expected Claude Code $CLAUDE_CODE_VERSION, got: $version"
+            exit 1
+          fi
+          echo "path=$HOME/.local/bin/claude" >> "$GITHUB_OUTPUT"
+
       - name: Run Claude Code
-        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507 # Claude Code 2.1.280
+        uses: anthropics/claude-code-action@9ca9355b36297178e28d37c799d1c9c8a28e6507
         with:
+          path_to_claude_code_executable: ${{ steps.install-claude.outputs.path }}
           allowed_bots: "*"
           use_bedrock: "true"
           claude_args: "--model ${{ inputs.model }} ${{ inputs.additional_claude_args }} ${{ steps.ghstack-check.outputs.extra_claude_args }}"
