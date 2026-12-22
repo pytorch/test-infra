@@ -20,7 +20,11 @@
 #                     (default: release/variant_configs/torch-${PYTORCH_RELEASE} in test-infra,
 #                     else configs/torch-${PYTORCH_RELEASE} in variant-repack for 2.8-2.10)
 #   OUTPUT_BUCKET   - S3 bucket path for output (default: s3://pytorch/whl/test/variant/)
-#   ARTIFACT_DIR    - If set, keep a copy of each repacked wheel in this directory
+#   VARIANT_INFO_DIR - If set, save the METADATA of each variant wheel there, and a stub
+#                     wheel holding only its variant.json under stubs/, which the workflow
+#                     merges into <name>-<version>-variants.json
+#
+# Each variant wheel is uploaded with its <wheel>.metadata (PEP 658).
 
 set -eou pipefail
 
@@ -39,9 +43,9 @@ VARIANT_REPACK_DIR=${VARIANT_REPACK_DIR:-./variant-repack}
 # Remove dots from ARCH to get variant config name (e.g., rocm7.0 -> rocm70)
 VARIANT_CONFIG=${VARIANT_CONFIG:-${ARCH//./}}
 OUTPUT_BUCKET=${OUTPUT_BUCKET:-s3://pytorch/whl/test/variant/}
-ARTIFACT_DIR=${ARTIFACT_DIR:-}
-if [[ -n "${ARTIFACT_DIR}" ]]; then
-    mkdir -p "${ARTIFACT_DIR}"
+VARIANT_INFO_DIR=${VARIANT_INFO_DIR:-}
+if [[ -n "${VARIANT_INFO_DIR}" ]]; then
+    mkdir -p "${VARIANT_INFO_DIR}"
 fi
 
 # Validate variant-repack installation
@@ -105,6 +109,24 @@ if [[ -z "${pkgs_to_promote}" ]]; then
     echo "ERROR: No packages found matching criteria."
     exit 1
 fi
+
+# A wheel rebuilt with a build tag (torch-2.16.0+cu135-1-cp312-...) sits next to the
+# original. Keep only the newest build of each Python and platform: the config describes
+# its requirements.
+pkgs_to_promote=$(python3 - "${pkgs_to_promote}" <<'EOF'
+import os
+import sys
+
+newest = {}
+for pkg in sys.argv[1].split():
+    parts = os.path.basename(pkg)[: -len(".whl")].split("-")
+    build = int(parts[2]) if len(parts) == 6 else -1
+    key = (parts[0], parts[1], *parts[-3:])
+    if key not in newest or build > newest[key][0]:
+        newest[key] = (build, pkg)
+print("\n".join(sorted(pkg for _, pkg in newest.values())))
+EOF
+)
 
 echo "Found packages:"
 echo "${pkgs_to_promote}"
@@ -183,15 +205,36 @@ for pkg in ${pkgs_to_promote}; do
     echo "Uploading transformed wheels to ${OUTPUT_BUCKET}..."
     for variant_whl in "${output_dir}"/*.whl; do
         if [[ -f "${variant_whl}" ]]; then
-            (
-                set -x
-                aws s3 cp ${DRY_RUN_FLAG} "${variant_whl}" "${OUTPUT_BUCKET}" --acl public-read
-            )
-            if [[ -n "${ARTIFACT_DIR}" ]]; then
-                mv "${variant_whl}" "${ARTIFACT_DIR}/"
-            else
-                rm -f "${variant_whl}"
-            fi
+            # <wheel>.metadata (PEP 658) lets installers read the requirements without
+            # downloading the wheel. VARIANT_INFO_DIR gets a copy, and a stub wheel with only
+            # the variant.json (macOS wheels are not variants and have none).
+            python3 - "${variant_whl}" "${VARIANT_INFO_DIR}" <<'EOF'
+import sys
+import zipfile
+from pathlib import Path
+
+wheel, info_dir = Path(sys.argv[1]), sys.argv[2]
+with zipfile.ZipFile(wheel) as zf:
+    dist_info = [n for n in zf.namelist() if n.count("/") == 1 and n.split("/")[0].endswith(".dist-info")]
+    metadata = zf.read(next(n for n in dist_info if n.endswith("/METADATA")))
+    variant_json = next((n for n in dist_info if n.endswith("/variant.json")), None)
+    Path(f"{wheel}.metadata").write_bytes(metadata)
+    if info_dir:
+        out = Path(info_dir)
+        (out / f"{wheel.name}.METADATA").write_bytes(metadata)
+        if variant_json is not None:
+            (out / "stubs").mkdir(exist_ok=True)
+            with zipfile.ZipFile(out / "stubs" / wheel.name, "w") as stub:
+                stub.writestr(variant_json, zf.read(variant_json))
+EOF
+            for f in "${variant_whl}" "${variant_whl}.metadata"; do
+                (
+                    set -x
+                    aws s3 cp ${DRY_RUN_FLAG} "${f}" "${OUTPUT_BUCKET}" --acl public-read \
+                        --metadata "checksum-sha256=$(sha256sum "${f}" | cut -d' ' -f1)"
+                )
+            done
+            rm -f "${variant_whl}" "${variant_whl}.metadata"
         fi
     done
 

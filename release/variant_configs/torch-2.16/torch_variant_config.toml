@@ -4,7 +4,14 @@
 # download.pytorch.org/whl/test with the same requirements limited to the matching variant
 # label. The list was generated from the METADATA of every torch 2.16.0 wheel
 # (cu132, cu134, cu135, xpu, rocm10.1, rocm10.2; Linux and Windows), keeping each
-# requirement and marker as the wheels declare it.
+# requirement and marker as the wheels declare it. For cu135 that is the newest build
+# (build tag 1), which requires nvidia-nvshmem 3.8.0.
+#
+# The NVIDIA requirements name the wheel variants on
+# https://pypi.nvidia.com/nvidia-variants/0.2.0.0/ (variant label cu13). Those drop the
+# -cu13 suffix of the PyPI names (nvidia-cudnn-cu13 becomes nvidia-cudnn) and install the
+# same files. release/pypi/mirror_nvidia_variants.py copies them into
+# download.pytorch.org/whl/test/variant/.
 #
 # deps_remove_list entries match as prefixes of the requirement string, so "triton" also
 # removes triton-rocm and triton-xpu.
@@ -58,16 +65,14 @@ deps_remove_list = [
 deps_add_list = [
   # cuda13.2, cuda13.4, cuda13.5
   'cuda-bindings<14,>=13.0.3; platform_system == "Linux" and python_version < "3.15" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
-  'nvidia-cudnn-cu13==9.28.1.4; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
-  'nvidia-cusparselt-cu13==0.8.1.post1; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
-  'nvidia-nccl-cu13==2.32.3; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cudnn==9.28.1.4; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cusparselt==0.8.1.post1; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-nccl==2.32.3; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-nvshmem==3.8.0; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
   'triton~=3.9.0; platform_system == "Linux" and python_version < "3.16" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
   'cuda-pathfinder>=1.8.5; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
-  'nvidia-cudnn-cu13==9.28.1.4; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
-  'nvidia-cusparselt-cu13==0.8.1.post1; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
-
-  # cuda13.2, cuda13.4
-  'nvidia-nvshmem-cu13==3.8.0; platform_system == "Linux" and (variant_label == "cuda13.2" or variant_label == "cuda13.4")',
+  'nvidia-cudnn==9.28.1.4; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
+  'nvidia-cusparselt==0.8.1.post1; platform_system == "Windows" and platform_machine == "AMD64" and (variant_label == "cuda13.2" or variant_label == "cuda13.4" or variant_label == "cuda13.5")',
 
   # cuda13.2
   'cuda-toolkit[cudart,cufft,cufile,cupti,cusparse,nvjitlink,nvrtc,nvtx]==13.2.2; platform_system == "Linux" and variant_label == "cuda13.2"',
@@ -85,7 +90,6 @@ deps_add_list = [
   # cuda13.5
   'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.5.0; platform_system == "Linux" and variant_label == "cuda13.5"',
   'cupti-python==13.5.0; platform_system == "Linux" and python_version < "3.15" and variant_label == "cuda13.5"',
-  'nvidia-nvshmem-cu13==3.7.2; platform_system == "Linux" and variant_label == "cuda13.5"',
   'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.5.0; platform_system == "Windows" and platform_machine == "AMD64" and variant_label == "cuda13.5"',
 
   # xpu

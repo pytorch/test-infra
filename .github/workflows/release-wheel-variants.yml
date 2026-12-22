@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/release-wheel-variants.yml
       - release/pypi/upload_variant_to_staging.sh
+      - release/pypi/mirror_nvidia_variants.py
       - release/variant_configs/**
   workflow_dispatch:
     inputs:
@@ -32,15 +33,15 @@ on:
           - all
         default: 'torch'
       architectures:
-        description: 'Architectures to promote (comma-separated, e.g., cpu,cu126,cu128)'
+        description: 'Architectures to promote (comma-separated, e.g., cpu,cu132,cu134,cu135)'
         required: true
         type: string
-        default: 'cpu'
+        default: 'cpu,cu132,cu134,cu135'
       platforms:
-        description: 'Platforms to promote (comma-separated, e.g., manylinux_2_28_x86_64,win_amd64)'
+        description: 'Platforms to promote (comma-separated); an architecture runs only on the ones it has wheels for'
         required: true
         type: string
-        default: 'manylinux_2_28_x86_64'
+        default: 'manylinux_2_28_x86_64,manylinux_2_28_aarch64,win_amd64,macosx_14_0_arm64'
       dry_run:
         description: 'Dry run (do not actually upload)'
         required: true
@@ -64,18 +65,27 @@ jobs:
         id: generate
         env:
           # Use inputs if available (workflow_dispatch), otherwise use defaults for PR
-          ARCHS_INPUT: ${{ inputs.architectures || 'cpu' }}
-          PLATFORMS_INPUT: ${{ inputs.platforms || 'manylinux_2_28_x86_64' }}
+          ARCHS_INPUT: ${{ inputs.architectures || 'cpu,cu132,cu134,cu135' }}
+          PLATFORMS_INPUT: ${{ inputs.platforms || 'manylinux_2_28_x86_64,manylinux_2_28_aarch64,win_amd64,macosx_14_0_arm64' }}
+          PACKAGE_VERSION: ${{ inputs.pytorch_version || '2.16.0' }}
         run: |
-          # Convert comma-separated inputs to JSON arrays
-          ARCHS=$(echo "${ARCHS_INPUT}" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$"; ""))' -c)
-          PLATFORMS=$(echo "${PLATFORMS_INPUT}" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$"; ""))' -c)
-
-          # Create the matrix JSON (compact single-line format required for GH Actions)
-          MATRIX=$(jq -n -c \
-            --argjson archs "$ARCHS" \
-            --argjson platforms "$PLATFORMS" \
-            '{arch: $archs, platform: $platforms}')
+          # One job per architecture and platform that has torch wheels on the test
+          # channel: the CUDA channels have no macOS wheels
+          INCLUDE='[]'
+          IFS=',' read -ra ARCHS <<< "${ARCHS_INPUT// /}"
+          IFS=',' read -ra PLATFORMS <<< "${PLATFORMS_INPUT// /}"
+          for arch in "${ARCHS[@]}"; do
+            index=$(curl -fsSL "https://download.pytorch.org/whl/test/${arch}/torch/index.html")
+            for platform in "${PLATFORMS[@]}"; do
+              if grep -qF -- "-${platform}.whl" <<< "$(grep -F "torch-${PACKAGE_VERSION}" <<< "${index}")"; then
+                INCLUDE=$(jq -c --arg arch "${arch}" --arg platform "${platform}" \
+                  '. + [{arch: $arch, platform: $platform}]' <<< "${INCLUDE}")
+              else
+                echo "No torch ${PACKAGE_VERSION} ${arch} wheels for ${platform}, skipping"
+              fi
+            done
+          done
+          MATRIX=$(jq -c -n --argjson entries "${INCLUDE}" '{"include": $entries}')
 
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
           echo "Generated matrix:"
@@ -202,8 +212,8 @@ jobs:
           ARCH: ${{ matrix.arch }}
           PYTORCH_RELEASE: ${{ inputs.pytorch_release || '2.16' }}
           VARIANT_REPACK_DIR: ./variant-repack
-          # Dry runs keep the repacked wheels for the artifact upload below
-          ARTIFACT_DIR: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && format('{0}/variant-wheels', github.workspace) || '' }}
+          # METADATA and variant.json of each variant wheel, for the update-index job
+          VARIANT_INFO_DIR: ${{ github.workspace }}/variant-info
           # Use workspace for temp files to avoid /tmp space issues with large ROCm wheels
           TMPDIR: ${{ github.workspace }}/tmp
         run: |
@@ -222,21 +232,164 @@ jobs:
           ARCH: ${{ matrix.arch }}
           PYTORCH_RELEASE: ${{ inputs.pytorch_release || '2.16' }}
           VARIANT_REPACK_DIR: ./variant-repack
-          # Dry runs keep the repacked wheels for the artifact upload below
-          ARTIFACT_DIR: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && format('{0}/variant-wheels', github.workspace) || '' }}
+          # METADATA and variant.json of each variant wheel, for the update-index job
+          VARIANT_INFO_DIR: ${{ github.workspace }}/variant-info
           # Use workspace for temp files to avoid /tmp space issues with large ROCm wheels
           TMPDIR: ${{ github.workspace }}/tmp
         run: |
           mkdir -p "${TMPDIR}"
           bash test-infra/release/pypi/upload_variant_to_staging.sh
 
-      - name: Upload the repacked wheels of a dry run
-        if: ${{ always() && (github.event_name == 'pull_request' || inputs.dry_run) }}
+      - name: Upload the METADATA and variant.json of the variant wheels
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: variant-wheels-${{ matrix.arch }}-${{ matrix.platform }}
-          path: variant-wheels/*.whl
+          name: variant-info-${{ matrix.arch }}-${{ matrix.platform }}
+          path: variant-info/
           if-no-files-found: warn
           retention-days: 7
-          # Wheels are already compressed
-          compression-level: 0
+
+  mirror-nvidia-variants:
+    # The CUDA variants of torch require NVIDIA packages (cuda-toolkit, nvidia-cudnn, ...)
+    # that are wheel variants on https://pypi.nvidia.com/nvidia-variants/0.2.0.0/. This
+    # copies the ones they need next to torch, so whl/test/variant serves them too.
+    if: ${{ inputs.package_name != 'torchvision' && contains(inputs.architectures || 'cpu,cu132,cu134,cu135', 'cu') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && 'pytorchbot-env' || '' }}
+    outputs:
+      packages: ${{ steps.mirror.outputs.packages }}
+    steps:
+      - name: Checkout test-infra
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: test-infra
+          ref: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && github.sha || 'main' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install awscli==1.44.20 "packaging>=24.2"
+
+      - name: Configure AWS credentials
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}
+        uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
+        with:
+          role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_test_build_wheels
+          aws-region: us-east-1
+          role-duration-seconds: 14400 # 4 hours
+
+      - name: Mirror the NVIDIA wheel variants
+        id: mirror
+        env:
+          DRY_RUN: ${{ github.event_name == 'pull_request' && 'enabled' || (inputs.dry_run && 'enabled' || 'disabled') }}
+          PYTORCH_RELEASE: ${{ inputs.pytorch_release || '2.16' }}
+        run: |
+          args=(--variant-config "test-infra/release/variant_configs/torch-${PYTORCH_RELEASE}/torch_variant_config.toml"
+                --packages-out packages.txt)
+          if [[ "${DRY_RUN}" != "disabled" ]]; then
+            args+=(--dry-run)
+          fi
+          python test-infra/release/pypi/mirror_nvidia_variants.py "${args[@]}"
+          echo "packages=$(paste -sd ' ' packages.txt)" >> "${GITHUB_OUTPUT}"
+
+  update-index:
+    # Runs once every upload has finished: merges the variants.json of the new variant
+    # wheels into <name>-<version>-variants.json and regenerates the pages of the packages
+    # this run published with release/pypi/update_variant_index.py, which only writes under
+    # whl/test/variant. The hourly update-s3-html.yml run does not cover whl/test/variant.
+    needs: [promote-variants, mirror-nvidia-variants]
+    if: ${{ always() && needs.promote-variants.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.mirror-nvidia-variants.result) }}
+    runs-on: ubuntu-22.04
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && 'pytorchbot-env' || '' }}
+    env:
+      DRY_RUN: ${{ github.event_name == 'pull_request' && 'enabled' || (inputs.dry_run && 'enabled' || 'disabled') }}
+    steps:
+      - name: Checkout test-infra
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: test-infra
+          ref: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && github.sha || 'main' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install awscli==1.44.20 boto3==1.28.53
+          pip install "frozendict>=2.4.7,<3" "jinja2>=3.1.6,<3.2" "packaging>=24.2" \
+            "variantlib[cli] @ git+https://github.com/wheelnext/variantlib.git@b8397e9c2af0f297f0e2fa884ba4f9f41096ba21"
+
+      - name: Download the variant.json of the variant wheels
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: variant-info-*
+          path: variant-info
+          merge-multiple: true
+
+      - name: Merge the variants.json files
+        run: |
+          mkdir -p variants-json
+          shopt -s nullglob
+          for stub in variant-info/stubs/*.whl; do
+            namever=$(basename "${stub}" | cut -d- -f1,2)
+            json="variants-json/${namever}-variants.json"
+            if [[ ! -f "${json}" ]]; then
+              # Start from the published file, so a run for some variants keeps the others
+              curl -fsSL -o "${json}" "https://download.pytorch.org/whl/test/variant/${namever}-variants.json" \
+                || rm -f "${json}"
+            fi
+            input=()
+            if [[ -f "${json}" ]]; then
+              input=(-i "${json}")
+            fi
+            variantlib add-wheel-to-index-json -f "${stub}" "${input[@]}" -o variants-json -w
+          done
+          for json in variants-json/*.json; do
+            echo "${json}:"
+            cat "${json}"
+          done
+
+      - name: Configure AWS credentials to upload the variants.json files
+        if: ${{ env.DRY_RUN == 'disabled' }}
+        uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
+        with:
+          role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_test_build_wheels
+          aws-region: us-east-1
+
+      - name: Upload the variants.json files
+        if: ${{ env.DRY_RUN == 'disabled' }}
+        run: |
+          shopt -s nullglob
+          for json in variants-json/*.json; do
+            aws s3 cp "${json}" s3://pytorch/whl/test/variant/ --acl public-read \
+              --metadata "checksum-sha256=$(sha256sum "${json}" | cut -d' ' -f1)"
+          done
+
+      - name: Configure AWS credentials to update the index
+        if: ${{ env.DRY_RUN == 'disabled' }}
+        uses: aws-actions/configure-aws-credentials@50ac8dd1e1b10d09dac7b8727528b91bed831ac0 # v3.0.2
+        with:
+          role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_s3_update
+          aws-region: us-east-1
+
+      - name: Update the whl/test/variant index
+        if: ${{ env.DRY_RUN == 'disabled' }}
+        env:
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          NVIDIA_PACKAGES: ${{ needs.mirror-nvidia-variants.outputs.packages }}
+        run: |
+          packages=()
+          if [[ "${PACKAGE_NAME}" != torchvision ]]; then
+            packages+=(torch)
+          fi
+          if [[ "${PACKAGE_NAME}" == torchvision || "${PACKAGE_NAME}" == all ]]; then
+            packages+=(torchvision)
+          fi
+          read -ra mirrored <<< "${NVIDIA_PACKAGES}"
+          python test-infra/release/pypi/update_variant_index.py "${packages[@]}" "${mirrored[@]}"
