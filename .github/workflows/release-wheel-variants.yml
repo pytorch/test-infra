@@ -321,7 +321,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install awscli==1.44.20 boto3==1.28.53
+          pip install awscli==1.44.20 boto3==1.42.30  # same botocore (1.42.30) as awscli
           pip install "frozendict>=2.4.7,<3" "jinja2>=3.1.6,<3.2" "packaging>=24.2" \
             "variantlib[cli] @ git+https://github.com/wheelnext/variantlib.git@b8397e9c2af0f297f0e2fa884ba4f9f41096ba21"
 
