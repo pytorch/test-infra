@@ -1,36 +1,30 @@
 #!/usr/bin/env python3
-"""Mirror the NVIDIA wheel variants that the torch wheel variants need.
+"""List the NVIDIA packages that the torch wheel variants need.
 
 The CUDA variants of torch require NVIDIA packages (cuda-toolkit, nvidia-cudnn, ...) that
-are published as wheel variants on the NVIDIA variant index. This copies them into the
-torch variant index so that it serves every NVIDIA package the CUDA variants install.
+are published as wheel variants on the NVIDIA variant index. whl/test/variant serves them
+through index pages that link to that index (release/pypi/update_variant_index.py
+--linked), so no wheel is copied. This finds which packages need such a page.
 
 It reads the requirements of the torch variants from torch_variant_config.toml, keeps the
 ones the NVIDIA index has, and resolves them with their NVIDIA dependencies: a version
 pinned with `==` (including `==X.*`) is taken as is, and any other requirement adds the
-newest matching version unless a pinned one already satisfies it. Every file of each
-selected version (the wheels of all platforms, their <wheel>.metadata, and
-<name>-<version>-variants.json) is copied to the output bucket. Files already in the bucket
-are skipped.
+newest matching version unless a pinned one already satisfies it. It prints the selected
+versions and the package names, and fails if a pinned version is not on the index.
 
 Usage:
-    python release/pypi/mirror_nvidia_variants.py \
+    python release/pypi/resolve_nvidia_variants.py \
         --variant-config release/variant_configs/torch-2.16/torch_variant_config.toml \
-        [--index https://pypi.nvidia.com/nvidia-variants/0.2.0.0/] \
-        [--output s3://pytorch/whl/test/variant/] [--dry-run]
+        [--index https://pypi.nvidia.com/nvidia-variants/0.2.0.0/] [--packages-out FILE]
 """
 
 import argparse
-import hashlib
 import html
 import io
 import re
-import subprocess
 import sys
-import tempfile
 import time
 import tomllib
-import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -44,7 +38,6 @@ from packaging.version import InvalidVersion, Version
 
 
 DEFAULT_INDEX = "https://pypi.nvidia.com/nvidia-variants/0.2.0.0/"
-DEFAULT_OUTPUT = "s3://pytorch/whl/test/variant/"
 
 # Platforms the torch CUDA variants are built for, to evaluate requirement markers
 ENVIRONMENTS = [
@@ -257,89 +250,16 @@ def resolve(
     }
 
 
-def s3_exists(bucket: str, key: str) -> bool:
-    result = subprocess.run(
-        ["aws", "s3api", "head-object", "--bucket", bucket, "--key", key],
-        capture_output=True,
-    )
-    return result.returncode == 0
-
-
-def copy_file(url: str, expected_sha256: str, bucket: str, key: str) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        local = Path(tmp) / key.rsplit("/", 1)[1]
-        subprocess.run(
-            ["curl", "-fsSL", "--retry", "5", "-o", str(local), url], check=True
-        )
-        sha256 = hashlib.sha256(local.read_bytes()).hexdigest()
-        if expected_sha256 and sha256 != expected_sha256:
-            raise RuntimeError(
-                f"sha256 mismatch for {url}: {sha256} != {expected_sha256}"
-            )
-        subprocess.run(
-            [
-                "aws",
-                "s3",
-                "cp",
-                str(local),
-                f"s3://{bucket}/{key}",
-                "--acl",
-                "public-read",
-            ]
-            + ["--metadata", f"checksum-sha256={sha256}"],
-            check=True,
-        )
-
-
-def url_exists(url: str) -> bool:
-    try:
-        with urllib.request.urlopen(
-            urllib.request.Request(url, method="HEAD"), timeout=60
-        ):
-            return True
-    except urllib.error.HTTPError as err:
-        if err.code == 404:
-            return False
-        raise
-
-
-def mirror(
-    selection: dict[str, dict[Version, list[IndexFile]]], output: str, dry_run: bool
-) -> None:
-    """Copy every file of each selected version, and the <wheel>.metadata (PEP 658) of
-    the wheels that have one, so that the index pages can advertise it."""
-    parsed = urllib.parse.urlparse(output)
-    bucket, key_prefix = parsed.netloc, parsed.path.lstrip("/")
-    for name, versions in selection.items():
-        for version, index_files in versions.items():
-            print(f"{name}=={version}: {len(index_files)} files")
-            for f in index_files:
-                copies = [(f.url, f.sha256, f"{key_prefix}{f.name}")]
-                if f.name.endswith(".whl") and url_exists(f"{f.url}.metadata"):
-                    copies.append(
-                        (f"{f.url}.metadata", "", f"{key_prefix}{f.name}.metadata")
-                    )
-                for url, sha256, key in copies:
-                    if dry_run:
-                        print(f"  (dryrun) {url} -> s3://{bucket}/{key}")
-                    elif s3_exists(bucket, key):
-                        print(f"  exists: s3://{bucket}/{key}")
-                    else:
-                        copy_file(url, sha256, bucket, key)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--variant-config", type=Path, required=True)
     parser.add_argument("--index", default=DEFAULT_INDEX)
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
-    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--packages-out",
         type=Path,
-        help="Write the mirrored package names to this file",
+        help="Write the package names to this file",
     )
     args = parser.parse_args()
 
@@ -349,7 +269,9 @@ def main() -> None:
     for req in roots:
         print(f"  {req}")
     selection = resolve(args.index, roots, available)
-    mirror(selection, args.output, args.dry_run)
+    print("Selected versions:")
+    for name, versions in selection.items():
+        print(f"  {name}: {', '.join(str(v) for v in versions)}")
     if args.packages_out:
         args.packages_out.write_text("\n".join(selection) + "\n")
 
