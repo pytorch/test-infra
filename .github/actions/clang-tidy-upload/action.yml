@@ -1,10 +1,6 @@
-name: Sanity check and upload clang-tidy and clang-format binaries
+name: Upload linter artifacts
 
-description: Sanity check and upload clang-tidy and clang-format binaries to s3 and GHA
-
-# Used by clang-tidy-macos and clang-tidy-linux workflows since the sanity
-# checks and uploads are pretty much the same for them, so this helps reduce
-# code duplication
+description: Upload a single linter artifact or check and upload the Linux/macOS Clang pair
 
 inputs:
   platform:
@@ -13,15 +9,33 @@ inputs:
   version:
     description: 'The version of the binaries'
     required: true
+  tool:
+    description: 'Single tool to upload to GitHub Actions only. Omit to upload both Clang tools.'
+    required: false
+    default: ''
+  artifact-path:
+    description: 'File or directory for a single tool. Defaults to the tool name.'
+    required: false
+    default: ''
   upload-to-s3:
-    description: 'Whether to upload the binaries to s3'
+    description: 'Whether to publish the Clang pair to S3'
     required: false
     default: false
 
 runs:
   using: composite
   steps:
+    - name: Validate upload mode
+      if: >-
+        (inputs.tool != '' && fromJSON(inputs.upload-to-s3)) ||
+        (inputs.tool == '' && inputs.artifact-path != '')
+      shell: bash
+      run: |
+        echo "::error::artifact-path requires tool, and single-tool uploads cannot publish to S3"
+        exit 1
+
     - name: Check if binaries have changed
+      if: inputs.tool == ''
       shell: bash
       run: |
         set -ex
@@ -59,15 +73,16 @@ runs:
         s3-bucket: oss-clang-format
         path: clang-format
 
-    - name: Upload clang-tidy to GHA
+    - name: Upload ${{ inputs.tool || 'clang-tidy' }} to GHA
       uses: actions/upload-artifact@v6
       with:
-        name: ${{ inputs.platform }}-${{ inputs.version }}-clang-tidy
+        name: ${{ inputs.platform }}-${{ inputs.version }}-${{ inputs.tool || 'clang-tidy' }}
         retention-days: 14
-        if-no-files-found: warn
-        path: clang-tidy
+        if-no-files-found: ${{ inputs.tool && 'error' || 'warn' }}
+        path: ${{ inputs.artifact-path || inputs.tool || 'clang-tidy' }}
 
     - name: Upload clang-format to GHA
+      if: inputs.tool == ''
       uses: actions/upload-artifact@v6
       with:
         name: ${{ inputs.platform }}-${{ inputs.version }}-clang-format
