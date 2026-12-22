@@ -2,6 +2,11 @@
 // CI-driven sweep. Only that section changes, preserving existing CI results.
 
 import { upsertPrStatusSection } from "lib/drciUtils";
+import { fetchPrReviewRows } from "lib/prReview/prReviewComment";
+import {
+  isReviewableReadyPr,
+  reopenChangedReview,
+} from "lib/prReview/reopenChangedReview";
 import { requestOutstandingChangesReviewers } from "lib/prReview/reReviewRequests";
 import {
   AUTO_PR_TRIAGE_OUTCOME_LABELS,
@@ -54,6 +59,25 @@ async function handle(
   let labels = pullRequest.labels.map((label) => label.name);
 
   const payload = context.payload as any;
+
+  if (payload.action === "synchronize") {
+    // In-progress PRs already trigger review on push. Label webhooks refresh
+    // the status section if we move a ready PR back to in progress.
+    if (isPrStatusEligible(pullRequest) && isReviewableReadyPr(labels)) {
+      await reopenChangedReview(
+        context.octokit as any,
+        context.octokit as any,
+        owner,
+        repo,
+        pullRequest.number,
+        { head_sha: pullRequest.head.sha, base_sha: pullRequest.base.sha },
+        (
+          await fetchPrReviewRows(owner, repo, [pullRequest.number])
+        )[0]
+      );
+    }
+    return;
+  }
 
   // A draft leaves the PR workflow. Clearing its stage and triage outcome lets
   // Auto PR Triage run again on ready_for_review; the opt-out labels stay.
@@ -260,6 +284,7 @@ async function handle(
 export default function prStatusBot(app: Probot): void {
   app.on(
     [
+      "pull_request.synchronize",
       "pull_request.labeled",
       "pull_request.unlabeled",
       // Reviewer requests affect re-review status.
