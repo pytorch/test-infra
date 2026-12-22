@@ -128,7 +128,7 @@ cannot read the state, scans the release as before.
 | --- | --- | --- |
 | `manual_link` | `what_to_check`, `link` | never observed; the board shows what to check and where |
 | `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
-| `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
+| `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`), optional `after_release_tag` | the issue is in that state; for `exists`, the issue was created, open or closed; with `after_release_tag`, it is not checked until PyTorch's release tag exists |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
 | `issue_checklist` | `repo`, `issue`, `max_unchecked` | the issue has at most `max_unchecked` unchecked task-list checkboxes (below) |
@@ -160,11 +160,13 @@ validator, and a row here.
 `tools/analytics/github_analyze.py`, part of the daily in-flight scan. The tag, release,
 issue and `tag_workflow_run` steps of the latest shipped release of each release line are
 scanned too, since they finish on or after release day. A
-`github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
-`{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
-`repo`; its evidence links to the issue, which is also where HUD takes the release's
-tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
-so a bare tag does not satisfy the check.
+`github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`,
+`{release_notes_issue}` or `{google_colab_issue}` finds the issue by the `discovery`
+rules below, in the step's `repo`; its evidence links to the issue, which is also where
+HUD takes the release's tracker and validation links from. With
+`after_release_tag: true`, the collector does not look up the issue until
+`pytorch/pytorch` has the `v<version>` tag. `github_release_exists` uses the GitHub
+Releases API, so a bare tag does not satisfy the check.
 
 On release day, step 4.13 checks `create_release.yml` on the `v<version>` tag: the run of
 the tag push, which builds the source distributions, and the run that publishing the GitHub
@@ -183,6 +185,10 @@ e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: 
 is done once it exists, steps 2.8 and 3.5 count its unchecked items (`issue_checklist`,
 below), and step 4.10 is in progress while it is open and done once it is closed on
 release day.
+
+Step 4.8 is informational. After the release tag exists, it finds the Google Colab
+upgrade issue whose title names the release. It confirms that PyTorch opened the
+notification; it does not imply that Colab has completed the upgrade.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an

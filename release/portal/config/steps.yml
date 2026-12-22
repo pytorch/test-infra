@@ -61,7 +61,7 @@
 #
 # Template variables usable in check parameters, links and runbooks:
 #   {version} 2.16.0   {minor} 2.16   {branch} release/2.16   {rc} rc1
-#   {tracker_issue} {validation_issue} {release_notes_issue} {milestone}
+#   {tracker_issue} {validation_issue} {release_notes_issue} {google_colab_issue} {milestone}
 #                                                    (from the release file or discovery)
 #   {tracker_issue_url} {validation_issue_url}       (the same issues as links)
 #   {triton_version} 3.9.0                           (`versions.triton` of the release file)
@@ -100,6 +100,12 @@ discovery:
     query: 'label:release-notes-review'
     title_regex: '(?<![\d.]){version}(?!\.?\d)'
     match_body: true
+  # Colab can track more than one PyTorch version in one upgrade issue. Match the
+  # release version anywhere in the issue title, but do not search issue bodies.
+  google_colab_issue:
+    repo: googlecolab/colabtools
+    query: 'in:title "Upgrading PyTorch"'
+    title_regex: '(?<![\d.])v{version}(?!\.?\d)'
 
 # The links on a release's board besides its milestone, tracker issue and validation
 # issue. A value is a URL, or {test, release} for one that moves when the release is
@@ -561,7 +567,12 @@ steps:
     owner: release-manager
     informational: true
     due: {anchor: ga, offset_days: 1}
-    check: {type: manual_link, what_to_check: "The issue asking Colab to update PyTorch is open", link: "https://github.com/pytorch/pytorch/blob/main/RELEASE.md#open-google-colab-issue"}
+    check:
+      type: github_issue_state
+      repo: googlecolab/colabtools
+      issue: "{google_colab_issue}"
+      expect: exists
+      after_release_tag: true
   - id: "4.9"
     phase: 4
     name: Get-started page shows the new release

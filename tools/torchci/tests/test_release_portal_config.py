@@ -40,6 +40,11 @@ DISCOVERY = {
         "title_regex": r"(?<![\d.]){version}(?!\.?\d)",
         "match_body": True,
     },
+    "google_colab_issue": {
+        "repo": "googlecolab/colabtools",
+        "query": 'in:title "Upgrading PyTorch"',
+        "title_regex": r"(?<![\d.])v{version}(?!\.?\d)",
+    },
 }
 
 
@@ -175,6 +180,19 @@ class TestCommittedConfig(TestCase):
                     "repo": "pytorch/pytorch",
                     "tag": "v{version}",
                 },
+            },
+        )
+
+    def test_google_colab_issue_is_checked_after_the_release_tag(self):
+        steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
+        self.assertEqual(
+            steps["4.8"]["check"],
+            {
+                "type": "github_issue_state",
+                "repo": "googlecolab/colabtools",
+                "issue": "{google_colab_issue}",
+                "expect": "exists",
+                "after_release_tag": True,
             },
         )
 
@@ -544,6 +562,21 @@ class TestChecks(TestCase):
         )
         errors = self.errors({"type": "url_exists", "url": "https://x", "contains": ""})
         self.assertTrue(any("non-empty string" in error for error in errors), errors)
+
+    def test_after_release_tag_must_be_a_boolean(self):
+        check = {
+            "type": "github_issue_state",
+            "repo": "a/b",
+            "issue": "1",
+            "expect": "exists",
+            "after_release_tag": True,
+        }
+        self.assertEqual(self.errors(check), [])
+        errors = self.errors({**check, "after_release_tag": "yes"})
+        self.assertTrue(
+            any("after_release_tag` must be true or false" in error for error in errors),
+            errors,
+        )
 
     def test_require_sha256_is_only_for_release_wheels(self):
         check = {
@@ -1176,7 +1209,18 @@ class TestDiscovery(TestCase):
         )
         self.assertEqual(found["tracker_issue"]["number"], 199813)
         self.assertEqual(found["validation_issue"]["number"], 201644)
-        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(seen), 4)
+
+    def test_issue_discovery_can_be_limited_to_the_needed_issue(self):
+        resolved = resolve(_shared(), _release(release="2.15.0"), "2.15.0.yml")
+        seen = []
+        found = cfg.discover_issue_links(
+            resolved,
+            search=lambda repo, query: (seen.append(query), ISSUES)[1],
+            kinds=("tracker_issue",),
+        )
+        self.assertEqual(found["tracker_issue"]["number"], 199813)
+        self.assertEqual(seen, ["label:x"])
 
     def test_issue_discovery_preserves_a_numeric_or_url_override(self):
         for link in (199813, "https://github.com/pytorch/pytorch/issues/199813"):
@@ -1257,17 +1301,24 @@ class TestDiscovery(TestCase):
             tracker_issue=1,
             validation_issue=2,
             release_notes_issue=3,
+            google_colab_issue=4,
         )
         self.assertEqual(
             [found[k] for k in cfg.DISCOVERY_KINDS],
-            ["m", 1, 2, 3],
+            ["m", 1, 2, 3, 4],
         )
         self.assertEqual(seen, [])
 
     def test_the_searches_use_the_rules_queries(self):
         _, seen = self.discover("2.15.0")
         self.assertEqual(
-            seen, ["label:x", "in:title validations", "label:release-notes-review"]
+            seen,
+            [
+                "label:x",
+                "in:title validations",
+                "label:release-notes-review",
+                'in:title "Upgrading PyTorch"',
+            ],
         )
 
     def test_the_release_notes_issue_is_found_by_title_before_body(self):
@@ -1315,6 +1366,24 @@ class TestDiscovery(TestCase):
             }
         ]
         self.assertIsNone(cfg.match_issue(issues, rule, "2.16.0", "minor"))
+
+    def test_google_colab_issue_can_name_multiple_releases(self):
+        rule = DISCOVERY["google_colab_issue"]
+        issues = [
+            {
+                "number": 6191,
+                "title": "Upgrading PyTorch v2.15.0 and v2.16.0",
+                "html_url": "u/6191",
+            },
+            {
+                "number": 6192,
+                "title": "Upgrading PyTorch v2.16.0.1",
+                "html_url": "u/6192",
+            },
+        ]
+        self.assertEqual(
+            cfg.match_issue(issues, rule, "2.16.0", "minor")["number"], 6191
+        )
 
     def test_match_body_must_be_a_boolean_and_only_on_issue_rules(self):
         shared = _shared()

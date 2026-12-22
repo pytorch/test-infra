@@ -936,7 +936,7 @@ class GithubIssueStateCli(TestCase):
         ):
             github_analyze.record_github_steps("2.15.0", config, False)
 
-        discover.assert_called_once_with(config)
+        discover.assert_called_once_with(config, kinds=("tracker_issue",))
         fetch.assert_called_once_with(
             "https://api.github.com/repos/pytorch/pytorch/issues/199813"
         )
@@ -1660,7 +1660,7 @@ def _check_step(step_id, check_type, **check):
 
 
 class GithubStepRows(TestCase):
-    """Steps 1.6, 1.8, 1.10, 1.12, 2.1, 2.7, 4.5 and 5.1 of 2.16.0, as in steps.yml."""
+    """Selected GitHub-backed steps of 2.16.0, as configured in steps.yml."""
 
     PT, TI = "pytorch/pytorch", "pytorch/test-infra"
     CONFIG = {
@@ -1702,6 +1702,14 @@ class GithubStepRows(TestCase):
             ),
             _check_step(
                 "4.5", "github_ref_exists", repos=[PT], ref="v{version}", kind="tag"
+            ),
+            _check_step(
+                "4.8",
+                "github_issue_state",
+                repo="googlecolab/colabtools",
+                issue="{google_colab_issue}",
+                expect="exists",
+                after_release_tag=True,
             ),
             _check_step("4.11", "github_release_exists", repo=PT, tag="v{version}"),
             _check_step(
@@ -1853,6 +1861,39 @@ class GithubStepRows(TestCase):
         closed = dict(self.TRACKER, state="closed")
         rows = self.rows(refs=self.CUT, issues={"{tracker_issue}": closed})
         self.assertEqual(rows["5.1"]["status"], "done")
+
+    def test_google_colab_is_not_looked_up_before_the_release_tag(self):
+        asked = []
+        config = {"branch": "release/2.16", "steps": [self.CONFIG["steps"][8]]}
+        rows = github_step_rows(
+            "2.16.0",
+            config,
+            lambda repo, ref, kind: False,
+            lambda repo, tag: None,
+            lambda issue, repo: asked.append((issue, repo)),
+            lambda repo, branch, path: None,
+            [],
+            "0" * 40,
+            "1-1",
+            "https://github.com/pytorch/test-infra/actions/runs/1",
+            datetime(2026, 12, 9, tzinfo=timezone.utc),
+        )
+        self.assertEqual(rows, [])
+        self.assertEqual(asked, [])
+
+    def test_google_colab_issue_is_collected_after_the_release_tag(self):
+        colab = {
+            "number": 6191,
+            "title": "Upgrading PyTorch v2.15.0 and v2.16.0",
+            "url": "https://github.com/googlecolab/colabtools/issues/6191",
+            "state": "open",
+        }
+        rows = self.rows(
+            refs={(self.PT, "v2.16.0", "tag")},
+            issues={"{tracker_issue}": self.TRACKER, "{google_colab_issue}": colab},
+        )
+        self.assertEqual(rows["4.8"]["status"], "done")
+        self.assertEqual(rows["4.8"]["evidence_url"], colab["url"])
 
     def test_the_rc_tag_step_is_scoped_to_each_release_candidate(self):
         rows = self.rows(refs=self.CUT)
