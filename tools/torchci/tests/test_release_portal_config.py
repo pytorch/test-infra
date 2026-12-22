@@ -574,7 +574,9 @@ class TestChecks(TestCase):
         self.assertEqual(self.errors(check), [])
         errors = self.errors({**check, "after_release_tag": "yes"})
         self.assertTrue(
-            any("after_release_tag` must be true or false" in error for error in errors),
+            any(
+                "after_release_tag` must be true or false" in error for error in errors
+            ),
             errors,
         )
 
