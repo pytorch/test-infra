@@ -33,6 +33,7 @@ export default async function handler(
     return res.status(result.failed.length ? 502 : 200).json({
       checked: result.checked,
       failed_prs: result.failed,
+      not_found_prs: result.notFound,
     });
   } catch (error) {
     console.error("PR status sweep failed", error);

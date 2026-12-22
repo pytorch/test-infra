@@ -23,7 +23,7 @@ beforeEach(() => {
   jest.spyOn(github, "getOctokit").mockResolvedValue(writer);
   jest
     .spyOn(sweep, "refreshPrStatusComments")
-    .mockResolvedValue({ checked: 2, failed: [] });
+    .mockResolvedValue({ checked: 2, failed: [], notFound: [] });
   jest.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -46,7 +46,25 @@ test("uses the dedicated reader and PyTorchBot writer without waiting for CI", a
     "pytorch"
   );
   expect(res._status).toBe(200);
-  expect(res._json).toEqual({ checked: 2, failed_prs: [] });
+  expect(res._json).toEqual({
+    checked: 2,
+    failed_prs: [],
+    not_found_prs: [],
+  });
+});
+
+test("PRs GitHub no longer serves are listed without failing the cron", async () => {
+  jest
+    .mocked(sweep.refreshPrStatusComments)
+    .mockResolvedValue({ checked: 2, failed: [], notFound: [3] });
+  const res = mockRes();
+  await handler(req(), res);
+  expect(res._status).toBe(200);
+  expect(res._json).toEqual({
+    checked: 2,
+    failed_prs: [],
+    not_found_prs: [3],
+  });
 });
 
 test.each([
@@ -84,11 +102,15 @@ test("missing reader configuration fails without falling back to PyTorchBot", as
 test("partial failures produce a failing cron response with the failed PR IDs", async () => {
   jest
     .mocked(sweep.refreshPrStatusComments)
-    .mockResolvedValue({ checked: 2, failed: [3] });
+    .mockResolvedValue({ checked: 2, failed: [3], notFound: [] });
   const res = mockRes();
   await handler(req(), res);
   expect(res._status).toBe(502);
-  expect(res._json).toEqual({ checked: 2, failed_prs: [3] });
+  expect(res._json).toEqual({
+    checked: 2,
+    failed_prs: [3],
+    not_found_prs: [],
+  });
 });
 
 test("candidate query or app errors produce a service failure", async () => {
