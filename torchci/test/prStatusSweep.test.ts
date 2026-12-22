@@ -10,6 +10,7 @@ import * as prStatus from "lib/prStatus";
 import { PR_STATUS_START, renderPrStatusSection } from "lib/prStatus";
 import { refreshPrStatusComments } from "lib/prStatusSweep";
 import nock from "nock";
+import { Octokit } from "octokit";
 import { handleScope } from "./common";
 import { testOctokit } from "./utils";
 
@@ -410,6 +411,10 @@ test("a batch where every PR returns 404 is a failure", async () => {
 });
 
 test("a 404 on reviews alone is still a failure", async () => {
+  // PR 2 keeps the all-404 rule from masking a wrong "missing" verdict on PR 1.
+  jest
+    .mocked(clickhouse.queryClickhouseSaved)
+    .mockResolvedValue([{ number: 1 }, { number: 2 }]);
   const scopes = [
     api()
       .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
@@ -417,9 +422,39 @@ test("a 404 on reviews alone is still a failure", async () => {
       .get(`/repos/${REPO}/pulls/1`)
       .times(2)
       .reply(200, pull()),
+    reads(pull(2)),
+    commentRead(2),
+    api().post(`/repos/${REPO}/issues/2/comments`).reply(201, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 1, failed: [1], notFound: [] });
+  expect(await refresh()).toEqual({ checked: 2, failed: [1], notFound: [] });
   handleScope(scopes);
+});
+
+test("the check for a missing PR does not repeat server error retries", async () => {
+  const retryingReader = new Octokit({ retry: { retryAfterBaseValue: 1 } });
+  const get = jest.spyOn(retryingReader.rest.pulls, "get");
+  const callOfEachRead: number[] = [];
+  const scope = api()
+    .persist()
+    .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
+    .reply(200, [])
+    .get(`/repos/${REPO}/pulls/1`)
+    .reply(() => {
+      callOfEachRead.push(get.mock.calls.length);
+      return [500, {}];
+    });
+  expect(
+    await refreshPrStatusComments(
+      retryingReader,
+      writer,
+      "pytorch",
+      "pytorch",
+      NOW
+    )
+  ).toEqual({ checked: 1, failed: [1], notFound: [] });
+  // The first call reads and retries three times. The check reads once.
+  expect(callOfEachRead).toEqual([1, 1, 1, 1, 2]);
+  handleScope(scope);
 });
 
 test("isolates comment write errors and returns the affected PRs", async () => {

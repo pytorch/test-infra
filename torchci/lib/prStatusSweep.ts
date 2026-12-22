@@ -32,7 +32,13 @@ async function isPrNotFound(
   prNumber: number
 ): Promise<boolean> {
   try {
-    await reader.rest.pulls.get({ owner, repo, pull_number: prNumber });
+    await reader.rest.pulls.get({
+      owner,
+      repo,
+      pull_number: prNumber,
+      // The failed read already retried server errors. Octokit never retries 404.
+      request: { retries: 0 },
+    });
     return false;
   } catch (error) {
     return (error as { status?: number }).status === 404;
