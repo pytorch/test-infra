@@ -80,6 +80,7 @@ function mockFrame() {
     default: ({ children }: { children: unknown }) => children,
   };
 }
+jest.mock("components/tests/cost/CostTabs", () => mockStub("CostTabs"));
 jest.mock("components/tests/cost/PageFacts", () => mockStub("PageFacts"));
 jest.mock("components/tests/cost/banner/CoverageBanner", () =>
   mockStub("CoverageBanner")
