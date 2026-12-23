@@ -9,6 +9,7 @@ from typing import Iterator, Tuple
 from unittest import main, mock, TestCase
 
 from torchci import capacity_map
+
 from torchci.capacity_map import (
     build_map,
     derive,
