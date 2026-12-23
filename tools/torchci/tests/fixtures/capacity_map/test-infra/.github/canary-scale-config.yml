@@ -1,0 +1,5 @@
+# Lacks c.linux.p3.8xlarge.nvidia.gpu: that label reads as its base type.
+runner_types:
+  c.linux.2xlarge:
+    instance_type: c5.2xlarge
+    os: linux

@@ -23,6 +23,11 @@ import {
   TESTS_PAGE_UNSUPPORTED_PARAMETERS,
   TestsPageQuerySchema,
 } from "lib/api/tests/pages/parameters";
+import {
+  GROWTH_PAGE_PARAMETER_DEFINITIONS,
+  GROWTH_PAGE_PATH,
+  GrowthPageQuerySchema,
+} from "lib/tests/cost/growthUrl";
 
 // The HUD pages built on the tests endpoints, in /api/openapi.json under the
 // `pages` tag: HTML for people, listed so that a caller of the API can give
@@ -140,6 +145,26 @@ export const testsPagesOpenApi: ApiResource = {
           ...parameterQueryParameters(
             CostPageQuerySchema,
             COST_PAGE_PARAMETER_DEFINITIONS
+          ),
+        ],
+        responses: { "200": HTML_RESPONSE },
+        security: [],
+      },
+    },
+    [GROWTH_PAGE_PATH]: {
+      get: {
+        operationId: "testsCostGrowthPage",
+        tags: [PAGES_TAG],
+        summary:
+          "HUD page: one owner's push:main runner-hours per commit by capacity bucket, against a baseline, with the days it would have opened an alert",
+        description: `The cost page's Growth view: for one test file owner, push:main runner-hours per commit pushed to main in each capacity bucket (elastic CPU, elastic GPU, fixed), each day's value pooled over the window's days (their runner-hours over their pushes), against a baseline pooled the same way over a range, from GET /api/tests/cost/trend (rollup=day, every workflow). A bucket would have opened an alert on a day its value is above the baseline plus the larger of X% of it and the bucket's floor (0.5 h/commit, 0.25 for elastic GPU); fixed is for information only, and close conditions are not modelled. Days still filling are in no value. ${PAGE_NATURE} owner, from and to default from the data: the owner with the most push:main runner-hours, and the first four weeks with data shown.`,
+        parameters: [
+          ...Object.entries(TESTS_PAGE_PATH_PARAMETERS).map(([name, schema]) =>
+            pathParameter(name, schema)
+          ),
+          ...parameterQueryParameters(
+            GrowthPageQuerySchema,
+            GROWTH_PAGE_PARAMETER_DEFINITIONS
           ),
         ],
         responses: { "200": HTML_RESPONSE },

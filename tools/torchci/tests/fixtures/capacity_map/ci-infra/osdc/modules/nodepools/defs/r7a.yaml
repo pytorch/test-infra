@@ -1,0 +1,8 @@
+# A fleet with release instances.
+fleet:
+  name: r7a
+  gpu: false
+  instances:
+    - type: r7a.2xlarge
+  release:
+    - type: r7a.4xlarge

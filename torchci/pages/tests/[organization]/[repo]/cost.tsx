@@ -1,5 +1,6 @@
-import { Stack } from "@mui/material";
+import { Box, Stack } from "@mui/material";
 import CoverageBanner from "components/tests/cost/banner/CoverageBanner";
+import CostTabs from "components/tests/cost/CostTabs";
 import DrillTable from "components/tests/cost/drill/DrillTable";
 import ScopeHead from "components/tests/cost/drill/ScopeHead";
 import ScopeTrail from "components/tests/cost/drill/ScopeTrail";
@@ -74,8 +75,9 @@ function datesOf(answer: RunnerHours): string {
 
 // Where a repository's test-job runner-hours go: the hub's row (HubTabs),
 // which is the page's title, with the workflow scope and the rates file at
-// its right end (WorkflowsSelect, RatesControl) and any rates files that
-// could not be read in an alert under it, then the headline facts as a band
+// its right end (WorkflowsSelect, RatesControl) and the cost views'
+// sub-tabs under it (CostTabs, Overview here), any rates files that could
+// not be read in an alert, then the headline facts as a band
 // of figures with their window noted under it, the coverage banner of what
 // share of org CI the page covers, the owner bars (B's runner-hours by
 // owner and machine, foldable, their keys setting A and B), then Trends: the
@@ -294,7 +296,10 @@ export default function Page() {
   );
   return (
     <PageColumn>
-      {row}
+      <Box>
+        {row}
+        <CostTabs repo={repo} current="overview" />
+      </Box>
       {ratesError !== null && (
         <RatesError
           rates={rates}

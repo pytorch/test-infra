@@ -1,0 +1,5 @@
+# Same name and runner as arc-runners/defs/l-cpu-8.yaml: the first module's is kept.
+runner:
+  name: l-cpu-8
+  instance_type: r7a.2xlarge
+  gpu: 0
