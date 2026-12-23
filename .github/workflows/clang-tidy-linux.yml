@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'tools/clang-tidy-checks/**'
+      - '!tools/clang-tidy-checks/*-windows.ps1'
       - '!tools/clang-tidy-checks/README.md'
       - '.github/workflows/clang-tidy-linux.yml'
   push:
@@ -11,6 +12,7 @@ on:
       - main
     paths:
       - 'tools/clang-tidy-checks/**'
+      - '!tools/clang-tidy-checks/*-windows.ps1'
       - '!tools/clang-tidy-checks/README.md'
       - '.github/workflows/clang-tidy-linux.yml'
   workflow_dispatch:

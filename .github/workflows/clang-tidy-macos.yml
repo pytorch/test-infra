@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'tools/clang-tidy-checks/**'
+      - '!tools/clang-tidy-checks/*-windows.ps1'
       - '!tools/clang-tidy-checks/Dockerfile.cilint-clang-tidy'
       - '!tools/clang-tidy-checks/README.md'
       - '.github/workflows/clang-tidy-macos.yml'
@@ -12,6 +13,7 @@ on:
       - main
     paths:
       - 'tools/clang-tidy-checks/**'
+      - '!tools/clang-tidy-checks/*-windows.ps1'
       - '!tools/clang-tidy-checks/Dockerfile.cilint-clang-tidy'
       - '!tools/clang-tidy-checks/README.md'
       - '.github/workflows/clang-tidy-macos.yml'
