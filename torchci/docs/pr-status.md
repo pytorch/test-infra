@@ -81,8 +81,10 @@ reader. An existing read-only app can be reused. The private key is
 base64-encoded PEM, and the app needs read access to PRs, issues, contents, and
 org members on `pytorch/pytorch`. The recovery job never falls back to PyTorchBot
 for reads and needs no persisted cursor. The endpoint reports failed PR numbers
-with HTTP 502, and configuration or candidate-query failures with 503. A
-ClickHouse failure does not fall back to searching all GitHub PRs.
+with HTTP 502, and configuration or candidate-query failures with 503. PRs that
+GitHub returns 404 for are skipped and listed in `not_found_prs`; a batch where
+every PR returns 404 is a failure. A ClickHouse failure does not fall back to
+searching all GitHub PRs.
 
 The status workflow reuses the existing `DRCI_BOT_KEY` and `HUD_API_TOKEN`
 secrets for endpoint authentication. Coordinate removal of the retired deadline

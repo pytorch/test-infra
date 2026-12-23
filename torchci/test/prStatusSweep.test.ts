@@ -10,6 +10,7 @@ import * as prStatus from "lib/prStatus";
 import { PR_STATUS_START, renderPrStatusSection } from "lib/prStatus";
 import { refreshPrStatusComments } from "lib/prStatusSweep";
 import nock from "nock";
+import { Octokit } from "octokit";
 import { handleScope } from "./common";
 import { testOctokit } from "./utils";
 
@@ -79,7 +80,7 @@ test("an empty ClickHouse candidate list does not read GitHub or write comments"
   jest.mocked(clickhouse.queryClickhouseSaved).mockResolvedValue([]);
   const pullRead = jest.spyOn(reader.rest.pulls, "get");
   const update = jest.spyOn(drci, "upsertPrStatusSection");
-  expect(await refresh()).toEqual({ checked: 0, failed: [] });
+  expect(await refresh()).toEqual({ checked: 0, failed: [], notFound: [] });
   expect(clickhouse.queryClickhouseSaved).toHaveBeenCalledWith(
     "pr_status_sweep_candidates",
     {
@@ -149,11 +150,11 @@ test("recovers a quiet later phase after dismissal, preserves CI, and leaves ide
       })
       .reply(200, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
 
   scopes = [reads(pull(), reviews), commentRead(1, updated)];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
   expect(writerReads).not.toHaveBeenCalled();
   expect(writerPullReads).not.toHaveBeenCalled();
@@ -186,12 +187,12 @@ test("creates a missing bot comment with status and helpful links, then reuses i
       })
       .reply(201, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
   expect(readerWrites).not.toHaveBeenCalled();
 
   const retry = [reads(pr), commentRead(1, created)];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(retry);
 });
 
@@ -234,7 +235,7 @@ test("refreshes queued triaged status without reading response APIs", async () =
       })
       .reply(200, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
 });
 
@@ -250,7 +251,7 @@ test("includes drafts without polling reactions or timeline", async () => {
       })
       .reply(201, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
 });
 
@@ -281,12 +282,12 @@ test.each([false, true])(
         })
         .reply(200, {}),
     ];
-    expect(await refresh()).toEqual({ checked: 1, failed: [] });
+    expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
     handleScope(scopes);
 
     // No POST is allowed when there is no existing comment.
     const missing = [reads(pr), commentRead()];
-    expect(await refresh()).toEqual({ checked: 1, failed: [] });
+    expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
     handleScope(missing);
   }
 );
@@ -314,21 +315,21 @@ test("live label removal removes stale status while preserving CI", async () => 
       })
       .reply(200, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
 });
 
 test("does not create a comment for a PR outside the workflow", async () => {
   const pr = pull(1, { labels: [] });
   const scopes = [reads(pr), commentRead()];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   handleScope(scopes);
 });
 
 test("a stale ClickHouse candidate for a closed PR does not touch comments", async () => {
   const commentReads = jest.spyOn(drci, "getDrciComment");
   const scopes = [reads(pull(1, { state: "closed" }))];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   expect(commentReads).not.toHaveBeenCalled();
   handleScope(scopes);
 });
@@ -336,14 +337,18 @@ test("a stale ClickHouse candidate for a closed PR does not touch comments", asy
 test("checks live PR state even when a stale ClickHouse candidate has already lost its labels", async () => {
   const commentReads = jest.spyOn(drci, "getDrciComment");
   const scopes = [reads(pull(1, { labels: [], state: "closed" }))];
-  expect(await refresh()).toEqual({ checked: 1, failed: [] });
+  expect(await refresh()).toEqual({ checked: 1, failed: [], notFound: [] });
   expect(commentReads).not.toHaveBeenCalled();
   handleScope(scopes);
 });
 
-test.each(["reviews", "pull"])(
-  "preserves status on a failed %s read and still refreshes other PRs",
-  async (failedRead) => {
+test.each([
+  ["reviews", 500],
+  ["pull", 500],
+  ["pull", 403],
+])(
+  "preserves status on a failed %s read (%s) and still refreshes other PRs",
+  async (failedRead, status) => {
     jest
       .mocked(clickhouse.queryClickhouseSaved)
       .mockResolvedValue([{ number: 1 }, { number: 2 }]);
@@ -351,18 +356,106 @@ test.each(["reviews", "pull"])(
     const scopes = [
       api()
         .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
-        .reply(failedRead === "reviews" ? 500 : 200, [])
+        .reply(failedRead === "reviews" ? status : 200, [])
         .get(`/repos/${REPO}/pulls/1`)
-        .reply(failedRead === "pull" ? 500 : 200, pull()),
+        .times(2)
+        .reply(failedRead === "pull" ? status : 200, pull()),
       reads(pull(2)),
       commentRead(2),
       api().post(`/repos/${REPO}/issues/2/comments`).reply(201, {}),
     ];
-    expect(await refresh()).toEqual({ checked: 2, failed: [1] });
+    expect(await refresh()).toEqual({ checked: 2, failed: [1], notFound: [] });
     expect(updates).not.toHaveBeenCalled();
     handleScope(scopes);
   }
 );
+
+test.each([404, 200, 500])(
+  "skips a PR GitHub returns 404 for and still refreshes other PRs (reviews=%s)",
+  async (reviewsStatus) => {
+    jest
+      .mocked(clickhouse.queryClickhouseSaved)
+      .mockResolvedValue([{ number: 1 }, { number: 2 }]);
+    const upsert = jest.spyOn(drci, "upsertPrStatusSection");
+    const scopes = [
+      api()
+        .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
+        .reply(reviewsStatus, [])
+        .get(`/repos/${REPO}/pulls/1`)
+        .times(2)
+        .reply(404, { message: "Not Found" }),
+      reads(pull(2)),
+      commentRead(2),
+      api().post(`/repos/${REPO}/issues/2/comments`).reply(201, {}),
+    ];
+    expect(await refresh()).toEqual({ checked: 2, failed: [], notFound: [1] });
+    expect(upsert.mock.calls.map((call) => call[3])).toEqual([2]);
+    handleScope(scopes);
+  }
+);
+
+test("a batch where every PR returns 404 is a failure", async () => {
+  jest
+    .mocked(clickhouse.queryClickhouseSaved)
+    .mockResolvedValue([{ number: 1 }, { number: 2 }]);
+  const scope = api()
+    .get(/\/pulls\/[12](\/reviews)?(\?|$)/)
+    .times(6)
+    .reply(404, { message: "Not Found" });
+  expect(await refresh()).toEqual({
+    checked: 2,
+    failed: [1, 2],
+    notFound: [],
+  });
+  handleScope(scope);
+});
+
+test("a 404 on reviews alone is still a failure", async () => {
+  // PR 2 keeps the all-404 rule from masking a wrong "missing" verdict on PR 1.
+  jest
+    .mocked(clickhouse.queryClickhouseSaved)
+    .mockResolvedValue([{ number: 1 }, { number: 2 }]);
+  const scopes = [
+    api()
+      .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
+      .reply(404, { message: "Not Found" })
+      .get(`/repos/${REPO}/pulls/1`)
+      .times(2)
+      .reply(200, pull()),
+    reads(pull(2)),
+    commentRead(2),
+    api().post(`/repos/${REPO}/issues/2/comments`).reply(201, {}),
+  ];
+  expect(await refresh()).toEqual({ checked: 2, failed: [1], notFound: [] });
+  handleScope(scopes);
+});
+
+test("the check for a missing PR does not repeat server error retries", async () => {
+  const retryingReader = new Octokit({ retry: { retryAfterBaseValue: 1 } });
+  const get = jest.spyOn(retryingReader.rest.pulls, "get");
+  const callOfEachRead: number[] = [];
+  const scope = api()
+    .persist()
+    .get(`/repos/${REPO}/pulls/1/reviews?per_page=100`)
+    .reply(200, [])
+    .get(`/repos/${REPO}/pulls/1`)
+    .reply(() => {
+      callOfEachRead.push(get.mock.calls.length);
+      return [500, {}];
+    });
+  expect(
+    await refreshPrStatusComments(
+      retryingReader,
+      writer,
+      "pytorch",
+      "pytorch",
+      NOW
+    )
+  ).toEqual({ checked: 1, failed: [1], notFound: [] });
+  // The first call reads and retries three times. The check reads once.
+  expect(callOfEachRead).toEqual([1, 1, 1, 1, 2]);
+  handleScope(scope);
+});
 
 test("isolates comment write errors and returns the affected PRs", async () => {
   jest
@@ -376,7 +469,7 @@ test("isolates comment write errors and returns the affected PRs", async () => {
     commentRead(2),
     api().post(`/repos/${REPO}/issues/2/comments`).reply(201, {}),
   ];
-  expect(await refresh()).toEqual({ checked: 2, failed: [1] });
+  expect(await refresh()).toEqual({ checked: 2, failed: [1], notFound: [] });
   handleScope(scopes);
 });
 
@@ -405,7 +498,7 @@ test("rotates a numeric, deduplicated batch across all results without saved sta
       "pytorch",
       run * 15 * 60 * 1000
     );
-    expect(result).toEqual({ checked: 100, failed: [] });
+    expect(result).toEqual({ checked: 100, failed: [], notFound: [] });
     const batch = stateRead.mock.calls.map((call) => call[3]);
     expect(batch).toEqual(
       [

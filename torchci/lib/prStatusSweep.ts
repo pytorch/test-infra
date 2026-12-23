@@ -20,6 +20,29 @@ const RUN_INTERVAL_MS = 15 * 60 * 1000;
 export interface PrStatusSweepResult {
   checked: number;
   failed: number[];
+  // PRs GitHub no longer serves, e.g. because the author's account is hidden.
+  // ClickHouse keeps them open: no webhook reports the removal.
+  notFound: number[];
+}
+
+async function isPrNotFound(
+  reader: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number
+): Promise<boolean> {
+  try {
+    await reader.rest.pulls.get({
+      owner,
+      repo,
+      pull_number: prNumber,
+      // The failed read already retried server errors. Octokit never retries 404.
+      request: { retries: 0 },
+    });
+    return false;
+  } catch (error) {
+    return (error as { status?: number }).status === 404;
+  }
 }
 
 // Recover missed webhooks, quiet later phases, and PRs with no Dr.CI comment.
@@ -53,6 +76,7 @@ export async function refreshPrStatusComments(
     MAX_PRS_PER_RUN
   );
   const failed = new Set<number>();
+  const notFound = new Set<number>();
   const limit = pLimit(5);
   await Promise.all(
     batch.map((pr) =>
@@ -69,7 +93,8 @@ export async function refreshPrStatusComments(
             PR_STATUS_LABELS
           );
           if (!state || state.reviewerLookupFailed) {
-            failed.add(pr.number);
+            const missing = await isPrNotFound(reader, owner, repo, pr.number);
+            (missing ? notFound : failed).add(pr.number);
             return;
           }
           if (state.pullRequest?.state === "closed") {
@@ -97,5 +122,14 @@ export async function refreshPrStatusComments(
       })
     )
   );
-  return { checked: batch.length, failed: [...failed].sort((a, b) => a - b) };
+  // A reader that lost access can get 404 for every PR. Report that as failure.
+  if (notFound.size === batch.length) {
+    notFound.forEach((number) => failed.add(number));
+    notFound.clear();
+  }
+  return {
+    checked: batch.length,
+    failed: [...failed].sort((a, b) => a - b),
+    notFound: [...notFound].sort((a, b) => a - b),
+  };
 }
