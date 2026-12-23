@@ -198,6 +198,42 @@ describe("growth URL", () => {
     ]);
   });
 
+  test("with bounds, only baseline days within them are written", () => {
+    const bounded = {
+      ...DEFAULTS,
+      bounds: { from: "2025-12-22", to: "2026-12-21" },
+    };
+    const query = resolveGrowthQuery(PATH);
+    // A day set out of them: brought to them, the other end kept.
+    expect(written({ ...query, from: "0026-10-05" }, bounded)).toEqual({
+      from: "2025-12-22",
+      to: "2026-11-25",
+    });
+    expect(written({ ...query, to: "2027-01-05" }, bounded)).toEqual({
+      from: "2026-10-29",
+      to: "2026-12-21",
+    });
+    // Wholly outside: dropped, so the default's; days within stay pinned.
+    expect(
+      written({ ...query, from: "0026-10-05", to: "0026-11-25" }, bounded)
+    ).toEqual({});
+    expect(
+      written({ ...query, from: "2026-11-05", to: "2026-11-15" }, bounded)
+    ).toEqual({ from: "2026-11-05", to: "2026-11-15" });
+    // One day set before an answer is in (no default): brought within them.
+    expect(
+      written(
+        { ...query, from: "0026-10-05" },
+        { ...bounded, owner: null, baseline: null }
+      )
+    ).toEqual({ from: "2025-12-22" });
+    // Without bounds (sameGrowthQuery), as they are.
+    expect(written({ ...query, from: "0026-10-05" }, DEFAULTS)).toEqual({
+      from: "0026-10-05",
+      to: "2026-11-25",
+    });
+  });
+
   test("two states are the same choices when their URLs are", () => {
     const a = resolveGrowthQuery({ range: "30", baseline: "gpu:2,cpu:1" });
     expect(
@@ -323,6 +359,59 @@ describe("growth URL", () => {
     await tick();
     expect(router.push).toHaveBeenCalledTimes(1);
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  test("one baseline end written while the other's write is in flight keeps both", async () => {
+    // Codex's repro: from typed, then to before the router settles.
+    const { router, finish } = stubRouter();
+    const write = growthUrlWriter(router as unknown as CostRouter);
+    write({ from: "2026-11-05" }, { defaults: DEFAULTS });
+    await tick();
+    write({ to: "2026-11-15" }, { defaults: DEFAULTS });
+    await tick();
+    expect(lastQuery(router.replace)).toEqual({
+      ...PATH,
+      from: "2026-11-05",
+      to: "2026-11-15",
+    });
+    // A day before the other end: the two put in order.
+    finish();
+    await tick();
+    write({ to: "2026-11-01" }, { defaults: DEFAULTS });
+    await tick();
+    expect(lastQuery(router.replace)).toEqual({
+      ...PATH,
+      from: "2026-11-01",
+      to: "2026-11-05",
+    });
+  });
+
+  test("one baseline end written lands on the baseline drawn, not the URL's raw days", async () => {
+    // Codex's repro: days given backwards, drawn Oct 29 – Nov 25; To set
+    // to Nov 15 keeps Oct 29.
+    const bounded = {
+      ...DEFAULTS,
+      bounds: { from: "2025-12-22", to: "2026-12-21" },
+    };
+    const backwards = stubRouter({ from: "2026-11-25", to: "2026-10-29" });
+    let write = growthUrlWriter(backwards.router as unknown as CostRouter);
+    write({ to: "2026-11-15" }, { defaults: bounded });
+    await tick();
+    expect(lastQuery(backwards.router.replace)).toEqual({
+      ...PATH,
+      from: "2026-10-29",
+      to: "2026-11-15",
+    });
+    // Wholly outside, drawn as the default: From is the default's.
+    const outside = stubRouter({ from: "0026-10-05", to: "0026-11-25" });
+    write = growthUrlWriter(outside.router as unknown as CostRouter);
+    write({ to: "2026-11-15" }, { defaults: bounded });
+    await tick();
+    expect(lastQuery(outside.router.replace)).toEqual({
+      ...PATH,
+      from: "2026-10-29",
+      to: "2026-11-15",
+    });
   });
 
   test("baseline days on the default's stay put when Show moves it, until Reset", async () => {

@@ -5,10 +5,16 @@ import GrowthChart from "components/tests/cost/growth/GrowthChart";
 import GrowthControls from "components/tests/cost/growth/GrowthControls";
 import GrowthDaily from "components/tests/cost/growth/GrowthDaily";
 import GrowthReadout from "components/tests/cost/growth/GrowthReadout";
-import type { DayRange } from "lib/api/tests/cost/contracts";
+import {
+  type Day,
+  type DayRange,
+  todayUtc,
+} from "lib/api/tests/cost/contracts";
 import type { CostTrend } from "lib/api/tests/cost/types";
 import type { CapacityBucket } from "lib/tests/cost/capacity";
 import {
+  baselineBounds,
+  boundRange,
   defaultBaseline,
   defaultOwner,
   growthCalendar,
@@ -102,20 +108,36 @@ export default function GrowthPanel({
     () => (calendar === null ? null : shownDays(calendar, drawnWith.range)),
     [calendar, drawnWith.range]
   );
-  const fallback = useMemo(
+  // The default baseline of the URL's Show, which the controls and every
+  // write follow (none while a kept answer lacks its days: a day typed
+  // then would pair with a default the URL's answer may not keep), and of
+  // the days a kept answer is drawn over; and the days a baseline may
+  // take, today's before an answer is in.
+  const fallback = useMemo(() => {
+    if (calendar === null) return null;
+    const want = shownDays(calendar, query.range).range;
+    return stale && calendar.start > want.from
+      ? null
+      : defaultBaseline(calendar, want);
+  }, [calendar, query.range, stale]);
+  const keptFallback = useMemo(
     () =>
       calendar === null || shown === null
         ? null
         : defaultBaseline(calendar, shown.range),
     [calendar, shown]
   );
+  const bounds = useMemo(
+    () => baselineBounds(calendar?.end ?? todayUtc()),
+    [calendar]
+  );
   const defaults: GrowthDefaults = useMemo(
-    () => ({ owner: defaultOwner(owners), baseline: fallback }),
-    [owners, fallback]
+    () => ({ owner: defaultOwner(owners), baseline: fallback, bounds }),
+    [owners, fallback, bounds]
   );
   const asked = useMemo(
-    () => resolveBaseline({ from: query.from, to: query.to }, fallback),
-    [query.from, query.to, fallback]
+    () => resolveBaseline({ from: query.from, to: query.to }, fallback, bounds),
+    [query.from, query.to, fallback, bounds]
   );
   const askedKey = asked === null ? "" : `${asked.from}..${asked.to}`;
 
@@ -137,8 +159,13 @@ export default function GrowthPanel({
   // The committed baseline and X (the URL's, or the kept answer's), and
   // what is drawn: a gesture's while one moves.
   const kept = useMemo(
-    () => resolveBaseline({ from: drawnWith.from, to: drawnWith.to }, fallback),
-    [drawnWith.from, drawnWith.to, fallback]
+    () =>
+      resolveBaseline(
+        { from: drawnWith.from, to: drawnWith.to },
+        keptFallback,
+        bounds
+      ),
+    [drawnWith.from, drawnWith.to, keptFallback, bounds]
   );
   const settledBaseline = stale ? kept : asked;
   const settledPct = stale ? drawnWith.growth : query.growth;
@@ -214,6 +241,16 @@ export default function GrowthPanel({
         ? { from: range.from, to: range.to }
         : { from: range.to, to: range.from }
     );
+  // A day typed for one end: that end alone is written, so the writer
+  // lays it over a write still in flight, and growthUrlParams orders and
+  // bounds the two. Nothing is written when the range would stay as it is:
+  // a day put back, or one bounded to the day there.
+  const setBaselineDay = (side: "from" | "to", day: Day) => {
+    if (asked === null) return;
+    const next = boundRange({ ...asked, [side]: day }, bounds);
+    if (next === null || `${next.from}..${next.to}` === askedKey) return;
+    write({ [side]: day });
+  };
   const moveBaseline = (range: DayRange) => {
     liveRef.current = range;
     setLiveBaseline(range);
@@ -238,7 +275,6 @@ export default function GrowthPanel({
       if (!stale) act(...args);
     };
 
-  const days = calendar?.days ?? [];
   return (
     <CostFrame title="Growth" description={DESCRIPTION} loading={loading}>
       <Stack spacing={1.75}>
@@ -248,12 +284,12 @@ export default function GrowthPanel({
           onOwner={(next) => write({ owner: next }, true)}
           window={query.window}
           onWindow={(next) => write({ window: next })}
-          first={days[0] ?? null}
-          last={days[days.length - 1] ?? null}
+          bounds={bounds}
           baseline={baseline}
           defaultBaseline={fallback}
           pinned={query.from !== null || query.to !== null}
           onBaseline={setBaseline}
+          onBaselineDay={setBaselineDay}
           growthPct={growthPct}
           onGrowthMove={setLiveGrowth}
           onGrowth={keepGrowth}

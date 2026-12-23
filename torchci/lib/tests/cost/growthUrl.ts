@@ -3,6 +3,7 @@ import type { Day, DayRange } from "lib/api/tests/cost/contracts";
 import { decodePageQuery } from "lib/api/tests/pages/parameters";
 import { CAPACITY_BUCKETS, type CapacityBucket } from "lib/tests/cost/capacity";
 import {
+  boundRange,
   DEFAULT_GROWTH_PCT,
   DEFAULT_GROWTH_RANGE,
   DEFAULT_GROWTH_WINDOW,
@@ -13,6 +14,7 @@ import {
   isGrowthRange,
   isGrowthWindow,
   MAX_GROWTH_PCT,
+  resolveBaseline,
 } from "lib/tests/cost/growth";
 import type { CostRouter } from "lib/tests/cost/urlState";
 import { mergedUrlQuery, type UrlQuery } from "lib/tests/url";
@@ -185,10 +187,12 @@ export const DEFAULT_GROWTH_QUERY: GrowthQuery = {
 
 // The defaults the answer sets (growth.ts defaultOwner, defaultBaseline):
 // the owner typed baselines are written with when none is named, and a
-// baseline day set's other.
+// baseline day set's other; and the days a baseline may take
+// (baselineBounds), when known.
 export interface GrowthDefaults {
   owner: string | null;
   baseline: DayRange | null;
+  bounds?: DayRange | null;
 }
 
 function isDay(text: string | undefined): text is Day {
@@ -264,7 +268,10 @@ export function resolveGrowthQuery(url: UrlQuery): GrowthQuery {
 // written; with typed baselines and none named, the default's is. A
 // baseline day set is written with the other (the default's when unset), in
 // order, both kept until Reset clears them: the default baseline is no
-// days, so it moves with Show.
+// days, so it moves with Show. With bounds, only their days within them are
+// written, and none when wholly outside (drawn as the default); a day set
+// without the default's other (before an answer is in) is brought within
+// them.
 export function growthUrlParams(
   query: GrowthQuery,
   defaults?: GrowthDefaults
@@ -274,6 +281,20 @@ export function growthUrlParams(
   let from = query.from ?? fallback?.from ?? null;
   let to = query.to ?? fallback?.to ?? null;
   if (from !== null && to !== null && from > to) [from, to] = [to, from];
+  const bounds = defaults?.bounds ?? null;
+  if (from !== null && to !== null && bounds !== null) {
+    const kept = boundRange({ from, to }, bounds);
+    from = kept?.from ?? null;
+    to = kept?.to ?? null;
+  } else if (bounds !== null) {
+    const within = (d: Day | null): Day | null => {
+      if (d === null) return null;
+      if (d < bounds.from) return bounds.from;
+      return d > bounds.to ? bounds.to : d;
+    };
+    from = within(from);
+    to = within(to);
+  }
   const pinned = query.from !== null || query.to !== null;
   const buckets = bucketSet(query.buckets);
   const baselines = CAPACITY_BUCKETS.flatMap((b) => {
@@ -341,6 +362,20 @@ export function growthUrlWriter(router: CostRouter): GrowthUrlWriter {
     pending = null;
     const base = inFlight?.query ?? resolveGrowthQuery(router.query);
     const next = { ...base, ...patch };
+    // One baseline end set alone: the other is the one drawn (the URL's
+    // days in order and bounded, the default's when wholly outside), the
+    // day its field shows, never the URL's raw day.
+    if ((patch.from === undefined) !== (patch.to === undefined)) {
+      const drawn = resolveBaseline(
+        base,
+        defaults?.baseline ?? null,
+        defaults?.bounds
+      );
+      if (drawn !== null) {
+        if (patch.from === undefined) next.from = drawn.from;
+        else next.to = drawn.to;
+      }
+    }
     const ownerOf = (o: string | null) => o ?? defaults?.owner ?? null;
     if (
       patch.owner !== undefined &&

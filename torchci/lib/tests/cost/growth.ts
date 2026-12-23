@@ -100,10 +100,34 @@ export function growthFetchDays(
       back = Math.max(back, daysIn({ from: day, to: last }));
     }
   };
-  reach(ask.from);
-  reach(ask.to);
+  // The baseline as it is drawn (resolveBaseline): both days set, their
+  // days within the bounds, none when wholly outside (the default's, which
+  // the days shown hold); one set, it alone, brought within them.
+  const bounds = baselineBounds(end);
+  if (ask.from && ask.to) {
+    reach(boundRange({ from: ask.from, to: ask.to }, bounds)?.from);
+  } else {
+    const day = ask.from || ask.to;
+    if (day) reach(day < bounds.from ? bounds.from : day);
+  }
   if (ask.yearToDate) reach(`${ask.yearToDate.slice(0, 4)}-01-01`);
   return Math.min(MAX_TREND_DAYS, back + Math.max(1, ask.window) - 1);
+}
+
+// The days a baseline may take: the longest Show's (the last year through
+// yesterday), so the pill can always bring it into view.
+export function baselineBounds(end: Day): DayRange {
+  return shownRange(end, GROWTH_RANGES[GROWTH_RANGES.length - 1]);
+}
+
+// A range's days within the bounds, its ends put in order first; null when
+// it has none there.
+export function boundRange(range: DayRange, bounds: DayRange): DayRange | null {
+  const [a, b] =
+    range.from <= range.to ? [range.from, range.to] : [range.to, range.from];
+  const from = a < bounds.from ? bounds.from : a;
+  const to = b > bounds.to ? bounds.to : b;
+  return from <= to ? { from, to } : null;
 }
 
 // The smallest Show that holds a baseline's first day (so all of it), else
@@ -296,15 +320,19 @@ export function defaultBaseline(
   };
 }
 
-// The URL's from and to, each the default's when absent, in order.
+// The URL's from and to, each the default's when absent, in order; with
+// bounds (baselineBounds), only their days within them, the default when
+// none are.
 export function resolveBaseline(
   asked: { from: Day | null; to: Day | null },
-  fallback: DayRange | null
+  fallback: DayRange | null,
+  bounds?: DayRange | null
 ): DayRange | null {
   const from = asked.from ?? fallback?.from;
   const to = asked.to ?? fallback?.to;
   if (from === undefined || to === undefined) return null;
-  return from <= to ? { from, to } : { from: to, to: from };
+  const range = from <= to ? { from, to } : { from: to, to: from };
+  return bounds ? boundRange(range, bounds) ?? fallback : range;
 }
 
 // One runner label of an owner: its capacity (source "unmapped" when the

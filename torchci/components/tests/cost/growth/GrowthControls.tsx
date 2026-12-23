@@ -45,15 +45,16 @@ export interface GrowthControlsProps {
   onOwner: (_owner: string) => void;
   window: GrowthWindow;
   onWindow: (_window: GrowthWindow) => void;
-  // The calendar's first and last days: the dates the baseline can take.
-  first: Day | null;
-  last: Day | null;
+  // The days the baseline may take (growth.ts baselineBounds).
+  bounds: DayRange;
   baseline: DayRange | null;
   // The default baseline, and whether the URL sets the baseline's days:
   // Reset, back to the default, is pressed only then.
   defaultBaseline: DayRange | null;
   pinned: boolean;
   onBaseline: (_range: DayRange | null) => void;
+  // A day typed for one end of the baseline.
+  onBaselineDay: (_side: "from" | "to", _day: Day) => void;
   growthPct: number;
   // The slider as it moves (shown, not written), and a value to keep.
   onGrowthMove: (_pct: number) => void;
@@ -238,51 +239,32 @@ function WindowField({
 }
 
 function BaselineField({
-  first,
-  last,
+  bounds,
   baseline,
   defaultBaseline,
   pinned,
   onBaseline,
+  onBaselineDay,
 }: GrowthControlsProps) {
   const theme = useTheme();
-  const dateSx = {
-    fontSize: 14,
-    backgroundColor: "transparent",
-    width: 128,
-    fontVariantNumeric: "tabular-nums",
-    "& input": { colorScheme: theme.palette.mode, py: 0.5 },
-  } as const;
-  const take = (side: "from" | "to", text: string) => {
-    if (!DAY.test(text) || baseline === null) return;
-    onBaseline({ ...baseline, [side]: text });
-  };
   return (
     <ControlField label="Baseline range">
-      <InputBase
-        type="date"
-        value={baseline?.from ?? ""}
-        onChange={(e) => take("from", e.target.value)}
-        inputProps={{
-          min: first ?? undefined,
-          max: last ?? undefined,
-          "aria-label": "Baseline from",
-        }}
-        sx={dateSx}
+      <DateField
+        label="Baseline from"
+        value={baseline?.from ?? null}
+        disabled={baseline === null}
+        bounds={bounds}
+        onDay={(day) => onBaselineDay("from", day)}
       />
       <Box component="span" sx={{ color: "text.secondary" }}>
         –
       </Box>
-      <InputBase
-        type="date"
-        value={baseline?.to ?? ""}
-        onChange={(e) => take("to", e.target.value)}
-        inputProps={{
-          min: first ?? undefined,
-          max: last ?? undefined,
-          "aria-label": "Baseline to",
-        }}
-        sx={dateSx}
+      <DateField
+        label="Baseline to"
+        value={baseline?.to ?? null}
+        disabled={baseline === null}
+        bounds={bounds}
+        onDay={(day) => onBaselineDay("to", day)}
       />
       <Box
         component="span"
@@ -316,6 +298,55 @@ function BaselineField({
         Reset
       </Button>
     </ControlField>
+  );
+}
+
+// One end of the baseline. A browser's date field reports a whole date at
+// nearly every key typed (the parts not yet retyped keep their old values)
+// and loses its place in what is typed when its value is replaced, so what
+// is typed is a draft, shown as it is and written once, a day other than
+// the value, when the field is left; Enter leaves it, Esc drops the draft.
+// Without a baseline (its default not yet known), there is none to edit.
+function DateField({
+  label,
+  value,
+  disabled,
+  bounds,
+  onDay,
+}: {
+  label: string;
+  value: Day | null;
+  disabled: boolean;
+  bounds: DayRange;
+  onDay: (_day: Day) => void;
+}) {
+  const theme = useTheme();
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    if (DAY.test(draft) && draft !== value) onDay(draft);
+  };
+  return (
+    <InputBase
+      type="date"
+      disabled={disabled}
+      value={draft ?? value ?? ""}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        else if (e.key === "Escape") setDraft(null);
+      }}
+      inputProps={{ min: bounds.from, max: bounds.to, "aria-label": label }}
+      sx={{
+        fontSize: 14,
+        backgroundColor: "transparent",
+        width: 128,
+        fontVariantNumeric: "tabular-nums",
+        "& input": { colorScheme: theme.palette.mode, py: 0.5 },
+      }}
+    />
   );
 }
 

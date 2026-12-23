@@ -16,6 +16,7 @@
 import {
   Autocomplete,
   Button,
+  InputBase,
   TextField,
   ToggleButtonGroup,
 } from "@mui/material";
@@ -59,9 +60,12 @@ jest.mock("@mui/material/Select", () => {
 });
 
 const TREND = CostTrendSchema.parse(TREND_JSON);
+// The days a baseline may take on growth_trend.json (today 2026-12-22).
+const BOUNDS = { from: "2025-12-22", to: "2026-12-21" };
 const DEFAULTS = {
   owner: "inductor",
   baseline: { from: "2026-10-29", to: "2026-11-25" },
+  bounds: BOUNDS,
 };
 
 function props(
@@ -283,10 +287,11 @@ describe("readout", () => {
   });
 
   test("a baseline reaching before the days the answer holds says the days pooled", () => {
-    const rows = readout(
-      markup(props({ from: "2025-11-01", to: "2026-11-25" }))
-    );
-    expect(rows[0][2]).toBe("34.61 h/commit · 28 of 390 d");
+    const rows = (from: string) =>
+      readout(markup(props({ from, to: "2026-11-25" })));
+    expect(rows("2025-12-22")[0][2]).toBe("34.61 h/commit · 28 of 339 d");
+    // Before the last year (a URL typed by hand): from its first day.
+    expect(rows("0026-10-05")[0][2]).toBe("34.61 h/commit · 28 of 339 d");
   });
 
   test("while the answer loads, a placeholder and no readout", () => {
@@ -573,6 +578,7 @@ describe("writes", () => {
         defaults: {
           owner: "inductor",
           baseline: { from: "2026-11-22", to: "2026-12-19" },
+          bounds: BOUNDS,
         },
         push: false,
       },
@@ -597,6 +603,137 @@ describe("writes", () => {
       { patch: { range: 30 }, defaults: DEFAULTS, push: false },
       { patch: { from: null, to: null }, defaults: DEFAULTS, push: false },
     ]);
+  });
+
+  // The baseline's date fields, and what a browser's date field reports as
+  // it is typed in.
+  const dateField = (r: ReturnType<typeof create>, end: "from" | "to") =>
+    r.root
+      .findAllByType(InputBase)
+      .find((n) => n.props.inputProps?.["aria-label"] === `Baseline ${end}`)!;
+  const type = (
+    r: ReturnType<typeof create>,
+    end: "from" | "to",
+    days: string[]
+  ) =>
+    days.forEach((value) =>
+      act(() => dateField(r, end).props.onChange({ target: { value } }))
+    );
+  const leave = (r: ReturnType<typeof create>, end: "from" | "to") =>
+    act(() => dateField(r, end).props.onBlur());
+
+  test("a day typed is written once, its end alone, when the field is left", () => {
+    const { renderer, writes } = mounted();
+    expect(dateField(renderer, "to").props.inputProps).toMatchObject({
+      min: BOUNDS.from,
+      max: BOUNDS.to,
+    });
+    // Chrome's reports for 11/15/2026 typed over Nov 25.
+    type(renderer, "to", [
+      "2026-01-25",
+      "2026-11-25",
+      "2026-11-01",
+      "2026-11-15",
+      "0002-11-15",
+      "0020-11-15",
+      "0202-11-15",
+      "2026-11-15",
+    ]);
+    expect(writes).toEqual([]);
+    expect(dateField(renderer, "to").props.value).toBe("2026-11-15");
+    leave(renderer, "to");
+    expect(writes).toEqual([
+      { patch: { to: "2026-11-15" }, defaults: DEFAULTS, push: false },
+    ]);
+    // Left again with nothing typed: nothing more.
+    leave(renderer, "to");
+    expect(writes).toHaveLength(1);
+  });
+
+  test("Enter leaves the field; Esc, a part cleared or a day put back writes nothing", () => {
+    const { renderer, writes } = mounted();
+    const blur = jest.fn();
+    act(() =>
+      dateField(renderer, "from").props.onKeyDown({
+        key: "Enter",
+        target: { blur },
+      })
+    );
+    expect(blur).toHaveBeenCalledTimes(1);
+    type(renderer, "from", ["2026-11-05"]);
+    act(() => dateField(renderer, "from").props.onKeyDown({ key: "Escape" }));
+    expect(dateField(renderer, "from").props.value).toBe("2026-10-29");
+    leave(renderer, "from");
+    type(renderer, "from", [""]);
+    expect(dateField(renderer, "from").props.value).toBe("");
+    leave(renderer, "from");
+    expect(dateField(renderer, "from").props.value).toBe("2026-10-29");
+    type(renderer, "from", ["2026-11-05", "2026-10-29"]);
+    leave(renderer, "from");
+    expect(writes).toEqual([]);
+  });
+
+  test("a day beyond the bounds is written unless bounded to the day there", () => {
+    const { renderer, writes } = mounted();
+    type(renderer, "to", ["2027-01-05"]);
+    leave(renderer, "to");
+    expect(writes).toEqual([
+      { patch: { to: "2027-01-05" }, defaults: DEFAULTS, push: false },
+    ]);
+    const atEnd = mounted({ from: "2026-10-29", to: "2026-12-21" });
+    type(atEnd.renderer, "to", ["2027-01-05"]);
+    leave(atEnd.renderer, "to");
+    type(atEnd.renderer, "from", ["2026-12-30"]);
+    leave(atEnd.renderer, "from");
+    expect(atEnd.writes).toEqual([
+      {
+        patch: { from: "2026-12-30" },
+        defaults: DEFAULTS,
+        push: false,
+      },
+    ]);
+  });
+
+  test("while a kept answer for another Show is drawn, a typed day pairs with the URL's Show's default", () => {
+    // Show 90 to 30 pending: the 90 days' answer still drawn.
+    const { renderer, writes } = mountedWith({
+      ...props({ range: 30 }),
+      answerQuery: { ...DEFAULT_GROWTH_QUERY, range: 90 },
+    });
+    const thirty = { from: "2026-11-22", to: "2026-12-19" };
+    expect(dateField(renderer, "from").props.value).toBe(thirty.from);
+    type(renderer, "to", ["2026-12-10"]);
+    leave(renderer, "to");
+    expect(writes).toEqual([
+      {
+        patch: { to: "2026-12-10" },
+        defaults: { ...DEFAULTS, baseline: thirty },
+        push: false,
+      },
+    ]);
+  });
+
+  test("while a kept answer lacks the URL's Show's days, its baseline waits for them", () => {
+    // Show 30 to 90 pending: the 30 days' answer can't say the 90's
+    // default, so there's no baseline to type over yet.
+    const { renderer, writes } = mountedWith({
+      ...props({ range: 90 }),
+      answer: lastDays(34),
+      answerQuery: { ...DEFAULT_GROWTH_QUERY, range: 30 },
+    });
+    expect(dateField(renderer, "to").props.disabled).toBe(true);
+    expect(dateField(renderer, "to").props.value).toBe("");
+    type(renderer, "to", ["2026-11-15"]);
+    leave(renderer, "to");
+    expect(writes).toEqual([]);
+    // Both days in the URL: nothing to wait for.
+    const pinned = mountedWith({
+      ...props({ range: 90, from: "2026-11-01", to: "2026-11-25" }),
+      answer: lastDays(34),
+      answerQuery: { ...DEFAULT_GROWTH_QUERY, range: 30 },
+    });
+    expect(dateField(pinned.renderer, "to").props.disabled).toBe(false);
+    expect(dateField(pinned.renderer, "from").props.value).toBe("2026-11-01");
   });
 
   test("the picker keeps an owner without hours here, listed last", () => {

@@ -12,8 +12,10 @@ import { addDays, type Day } from "lib/api/tests/cost/contracts";
 import { type CostTrend, CostTrendSchema } from "lib/api/tests/cost/types";
 import { capacityOf, UNMAPPED } from "lib/tests/cost/capacity";
 import {
+  baselineBounds,
   baselinePlace,
   baselineShortcuts,
+  boundRange,
   type BucketGrowth,
   closedFrom,
   defaultBaseline,
@@ -464,7 +466,58 @@ describe("the days shown", () => {
     expect(growthFetchDays(END, { ...ask, yearToDate: "2026-12-21" })).toBe(
       359
     );
-    expect(growthFetchDays(END, { ...ask, from: "2025-06-01" })).toBe(400);
+    // A baseline before the last year reaches back to its first day only.
+    expect(growthFetchDays(END, { ...ask, from: "2025-06-01" })).toBe(369);
+    // Both days set before it: drawn as the default, so the days shown.
+    expect(
+      growthFetchDays(END, {
+        range: 30,
+        window: 5,
+        from: "0026-10-05",
+        to: "0026-11-25",
+      })
+    ).toBe(34);
+    expect(
+      growthFetchDays(END, { ...ask, from: "0026-10-05", to: "2026-11-25" })
+    ).toBe(369);
+  });
+
+  test("a baseline's days: the last year through yesterday, in order", () => {
+    const bounds = baselineBounds(END);
+    expect(bounds).toEqual({ from: "2025-12-22", to: "2026-12-21" });
+    expect(
+      boundRange({ from: "2026-11-25", to: "2026-10-29" }, bounds)
+    ).toEqual({ from: "2026-10-29", to: "2026-11-25" });
+    expect(
+      boundRange({ from: "0026-10-05", to: "2027-01-05" }, bounds)
+    ).toEqual(bounds);
+    expect(
+      boundRange({ from: "0026-10-05", to: "0026-11-25" }, bounds)
+    ).toBeNull();
+    expect(
+      boundRange({ from: "2027-01-01", to: "2027-01-05" }, bounds)
+    ).toBeNull();
+    // Bounded, the URL's days; wholly outside, the default.
+    expect(
+      resolveBaseline(
+        { from: "0026-10-05", to: "2026-11-25" },
+        BASELINE,
+        bounds
+      )
+    ).toEqual({ from: "2025-12-22", to: "2026-11-25" });
+    expect(
+      resolveBaseline(
+        { from: "0026-10-05", to: "0026-11-25" },
+        BASELINE,
+        bounds
+      )
+    ).toEqual(BASELINE);
+    expect(
+      resolveBaseline({ from: null, to: "2027-01-05" }, BASELINE, bounds)
+    ).toEqual({ from: BASELINE.from, to: "2026-12-21" });
+    expect(
+      resolveBaseline({ from: "0026-10-05", to: "0026-11-25" }, null, bounds)
+    ).toBeNull();
   });
 
   test("on January 2, with January 1 filling, Year to date asks for the year before", () => {
