@@ -1,0 +1,4 @@
+runner:
+  name: l-cpu-8
+  instance_type: r7a.2xlarge
+  gpu: 0

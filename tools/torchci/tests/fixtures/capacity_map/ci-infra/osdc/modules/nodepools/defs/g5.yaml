@@ -1,0 +1,6 @@
+fleet:
+  name: g5
+  gpu: true
+  instances:
+    - type: g5.4xlarge
+    - type: g5.12xlarge

@@ -1,0 +1,10 @@
+# Several fleets in one file.
+fleets:
+  - name: g6
+    gpu: true
+    instances:
+      - type: g6.4xlarge
+  - name: g6-large
+    gpu: true
+    instances:
+      - type: g6.48xlarge

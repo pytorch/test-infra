@@ -1,0 +1,183 @@
+{
+  "map": {
+    "version": 2,
+    "source": {
+      "ci_infra_sha": "fixture"
+    },
+    "prefixes": {
+      "osdc": [
+        "c-mt-",
+        "d-mt-",
+        "lf-",
+        "mt-"
+      ],
+      "scale_config": [
+        "c.",
+        "lf.",
+        "lf.c."
+      ]
+    },
+    "labels": {
+      "c-mt-l-b200-2": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-b200: p6-b200.48xlarge, reserved capacity"
+      },
+      "c-mt-l-cpu-8": {
+        "bucket": "elastic_cpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: r7a.2xlarge, no GPU"
+      },
+      "c-mt-l-gpu-1": {
+        "bucket": "elastic_gpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: g5.4xlarge, 1 GPU"
+      },
+      "c-mt-l-h100": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-h100: p5.48xlarge, reserved capacity"
+      },
+      "c.linux.2xlarge": {
+        "bucket": "elastic_cpu",
+        "source": "scale_config",
+        "reason": "canary-scale-config.yml: c5.2xlarge"
+      },
+      "d-mt-l-b200-2": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-b200: p6-b200.48xlarge, reserved capacity"
+      },
+      "d-mt-l-cpu-8": {
+        "bucket": "elastic_cpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: r7a.2xlarge, no GPU"
+      },
+      "d-mt-l-gpu-1": {
+        "bucket": "elastic_gpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: g5.4xlarge, 1 GPU"
+      },
+      "d-mt-l-h100": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-h100: p5.48xlarge, reserved capacity"
+      },
+      "lf-l-b200-2": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-b200: p6-b200.48xlarge, reserved capacity"
+      },
+      "lf-l-cpu-8": {
+        "bucket": "elastic_cpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: r7a.2xlarge, no GPU"
+      },
+      "lf-l-gpu-1": {
+        "bucket": "elastic_gpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: g5.4xlarge, 1 GPU"
+      },
+      "lf-l-h100": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-h100: p5.48xlarge, reserved capacity"
+      },
+      "lf.c.linux.16xlarge.nvidia.gpu": {
+        "bucket": "elastic_gpu",
+        "source": "scale_config",
+        "reason": "lf-canary-scale-config.yml: g3.16xlarge"
+      },
+      "lf.c.linux.2xlarge": {
+        "bucket": "elastic_cpu",
+        "source": "scale_config",
+        "reason": "lf-canary-scale-config.yml: c5.2xlarge"
+      },
+      "lf.linux.2xlarge": {
+        "bucket": "elastic_cpu",
+        "source": "scale_config",
+        "reason": "lf-scale-config.yml: c5.2xlarge"
+      },
+      "linux.2xlarge": {
+        "bucket": "elastic_cpu",
+        "source": "scale_config",
+        "reason": "scale-config.yml: c5.2xlarge"
+      },
+      "linux.g5.4xlarge.nvidia.gpu": {
+        "bucket": "elastic_gpu",
+        "source": "scale_config",
+        "reason": "scale-config.yml: g5.4xlarge"
+      },
+      "linux.p3.8xlarge.nvidia.gpu": {
+        "bucket": "elastic_gpu",
+        "source": "scale_config",
+        "reason": "scale-config.yml: p3.8xlarge"
+      },
+      "linux.s390x": {
+        "bucket": "fixed",
+        "source": "default",
+        "reason": "not in an OSDC or scale-config runner definition"
+      },
+      "mt-l-b200-2": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-b200: p6-b200.48xlarge, reserved capacity"
+      },
+      "mt-l-cpu-8": {
+        "bucket": "elastic_cpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: r7a.2xlarge, no GPU"
+      },
+      "mt-l-gpu-1": {
+        "bucket": "elastic_gpu",
+        "source": "osdc",
+        "reason": "OSDC arc-runners: g5.4xlarge, 1 GPU"
+      },
+      "mt-l-h100": {
+        "bucket": "fixed",
+        "source": "osdc_reserved",
+        "reason": "OSDC arc-runners-h100: p5.48xlarge, reserved capacity"
+      },
+      "windows.g4dn.xlarge": {
+        "bucket": "elastic_gpu",
+        "source": "scale_config",
+        "reason": "scale-config.yml: g4dn.xlarge"
+      }
+    }
+  },
+  "expect": {
+    "mt-l-gpu-1,self-hosted": {
+      "bucket": "elastic_gpu",
+      "source": "osdc",
+      "reason": "OSDC arc-runners: g5.4xlarge, 1 GPU"
+    },
+    "self-hosted,linux.s390x": {
+      "bucket": "fixed",
+      "source": "default",
+      "reason": "not in an OSDC or scale-config runner definition"
+    },
+    "lf.c.linux.16xlarge.nvidia.gpu,self-hosted": {
+      "bucket": "elastic_gpu",
+      "source": "scale_config",
+      "reason": "lf-canary-scale-config.yml: g3.16xlarge"
+    },
+    "mt-l-gpu-1,mt-l-cpu-8": {
+      "bucket": "fixed",
+      "source": "unmapped"
+    },
+    "self-hosted": {
+      "bucket": "fixed",
+      "source": "unmapped"
+    },
+    "c.linux.p3.8xlarge.nvidia.gpu": {
+      "bucket": "elastic_gpu",
+      "source": "scale_config",
+      "reason": "scale-config.yml: p3.8xlarge"
+    },
+    "self-hosted,lf.c.linux.g5.4xlarge.nvidia.gpu": {
+      "bucket": "elastic_gpu",
+      "source": "scale_config",
+      "reason": "scale-config.yml: g5.4xlarge"
+    }
+  }
+}

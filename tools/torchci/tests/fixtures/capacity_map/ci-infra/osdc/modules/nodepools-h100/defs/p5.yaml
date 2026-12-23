@@ -1,0 +1,4 @@
+nodepool:
+  name: p5-48xlarge
+  instance_type: p5.48xlarge
+  capacity_type: reserved

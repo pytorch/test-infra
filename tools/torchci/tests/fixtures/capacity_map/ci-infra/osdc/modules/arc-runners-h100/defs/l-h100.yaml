@@ -1,0 +1,4 @@
+runner:
+  name: l-h100
+  instance_type: p5.48xlarge
+  gpu: 1
