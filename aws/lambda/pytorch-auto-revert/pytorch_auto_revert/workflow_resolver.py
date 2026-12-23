@@ -244,11 +244,11 @@ class WorkflowResolver:
         if not isinstance(name, str) or not name.strip():
             return
         ref = WorkflowRef(display_name=name.strip(), file_name=file_name)
-        self._known_names[path] = ref.display_name
         self._by_file[file_name] = ref
         self._by_path[path] = ref
         self._by_display.pop(path, None)
-        self._add_display_name(self._by_display, ref)
+        if self._add_display_name(self._by_display, ref):
+            self._known_names[path] = ref.display_name
 
     def get_input_support(self, workflow_name: str) -> WorkflowInputSupport:
         """Check if workflow supports filtering inputs by parsing its YAML.

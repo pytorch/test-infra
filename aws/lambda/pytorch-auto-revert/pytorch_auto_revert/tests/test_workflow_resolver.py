@@ -364,6 +364,18 @@ class TestPathNamedWorkflows(unittest.TestCase):
         self.assertIn("Duplicate workflow display name 'trunk'", logs.output[0])
         self.assertEqual(resolver.resolve("trunk").file_name, "trunk.yml")
 
+    def test_recovered_duplicate_name_does_not_take_over_on_refresh(self):
+        self.workflows = [_listed("copy.yml"), _listed("trunk.yml", "trunk")]
+        self.files = {"copy.yml": "name: trunk"}
+        resolver = self._resolver()
+        self.assertEqual(resolver.require("copy.yml").display_name, "trunk")
+
+        self._pass_cooldown()
+        self.assertIsNone(resolver.resolve("nonexistent"))
+        self.assertEqual(self.repo.get_workflows.call_count, 2)
+        for name in ("trunk", "trunk.yml"):
+            self.assertEqual(resolver.require(name).file_name, "trunk.yml")
+
     def test_miss_refreshes_the_list_once_per_cooldown(self):
         resolver = self._resolver()
         self.workflows = [_listed("new.yml", "new")]
