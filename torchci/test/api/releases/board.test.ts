@@ -268,6 +268,7 @@ describe("buildBoard", () => {
       docs: "https://docs.pytorch.org/docs/2.16/",
       hud: "https://hud.pytorch.org/hud/pytorch/pytorch/release%2F2.16/1?per_page=50",
       artifacts: "https://hud.pytorch.org/release/2.16.0/artifacts",
+      crcr: "https://hud.pytorch.org/release/2.16.0/crcr",
     });
   });
 

@@ -528,6 +528,7 @@ export function buildBoard(
         config.branch
       )}/1?per_page=50`,
       artifacts: `${hudOrigin()}/release/${config.release}/artifacts`,
+      crcr: `${hudOrigin()}/release/${config.release}/crcr`,
     },
     stats: {
       done,
