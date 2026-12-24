@@ -33,6 +33,7 @@ import {
 } from "lib/api/tests/cost/contracts";
 import type { CostTrend, RunnerHours } from "lib/api/tests/cost/types";
 import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
+import { hasBackendBreakdown } from "lib/tests/cost/backend";
 import {
   costApiUrl,
   costChoices,
@@ -58,8 +59,13 @@ import { useCostUrl } from "lib/tests/cost/urlState";
 import { useCostTrend, useRunnerHours } from "lib/tests/cost/useCost";
 import { useSettled } from "lib/tests/cost/useSettled";
 import { useApiResource } from "lib/tests/useApiResource";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+const BackendTrends = dynamic(
+  () => import("components/tests/cost/trends/BackendTrends")
+);
 
 // The days an answer covers as the workflows card says them: "Nov 3",
 // "Nov 16 – 22", and how many have data when not all of them do.
@@ -391,6 +397,13 @@ export default function Page() {
           dates={datesOf(answer)}
           onScopeChange={setWorkflows}
           defaultOpen={false}
+        />
+      )}
+      {hasBackendBreakdown(repo) && (
+        <BackendTrends
+          repo={repo}
+          workflows={workflows}
+          scope={workflowScope ?? "all workflows"}
         />
       )}
     </PageColumn>
