@@ -46,7 +46,17 @@ LINK_PLACEHOLDERS = {
     "tracker_issue_url",
     "validation_issue",
     "validation_issue_url",
+    "release_notes_issue",
+    "release_notes_issue_url",
+    "google_colab_issue",
+    "google_colab_issue_url",
 }
+ISSUE_LINK_KINDS = (
+    "tracker_issue",
+    "validation_issue",
+    "release_notes_issue",
+    "google_colab_issue",
+)
 
 
 def latest_states(release: str) -> Dict[Tuple[str, str], str]:
@@ -152,7 +162,9 @@ def render(template: str, values: Dict[str, Any]) -> Optional[str]:
     return PLACEHOLDER.sub(lambda match: str(values[match.group(1)]), template)
 
 
-def link_values(links: Dict[str, Any]) -> Dict[str, Any]:
+def link_values(
+    links: Dict[str, Any], issue_repositories: Optional[Dict[str, str]] = None
+) -> Dict[str, Any]:
     """The discovery fields accepted in URL-check templates.
 
     Discoveries are objects. Release-file overrides may also be numbers, HTTPS
@@ -160,14 +172,15 @@ def link_values(links: Dict[str, Any]) -> Dict[str, Any]:
     template value, but does not identify a link URL.
     """
     values = {}
-    for kind in ("milestone", "tracker_issue", "validation_issue"):
+    for kind in ("milestone", *ISSUE_LINK_KINDS):
         link = links.get(kind)
         if isinstance(link, dict):
             value, url = link["number"], link["url"]
         elif isinstance(link, int) and not isinstance(link, bool):
             value = link
             path = "milestone" if kind == "milestone" else "issues"
-            url = f"https://github.com/pytorch/pytorch/{path}/{link}"
+            repo = (issue_repositories or {}).get(kind, "pytorch/pytorch")
+            url = f"https://github.com/{repo}/{path}/{link}"
         elif isinstance(link, str) and link.startswith("https://"):
             url = link
             tail = link.rsplit("/", 1)[-1]
@@ -260,7 +273,13 @@ def step_rows(
             if needed & LINK_PLACEHOLDERS:
                 if found_links is None:
                     try:
-                        found_links = link_values(find_links(config))
+                        issue_repositories = {
+                            kind: config["discovery"][kind]["repo"]
+                            for kind in ISSUE_LINK_KINDS
+                        }
+                        found_links = link_values(
+                            find_links(config), issue_repositories
+                        )
                     except Exception as error:
                         print(
                             f"::warning::{release} step {step['id']}: "

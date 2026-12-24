@@ -13,8 +13,9 @@ Run from tools/:
     python3 -m torchci.release_portal_config --release 2.16.0 --print   # resolved JSON
     python3 -m torchci.release_portal_config --release 2.16.0 --discover  # find its GitHub objects
 
-The milestone, tracker issue, validation issue and release notes issue of a release are
-not written in its file: the rules under `discovery` in steps.yml find them (see discover_links).
+The milestone, tracker issue, validation issue, release notes issue and Google Colab issue of a
+release are not written in its file: the rules under `discovery` in steps.yml find them (see
+discover_links).
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 import yaml
 
@@ -51,9 +52,12 @@ TEMPLATE_VARIABLES = (
     "tracker_issue",
     "validation_issue",
     "release_notes_issue",
+    "google_colab_issue",
     "milestone",
     "tracker_issue_url",
     "validation_issue_url",
+    "release_notes_issue_url",
+    "google_colab_issue_url",
     "triton_version",
 )
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
@@ -65,7 +69,7 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "url_exists": {"required": {"url"}, "optional": {"contains"}},
     "github_issue_state": {
         "required": {"repo", "issue", "expect"},
-        "optional": set(),
+        "optional": {"after_release_tag"},
     },
     "milestone_outstanding_items": {
         "required": {"repo", "milestone", "max_outstanding"},
@@ -168,7 +172,12 @@ STEP_FIELDS = {
 REQUIRED_STEP_FIELDS = ("id", "phase", "name", "tier", "owner", "check")
 RUNBOOK_KEYS = ("script", "skill", "url")
 
-ISSUE_KINDS = ("tracker_issue", "validation_issue", "release_notes_issue")
+ISSUE_KINDS = (
+    "tracker_issue",
+    "validation_issue",
+    "release_notes_issue",
+    "google_colab_issue",
+)
 DISCOVERY_KINDS = ("milestone", *ISSUE_KINDS)
 LINK_KEYS = DISCOVERY_KINDS
 DISCOVERY_VARIABLES = ("version", "minor")
@@ -281,6 +290,12 @@ def _check_errors(where: str, check: Any) -> List[str]:
             )
     elif ctype == "github_issue_state":
         one_of("expect", ISSUE_EXPECT)
+        if "after_release_tag" in check and not isinstance(
+            check["after_release_tag"], bool
+        ):
+            errors.append(
+                f"{where}: check github_issue_state `after_release_tag` must be true or false"
+            )
     elif ctype == "github_ref_exists":
         one_of("kind", REF_KINDS)
         repos = check.get("repos")
@@ -1054,12 +1069,18 @@ def _link(found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 
 def discover_issue_links(
-    resolved: Dict[str, Any], search=search_issues
+    resolved: Dict[str, Any],
+    search=search_issues,
+    kinds: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """The issue links (tracker, validation, release notes) for a resolved release."""
+    """The requested issue links for a resolved release.
+
+    With no `kinds`, discover every issue link used by the release. Callers that only
+    need one issue can limit discovery to avoid querying unrelated repositories.
+    """
     version, release_type = resolved["release"], resolved["type"]
     found: Dict[str, Any] = {}
-    for kind in ISSUE_KINDS:
+    for kind in kinds or ISSUE_KINDS:
         link = resolved["links"][kind]
         if link is None:
             rule = resolved["discovery"][kind]

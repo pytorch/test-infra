@@ -984,6 +984,19 @@ def release_outcome(
     return None
 
 
+def pending_post_tag_information_steps(
+    config: Dict[str, Any], states: Dict[Tuple[str, str], str]
+) -> List[str]:
+    """Informational post-tag steps that still need an observation."""
+    return [
+        step["id"]
+        for step in config["steps"]
+        if step.get("informational")
+        and step["check"].get("after_release_tag")
+        and states.get((step["id"], "")) != "done"
+    ]
+
+
 def finished_releases(releases: Iterable[str]) -> Dict[str, str]:
     """
     The releases the release portal shows as over (release_outcome), which the daily
@@ -1000,13 +1013,20 @@ def finished_releases(releases: Iterable[str]) -> Dict[str, str]:
         if not (RELEASES_DIR / f"{release}.yml").exists():
             continue
         try:
-            outcome = release_outcome(
-                load_resolved(release), release_step_states(release)
-            )
+            config = load_resolved(release)
+            states = release_step_states(release)
+            outcome = release_outcome(config, states)
         except Exception as err:
             print(
                 f"::warning::{release}: cannot read its release portal state "
                 f"({err!r}), so it is scanned"
+            )
+            continue
+        pending = pending_post_tag_information_steps(config, states)
+        if outcome and outcome != "Cancelled" and pending:
+            print(
+                f"{release} is {outcome} on the release portal, but its post-tag "
+                f"informational step(s) {', '.join(pending)} still need observation: scanned"
             )
             continue
         if outcome:
@@ -2551,6 +2571,10 @@ def github_step_rows(
         ctype = check["type"]
         if ctype not in SIMPLE_GITHUB_STEP_CHECK_TYPES:
             continue
+        if check.get("after_release_tag") and not ref_exists(
+            "pytorch/pytorch", f"v{release}", "tag"
+        ):
+            continue
         step_rcs: List[Optional[str]] = []
         if step.get("rc_scoped") and rcs:
             step_rcs.extend(rcs)
@@ -2761,7 +2785,7 @@ def record_github_steps(
     tag_workflow_steps = [
         step for step in steps if step["check"]["type"] == "tag_workflow_run"
     ]
-    links: Optional[Dict[str, Any]] = None
+    links: Dict[str, Any] = {}
     issue_repo = config["discovery"]["tracker_issue"]["repo"]
 
     def issue_data(
@@ -2770,9 +2794,10 @@ def record_github_steps(
         nonlocal links
         number: Optional[int] = int(issue) if issue.isdigit() else None
         if number is None:
-            if links is None:
-                links = discover_issue_links(config)
-            number = _issue_number(links.get(issue.strip("{}")))
+            kind = issue.strip("{}")
+            if kind not in links:
+                links.update(discover_issue_links(config, kinds=(kind,)))
+            number = _issue_number(links.get(kind))
             if number is None:
                 return None
         return fetch_json(

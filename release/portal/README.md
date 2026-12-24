@@ -115,6 +115,9 @@ before steps 4.10 to 4.16 existed and removes them.
 informational is done, an `rc_scoped` one at the newest RC), the daily collectors
 (`github_analyze.py --in-flight`, `dev_discuss_scan.py`, `nightly_scan.py`, `crcr_scan.py`
 and `triton_scan.py`) skip the in-flight checks, whether or not its milestone is still open.
+An informational GitHub issue check with `after_release_tag: true` is the exception: it does
+not change the board outcome, but the GitHub collector keeps scanning the release until the
+issue has been observed.
 `dev_discuss_scan.py` keeps a release that has a config file in flight after its tag, for the
 GA announcement (4.7). The nightly collector continues checking an unfinished release-channel
 validation (steps 4.17 and 4.18) after the GA tag.
@@ -128,7 +131,7 @@ cannot read the state, scans the release as before.
 | --- | --- | --- |
 | `manual_link` | `what_to_check`, `link` | never observed; the board shows what to check and where |
 | `url_exists` | `url`, optional `contains` | the URL answers 200 and, when set, its body contains the rendered text |
-| `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`) | the issue is in that state; for `exists`, the issue was created, open or closed |
+| `github_issue_state` | `repo`, `issue`, `expect` (`open`, `closed` or `exists`), optional `after_release_tag` | the issue is in that state; for `exists`, the issue was created, open or closed; with `after_release_tag`, it is not checked until PyTorch's release tag exists |
 | `milestone_outstanding_items` | `repo`, `milestone`, `max_outstanding` | the milestone has at most `max_outstanding` outstanding items (below) |
 | `release_tracker_cherry_picks` | `repo`, `issue`, `branch`, `max_outstanding` | the release tracker has at most `max_outstanding` outstanding cherry-pick requests targeting `branch` (below) |
 | `issue_checklist` | `repo`, `issue`, `max_unchecked` | the issue has at most `max_unchecked` unchecked task-list checkboxes (below) |
@@ -160,11 +163,13 @@ validator, and a row here.
 `tools/analytics/github_analyze.py`, part of the daily in-flight scan. The tag, release,
 issue and `tag_workflow_run` steps of the latest shipped release of each release line are
 scanned too, since they finish on or after release day. A
-`github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}` or
-`{release_notes_issue}` finds the issue by the `discovery` rules below, in the step's
-`repo`; its evidence links to the issue, which is also where HUD takes the release's
-tracker and validation links from. `github_release_exists` uses the GitHub Releases API,
-so a bare tag does not satisfy the check.
+`github_issue_state` step whose `issue` is `{tracker_issue}`, `{validation_issue}`,
+`{release_notes_issue}` or `{google_colab_issue}` finds the issue by the `discovery`
+rules below, in the step's `repo`; its evidence links to the issue, which is also where
+HUD takes the release's tracker and validation links from. With
+`after_release_tag: true`, the collector does not look up the issue until
+`pytorch/pytorch` has the `v<version>` tag. `github_release_exists` uses the GitHub
+Releases API, so a bare tag does not satisfy the check.
 
 On release day, step 4.13 checks `create_release.yml` on the `v<version>` tag: the run of
 the tag push, which builds the source distributions, and the run that publishing the GitHub
@@ -183,6 +188,12 @@ e.g. `Release 2.16 validations checklist and cherry-picks`) works the same way: 
 is done once it exists, steps 2.8 and 3.5 count its unchecked items (`issue_checklist`,
 below), and step 4.10 is in progress while it is open and done once it is closed on
 release day.
+
+Step 4.8 is informational. After the release tag exists, it finds the Google Colab
+upgrade issue whose title names the release. It confirms that PyTorch opened the
+notification; it does not imply that Colab has completed the upgrade. A pending issue does
+not block the board from showing Released, but it keeps the GitHub collector scanning until
+the notification is observed.
 A `{rc}` in a `github_ref_exists` ref is the release's newest release candidate tag.
 
 `milestone_outstanding_items` is checked all the time. Before the branch is cut, an
@@ -541,9 +552,11 @@ matrix. A value is a URL, or `{test, release}` for one that moves when the relea
 ### Template variables
 
 Check parameters can use `{version}`, `{minor}`, `{branch}`, `{rc}`, `{tracker_issue}`,
-`{validation_issue}`, `{release_notes_issue}`, `{milestone}`, `{tracker_issue_url}` and
-`{validation_issue_url}`. The last six come from the release file or discovery. `{triton_version}` is `versions.triton`. Any other
-`{name}` is an error.
+`{validation_issue}`, `{release_notes_issue}`, `{google_colab_issue}`, `{milestone}` and
+the corresponding `{tracker_issue_url}`, `{validation_issue_url}`,
+`{release_notes_issue_url}` and `{google_colab_issue_url}` values. The issue and milestone
+values come from the release file or discovery. `{triton_version}` is `versions.triton`. Any
+other `{name}` is an error.
 
 ## releases/&lt;version&gt;.yml
 
