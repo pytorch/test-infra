@@ -10,13 +10,13 @@
 ---     all parts over a multi-day window). It is replaced with a manual
 ---     ReplacingMergeTree dedup via `LIMIT 1 BY id ORDER BY _inserted_at DESC`,
 ---     scoped to the candidate id set from `possible_queued_jobs`.
----   * The workflow_run filters (status != 'completed', org/repo) are pushed
----     into a CTE that runs before the JOIN, so the right side shrinks to a
----     handful of rows. The JOIN itself can NOT be dropped: without the
----     `workflow.status != 'completed'` filter, jobs from cancelled workflows
----     whose final webhook never arrived show up as permanently "queued" and
----     pollute the aggregate (validated empirically — ~2× row inflation with
----     individual runner types reporting 13+ hour queue times).
+---   * The workflow_run filters (candidate run ids, org/repo) are pushed into
+---     a CTE that runs before the JOIN, so the right side stays small. The
+---     JOIN itself can NOT be dropped: without the workflow status check, jobs
+---     from cancelled workflows whose final webhook never arrived show up as
+---     permanently "queued" and pollute the aggregate (validated empirically —
+---     ~2× row inflation with individual runner types reporting 13+ hour queue
+---     times). That check compares run attempts too, so it runs after the JOIN.
 ---   * `runnerLabels` is an optional Array(String) filter. When empty (the
 ---     default), the result matches the previous behavior — callers that read
 ---     the full aggregate (scale-up-chron lambda) are unaffected.
@@ -49,7 +49,9 @@ latest_jobs AS (
     SELECT
         id,
         run_id,
+        run_attempt,
         status,
+        conclusion,
         created_at,
         labels,
         steps
@@ -60,17 +62,18 @@ latest_jobs AS (
 ),
 
 latest_workflows AS (
-    --- Pre-filter workflow_run to non-completed runs in the requested orgs/repo
-    --- before the JOIN so the right side is tiny. FINAL is acceptable here
-    --- because the predicate keeps the read set small.
+    --- Pre-filter workflow_run to the candidates' runs in the requested
+    --- orgs/repo before the JOIN so the right side is small. FINAL is
+    --- acceptable here because the predicate keeps the read set small.
     SELECT
         id,
+        status,
+        run_attempt,
         repository.owner.login AS org,
         repository.name AS repo
     FROM default.workflow_run FINAL
     WHERE
         id IN (SELECT run_id FROM possible_queued_jobs)
-        AND status != 'completed'
         AND repository.owner.login IN {orgs: Array(String)}
         AND ({repo: String} = '' OR repository.name = {repo: String})
 ),
@@ -89,13 +92,24 @@ queued_jobs AS (
     JOIN latest_workflows AS workflow ON workflow.id = job.run_id
     WHERE
         job.status = 'queued'
+        /* Cancelled-before-start jobs can retain status = 'queued'. */
+        AND job.conclusion = ''
         /* Workaround for GitHub's broken API: jobs can be stuck in 'queued' */
         /* even after they ran. Steps populate the moment a runner picks up */
         /* the job, so a non-empty steps array means the job did start. */
-        /* The workflow.status != 'completed' filter (in latest_workflows */
-        /* above) catches the other case where the whole workflow was */
-        /* cancelled — without it, ~2× of rows are stale ghosts. */
         AND LENGTH(job.steps) = 0
+        /* The workflow status check catches the other case where the whole */
+        /* workflow was cancelled — without it, ~2× of rows are stale */
+        /* ghosts. A re-run emits no workflow_run event until one of its */
+        /* jobs starts, so until then the run's row still shows the previous */
+        /* attempt, completed: a job of a newer attempt is waiting. */
+        AND (
+            job.run_attempt > workflow.run_attempt
+            OR (
+                job.run_attempt = workflow.run_attempt
+                AND workflow.status != 'completed'
+            )
+        )
 )
 
 SELECT

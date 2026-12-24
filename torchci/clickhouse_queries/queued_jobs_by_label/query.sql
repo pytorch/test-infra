@@ -190,6 +190,7 @@ ec2_queued_jobs AS (
         SELECT
             id,
             run_id,
+            run_attempt,
             name,
             html_url,
             created_at,
@@ -205,6 +206,7 @@ ec2_queued_jobs AS (
     JOIN (
         SELECT
             id,
+            run_attempt,
             name,
             status,
             created_at,
@@ -235,7 +237,15 @@ ec2_queued_jobs AS (
         AND job.conclusion = ''
         AND job.created_at < (CURRENT_TIMESTAMP() - INTERVAL 5 MINUTE)
         AND LENGTH(job.steps) = 0
-        AND workflow.status != 'completed'
+        --- A re-run emits no workflow_run event until one of its jobs starts, so
+        --- until then the run's row still shows the previous attempt, completed.
+        AND (
+            job.run_attempt > workflow.run_attempt
+            OR (
+                job.run_attempt = workflow.run_attempt
+                AND workflow.status != 'completed'
+            )
+        )
         --- Exclude ARC runners from this path
         AND NOT arrayExists(x -> x LIKE '%l-%', job.labels)
 ),
@@ -263,6 +273,7 @@ arc_queued_jobs AS (
         SELECT
             id,
             run_id,
+            run_attempt,
             name,
             html_url,
             created_at,
@@ -278,6 +289,7 @@ arc_queued_jobs AS (
     JOIN (
         SELECT
             id,
+            run_attempt,
             name,
             status,
             created_at,
@@ -305,7 +317,15 @@ arc_queued_jobs AS (
         )
         --- ARC runner detection: labels contain l- pattern
         AND arrayExists(x -> x LIKE '%l-%', job.labels)
-        AND workflow.status != 'completed'
+        --- A re-run emits no workflow_run event until one of its jobs starts, so
+        --- until then the run's row still shows the previous attempt, completed.
+        AND (
+            job.run_attempt > workflow.run_attempt
+            OR (
+                job.run_attempt = workflow.run_attempt
+                AND workflow.status != 'completed'
+            )
+        )
         AND job.conclusion = ''
         AND (
             --- Phase 1: still in queued status

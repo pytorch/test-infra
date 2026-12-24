@@ -27,8 +27,9 @@
 -- Machine type, scope (orgs, repo) and the GitHub-hosted pools hidden for
 -- repos other than pytorch/pytorch follow queued_jobs_by_label, the pools
 -- being those of the range's last week. A job still waiting is one that query
--- would count: queued, no step, no conclusion, its run not completed. That
--- query also counts an ARC job's first 10 minutes on a runner, while its
+-- would count: queued, no step, no conclusion, its run not completed or still
+-- on record at an earlier attempt (a re-run none of whose jobs has started).
+-- That query also counts an ARC job's first 10 minutes on a runner, while its
 -- containers start; here a job has started once a runner took it.
 WITH
 toUnixTimestamp({startTime: DateTime64(3)}) AS range_start,
@@ -61,21 +62,15 @@ toUnixTimestamp(now()) AS present,
         )
 ) AS github_pools,
 (
-    SELECT groupArray(id)
-    FROM default.workflow_run FINAL
+    SELECT groupUniqArray((run_id, run_attempt))
+    FROM default.workflow_job
     WHERE
-        id IN (
-            SELECT run_id
-            FROM default.workflow_job
-            WHERE
-                created_at > now() - INTERVAL 2 DAY
-                AND created_at < {stopTime: DateTime64(3)}
-                AND status = 'queued'
-                AND runner_id = 0
-                AND conclusion = ''
-        )
-        AND status != 'completed'
-) AS live_runs
+        created_at > now() - INTERVAL 2 DAY
+        AND created_at < {stopTime: DateTime64(3)}
+        AND status = 'queued'
+        AND runner_id = 0
+        AND conclusion = ''
+) AS queued_attempts
 
 SELECT
     toDateTime(range_stop - (back + 1) * step) AS bucket,
@@ -165,7 +160,39 @@ FROM (
                     AND status = 'queued'
                     AND steps.size0 = 0
                     AND created_at > now() - INTERVAL 2 DAY
-                    AND has(live_runs, run_id)
+                    AND (run_id, run_attempt) IN (
+                        SELECT
+                            queued.run_id,
+                            queued.run_attempt
+                        FROM (
+                            SELECT
+                                tupleElement(attempt, 1) AS run_id,
+                                tupleElement(attempt, 2) AS run_attempt
+                            FROM (
+                                SELECT arrayJoin(queued_attempts) AS attempt
+                            )
+                        ) AS queued
+                        JOIN (
+                            SELECT
+                                id,
+                                status,
+                                run_attempt
+                            FROM default.workflow_run FINAL
+                            WHERE
+                                id IN (
+                                    SELECT
+                                        tupleElement(
+                                            arrayJoin(queued_attempts), 1
+                                        )
+                                )
+                        ) AS workflow ON workflow.id = queued.run_id
+                        WHERE
+                            queued.run_attempt > workflow.run_attempt
+                            OR (
+                                queued.run_attempt = workflow.run_attempt
+                                AND workflow.status != 'completed'
+                            )
+                    )
                 )
             )
             AND until - created <= 172800
