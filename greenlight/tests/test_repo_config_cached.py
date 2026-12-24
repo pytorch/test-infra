@@ -128,13 +128,13 @@ def test_a_304_re_parses_the_cached_bytes_and_keeps_the_cache():
 
 
 def test_a_304_re_parse_applies_the_current_validation():
-    stale = b"status_comment: greenlight\nsafety: gate\neligibility: merge_rules\nmode: active\n"
+    stale = b"status_comment: greenlight\nsafety: pytorchbot\neligibility: merge_rules\nmode: active\n"
 
     outcome = _cached(_NOT_MODIFIED, cached_etag=_ETAG, cached_raw=stale)
 
     assert outcome.settings.kind == "invalid"
     assert outcome.settings.problem is not None
-    assert "safety: gate with mode: active is only for" in outcome.settings.problem
+    assert "safety: pytorchbot is only for" in outcome.settings.problem
     assert (outcome.etag, outcome.raw) == (_ETAG, stale)
 
 
