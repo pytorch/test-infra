@@ -14,7 +14,6 @@ on:
         description: "Domain to prepare and release"
         required: true
         type: choice
-        default: torchvision
         options:
           - torch
           - torchao
@@ -41,11 +40,11 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_stage_wheels
           aws-region: us-east-1
-      - name: Stage ${{ inputs.package || 'torchvision' }} binaries for release
+      - name: Stage ${{ inputs.package }} binaries for release
         id: stage
         shell: bash
         env:
-          PACKAGE: ${{ inputs.package || 'torchvision' }}
+          PACKAGE: ${{ inputs.package }}
           DRY_RUN: ${{ inputs.dryrun || 'enabled' }}
         run: |
             set -exo pipefail
@@ -204,7 +203,7 @@ jobs:
         if: always()
         shell: bash
         env:
-          PACKAGE: ${{ inputs.package || 'torchvision' }}
+          PACKAGE: ${{ inputs.package }}
           DRY_RUN: ${{ inputs.dryrun || 'enabled' }}
         run: |
             set -euo pipefail
