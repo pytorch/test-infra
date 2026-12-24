@@ -41,7 +41,7 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::749337293305:role/gha_workflow_stage_wheels
           aws-region: us-east-1
-      - name: Stage torchao binaries for release
+      - name: Stage ${{ inputs.package || 'torchvision' }} binaries for release
         id: stage
         shell: bash
         env:
