@@ -1052,14 +1052,6 @@
       "inductor"
     ]
   ],
-  "test_non_contiguous_tensors_nn_LinearCrossEntropyLoss_mps_float16 (__main__.TestModuleMPS)": [
-    "209120",
-    "https://github.com/pytorch/pytorch/issues/209120",
-    [
-      "mac",
-      "macos"
-    ]
-  ],
   "test_opcheck_opinfo_NumpyMulScalarCustomOp_cpu_float32 (__main__.TestCustomOpTestingCPU)": [
     "180206",
     "https://github.com/pytorch/pytorch/issues/180206",
