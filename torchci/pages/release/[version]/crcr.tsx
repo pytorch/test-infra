@@ -139,7 +139,7 @@ function RepoRows({ repo }: { repo: CrcrRepo }) {
         <TableCell>
           <Chip
             color="info"
-            label={repo.level}
+            label={repo.level ?? "–"}
             size="small"
             variant="outlined"
           />

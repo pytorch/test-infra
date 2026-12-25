@@ -61,15 +61,18 @@ Row = Dict[str, Any]
 
 class Backend(NamedTuple):
     repo: str
-    level: str
+    level: Optional[str]
     owner: Optional[str]
 
 
 def parse_allowlist(text: str) -> List[Backend]:
-    """The repos at L2 or above with `release` in their events."""
+    """The repos on the Release roster; in the old layout, the L2+ repos with
+    `release` in their events."""
     import yaml
 
     data = yaml.safe_load(text) or {}
+    tiers = data.get("PerPR") or data
+    roster = data.get("Release") or []
 
     def entries(raw: Any) -> List[Tuple[str, Any]]:
         if isinstance(raw, dict):
@@ -78,7 +81,7 @@ def parse_allowlist(text: str) -> List[Backend]:
 
     backends = []
     for level in ("L2", "L3", "L4"):
-        raw: Any = data.get(level) or []
+        raw: Any = tiers.get(level) or ({} if level == "L3" else [])
         # L3 maps each device to its repos.
         pairs = (
             [p for repos in raw.values() for p in entries(repos or [])]
@@ -86,12 +89,21 @@ def parse_allowlist(text: str) -> List[Backend]:
             else entries(raw)
         )
         for repo, meta in pairs:
-            if isinstance(meta, dict) and "release" in (meta.get("events") or []):
-                oncalls = meta.get("oncalls") or []
+            events = meta.get("events") if isinstance(meta, dict) else None
+            opted_in = (
+                repo in roster if "PerPR" in data else "release" in (events or [])
+            )
+            if opted_in:
+                oncalls = (
+                    meta.get("oncalls") if isinstance(meta, dict) else meta
+                ) or []
                 if isinstance(oncalls, str):
                     oncalls = oncalls.split(",")
                 owner = ", ".join(o.strip() for o in oncalls if o.strip()) or None
                 backends.append(Backend(repo.strip(), level, owner))
+    # A repo on the Release roster need not be in an L2+ tier.
+    listed = {b.repo for b in backends}
+    backends += [Backend(repo, None, None) for repo in roster if repo not in listed]
     return backends
 
 

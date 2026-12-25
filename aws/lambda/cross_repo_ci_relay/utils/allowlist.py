@@ -1,16 +1,20 @@
 """Allowlist loading and parsing
 
 YAML format:
-  L1:
-    - org1/repo1
+  PerPR:                # per-PR tiers
+    L1:
+      - org1/repo1
+    L3:
+      device1:
+        org3/device1-repo: [oncall1, oncall2]
+    L4:
+      - org5/repo5: [oncall1]
+  Nightly:              # flat roster, no levels
     - org2/repo2
-  L3:
-    device1:
-      org3/device1-repo: [oncall1, oncall2]
-    device2:
-      org4/device2-repo: [oncall1]
-  L4:
-    - org5/repo5: oncall1, oncall2
+  Release:              # flat roster, no levels
+    - org2/repo2
+
+The old layout (L1-L4 at the top level) is still read.
 """
 
 import logging
@@ -150,9 +154,31 @@ class AllowlistEntry:
         )
 
 
+def _parse_roster(raw: dict, name: str) -> list[str]:
+    repos = raw.get(name) or []
+    if not isinstance(repos, list) or not all(
+        isinstance(repo, str) and "/" in repo for repo in repos
+    ):
+        raise RuntimeError(f"Invalid allowlist: {name} must be a list of owner/repo")
+    return [repo.strip() for repo in repos]
+
+
 class AllowlistMap:
-    def __init__(self, levels: dict[AllowlistLevel, list[AllowlistEntry]]):
+    def __init__(
+        self,
+        levels: dict[AllowlistLevel, list[AllowlistEntry]],
+        nightly: list[str],
+        release: list[str],
+    ):
         self._levels = levels
+        self._nightly = frozenset(nightly)
+        self._release = frozenset(release)
+
+    def get_nightly_repos(self) -> frozenset[str]:
+        return self._nightly
+
+    def get_release_repos(self) -> frozenset[str]:
+        return self._release
 
     def get_level(self, level: AllowlistLevel) -> tuple[list[str], list[str]]:
         """Return (backends, oncalls) for exactly the given level."""
@@ -233,12 +259,13 @@ class AllowlistMap:
             raise RuntimeError(
                 f"Invalid allowlist: expected a dict with L1-L4 keys, got {type(raw).__name__}"
             )
+        tiers = raw.get("PerPR", raw) or {}
         seen_repos: set[str] = set()
         levels: dict[AllowlistLevel, list[AllowlistEntry]] = {}
         for level in AllowlistLevel:
             entries: list[AllowlistEntry] = []
             if level == AllowlistLevel.L3:
-                raw_entries = raw.get(level) or {}
+                raw_entries = tiers.get(level) or {}
                 if not isinstance(raw_entries, dict):
                     raise RuntimeError(
                         f"Invalid allowlist: L3 must be a device mapping "
@@ -279,7 +306,7 @@ class AllowlistMap:
                             )
                         )
             else:
-                raw_entries = raw.get(level) or []
+                raw_entries = tiers.get(level) or []
                 if not isinstance(raw_entries, list):
                     raise RuntimeError(
                         f"Invalid allowlist: {level} must be a list, got {type(raw_entries).__name__}"
@@ -293,7 +320,16 @@ class AllowlistMap:
                     seen_repos.add(entry.repo)
                     entries.append(entry)
             levels[level] = entries
-        return cls(levels)
+
+        if "PerPR" in raw:
+            nightly = _parse_roster(raw, "Nightly")
+            release = _parse_roster(raw, "Release")
+        else:
+            # Old layout: any L2+ repo may report nightly, release is in events.
+            l2_up = [e for lvl in list(AllowlistLevel)[1:] for e in levels[lvl]]
+            nightly = [e.repo for e in l2_up]
+            release = [e.repo for e in l2_up if CrcrEvent.RELEASE in e.events]
+        return cls(levels, nightly, release)
 
 
 def _fetch(url: str) -> str:

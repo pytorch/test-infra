@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from callback.callback_handler import handle
-from utils.allowlist import AllowlistLevel, CrcrEvent
+from utils.allowlist import AllowlistLevel
 from utils.misc import CallbackState, DISPATCH_RUN_ID, HTTPException
 from utils.redis_helper import CallbackStateRecord
 
@@ -763,6 +763,7 @@ class TestNightlyCallback(unittest.TestCase):
         self.mock_load = self.patcher_allowlist.start()
         mock_map = MagicMock()
         mock_map.get_repo_level.return_value = AllowlistLevel.L2
+        mock_map.get_nightly_repos.return_value = {"org/repo"}
         self.mock_load.return_value = mock_map
 
         self.patcher_redis = patch("callback.callback_handler.redis_helper")
@@ -924,7 +925,8 @@ class TestReleaseCallback(unittest.TestCase):
     def setUp(self):
         self.mock_map = MagicMock()
         self.mock_map.get_repo_level.return_value = AllowlistLevel.L2
-        self.mock_map.get_repo_events.return_value = frozenset({CrcrEvent.RELEASE})
+        self.mock_map.get_release_repos.return_value = {"org/repo"}
+        self.mock_map.get_nightly_repos.return_value = {"org/repo"}
         patchers = {
             "load": patch("callback.callback_handler.load_allowlist"),
             "redis": patch("callback.callback_handler.redis_helper"),
@@ -1014,9 +1016,7 @@ class TestReleaseCallback(unittest.TestCase):
         self.assertIsNone(trusted["ci_metrics"]["queue_time"])
 
     def test_a_repo_that_has_not_opted_in_is_ignored_before_any_lookup(self):
-        self.mock_map.get_repo_events.return_value = frozenset(
-            {CrcrEvent.PULL_REQUEST, CrcrEvent.NIGHTLY}
-        )
+        self.mock_map.get_release_repos.return_value = set()
         result = handle(_cfg(), self._body(), verified_repo="org/repo")
 
         self.assertEqual(result, {"ok": True, "status": "ignored"})
