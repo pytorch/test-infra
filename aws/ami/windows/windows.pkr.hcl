@@ -66,6 +66,34 @@ source "amazon-ebs" "windows_ebs_builder" {
 build {
   sources = ["source.amazon-ebs.windows_ebs_builder"]
 
+  # Bring the OS up to the current cumulative update before installing
+  # anything else. The base AMI is pinned (see windows_root_ami), so without
+  # this every image keeps the base's OS build and its known CVEs. The second
+  # pass picks up updates that are only offered after the first restart.
+  provisioner "powershell" {
+    elevated_user     = "SYSTEM"
+    elevated_password = ""
+    scripts = [
+      "${path.root}/scripts/Installers/Install-WindowsUpdates.ps1",
+    ]
+  }
+
+  provisioner "windows-restart" {
+    restart_timeout = "30m"
+  }
+
+  provisioner "powershell" {
+    elevated_user     = "SYSTEM"
+    elevated_password = ""
+    scripts = [
+      "${path.root}/scripts/Installers/Install-WindowsUpdates.ps1",
+    ]
+  }
+
+  provisioner "windows-restart" {
+    restart_timeout = "30m"
+  }
+
   # Install conda, it needs to be installed under SYSTEM to avoid this broken
   # installation https://github.com/ContinuumIO/anaconda-issues/issues/11799.
   provisioner "powershell" {
