@@ -236,7 +236,6 @@ PACKAGE_ALLOW_LIST = {
         "iopath",
         "lit",
         "lightning_utilities",
-        "MarkupSafe",
         "mypy_extensions",
         "nestedtensor",
         "nvidia_cublas_cu11",
@@ -397,7 +396,6 @@ PACKAGE_ALLOW_LIST = {
         "grpcio",
         "hf_transfer",
         "Markdown",
-        "MarkupSafe",
         "monarch",
         "opentelemetry_api",
         "pip",
@@ -492,6 +490,7 @@ PACKAGE_LINKS_ALLOW_LIST = {
     for x in [
         "certifi",
         "filelock",
+        "markupsafe",
         "sympy",
         "mpmath",
         "pillow",
