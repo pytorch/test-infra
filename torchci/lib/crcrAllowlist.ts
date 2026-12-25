@@ -120,15 +120,21 @@ function parseMetadata(
  * Parsed and indexed CRCR allowlist.
  *
  * The source YAML format (from .github/allowlist.yml):
- *   L1:
- *     - org1/repo1
- *   L2:
+ *   PerPR:
+ *     L1:
+ *       - org1/repo1
+ *     L3:
+ *       device1:
+ *         org3/device1-repo: [oncall1, oncall2]
+ *     L4:
+ *       - org5/repo5: [oncall1]
+ *   Nightly:
  *     - org2/repo2
- *   L3:
- *     device1:
- *       org3/device1-repo: [oncall1, oncall2]
- *   L4:
- *     - org5/repo5: oncall1, oncall2
+ *   Release:
+ *     - org2/repo2
+ *
+ * HUD only needs the PerPR tiers, so Nightly and Release are not read. The old
+ * layout (L1-L4 at the top level) is still accepted.
  *
  * Entries may specify `events: [pull_request, nightly, release]`; omitted events
  * retain the legacy behavior of participating in pull_request and nightly. A repo
@@ -193,12 +199,17 @@ export class CrcrAllowlist {
       throw new Error("Invalid allowlist: root must be a mapping");
     }
 
+    const tiers = ("PerPR" in raw ? raw.PerPR ?? {} : raw) as Record<
+      string,
+      unknown
+    >;
+
     const entries: CrcrRepoEntry[] = [];
     const seenRepos = new Set<string>();
 
     for (const level of ["L1", "L2", "L3", "L4"] as AllowlistLevel[]) {
       if (level === "L3") {
-        const l3Raw = raw[level];
+        const l3Raw = tiers[level];
         // L3 is a device mapping: { device: { repo: [oncalls] } }
         if (l3Raw === undefined || l3Raw === null) continue;
         if (typeof l3Raw !== "object" || Array.isArray(l3Raw)) {
@@ -253,7 +264,7 @@ export class CrcrAllowlist {
           }
         }
       } else {
-        const rawEntries = raw[level];
+        const rawEntries = tiers[level];
         if (rawEntries === undefined || rawEntries === null) continue;
         if (!Array.isArray(rawEntries)) {
           throw new Error(

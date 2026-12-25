@@ -756,9 +756,8 @@ const CollectedCrcrRepoSchema = z.object({
     .describe("The downstream repo, org/name, for example vllm-project/vllm."),
   level: z
     .enum(CRCR_LEVELS)
-    .describe(
-      "The repo's CRCR level. Only L2 and above are on the allowlist, so only these appear."
-    ),
+    .nullable()
+    .describe("The repo's CRCR level; null when it is in no L2+ tier."),
   rc: z
     .string()
     .regex(/^rc\d+$/, { error: "rc must look like rc1" })

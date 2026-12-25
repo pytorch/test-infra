@@ -127,6 +127,18 @@ L2:
       expect(al.getEventsForRepo("unknown/repo")).toEqual([]);
     });
 
+    test("reads the tiers from PerPR, not the rosters", () => {
+      const al = CrcrAllowlist.fromYaml(`
+PerPR:
+  L2:
+    - org2/repo2
+Nightly:
+  - nightly/only
+`);
+      expect(al.getLevelForRepo("org2/repo2")).toBe("L2");
+      expect(al.getLevelForRepo("nightly/only")).toBeNull();
+    });
+
     test("unknown repo returns null level and empty oncalls", () => {
       const al = CrcrAllowlist.fromYaml(VALID_YAML);
       expect(al.getLevelForRepo("unknown/repo")).toBeNull();
