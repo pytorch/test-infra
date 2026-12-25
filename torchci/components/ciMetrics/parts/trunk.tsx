@@ -56,6 +56,7 @@ import {
   CURRENT_CAPTION,
   intervalCaption,
   MetricFigure,
+  sampleNote,
 } from "../MetricFigure";
 import {
   bucketParams,
@@ -97,9 +98,10 @@ function CommitFigures({
       />
       {(["red", "flaky"] as const).map((key) => {
         const heading = key === "red" ? "Red" : "Flaky";
+        // Out of every commit, as the chart's shares are.
         const value =
-          latest.finished >= MIN_BUCKET_EVENTS
-            ? (100 * latest[key]) / latest.finished
+          latest.all >= MIN_BUCKET_EVENTS
+            ? (100 * latest[key]) / latest.all
             : null;
         const level = levelAt(value, COMMIT_RATE_LIMIT);
         return (
@@ -114,50 +116,21 @@ function CommitFigures({
             heading={heading}
             definition={filling}
             latest={value}
-            total={total.finished ? (100 * total[key]) / total.finished : null}
+            total={total.all ? (100 * total[key]) / total.all : null}
             latestNote={
               value === null
-                ? `${int(
-                    latest.finished
-                  )} finished · ${MIN_BUCKET_EVENTS} needed`
-                : { hits: latest[key], of: latest.finished }
+                ? {
+                    sample: counted(latest.all, "commits"),
+                    minimum: MIN_BUCKET_EVENTS,
+                  }
+                : { hits: latest[key], of: latest.all }
             }
-            totalNote={
-              total.finished
-                ? { hits: total[key], of: total.finished }
-                : "No finished commits"
-            }
+            totalNote={sampleNote("commits", total.all, total[key])}
           />
         );
       })}
     </div>
   );
-}
-
-function commitCaption(
-  range: MetricsRange,
-  { latest, series, pendingWithFailures }: ReturnType<typeof commitFates>
-) {
-  const summary = intervalCaption(
-    range,
-    latest.finished < MIN_BUCKET_EVENTS
-      ? {
-          sample: counted(latest.finished, "finished commits"),
-          minimum: MIN_BUCKET_EVENTS,
-        }
-      : `${int(latest.red)} red and ${int(latest.flaky)} flaky out of ${int(
-          latest.finished
-        )} finished`
-  );
-  const last = range.n - 1;
-  const pending = series.pending[last];
-  if (!pending) return summary;
-  const failed = pendingWithFailures[last];
-  const status = `${summary} · ${int(pending)} pending`;
-  if (!failed) return status;
-  if (pending === 1) return `${status} with a failed attempt`;
-  const affected = failed === pending ? "all" : int(failed);
-  return `${status} (${affected} had failures)`;
 }
 
 function CommitsChartPart({ sel }: { sel: Selection }) {
@@ -174,7 +147,6 @@ function CommitsChartPart({ sel }: { sel: Selection }) {
       <Card
         title={def.title}
         tip={def.tip}
-        caption={shaped && commitCaption(shaped.range, shaped.view)}
         context="Based on workflows which block viable/strict upgrade"
         figure={
           shaped && <CommitFigures range={shaped.range} view={shaped.view} />

@@ -78,7 +78,8 @@ export function commitFates(rows: CommitFateRow[], range: MetricsRange) {
       "total",
     ]
   );
-  // The stack counts every commit. Only finished heads enter either rate.
+  // The stack and both rates count every commit, pending and no-CI ones
+  // included. Finished heads are only a note beside the count.
   const summarize = (read: (_values: number[]) => number) => {
     const red = read(graded.red);
     const flaky = read(graded.flaky);

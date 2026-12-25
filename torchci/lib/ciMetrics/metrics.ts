@@ -31,9 +31,9 @@ export const METRICS = {
   commits_chart: {
     title: "Commits on main",
     unit: "count",
-    tip: `All pytorch/pytorch main commits, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates use only finished heads with more than 10 jobs across ${BLOCKING_WORKFLOWS.join(
+    tip: `All pytorch/pytorch main commits, grouped by push head time. The chart shows counts or shares of all commits. Red and flaky rates are shares of all commits too, including pending and no-CI commits. A push head counts as green, flaky or red once it has finished with more than 10 jobs across ${BLOCKING_WORKFLOWS.join(
       ", "
-    )}. Pending commits can have failed attempts, including timeouts and cancellations. Retries can change the outcome. Latest rates require three finished commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
+    )}. Pending commits can have failed attempts, including timeouts and cancellations. Retries can change the outcome. Latest rates require three commits. The limit is ${COMMIT_RATE_LIMIT}%.`,
   },
   reverts: {
     title: "Reverts",
