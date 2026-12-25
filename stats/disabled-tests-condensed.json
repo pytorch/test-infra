@@ -1314,6 +1314,13 @@
       "linux"
     ]
   ],
+  "test_tensor_multiprocess (__main__.TestXPUMultiprocessing)": [
+    "211121",
+    "https://github.com/pytorch/pytorch/issues/211121",
+    [
+      "xpu"
+    ]
+  ],
   "test_triggers (__main__.CallbackTests)": [
     "186864",
     "https://github.com/pytorch/pytorch/issues/186864",
