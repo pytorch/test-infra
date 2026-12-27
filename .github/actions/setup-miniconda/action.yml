@@ -28,7 +28,7 @@ inputs:
     description: Default packages to install
     required: false
     type: string
-    default: "cmake=3.22 ninja=1.10 pkg-config=0.29 wheel=0.37"
+    default: "cmake=3.31.2 ninja=1.10 pkg-config=0.29 wheel=0.37"
 
 runs:
   using: composite
@@ -108,10 +108,10 @@ runs:
       # When the environment-file or pip-requirements-file inputs are not set or are set to invalid paths, the hashFiles
       # function will return an empty string without failing the step. This works out nicely and we can have a various
       # combination of cache key such as:
-      # - Both are missing or invalid: miniconda-env-macOS-ARM64-20221022d--
-      # - Both are set: miniconda-env-macOS-ARM64-20221022d-HASH(environment-file)-HASH(pip-requirements-file)
-      # - The first one is missing or invalid: miniconda-env-macOS-ARM64-20221022d--HASH(pip-requirements-file)
-      # - The second one is missing or invalid: miniconda-env-macOS-ARM64-20221022d-HASH(environment-file)-
+      # - Both are missing or invalid: miniconda-env-conda-forge-macOS-ARM64-20221022d--
+      # - Both are set: miniconda-env-conda-forge-macOS-ARM64-20221022d-HASH(environment-file)-HASH(pip-requirements-file)
+      # - The first one is missing or invalid: miniconda-env-conda-forge-macOS-ARM64-20221022d--HASH(pip-requirements-file)
+      # - The second one is missing or invalid: miniconda-env-conda-forge-macOS-ARM64-20221022d-HASH(environment-file)-
       #
       # There is no need to skip or run actions/cache with complicated logic
       - name: Setup miniconda env cache
@@ -119,7 +119,7 @@ runs:
         uses: actions/cache@v3
         with:
           path: ${{ runner.temp }}/conda-python-${{ inputs.python-version }}
-          key: miniconda-env-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}-${{ hashFiles(inputs.environment-file) }}-${{ hashFiles(inputs.pip-requirements-file) }}
+          key: miniconda-env-conda-forge-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}-${{ hashFiles(inputs.environment-file) }}-${{ hashFiles(inputs.pip-requirements-file) }}
 
       - name: Setup conda environment with python (v${{ inputs.python-version }})
         if: steps.miniconda-env-cache.outcome == 'success' && steps.miniconda-env-cache.outputs.cache-hit != 'true'
@@ -147,6 +147,7 @@ runs:
 
           "${CONDA_RUNTIME}" create \
             --yes --quiet \
+            --override-channels -c conda-forge \
             --prefix "${CONDA_BASE_ENV}" \
             ${ENV_FILE_FLAG} \
             python="${PYTHON_VERSION}" \
@@ -176,6 +177,7 @@ runs:
           CONDA_PREFIX="${RUNNER_TEMP}/conda_environment_${GITHUB_RUN_ID}"
           "${CONDA_RUNTIME}" create \
             --yes --quiet \
+            --override-channels -c conda-forge \
             --prefix "${CONDA_PREFIX}" \
             --clone "${CONDA_BASE_ENV}"
 
@@ -201,7 +203,7 @@ runs:
 
           echo "CONDA_PREFIX=${CONDA_PREFIX}" >> "${GITHUB_ENV}"
           echo "CONDA_RUN=${CONDA_RUNTIME} run -p ${CONDA_PREFIX} --no-capture-output" >> "${GITHUB_ENV}"
-          echo "CONDA_INSTALL=${CONDA_RUNTIME} install --yes --quiet -p ${CONDA_PREFIX}" >> "${GITHUB_ENV}"
+          echo "CONDA_INSTALL=${CONDA_RUNTIME} install --yes --quiet --override-channels -c conda-forge -p ${CONDA_PREFIX}" >> "${GITHUB_ENV}"
 
       - name: Reset channel priority
         shell: bash

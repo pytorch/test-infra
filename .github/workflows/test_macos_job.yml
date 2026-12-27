@@ -19,7 +19,7 @@ jobs:
       submodules: ${{ 'true' }}
       timeout: 60
       script: |
-        conda create --yes --quiet -n test python=3.11
+        conda create --yes --quiet --override-channels -c conda-forge -n test python=3.11
         conda activate test
         python3 -m pip install --index-url https://download.pytorch.org/whl/nightly/cpu --pre torch
         # Can import pytorch, cuda is available
@@ -36,7 +36,7 @@ jobs:
       ref: main
       timeout: 60
       script: |
-        conda create --yes --quiet -n test python=3.11
+        conda create --yes --quiet --override-channels -c conda-forge -n test python=3.11
         conda activate test
         python3 -m pip install --index-url https://download.pytorch.org/whl/nightly/cpu --pre torch
         # Can import pytorch, cuda is available

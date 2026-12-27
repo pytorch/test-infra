@@ -83,13 +83,13 @@ on:
       default-packages:
         description: |
           Default packages to pre-install in the conda env. Forwarded to
-          setup-miniconda. Set to "" to skip pre-installing the default
-          packages entirely (useful when the caller installs its own conda
-          env from a single channel and wants to avoid mixed-channel
-          solver conflicts with the defaults-channel pre-population).
+          setup-miniconda, which installs them from conda-forge. Set to "" to
+          skip pre-installing the default packages entirely (useful when the
+          caller installs its own packages and wants to avoid solver conflicts
+          with these pins).
         required: false
         type: string
-        default: "cmake=3.22 ninja=1.10 pkg-config=0.29 wheel=0.37"
+        default: "cmake=3.31.2 ninja=1.10 pkg-config=0.29 wheel=0.37"
       job-kind:
         description: |
           What this job's runner time is, for CI cost attribution (HUD's tests cost page): test,
