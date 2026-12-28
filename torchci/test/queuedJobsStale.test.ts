@@ -22,6 +22,9 @@ import path from "path";
 // (A reader sorting or filtering the rendered table is a different thing: that
 // is visible and reversible, and these tests say nothing about it.)
 //
+// The rule for which queued jobs count at all is shared with a third query,
+// queued_jobs_aggregate, and pinned the same way.
+//
 // What these tests do NOT do is run the queries. Nothing here shows the SQL
 // returns correct rows.
 
@@ -30,6 +33,7 @@ const queryPath = (name: string) =>
 
 const BY_LABEL = readFileSync(queryPath("queued_jobs_by_label"), "utf-8");
 const JOB_LIST = readFileSync(queryPath("queued_jobs"), "utf-8");
+const AGGREGATE = readFileSync(queryPath("queued_jobs_aggregate"), "utf-8");
 
 // The parenthesised `(...) AS is_stale` expression, wherever it appears.
 const IS_STALE_RE = /\(\s*workflow\.updated_at[\s\S]*?\)\s*AS is_stale/g;
@@ -117,6 +121,42 @@ describe("which jobs are waiting is the same rule in both queries", () => {
         "AND job.status = 'queued' AND job.conclusion = ''"
       );
     }
+  });
+});
+
+// GitHub sends no workflow_run event for a re-run until one of its jobs starts,
+// so a job waiting in a new attempt sits beside a run row that still says
+// 'completed' for the previous one. The autoscalers read queued_jobs_aggregate:
+// leaving such a job out of it means no runner is ever asked for. The older
+// attempt's leftovers must stay out, or a finished job counts as demand again
+// as soon as a re-run makes the run active.
+describe("a queued job is matched with the run row of its own attempt", () => {
+  const LIVE_ATTEMPT =
+    "AND ( job.run_attempt > workflow.run_attempt " +
+    "OR ( job.run_attempt = workflow.run_attempt " +
+    "AND workflow.status != 'completed' ) )";
+
+  const count = (sql: string, text: string) => sql.split(text).length - 1;
+
+  // Block comments sit between the conditions of queued_jobs_aggregate.
+  const conditions = (sql: string) =>
+    normalize(sql.replace(/\/\*.*?\*\//g, ""));
+
+  test.each([
+    ["queued_jobs_by_label", BY_LABEL, 2],
+    ["queued_jobs", JOB_LIST, 2],
+    ["queued_jobs_aggregate", AGGREGATE, 1],
+  ])("%s applies the rule in every branch", (_name, sql, branches) => {
+    const text = conditions(sql);
+    expect(count(text, LIVE_ATTEMPT)).toBe(branches);
+    // The run's status is tested nowhere else, where it would drop re-runs.
+    expect(count(text, "status != 'completed'")).toBe(branches);
+  });
+
+  test("queued_jobs_aggregate leaves out a job with a conclusion on record", () => {
+    expect(conditions(AGGREGATE)).toContain(
+      "job.status = 'queued' AND job.conclusion = '' AND LENGTH(job.steps) = 0"
+    );
   });
 });
 

@@ -534,17 +534,22 @@ describe("the queue's history keeps the live table's rules", () => {
       "status = 'queued'",
       "conclusion = ''",
       "length(steps) = 0",
-      "workflow.status != 'completed'",
+      "(run_attempt > workflow.run_attempt or (run_attempt = workflow.run_attempt and workflow.status != 'completed'))",
       "created_at < (current_timestamp() - interval 5 minute)",
     ]) {
       expect(live).toContain(`and ${rule}`);
     }
-    // The same on a job's own row: no step, and its run, looked up apart,
-    // not completed.
+    // The same on a job's own row: no step, and its run, looked up apart, not
+    // completed or still on record at an earlier attempt.
     expect(history).toContain(
-      "(runner_id = 0 and conclusion = '' and status = 'queued' and steps.size0 = 0 and created_at > now() - interval 2 day and has(live_runs, run_id))"
+      "(runner_id = 0 and conclusion = '' and status = 'queued' and steps.size0 = 0 and created_at > now() - interval 2 day and (run_id, run_attempt) in (select queued.run_id, queued.run_attempt from "
     );
-    expect(history).toContain("and status != 'completed') as live_runs");
+    expect(history).toContain(
+      "as workflow on workflow.id = queued.run_id where queued.run_attempt > workflow.run_attempt or (queued.run_attempt = workflow.run_attempt and workflow.status != 'completed'))))"
+    );
+    expect(history).toContain(
+      "(select groupuniqarray((run_id, run_attempt)) from default.workflow_job where created_at > now() - interval 2 day and created_at < {stoptime: datetime64(3)} and status = 'queued' and runner_id = 0 and conclusion = '') as queued_attempts"
+    );
     // Five minutes: every job a runner took counts, the others once queued.
     expect(history).toContain("where state = 1 or waited >= 300");
   });
