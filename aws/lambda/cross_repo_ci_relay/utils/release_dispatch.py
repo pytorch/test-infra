@@ -63,9 +63,7 @@ def _dispatch_one(
     )
 
 
-def _dispatch_tag_once(
-    config: RelayConfig, repo: str, client_payload: dict
-) -> bool:
+def _dispatch_tag_once(config: RelayConfig, repo: str, client_payload: dict) -> bool:
     """Suppress repeated delivery of the same tag and commit to a repository."""
     client = redis_helper.create_client(config)
     tag = quote(client_payload["release_tag"], safe="")
@@ -102,8 +100,7 @@ def tag_targets(config: RelayConfig) -> set[str]:
         raise RuntimeError("CI provider configuration github must be a mapping")
     targets = github.get("release_tag_targets", [])
     if not isinstance(targets, list) or not all(
-        isinstance(repo, str)
-        and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+        isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
         for repo in targets
     ):
         raise RuntimeError("release_tag_targets must be a list of owner/repo names")

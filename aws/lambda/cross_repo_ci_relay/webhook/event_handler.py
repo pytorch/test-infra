@@ -424,9 +424,13 @@ def handle(
                     return {"ignored": True, "reason": "not a new release tag"}
                 sha = payload.get("after")
                 if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-                    raise HTTPException(400, "release tag push must contain a commit SHA")
+                    raise HTTPException(
+                        400, "release tag push must contain a commit SHA"
+                    )
                 if not delivery_id or len(delivery_id) > 128:
-                    raise HTTPException(400, "release tag push must contain a delivery ID")
+                    raise HTTPException(
+                        400, "release tag push must contain a delivery ID"
+                    )
                 targets = release_dispatch.tag_targets(config)
                 result = release_dispatch.dispatch(
                     config,

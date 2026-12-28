@@ -117,13 +117,17 @@ class TestLambdaHandler(unittest.TestCase):
             "webhook.event_handler.release_dispatch.dispatch",
             return_value={"ok": True, "failed": []},
         ) as dispatch:
-            response = lambda_handler(_event(body=json.dumps(body), headers=headers), None)
+            response = lambda_handler(
+                _event(body=json.dumps(body), headers=headers), None
+            )
             self.assertEqual(response["statusCode"], 200)
             dispatch.assert_called_once()
 
             dispatch.reset_mock()
             body["repository"]["full_name"] = "another/repo"
-            response = lambda_handler(_event(body=json.dumps(body), headers=headers), None)
+            response = lambda_handler(
+                _event(body=json.dumps(body), headers=headers), None
+            )
             self.assertEqual(response["statusCode"], 200)
             dispatch.assert_not_called()
 

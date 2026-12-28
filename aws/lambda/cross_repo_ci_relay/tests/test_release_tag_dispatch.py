@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from utils.allowlist import AllowlistMap
 from utils.misc import HTTPException
-from utils.release_dispatch import RELEASE_INDEX, TEST_INDEX, tag_targets
+from utils.release_dispatch import RELEASE_INDEX, tag_targets, TEST_INDEX
 from webhook.event_handler import handle
 
 
@@ -120,7 +120,9 @@ class TestReleaseTagDispatch(unittest.TestCase):
     def test_deleted_or_updated_release_tag_is_not_dispatched(self):
         for fields in ({"created": False}, {"deleted": True}):
             with self.subTest(fields=fields):
-                result = handle(self.config, _push("v2.16.0-rc3", **fields), "push", "d")
+                result = handle(
+                    self.config, _push("v2.16.0-rc3", **fields), "push", "d"
+                )
                 self.assertTrue(result["ignored"])
         self.mocks["dispatch"].assert_not_called()
         self.mocks["commit"].assert_not_called()
