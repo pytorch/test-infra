@@ -178,6 +178,7 @@ export interface Highlight {
 interface RowDataBase extends CommitData {
   isForcedMerge: boolean | false;
   isForcedMergeWithFailures: boolean | false;
+  isForcedMergeReverted: boolean | false;
   isAutoreverted: boolean | false;
   autorevertWorkflows?: string[];
   autorevertSignals?: string[];

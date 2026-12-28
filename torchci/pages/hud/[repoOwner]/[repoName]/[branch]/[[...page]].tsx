@@ -253,16 +253,19 @@ function HudRow({
               href={`https://github.com/${params.repoOwner}/${params.repoName}/pull/${rowData.prNum}`}
               title={
                 rowData.isForcedMerge
-                  ? rowData.isForcedMergeWithFailures
-                    ? "Forced merge with failures that were merge-blocking"
-                    : "Forced merge. Had no merge-blocking failures"
+                  ? (rowData.isForcedMergeWithFailures
+                      ? "Forced merge with failures that were merge-blocking"
+                      : "Forced merge. Had no merge-blocking failures") +
+                    (rowData.isForcedMergeReverted ? ". Later reverted" : "")
                   : undefined
               }
             >
               {rowData.isForcedMerge ? (
                 <mark
                   className={
-                    rowData.isForcedMergeWithFailures
+                    rowData.isForcedMergeReverted
+                      ? styles.forcedMergeReverted
+                      : rowData.isForcedMergeWithFailures
                       ? styles.forcedMergeWithFailure
                       : styles.forcedMerge
                   }

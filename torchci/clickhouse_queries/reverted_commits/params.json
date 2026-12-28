@@ -1,0 +1,16 @@
+{
+  "params": {
+    "repo": "String",
+    "shas": "Array(String)",
+    "startTime": "DateTime64(3)"
+  },
+  "tests": [
+    {
+      "repo": "pytorch/pytorch",
+      "shas": ["abc123", "def456"],
+      "startTime": {
+        "from_now": -7
+      }
+    }
+  ]
+}
