@@ -2,12 +2,14 @@
   "params": {
     "repo": "String",
     "shas": "Array(String)",
+    "issueUrls": "Array(String)",
     "startTime": "DateTime64(3)"
   },
   "tests": [
     {
       "repo": "pytorch/pytorch",
       "shas": ["abc123", "def456"],
+      "issueUrls": ["https://api.github.com/repos/pytorch/pytorch/issues/1"],
       "startTime": {
         "from_now": -7
       }

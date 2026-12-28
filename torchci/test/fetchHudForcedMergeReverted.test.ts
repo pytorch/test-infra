@@ -97,8 +97,8 @@ describe("fetchHud isForcedMergeReverted", () => {
   test("looks up only the forced merges, from a day before the oldest one", async () => {
     mockQueries({
       filter_forced_merge_pr: [
-        { merge_commit_sha: REVERTED_FORCE_MERGE, force_merge: 1 },
-        { merge_commit_sha: KEPT_FORCE_MERGE, force_merge: 1 },
+        { merge_commit_sha: REVERTED_FORCE_MERGE, force_merge: 1, pr_num: 11 },
+        { merge_commit_sha: KEPT_FORCE_MERGE, force_merge: 1, pr_num: 22 },
       ],
     });
 
@@ -111,6 +111,12 @@ describe("fetchHud isForcedMergeReverted", () => {
     expect([...lookup.shas].sort()).toEqual([
       REVERTED_FORCE_MERGE,
       KEPT_FORCE_MERGE,
+    ]);
+    // The query needs the PRs to read their revert commands, so that it can
+    // leave out the ghfirst reverts
+    expect(lookup.issueUrls).toEqual([
+      "https://api.github.com/repos/pytorch/pytorch/issues/11",
+      "https://api.github.com/repos/pytorch/pytorch/issues/22",
     ]);
     // The oldest forced merge is at 2026-01-02T06:00:00Z. No trailing Z,
     // because ClickHouse rejects it for a DateTime64 param
