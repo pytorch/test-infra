@@ -153,11 +153,14 @@ class TestReleaseTagDispatch(unittest.TestCase):
         self.mocks["providers"].assert_not_called()
 
     def test_invalid_source_target_configuration_fails_closed(self):
-        self.mocks["providers"].return_value = {
-            "providers": {"github": {"release_tag_targets": "org/repo"}}
-        }
-        with self.assertRaises(RuntimeError):
-            tag_targets(self.config)
+        for raw in (
+            None,
+            {"providers": {"github": {"release_tag_targets": "org/repo"}}},
+        ):
+            with self.subTest(raw=raw):
+                self.mocks["providers"].return_value = raw
+                with self.assertRaises(RuntimeError):
+                    tag_targets(self.config)
 
     def test_independent_release_roster_is_supported(self):
         roster = MagicMock()

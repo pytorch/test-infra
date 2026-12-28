@@ -91,7 +91,9 @@ def _dispatch_tag_once(
 
 def tag_targets(config: RelayConfig) -> set[str]:
     """Source-building repositories that requested dispatch on tag creation."""
-    raw = jwt_helper.get_ci_providers(config) or {}
+    raw = jwt_helper.get_ci_providers(config)
+    if raw is None:
+        raise RuntimeError("CI provider configuration is required for tag dispatch")
     providers = raw.get("providers") or {}
     if not isinstance(providers, dict):
         raise RuntimeError("CI provider configuration providers must be a mapping")
