@@ -70,7 +70,8 @@ PerPR:
       Ascend/pytorch: [a, b]
 Release:
   - Ascend/pytorch
-  - org/release-only
+  - Org/Release-Only
+  - org/release-only  # listed twice
 """
         self.assertEqual(
             scan.parse_allowlist(text),

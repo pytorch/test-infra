@@ -72,7 +72,8 @@ def parse_allowlist(text: str) -> List[Backend]:
 
     data = yaml.safe_load(text) or {}
     tiers = data.get("PerPR") or data
-    roster = data.get("Release") or []
+    # GitHub names are case-insensitive, and the portal refuses a repo listed twice.
+    roster = list({r.lower(): r for r in data.get("Release") or []}.values())
 
     def entries(raw: Any) -> List[Tuple[str, Any]]:
         if isinstance(raw, dict):

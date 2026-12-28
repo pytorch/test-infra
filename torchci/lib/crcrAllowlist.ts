@@ -116,6 +116,13 @@ function parseMetadata(
   };
 }
 
+// Only counted on the dashboard, so a bad entry is skipped, not a parse error.
+function parseRoster(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((repo): repo is string => typeof repo === "string")
+    : [];
+}
+
 /**
  * Parsed and indexed CRCR allowlist.
  *
@@ -133,8 +140,8 @@ function parseMetadata(
  *   Release:
  *     - org2/repo2
  *
- * HUD only needs the PerPR tiers, so Nightly and Release are not read. The old
- * layout (L1-L4 at the top level) is still accepted.
+ * The old layout (L1-L4 at the top level) is still accepted; there the Nightly
+ * and Release lists come from the events of the L2+ entries.
  *
  * Entries may specify `events: [pull_request, nightly, release]`; omitted events
  * retain the legacy behavior of participating in pull_request and nightly. A repo
@@ -143,7 +150,16 @@ function parseMetadata(
 export class CrcrAllowlist {
   private repoMap: Map<string, CrcrRepoEntry>;
 
-  constructor(entries: CrcrRepoEntry[]) {
+  readonly nightly: string[];
+  readonly release: string[];
+
+  constructor(
+    entries: CrcrRepoEntry[],
+    nightly: string[] = [],
+    release: string[] = []
+  ) {
+    this.nightly = nightly;
+    this.release = release;
     this.repoMap = new Map();
     for (const entry of entries) {
       this.repoMap.set(entry.repo.toLowerCase(), entry);
@@ -306,7 +322,18 @@ export class CrcrAllowlist {
       }
     }
 
-    return new CrcrAllowlist(entries);
+    if ("PerPR" in raw) {
+      return new CrcrAllowlist(
+        entries,
+        parseRoster(raw.Nightly),
+        parseRoster(raw.Release)
+      );
+    }
+    const l2Up = entries.filter((entry) => entry.level !== "L1");
+    const [nightly, release] = (["nightly", "release"] as const).map((event) =>
+      filterCrcrEntriesByEvent(l2Up, event).map((entry) => entry.repo)
+    );
+    return new CrcrAllowlist(entries, nightly, release);
   }
 }
 

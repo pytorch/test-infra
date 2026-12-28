@@ -841,6 +841,18 @@ class TestNightlyCallback(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("completed", str(ctx.exception.detail))
 
+    def test_a_nightly_only_repo_reports_nightly_but_not_pr_runs(self):
+        self.mock_load.return_value.get_repo_level.return_value = None
+
+        handle(_cfg(), self._nightly_body(), verified_repo="org/repo")
+        _, trusted, _ = self.mock_hud.call_args[0]
+        self.assertEqual(trusted["downstream_repo_level"], "")
+
+        body = self._nightly_body(event_type="pull_request")
+        result = handle(_cfg(), body, verified_repo="org/repo")
+        self.assertEqual(result, {"ok": True, "status": "ignored"})
+        self.mock_hud.assert_called_once()
+
     def test_nightly_not_in_allowlist_is_ignored(self):
         mock_map = MagicMock()
         mock_map.get_repo_level.return_value = None
@@ -1014,6 +1026,19 @@ class TestReleaseCallback(unittest.TestCase):
         redis.add_in_progress_tracker.assert_not_called()
         _, trusted, _ = self.mocks["hud"].call_args[0]
         self.assertIsNone(trusted["ci_metrics"]["queue_time"])
+
+    def test_a_release_only_repo_reports_release_but_not_pr_runs(self):
+        self.mock_map.get_repo_level.return_value = None
+        self.mock_map.get_nightly_repos.return_value = set()
+
+        handle(_cfg(), self._body(), verified_repo="org/repo")
+        _, trusted, _ = self.mocks["hud"].call_args[0]
+        self.assertEqual(trusted["downstream_repo_level"], "")
+
+        body = self._body(event_type="pull_request")
+        result = handle(_cfg(), body, verified_repo="org/repo")
+        self.assertEqual(result, {"ok": True, "status": "ignored"})
+        self.mocks["hud"].assert_called_once()
 
     def test_a_repo_that_has_not_opted_in_is_ignored_before_any_lookup(self):
         self.mock_map.get_release_repos.return_value = set()

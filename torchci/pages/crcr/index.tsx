@@ -1165,24 +1165,31 @@ export default function CrcrSummaryPage() {
     if (!ciData || ciData.length === 0) return null;
     const ct = metricsMap.get(CRCR_HEALTH_REPO);
 
+    // PR tiers, then the two rosters; a repo on several counts once in the total.
+    const registered = [
+      ...(["L4", "L3", "L2", "L1"] as Level[]).map((level) => ({
+        label: level,
+        repos: filterCrcrEntriesByEvent(
+          allowlist?.[level] ?? [],
+          "pull_request"
+        ).map((entry) => entry.repo),
+      })),
+      { label: "nightly", repos: allowlist?.nightly ?? [] },
+      { label: "release", repos: allowlist?.release ?? [] },
+    ].map(({ label, repos }) => ({
+      label,
+      repos: repos.filter((repo) => repo !== CRCR_HEALTH_REPO),
+    }));
     const totalRepos = allowlist
-      ? Object.values(allowlist).reduce(
-          (s, arr) =>
-            s +
-            arr.filter((e: AllowlistEntry) => e.repo !== CRCR_HEALTH_REPO)
-              .length,
-          0
-        )
+      ? new Set(
+          registered.flatMap(({ repos }) =>
+            repos.map((repo) => repo.toLowerCase())
+          )
+        ).size
       : ciData.filter((r) => r.repo !== CRCR_HEALTH_REPO).length;
-    const levelBreakdown = (["L4", "L3", "L2", "L1"] as Level[])
-      .map((l) => {
-        const count =
-          allowlist?.[l]?.filter(
-            (e: AllowlistEntry) => e.repo !== CRCR_HEALTH_REPO
-          ).length ?? 0;
-        return count > 0 ? `${count} ${l}` : null;
-      })
-      .filter(Boolean)
+    const breakdown = registered
+      .filter(({ repos }) => repos.length > 0)
+      .map(({ label, repos }) => `${repos.length} ${label}`)
       .join(" \u00b7 ");
 
     return {
@@ -1191,7 +1198,7 @@ export default function CrcrSummaryPage() {
       failures: ct?.failures ?? 0,
       timedOut: ct?.timed_out ?? 0,
       totalRepos,
-      reposSub: levelBreakdown || undefined,
+      reposSub: breakdown || undefined,
     };
   }, [ciData, metricsMap, allowlist, days]);
 

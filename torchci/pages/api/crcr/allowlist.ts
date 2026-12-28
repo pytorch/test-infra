@@ -19,13 +19,22 @@ export interface AllowlistResponse {
   L2: AllowlistEntry[];
   L3: AllowlistEntry[];
   L4: AllowlistEntry[];
+  nightly: string[];
+  release: string[];
 }
 
 let cached: { data: AllowlistResponse; expiry: number } | null = null;
 
 /** Convert a CrcrAllowlist into the AllowlistResponse shape for the API. */
 function toResponse(allowlist: CrcrAllowlist): AllowlistResponse {
-  const result: AllowlistResponse = { L1: [], L2: [], L3: [], L4: [] };
+  const result: AllowlistResponse = {
+    L1: [],
+    L2: [],
+    L3: [],
+    L4: [],
+    nightly: allowlist.nightly,
+    release: allowlist.release,
+  };
   for (const entry of allowlist.getEntries()) {
     result[entry.level].push({
       repo: entry.repo,

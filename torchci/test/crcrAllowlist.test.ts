@@ -134,9 +134,26 @@ PerPR:
     - org2/repo2
 Nightly:
   - nightly/only
+Release:
+  - release/only
 `);
       expect(al.getLevelForRepo("org2/repo2")).toBe("L2");
       expect(al.getLevelForRepo("nightly/only")).toBeNull();
+      expect(al.nightly).toEqual(["nightly/only"]);
+      expect(al.release).toEqual(["release/only"]);
+    });
+
+    test("takes the old layout's rosters from the L2+ events", () => {
+      const al = CrcrAllowlist.fromYaml(`
+L1:
+  - l1/repo
+L2:
+  - default/repo
+  - release/repo:
+      events: [release]
+`);
+      expect(al.nightly).toEqual(["default/repo"]);
+      expect(al.release).toEqual(["release/repo"]);
     });
 
     test("unknown repo returns null level and empty oncalls", () => {

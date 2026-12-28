@@ -14,7 +14,7 @@ description: >
   To report a run against a PyTorch release candidate, set `event-type` to
   "release", `delivery-id` to the PyTorch commit that was built or installed, and
   `release-tag` to the `vX.Y.Z-rcN` tag (or the release's `vX.Y.Z` tag) of that
-  commit.  The repo must list `release` in its allowlist `events`.
+  commit.  The repo must be on the allowlist's `Release` list.
 
   To add triage verdicts to rows that were reported earlier, for several jobs at
   once, set `event-type` to "late-report" and pass the reports in

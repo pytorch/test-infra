@@ -220,6 +220,16 @@ describe("extractDynamoRecord", () => {
     expect(record.pytorch_head_sha).toBe("def4567890abcdef");
   });
 
+  test.each(["nightly", "periodic"])(
+    "keeps no PR number from a %s callback",
+    (event_type) => {
+      const record = extractDynamoRecord(
+        makePayload({ callback: { event_type } })
+      );
+      expect(record.pr_number).toBe(0);
+    }
+  );
+
   test("uses payload.head_sha for nightly callbacks", () => {
     const record = extractDynamoRecord(
       makePayload({
