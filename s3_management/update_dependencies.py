@@ -976,7 +976,7 @@ PACKAGES_PER_PROJECT: Dict[str, List[Dict[str, str]]] = {
     "huggingface-hub": [{"project": "torchtune"}],
     "idna": [{"project": "torchtune"}],
     "lxml": [{"project": "torchtune"}],
-    "markupsafe": [{"project": "torchtune"}],
+    "markupsafe": [{"project": "torch"}, {"project": "torchtune"}],
     "multidict": [{"project": "torchtune"}],
     "multiprocess": [{"project": "torchtune"}],
     "omegaconf": [{"project": "torchtune"}],
