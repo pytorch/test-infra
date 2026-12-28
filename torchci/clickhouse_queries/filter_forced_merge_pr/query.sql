@@ -8,6 +8,7 @@ WITH all_merges AS (
     LENGTH(failed_checks) AS failed_checks_count,
     LENGTH(ignore_current_checks) AS ignored_checks_count,
     LENGTH(pending_checks) AS pending_checks_count,
+    LENGTH(flaky_checks) + LENGTH(broken_trunk_checks) AS flaky_or_broken_trunk_checks_count,
     ignore_current,
     is_failed,
     pr_num,
@@ -47,7 +48,9 @@ force_merges_with_failed_checks AS (
       1,
       0
     ) AS force_merge,
+    skip_mandatory_checks,
     failed_checks_count,
+    flaky_or_broken_trunk_checks_count,
     ignored_checks_count,
     pr_num,
     merge_commit_sha,
@@ -68,7 +71,23 @@ SELECT
     ),
     1,
     0
-  ) AS force_merge_with_failures
+  ) AS force_merge_with_failures,
+  -- A force merge (-f) where every failure was marked as flaky or broken trunk, but there were
+  -- more than 10 of them. The merge bot ignores such failures only up to that number
+  -- (IGNORABLE_FAILED_CHECKS_THESHOLD in trymerge.py of pytorch/pytorch). Above it, it puts all
+  -- of them into failed_checks and refuses a regular merge. This captures CI outages. It is a
+  -- subset of force_merge_with_failures.
+  IF(
+    (
+      force_merge = 1
+      AND skip_mandatory_checks = true
+      AND flaky_or_broken_trunk_checks_count > 10
+      -- failed_checks has nothing but the flaky and broken trunk failures
+      AND failed_checks_count = flaky_or_broken_trunk_checks_count
+    ),
+    1,
+    0
+  ) AS force_merge_ci_outage
 FROM
   force_merges_with_failed_checks
 WHERE

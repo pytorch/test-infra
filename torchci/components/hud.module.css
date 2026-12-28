@@ -139,6 +139,10 @@
   background-color: var(--forced-merge-failure-bg);
 }
 
+.forcedMergeCiOutage {
+  background-color: var(--forced-merge-ci-outage-bg);
+}
+
 .autoreverted {
   background-color: var(--autoreverted-bg);
 }

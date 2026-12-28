@@ -253,7 +253,9 @@ function HudRow({
               href={`https://github.com/${params.repoOwner}/${params.repoName}/pull/${rowData.prNum}`}
               title={
                 rowData.isForcedMerge
-                  ? rowData.isForcedMergeWithFailures
+                  ? rowData.isForcedMergeCiOutage
+                    ? "Forced merge during a likely CI outage. More than 10 failures, all marked as flaky or broken trunk"
+                    : rowData.isForcedMergeWithFailures
                     ? "Forced merge with failures that were merge-blocking"
                     : "Forced merge. Had no merge-blocking failures"
                   : undefined
@@ -262,7 +264,9 @@ function HudRow({
               {rowData.isForcedMerge ? (
                 <mark
                   className={
-                    rowData.isForcedMergeWithFailures
+                    rowData.isForcedMergeCiOutage
+                      ? styles.forcedMergeCiOutage
+                      : rowData.isForcedMergeWithFailures
                       ? styles.forcedMergeWithFailure
                       : styles.forcedMerge
                   }
