@@ -56,7 +56,7 @@ runs:
 
       - name: Setup miniconda cache
         id: miniconda-cache
-        uses: actions/cache@v3
+        uses: actions/cache/restore@v3
         with:
           path: ${{ runner.temp }}/miniconda
           key: miniforge-${{ inputs.miniforge-version }}-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}
@@ -201,6 +201,15 @@ runs:
           echo "CONDA_PREFIX=${CONDA_PREFIX}" >> "${GITHUB_ENV}"
           echo "CONDA_RUN=${CONDA_RUNTIME} run -p ${CONDA_PREFIX} --no-capture-output" >> "${GITHUB_ENV}"
           echo "CONDA_INSTALL=${CONDA_RUNTIME} install --yes --quiet -p ${CONDA_PREFIX}" >> "${GITHUB_ENV}"
+
+      # Saved here rather than in a post-job step, so that the environments and packages the job adds
+      # to this conda do not end up in the cache other jobs restore
+      - name: Save miniconda cache
+        if: steps.miniconda-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v3
+        with:
+          path: ${{ runner.temp }}/miniconda
+          key: ${{ steps.miniconda-cache.outputs.cache-primary-key }}
 
       - name: Reset channel priority
         shell: bash

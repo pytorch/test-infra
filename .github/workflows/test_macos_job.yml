@@ -21,7 +21,8 @@ jobs:
       script: |
         conda create --yes --quiet -n test python=3.11
         conda activate test
-        if conda list --explicit | grep 'repo.anaconda.com'; then
+        urls="$(conda list --explicit | grep '^http')"
+        if grep 'repo.anaconda.com' <<< "${urls}"; then
           echo "::error::A plain conda create used the defaults channel"
           exit 1
         fi
@@ -59,7 +60,8 @@ jobs:
       script: |
         bash .ci/scripts/setup-conda.sh
         ${CONDA_RUN} cmake --version
-        if conda list --explicit -p "${CONDA_ENV}" | grep 'repo.anaconda.com'; then
+        urls="$(conda list --explicit -p "${CONDA_ENV}" | grep '^http')"
+        if grep 'repo.anaconda.com' <<< "${urls}"; then
           echo "::error::ExecuTorch's conda setup used the defaults channel"
           exit 1
         fi
