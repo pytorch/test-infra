@@ -104,13 +104,20 @@ runs:
             echo "CONDA_EXE=${MINICONDA_INSTALL_PATH}/bin/conda";
           } >> "${GITHUB_ENV}"
 
+      # The user config on a self-hosted runner can add the defaults channel back, and scripts can ask
+      # for it with -c defaults
+      - name: Make the defaults channel resolve to conda-forge
+        shell: bash
+        run: |
+          "${RUNNER_TEMP}/miniconda/bin/conda" config --system --add default_channels https://conda.anaconda.org/conda-forge
+
       # When the environment-file or pip-requirements-file inputs are not set or are set to invalid paths, the hashFiles
       # function will return an empty string without failing the step. This works out nicely and we can have a various
       # combination of cache key such as:
-      # - Both are missing or invalid: miniconda-env-conda-forge-macOS-ARM64-20221022d--
-      # - Both are set: miniconda-env-conda-forge-macOS-ARM64-20221022d-HASH(environment-file)-HASH(pip-requirements-file)
-      # - The first one is missing or invalid: miniconda-env-conda-forge-macOS-ARM64-20221022d--HASH(pip-requirements-file)
-      # - The second one is missing or invalid: miniconda-env-conda-forge-macOS-ARM64-20221022d-HASH(environment-file)-
+      # - Both are missing or invalid: miniforge-env-macOS-ARM64-20221022d--
+      # - Both are set: miniforge-env-macOS-ARM64-20221022d-HASH(environment-file)-HASH(pip-requirements-file)
+      # - The first one is missing or invalid: miniforge-env-macOS-ARM64-20221022d--HASH(pip-requirements-file)
+      # - The second one is missing or invalid: miniforge-env-macOS-ARM64-20221022d-HASH(environment-file)-
       #
       # There is no need to skip or run actions/cache with complicated logic
       - name: Setup miniconda env cache
@@ -118,7 +125,7 @@ runs:
         uses: actions/cache@v3
         with:
           path: ${{ runner.temp }}/conda-python-${{ inputs.python-version }}
-          key: miniconda-env-conda-forge-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}-${{ hashFiles(inputs.environment-file) }}-${{ hashFiles(inputs.pip-requirements-file) }}
+          key: miniforge-env-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}-${{ hashFiles(inputs.environment-file) }}-${{ hashFiles(inputs.pip-requirements-file) }}
 
       - name: Setup conda environment with python (v${{ inputs.python-version }})
         if: steps.miniconda-env-cache.outcome == 'success' && steps.miniconda-env-cache.outputs.cache-hit != 'true'

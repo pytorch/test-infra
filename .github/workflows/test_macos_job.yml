@@ -41,8 +41,13 @@ jobs:
       ref: main
       timeout: 60
       script: |
-        conda create --yes --quiet -n test python=3.11
+        conda create --yes --quiet -n test -c defaults python=3.11
         conda activate test
+        urls="$(conda list --explicit | grep '^http')"
+        if grep 'repo.anaconda.com' <<< "${urls}"; then
+          echo "::error::-c defaults did not resolve to conda-forge"
+          exit 1
+        fi
         python3 -m pip install --index-url https://download.pytorch.org/whl/nightly/cpu --pre torch
         # Can import pytorch, cuda is available
         python3 -c 'import torch'
