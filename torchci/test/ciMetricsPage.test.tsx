@@ -584,18 +584,18 @@ describe("the /metrics page", () => {
     const flaky = reading(renderer, commits, "Flaky commit rate");
     // No summary of the last bucket under the title: the readings say it.
     expect(captions(renderer, commits)).toEqual([workflowNote]);
-    // Both rates are out of every commit: the 2 pending and the 3 without
-    // CI are in the 10, as they are in the chart's shares.
+    // Both rates are out of the 7 commits with CI: the 2 pending ones count
+    // and the 3 no-CI ones do not.
     expect(readingLines(count)).toEqual(["Commits", "10"]);
-    expect(readingLines(red)).toEqual(["Red", "20.0%"]);
-    expect(readingLines(flaky)).toEqual(["Flaky", "10.0%"]);
-    expect(count.props["aria-label"]).toContain("Full 7d, 22, 15 finished");
+    expect(readingLines(red)).toEqual(["Red", "28.6%"]);
+    expect(readingLines(flaky)).toEqual(["Flaky", "14.3%"]);
+    expect(count.props["aria-label"]).toContain("Full 7d, 22, 17 with CI");
     for (const node of [count, red, flaky]) {
       expect(node.props["aria-label"]).toContain(
         "Still filling: jobs are queued or running."
       );
     }
-    expect(red.props["aria-label"]).toContain("Last 6h, 20.0%, 2 of 10");
+    expect(red.props["aria-label"]).toContain("Last 6h, 28.6%, 2 of 7");
     const event = {
       pointerType: "mouse",
       currentTarget: {
@@ -616,12 +616,12 @@ describe("the /metrics page", () => {
     expect(textOf(tip(renderer))).toContain(
       "Still filling: jobs are queued or running."
     );
-    expect(rows()).toEqual(["20.0%Last 6h2 of 10", "13.6%Full 7d3 of 22"]);
+    expect(rows()).toEqual(["28.6%Last 6h2 of 7", "17.6%Full 7d3 of 17"]);
     act(() => red.props.onBlur());
     expect(hasClass(tip(renderer), "tipOn")).toBe(false);
     act(() => flaky.props.onPointerEnter(event));
     expect(hasClass(tip(renderer), "tipOn")).toBe(true);
-    expect(rows()).toEqual(["10.0%Last 6h1 of 10", "9.1%Full 7d2 of 22"]);
+    expect(rows()).toEqual(["14.3%Last 6h1 of 7", "11.8%Full 7d2 of 17"]);
     act(() => flaky.props.onPointerLeave(event));
     expect(hasClass(tip(renderer), "tipOn")).toBe(false);
 
@@ -632,13 +632,14 @@ describe("the /metrics page", () => {
     expect(textOf(tip(renderer))).toContain("10 or fewer jobs");
   });
 
-  // A latest rate needs three commits, and a pending one counts as one.
+  // A latest rate needs three commits with CI. A pending commit counts as
+  // one and a no-CI commit does not.
   test.each([
-    [2, ["Red", "—"], "unavailable, 2 commits · 3 needed", "7.1%, 1 of 14"],
-    [3, ["Red", "0.0%"], "0.0%, 0 of 3", "6.7%, 1 of 15"],
+    [2, ["Red", "—"], "unavailable, 2 with CI · 3 needed", "8.3%, 1 of 12"],
+    [3, ["Red", "0.0%"], "0.0%, 0 of 3", "7.7%, 1 of 13"],
   ] as const)(
-    "zero red commits with %i commits in the last bucket",
-    (commits, headline, latest, full) => {
+    "zero red commits out of %i with CI in the last bucket",
+    (withCi, headline, latest, full) => {
       mockAnswer = (query) =>
         query === "main_commit_status_historical"
           ? {
@@ -649,10 +650,10 @@ describe("the /metrics page", () => {
                   green: 1,
                   flaky: 0,
                   red: 0,
-                  no_ci: 0,
-                  pending: commits - 1,
-                  pending_with_failures: commits === 2 ? 1 : 0,
-                  total: commits,
+                  no_ci: 2,
+                  pending: withCi - 1,
+                  pending_with_failures: withCi === 2 ? 1 : 0,
+                  total: withCi + 2,
                 },
               ],
             }
@@ -667,12 +668,14 @@ describe("the /metrics page", () => {
     }
   );
 
-  // Nothing has finished, yet the third commit is enough for both rates.
+  // Nothing has finished, yet a third pending commit is enough for both
+  // rates. The no-CI commit in the bucket never makes up the three.
   // Early failures are said under the pointer, not under the title.
   test.each([
     [0, "—", null],
     [1, "—", "1 pending commit had at least one failed attempt."],
-    [2, "0.0%", "2 pending commits had at least one failed attempt."],
+    [2, "—", "2 pending commits had at least one failed attempt."],
+    [3, "0.0%", "3 pending commits had at least one failed attempt."],
   ] as const)(
     "reports early failures with %i pending and no finished commits",
     (pending, rate, failures) => {
@@ -719,21 +722,37 @@ describe("the /metrics page", () => {
     const columns = () => card.findAll((node) => hasClass(node, "stackCol"));
     const bands = () =>
       card.findAllByType("path").filter((path) => path.props.style?.fill);
-    const contents = [
+    const contents = ([green, flaky, red, pending, none]: string[]) => [
       ["", "Commits", "Share"],
       ["All commits", "10", ""],
-      ["Green", "2", "20.0%"],
-      ["Flaky", "1", "10.0%"],
-      ["Red", "2", "20.0%"],
-      ["No CI", "3", "30.0%"],
-      ["Pending", "2", "20.0%"],
+      ["Green", "2", green],
+      ["Flaky", "1", flaky],
+      ["Red", "2", red],
+      ["Pending", "2", pending],
+      ["No CI", "3", none],
     ];
+    // Out of the 7 commits with CI, as the headline rates are. A share does
+    // not apply to the no-CI ones.
+    const inCount = contents(["28.6%", "14.3%", "28.6%", "28.6%", "N/A"]);
+    // Out of all 10, as the bands are.
+    const inPercent = contents(["20.0%", "10.0%", "20.0%", "20.0%", "30.0%"]);
+    // The legend and the drawing keep the readout's order. Columns and bands
+    // are drawn from the bottom up.
+    const keys = card.findAll(
+      (node) => node.type === "button" && hasClass(node, "lk")
+    );
+    expect(keys.map(textOf)).toEqual(inCount.slice(2).map(([label]) => label));
+    expect(
+      columns()[1]
+        .findAll((node) => hasClass(node, "stackPart"))
+        .map((node) => node.props.className.split(" ")[1])
+    ).toEqual(["swBar", "pending", "red", "flaky", "green"]);
     expect(count.props["aria-pressed"]).toBe(true);
     expect(columns()).toHaveLength(2);
     expect(bands()).toHaveLength(0);
     const plot = pointer(renderer, title);
     plot.at(27);
-    expect(table(renderer)).toEqual(contents);
+    expect(table(renderer)).toEqual(inCount);
     expect(plot.readout()).toContain(
       "1 pending commit had at least one failed attempt."
     );
@@ -741,15 +760,20 @@ describe("the /metrics page", () => {
     act(() => share.props.onClick());
     expect(share.props["aria-pressed"]).toBe(true);
     expect(columns()).toHaveLength(0);
-    expect(bands()).toHaveLength(5);
-    // The headline is the bucket's red share: 2 of 10 in the table above.
+    expect(bands().map((path) => path.props.style.fill)).toEqual(
+      ["data", "pending", "bad", "warn", "ok"].map((name) => `var(--${name})`)
+    );
+    // The headline rates stay out of the 7 in both views.
     expect(readingLines(reading(renderer, title, "Red commit rate"))).toEqual([
       "Red",
-      "20.0%",
+      "28.6%",
     ]);
+    expect(readingLines(reading(renderer, title, "Flaky commit rate"))).toEqual(
+      ["Flaky", "14.3%"]
+    );
     // Keyboard focus starts at the newest bucket. The previous one is empty.
     plot.focus();
-    expect(table(renderer)).toEqual(contents);
+    expect(table(renderer)).toEqual(inPercent);
     expect(plot.readout()).toContain(
       "1 pending commit had at least one failed attempt."
     );
@@ -758,12 +782,14 @@ describe("the /metrics page", () => {
     expect(plot.readout()).not.toContain("failed attempt");
     expect(plot.readout()).not.toContain("Still filling");
     plot.key("ArrowRight");
-    expect(table(renderer)).toEqual(contents);
+    expect(table(renderer)).toEqual(inPercent);
     plot.blur();
     expect(hasClass(tip(renderer), "tipOn")).toBe(false);
     act(() => count.props.onClick());
     expect(columns()).toHaveLength(2);
     expect(bands()).toHaveLength(0);
+    plot.at(27);
+    expect(table(renderer)).toEqual(inCount);
   });
 
   test("only buckets with pending commits are marked, even across gaps and retries", () => {

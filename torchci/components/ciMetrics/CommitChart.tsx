@@ -45,12 +45,15 @@ const PARTS = {
 export function CommitChart({
   range,
   series,
+  withCi,
   pendingWithFailures,
   unit,
   onUnit,
 }: {
   range: MetricsRange;
   series: Record<Fate, number[]>;
+  // Each bucket's commits but the no-CI ones.
+  withCi: number[];
   pendingWithFailures: number[];
   unit: Unit;
   onUnit: (_unit: Unit) => void;
@@ -59,7 +62,11 @@ export function CommitChart({
   const isPending = (i: number) => series.pending[i] > 0;
   // Legend and readout follow the stack from the top down. Draw from the
   // bottom up. Both views include pending and no-CI commits in the total.
-  const parts = FATES.map((key) => ({ ...PARTS[key], series: series[key] }));
+  const parts = FATES.map((key) => ({
+    key,
+    ...PARTS[key],
+    series: series[key],
+  }));
   const stack = [...parts].reverse();
   const totals = Array.from({ length: n }, (_, i) =>
     parts.reduce((sum, part) => sum + part.series[i], 0)
@@ -72,6 +79,17 @@ export function CommitChart({
           totals
         )
       : null;
+
+  // In %, a share is its band's height, out of every commit. In Count, it is
+  // out of the commits with CI, as the rates above the chart are, and does
+  // not apply to the no-CI ones.
+  function shareOf(key: Fate, i: number) {
+    if (unit !== "pct" && key === "none") {
+      return <span className={s.tipAside}>N/A</span>;
+    }
+    const of = unit === "pct" ? totals[i] : withCi[i];
+    return valueText(of ? (100 * series[key][i]) / of : null, "pct");
+  }
 
   function note(i: number) {
     if (!isPending(i)) return;
@@ -109,9 +127,8 @@ export function CommitChart({
                 },
                 ...parts.map((part) => {
                   const count = part.series[i];
-                  const share = totals[i] ? (100 * count) / totals[i] : null;
                   return {
-                    cells: [part.label, int(count), valueText(share, "pct")],
+                    cells: [part.label, int(count), shareOf(part.key, i)],
                     swatch: part.swatch,
                     faint: !count,
                   };

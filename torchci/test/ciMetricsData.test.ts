@@ -153,11 +153,12 @@ describe("query rows as the page's charts", () => {
     expect(fates.pendingWithFailures[15]).toBe(3);
     expect(fates.series).not.toHaveProperty("pending_with_failures");
     expect(fates.series.none.slice(0, 2)).toEqual([2, 0]);
-    expect(fates.latest).toEqual({ all: 5, finished: 1, red: 0, flaky: 0 });
-    expect(fates.total).toEqual({ all: 14, finished: 8, red: 3, flaky: 1 });
+    expect(fates.withCi.slice(0, 2)).toEqual([5, 2]);
+    expect(fates.latest).toEqual({ all: 5, withCi: 5, red: 0, flaky: 0 });
+    expect(fates.total).toEqual({ all: 14, withCi: 12, red: 3, flaky: 1 });
     expect(commitFates([], range).latest).toEqual({
       all: 0,
-      finished: 0,
+      withCi: 0,
       red: 0,
       flaky: 0,
     });

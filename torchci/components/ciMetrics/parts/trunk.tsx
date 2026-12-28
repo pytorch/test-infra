@@ -15,7 +15,6 @@ import {
   StrictLagRow,
 } from "lib/ciMetrics/data";
 import {
-  counted,
   durationFigure,
   durationText,
   int,
@@ -93,15 +92,15 @@ function CommitFigures({
         definition={filling}
         latest={latest.all}
         total={total.all}
-        latestNote={`${int(latest.finished)} finished`}
-        totalNote={`${int(total.finished)} finished`}
+        latestNote={`${int(latest.withCi)} with CI`}
+        totalNote={`${int(total.withCi)} with CI`}
       />
       {(["red", "flaky"] as const).map((key) => {
         const heading = key === "red" ? "Red" : "Flaky";
-        // Out of every commit, as the chart's shares are.
+        // Out of the commits with CI, as the shares in the Count readout are.
         const value =
-          latest.all >= MIN_BUCKET_EVENTS
-            ? (100 * latest[key]) / latest.all
+          latest.withCi >= MIN_BUCKET_EVENTS
+            ? (100 * latest[key]) / latest.withCi
             : null;
         const level = levelAt(value, COMMIT_RATE_LIMIT);
         return (
@@ -116,16 +115,16 @@ function CommitFigures({
             heading={heading}
             definition={filling}
             latest={value}
-            total={total.all ? (100 * total[key]) / total.all : null}
+            total={total.withCi ? (100 * total[key]) / total.withCi : null}
             latestNote={
               value === null
                 ? {
-                    sample: counted(latest.all, "commits"),
+                    sample: `${int(latest.withCi)} with CI`,
                     minimum: MIN_BUCKET_EVENTS,
                   }
-                : { hits: latest[key], of: latest.all }
+                : { hits: latest[key], of: latest.withCi }
             }
-            totalNote={sampleNote("commits", total.all, total[key])}
+            totalNote={sampleNote("commits with CI", total.withCi, total[key])}
           />
         );
       })}
@@ -157,6 +156,7 @@ function CommitsChartPart({ sel }: { sel: Selection }) {
           <CommitChart
             range={shaped.range}
             series={shaped.view.series}
+            withCi={shaped.view.withCi}
             pendingWithFailures={shaped.view.pendingWithFailures}
             unit={unit}
             onUnit={setUnit}

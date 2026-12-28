@@ -1975,6 +1975,11 @@
   color: var(--ink3);
   font-weight: 400;
 }
+/* A word in a column of figures. */
+.tipAside {
+  color: var(--ink3);
+  font-weight: 400;
+}
 .tipNote {
   margin-top: 8px;
   padding-top: 8px;

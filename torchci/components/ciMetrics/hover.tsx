@@ -31,7 +31,7 @@ export interface ReadoutTable {
   // A column of names (`text`) is set left; one of figures, right.
   head: { label: string; text?: boolean }[];
   // A row that holds nothing (a count of zero) is `faint`.
-  rows: { cells: string[]; faint?: boolean; swatch?: string }[];
+  rows: { cells: ReactNode[]; faint?: boolean; swatch?: string }[];
 }
 
 // Readout payload; limits are shown on the plot, never repeated here.
