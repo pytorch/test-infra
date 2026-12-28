@@ -209,9 +209,14 @@ class GenerateBuildMatrixTest(TestCase):
                 self.assertIn(self._py315(operating_system), versions)
                 self.assertIn("3.15t", versions)
 
-    def _install_commands(self, channel: str, getting_started: bool) -> set:
+    def _install_commands(
+        self,
+        channel: str,
+        getting_started: bool,
+        operating_systems: tuple = ("linux", "linux-aarch64", "windows", "macos-arm64"),
+    ) -> set:
         commands = set()
-        for operating_system in ("linux", "linux-aarch64", "windows", "macos-arm64"):
+        for operating_system in operating_systems:
             out = generate_build_matrix(
                 "wheel",
                 operating_system,
@@ -237,7 +242,7 @@ class GenerateBuildMatrixTest(TestCase):
         commands = self._install_commands("nightly", getting_started=True)
         self.assertTrue(commands)
         for _, command in commands:
-            self.assertIn("pip3 install --pre torch --index-url", command)
+            self.assertIn("-m pip install --pre torch --index-url", command)
             self.assertNotIn("torchvision", command)
 
     def test_getting_started_test_and_release_install_torch_only(self):
@@ -245,8 +250,30 @@ class GenerateBuildMatrixTest(TestCase):
             commands = self._install_commands(channel, getting_started=True)
             self.assertTrue(commands)
             for _, command in commands:
-                self.assertTrue(command.startswith("pip3 install torch"), command)
+                self.assertIn("-m pip install torch", command)
                 self.assertNotIn("torchvision", command)
+
+    def test_getting_started_runs_pip_as_a_module(self):
+        # Windows has no python3 command unless Python comes from the Microsoft Store
+        for operating_systems, prefix in (
+            (("linux", "linux-aarch64", "macos-arm64"), "python3 -m pip install "),
+            (("windows", "windows-arm64"), "python -m pip install "),
+        ):
+            for channel in ("nightly", "test", "release"):
+                commands = self._install_commands(
+                    channel, getting_started=True, operating_systems=operating_systems
+                )
+                self.assertTrue(commands)
+                for _, command in commands:
+                    self.assertTrue(command.startswith(prefix), command)
+
+    def test_validation_matrix_still_installs_with_pip3(self):
+        # validate_binaries.sh rewrites the command by its "pip3 install" prefix
+        for channel in ("nightly", "test", "release"):
+            commands = self._install_commands(channel, getting_started=False)
+            self.assertTrue(commands)
+            for _, command in commands:
+                self.assertTrue(command.startswith("pip3 install "), command)
 
     def test_nightly_validation_matrix_still_installs_torchvision(self):
         for _, command in self._install_commands("nightly", getting_started=False):
@@ -590,7 +617,7 @@ class GenerateBuildMatrixTest(TestCase):
             self.assertEqual(entry["gpu_arch_version"], ROCM_PREVIEW_VERSION)
             self.assertEqual(
                 entry["installation"],
-                "pip3 install --pre torch --index-url "
+                "python3 -m pip install --pre torch --index-url "
                 "https://download.pytorch.org/whl/nightly/rocm-preview",
             )
         for args in (

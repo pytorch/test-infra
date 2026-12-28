@@ -205,6 +205,11 @@ PACKAGES_TO_INSTALL_WHL = "torch torchvision"
 PACKAGES_TO_INSTALL_GETTING_STARTED_WHL = "torch"
 PACKAGES_TO_INSTALL_WHL_WIN_ARM64 = "torch"
 WHL_INSTALL_BASE = "pip3 install"
+# The Get Started page runs pip as a module, so that it installs into the
+# environment of the python on PATH, which a pip3 executable may not belong to.
+# Windows has no python3 command unless Python comes from the Microsoft Store.
+WHL_INSTALL_BASE_GETTING_STARTED = "python3 -m pip install"
+WHL_INSTALL_BASE_GETTING_STARTED_WINDOWS = "python -m pip install"
 DOWNLOAD_URL_BASE = "https://download.pytorch.org"
 
 ENABLE = "enable"
@@ -434,8 +439,16 @@ def get_wheel_install_command(
 ) -> str:
     if getting_started:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_GETTING_STARTED_WHL
+        install_base = (
+            WHL_INSTALL_BASE_GETTING_STARTED_WINDOWS
+            if os in (WINDOWS, WINDOWS_ARM64)
+            else WHL_INSTALL_BASE_GETTING_STARTED
+        )
     else:
         PACKAGES_TO_INSTALL = PACKAGES_TO_INSTALL_WHL
+        # The validation workflows rewrite this command by its "pip3 install"
+        # prefix (.github/scripts/validate_binaries.sh), so it stays as it is.
+        install_base = WHL_INSTALL_BASE
 
     if desired_cuda in TORCH_ONLY_DESIRED_CUDA[channel]:
         PACKAGES_TO_INSTALL = "torch"
@@ -456,18 +469,18 @@ def get_wheel_install_command(
             )
         )
     ):
-        return f"{WHL_INSTALL_BASE} {PACKAGES_TO_INSTALL}"
+        return f"{install_base} {PACKAGES_TO_INSTALL}"
     else:
         whl_install_command = ""
         if os == WINDOWS_ARM64:
             # winarm64 has only nightly torch package for now
             whl_install_command = (
-                f"{WHL_INSTALL_BASE} --pre {PACKAGES_TO_INSTALL_WHL_WIN_ARM64}"  # noqa: E501
+                f"{install_base} --pre {PACKAGES_TO_INSTALL_WHL_WIN_ARM64}"  # noqa: E501
             )
         elif channel == "nightly":
-            whl_install_command = f"{WHL_INSTALL_BASE} --pre {PACKAGES_TO_INSTALL}"
+            whl_install_command = f"{install_base} --pre {PACKAGES_TO_INSTALL}"
         else:
-            whl_install_command = f"{WHL_INSTALL_BASE} {PACKAGES_TO_INSTALL}"
+            whl_install_command = f"{install_base} {PACKAGES_TO_INSTALL}"
         return f"{whl_install_command} --index-url {get_base_download_url_for_repo('whl', channel, gpu_arch_type, desired_cuda)}"  # noqa: E501
 
 
