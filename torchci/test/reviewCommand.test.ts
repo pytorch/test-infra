@@ -28,6 +28,7 @@ describe("review command", () => {
     const event = requireDeepCopy("./fixtures/pull_request_comment.json");
     event.payload.comment.body = "@pytorchbot review";
     event.payload.comment.user.login = commenter;
+    event.payload.sender.login = commenter;
     event.payload.issue.number = 1;
     event.payload.issue.user.login = AUTHOR;
     event.payload.issue.labels = labels.map((name) => ({ name }));
@@ -60,32 +61,45 @@ describe("review command", () => {
       .reply(200, {});
   }
 
-  function mockCycleLabel() {
-    const remove = nock("https://api.github.com")
-      .delete("/repos/pytorch/pytorch/issues/1/labels/in%20progress")
-      .reply(200, []);
-    const add = nock("https://api.github.com")
-      .post("/repos/pytorch/pytorch/issues/1/labels", (body) => {
-        // Remove before add, so the label event is a fresh `labeled`
-        expect(remove.isDone()).toBe(true);
-        expect(body).toMatchObject({ labels: ["in progress"] });
-        return true;
+  function mockDispatch(requester: string, commentId: number) {
+    const head = "a".repeat(40);
+    return nock("https://api.github.com")
+      .get("/repos/pytorch/pytorch/pulls/1")
+      .reply(200, { head: { sha: head } })
+      .post("/repos/pytorch/pytorch/dispatches", {
+        event_type: "pr-review-command",
+        client_payload: {
+          pr_num: 1,
+          comment_id: commentId,
+          requester,
+          head_sha: head,
+        },
       })
-      .reply(200, {});
-    return [remove, add];
+      .reply(204);
   }
 
-  test("the author re-runs the review by cycling in progress", async () => {
-    const event = reviewEvent(AUTHOR);
-    const scope = [...mockCycleLabel(), mockReact(event, "+1")];
+  test.each([AUTHOR, "stranger"])("dispatches for %s", async (login) => {
+    const event = reviewEvent(login);
+    const scope = [
+      mockDispatch(login, event.payload.comment.id),
+      mockReact(event, "+1"),
+    ];
 
     await bot.receive(event);
     handleScope(scope);
   });
 
-  test("anyone may re-run the review", async () => {
-    const event = reviewEvent("stranger");
-    const scope = [...mockCycleLabel(), mockReact(event, "+1")];
+  test("a review command uses the sender, not the PR author", async () => {
+    const event = requireDeepCopy("./fixtures/pull_request_review.json");
+    const { review, pull_request, repository, sender } = event.payload;
+    review.body = "@pytorchbot review";
+    sender.login = review.user.login = "reviewer";
+    pull_request.number = 1;
+    pull_request.user.login = AUTHOR;
+    pull_request.labels = [{ name: "in progress" }];
+    repository.owner.login = repository.name = "pytorch";
+    repository.full_name = "pytorch/pytorch";
+    const scope = [mockDispatch("reviewer", review.id), mockReply(event, "+1")];
 
     await bot.receive(event);
     handleScope(scope);

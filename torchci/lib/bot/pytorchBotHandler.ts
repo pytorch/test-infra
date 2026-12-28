@@ -594,11 +594,11 @@ The explanation needs to be clear on why this is needed. Here are some good exam
     await updateDrciComments(ctx.octokit, owner, repo, [prNum]);
   }
 
-  // The review workflow treats `in progress` being labeled by pytorch-bot as a
-  // request to review again, so cycling the label re-runs it.
+  // Cycling the label loses the requester's identity: GitHub only sees
+  // pytorch-bot applying it. Dispatch once, without changing PR status.
   async handleReview() {
     await this.logger.log("review");
-    const { ctx, owner, repo, prNum } = this;
+    const { ctx, owner, repo } = this;
     const reject = async (message: string) => {
       await this.rejectComment();
       await this.addComment(message);
@@ -620,17 +620,9 @@ The explanation needs to be clear on why this is needed. Here are some good exam
       );
     }
 
-    await ctx.octokit.issues.removeLabel({
-      owner,
-      repo,
-      issue_number: prNum,
-      name: PR_STATUS_LABEL_IN_PROGRESS,
-    });
-    await ctx.octokit.issues.addLabels({
-      owner,
-      repo,
-      issue_number: prNum,
-      labels: [PR_STATUS_LABEL_IN_PROGRESS],
+    await this.dispatchEvent("pr-review-command", {
+      requester: ctx.payload.sender.login,
+      head_sha: await this.ensureHeadSha(),
     });
     await this.ackComment();
   }
