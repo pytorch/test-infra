@@ -145,7 +145,6 @@ exclude_patterns=[
     '.github/actions/setup-ssh/index.js',
     '.github/actions/upload-artifact-s3/dist/upload/index.js',
     '.github/actions/checkout/dist/index.js',
-    'tools/clang-tidy-checks/*-patches/**',
     'greenlight/**',
 ]
 command = [

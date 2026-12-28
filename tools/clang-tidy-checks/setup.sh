@@ -48,17 +48,7 @@ function clone_llvm() {
   if [[ -d llvm-project ]]; then
     rm -rf llvm-project
   fi
-  git clone -b llvmorg-21.1.0 https://github.com/llvm/llvm-project.git --depth=1
-  success
-}
-
-function apply_patches() {
-  info "applying patches"
-  pushd llvm-project
-  for check in ../21.x-patches/*.diff; do
-    patch -p1 -N -d . < "$check"
-  done
-  popd
+  git clone -b llvmorg-23.1.8 https://github.com/llvm/llvm-project.git --depth=1
   success
 }
 
@@ -69,10 +59,11 @@ function build() {
     -DCMAKE_CXX_COMPILER=clang++
     -DCMAKE_BUILD_TYPE=Release
     -DCLANG_ENABLE_STATIC_ANALYZER=OFF
-    -DCLANG_ENABLE_ARCMT=OFF
+    -DCLANG_ENABLE_OBJC_REWRITER=OFF
     -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra"
     -DLLVM_BUILD_TOOLS=OFF
     -DLLVM_BUILD_UTILS=OFF
+    -DLLVM_ENABLE_LTO=Thin
     -GNinja
   )
 
@@ -89,7 +80,9 @@ function build() {
       ;;
     Darwin)
       cmake_os_args=(
-        -DCMAKE_OSX_DEPLOYMENT_TARGET="10.15"
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="15.0"
+        # Do not link Homebrew's libzstd, which users may not have installed
+        -DLLVM_ENABLE_ZSTD=OFF
       )
       ;;
     *)
@@ -109,8 +102,6 @@ function build() {
 
 function setup() {
   clone_llvm
-  # No need to patch llvm-21
-  # apply_patches
   build
 }
 
