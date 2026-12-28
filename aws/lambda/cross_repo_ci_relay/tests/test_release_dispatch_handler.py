@@ -1,9 +1,10 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from callback.release_dispatch_handler import handle, RELEASE_INDEX, TEST_INDEX
+from callback.release_dispatch_handler import handle
 from utils.allowlist import AllowlistMap
 from utils.misc import HTTPException
+from utils.release_dispatch import RELEASE_INDEX, TEST_INDEX
 
 
 SHA = "a" * 40
@@ -55,7 +56,7 @@ class TestReleaseDispatch(unittest.TestCase):
 
         patchers = {
             "allowlist": patch(
-                "callback.release_dispatch_handler.load_allowlist",
+                "utils.release_dispatch.load_allowlist",
                 return_value=AllowlistMap._parse(ALLOWLIST),
             ),
             "lookup": patch(
@@ -63,11 +64,11 @@ class TestReleaseDispatch(unittest.TestCase):
             ),
             # One token per repo: the upstream repo (the tag look-up) and each downstream.
             "token": patch(
-                "callback.release_dispatch_handler.gh_helper.get_repo_access_token",
+                "utils.release_dispatch.gh_helper.get_repo_access_token",
                 side_effect=lambda app_id, key, repo: f"token-for-{repo}",
             ),
             "dispatch": patch(
-                "callback.release_dispatch_handler.gh_helper.create_repository_dispatch"
+                "utils.release_dispatch.gh_helper.create_repository_dispatch"
             ),
         }
         self.mocks = {}

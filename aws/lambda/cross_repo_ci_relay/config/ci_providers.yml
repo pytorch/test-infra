@@ -34,6 +34,10 @@ providers:
     release_dispatchers:
       - repository: pytorch/test-infra
         job_workflow_ref: pytorch/test-infra/.github/workflows/crcr-release-dispatch.yml@refs/heads/main
+    # Source-building subscribers to notify when an upstream release tag is pushed.
+    # Repositories must also opt in to release events in the upstream allowlist.
+    release_tag_targets:
+      - TorchedHat/pytorch-redhat-ci
   buildkite:
     # Pipeline-to-repo mapping (Buildkite OIDC has no "repository" claim).
     # Keys are immutable organization_id/pipeline_id UUIDs.

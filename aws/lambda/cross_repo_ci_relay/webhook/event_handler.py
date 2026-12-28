@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from concurrent.futures import as_completed, ThreadPoolExecutor
 
-from utils import demotion, gh_helper, redis_helper
+from utils import demotion, gh_helper, redis_helper, release_dispatch, release_tag
 from utils.allowlist import AllowlistLevel, CrcrEvent, load_allowlist
 from utils.config import RelayConfig
 from utils.misc import (
@@ -413,6 +414,31 @@ def _handle_check_suite_rerequested(config: RelayConfig, payload: dict) -> dict:
 def handle(
     config: RelayConfig, payload: dict, event_type: str, delivery_id: str
 ) -> dict:
+    if event_type == "push":
+        ref = payload.get("ref", "")
+        prefix = "refs/tags/"
+        if isinstance(ref, str) and ref.startswith(prefix):
+            tag = ref[len(prefix) :]
+            if release_tag.parse(tag) is not None:
+                if payload.get("created") is not True or payload.get("deleted"):
+                    return {"ignored": True, "reason": "not a new release tag"}
+                sha = payload.get("after")
+                if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+                    raise HTTPException(400, "release tag push must contain a commit SHA")
+                if not delivery_id or len(delivery_id) > 128:
+                    raise HTTPException(400, "release tag push must contain a delivery ID")
+                targets = release_dispatch.tag_targets(config)
+                result = release_dispatch.dispatch(
+                    config,
+                    tag,
+                    target_repos=targets,
+                    expected_sha=sha,
+                    deduplicate=True,
+                )
+                if result["failed"]:
+                    raise HTTPException(502, result)
+                return result
+
     # Re-run requests for upstream check runs do not go through the dispatch
     # path; they re-trigger the existing downstream run, which re-reports via the
     # normal callback flow.
