@@ -141,6 +141,8 @@
 
 .forcedMergeReverted {
   background-color: var(--forced-merge-reverted-bg);
+  /* <mark> text is black by default, which is hard to read on the dark mode red */
+  color: var(--text-color);
 }
 
 .autoreverted {
