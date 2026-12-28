@@ -8,12 +8,11 @@ inputs:
     required: false
     type: string
     default: "3.11"
-  miniconda-version:
-    description: Miniconda version to install
+  miniforge-version:
+    description: Miniforge version to install. Its base config lists conda-forge as the only channel
     required: false
     type: string
-    # https://conda.org/blog/2024-07-23-july-releases to support the default conda-libmamba-solver
-    default: "26.10.0-0"
+    default: "26.11.0-0"
   environment-file:
     description: Environment file to install dependencies from
     required: false
@@ -60,12 +59,12 @@ runs:
         uses: actions/cache@v3
         with:
           path: ${{ runner.temp }}/miniconda
-          key: miniconda-${{ inputs.miniconda-version }}-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}
+          key: miniforge-${{ inputs.miniforge-version }}-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}
 
-      - name: Install miniconda (${{ inputs.miniconda-version }})
+      - name: Install Miniforge (${{ inputs.miniforge-version }})
         if: steps.miniconda-cache.outputs.cache-hit != 'true'
         env:
-          MINICONDA_VERSION: ${{ inputs.miniconda-version }}
+          MINIFORGE_VERSION: ${{ inputs.miniforge-version }}
           ARCH: ${{ steps.arch.outputs.arch }}
         shell: bash -l {0}
         run: |
@@ -73,23 +72,23 @@ runs:
           mkdir -p "${MINICONDA_INSTALL_PATH}"
           case ${RUNNER_OS}-${ARCH} in
             Linux-X64)
-              MINICONDA_ARCH="Linux-x86_64"
+              MINIFORGE_ARCH="Linux-x86_64"
               ;;
             macOS-ARM64)
-              MINICONDA_ARCH="MacOSX-arm64"
+              MINIFORGE_ARCH="MacOSX-arm64"
               ;;
             macOS-X64)
-              MINICONDA_ARCH="MacOSX-x86_64"
+              MINIFORGE_ARCH="MacOSX-x86_64"
               ;;
             *)
             echo "::error::Platform ${RUNNER_OS}-${ARCH} currently unsupported using this action"
               exit 1
               ;;
           esac
-          MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-py311_${MINICONDA_VERSION}-${MINICONDA_ARCH}.sh"
-          curl -fsSL "${MINICONDA_URL}" -o "${MINICONDA_INSTALL_PATH}/miniconda.sh"
-          bash "${MINICONDA_INSTALL_PATH}/miniconda.sh" -b -u -p "${MINICONDA_INSTALL_PATH}"
-          rm -rf "${MINICONDA_INSTALL_PATH}/miniconda.sh"
+          MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-${MINIFORGE_ARCH}.sh"
+          curl -fsSL "${MINIFORGE_URL}" -o "${MINICONDA_INSTALL_PATH}/miniforge.sh"
+          bash "${MINICONDA_INSTALL_PATH}/miniforge.sh" -b -u -p "${MINICONDA_INSTALL_PATH}"
+          rm -rf "${MINICONDA_INSTALL_PATH}/miniforge.sh"
 
       - name: Update GitHub path to include miniconda install
         shell: bash
@@ -147,7 +146,6 @@ runs:
 
           "${CONDA_RUNTIME}" create \
             --yes --quiet \
-            --override-channels -c conda-forge \
             --prefix "${CONDA_BASE_ENV}" \
             ${ENV_FILE_FLAG} \
             python="${PYTHON_VERSION}" \
@@ -177,7 +175,6 @@ runs:
           CONDA_PREFIX="${RUNNER_TEMP}/conda_environment_${GITHUB_RUN_ID}"
           "${CONDA_RUNTIME}" create \
             --yes --quiet \
-            --override-channels -c conda-forge \
             --prefix "${CONDA_PREFIX}" \
             --clone "${CONDA_BASE_ENV}"
 
@@ -203,7 +200,7 @@ runs:
 
           echo "CONDA_PREFIX=${CONDA_PREFIX}" >> "${GITHUB_ENV}"
           echo "CONDA_RUN=${CONDA_RUNTIME} run -p ${CONDA_PREFIX} --no-capture-output" >> "${GITHUB_ENV}"
-          echo "CONDA_INSTALL=${CONDA_RUNTIME} install --yes --quiet --override-channels -c conda-forge -p ${CONDA_PREFIX}" >> "${GITHUB_ENV}"
+          echo "CONDA_INSTALL=${CONDA_RUNTIME} install --yes --quiet -p ${CONDA_PREFIX}" >> "${GITHUB_ENV}"
 
       - name: Reset channel priority
         shell: bash

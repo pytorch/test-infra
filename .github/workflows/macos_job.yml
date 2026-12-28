@@ -180,10 +180,14 @@ jobs:
         working-directory: ${{ inputs.repository || github.repository }}
         env:
           ALL_SECRETS: ${{ toJSON(secrets) }}
+          JOB_CONDA_EXE: ${{ env.CONDA_EXE }}
         run: |
           {
             echo "#!/usr/bin/env bash";
             echo "set -eou pipefail";
+            # The login profile of the self-hosted runners activates their preinstalled conda, which
+            # uses the defaults channel. Put the conda from setup-miniconda back in front of it.
+            echo "export PATH=\"$(dirname "$(dirname "${JOB_CONDA_EXE}")")/condabin:\${PATH}\"";
             # Source conda so it's available to the script environment
             echo 'eval "$(conda shell.bash hook)"';
             echo "${SCRIPT}";
