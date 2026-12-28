@@ -131,6 +131,13 @@
       "inductor"
     ]
   ],
+  "test_builtin_container_reconstruction_proof_kind_bytearray (__main__.ReconstructTest)": [
+    "211313",
+    "https://github.com/pytorch/pytorch/issues/211313",
+    [
+      "linux"
+    ]
+  ],
   "test_builtin_remote_message_dropped_timeout_to_self (__main__.FaultyFaultyAgentRpcTest)": [
     "69179",
     "https://github.com/pytorch/pytorch/issues/69179",
@@ -683,6 +690,13 @@
     "https://github.com/pytorch/pytorch/issues/201030",
     [
       "rocm"
+    ]
+  ],
+  "test_freevars (__main__.ResumeFunctionTests)": [
+    "211314",
+    "https://github.com/pytorch/pytorch/issues/211314",
+    [
+      "linux"
     ]
   ],
   "test_fully_shard_alloc_from_pg (__main__.TestFullyShardAllocFromPG)": [
