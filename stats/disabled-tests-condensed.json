@@ -145,6 +145,13 @@
       "linux"
     ]
   ],
+  "test_builtin_container_reconstruction_proof_kind_range (__main__.ReconstructTest)": [
+    "211378",
+    "https://github.com/pytorch/pytorch/issues/211378",
+    [
+      "linux"
+    ]
+  ],
   "test_builtin_remote_message_dropped_timeout_to_self (__main__.FaultyFaultyAgentRpcTest)": [
     "69179",
     "https://github.com/pytorch/pytorch/issues/69179",
