@@ -236,7 +236,6 @@ PACKAGE_ALLOW_LIST = {
         "iopath",
         "lit",
         "lightning_utilities",
-        "MarkupSafe",
         "mypy_extensions",
         "nestedtensor",
         "nvidia_cublas_cu11",
@@ -397,7 +396,6 @@ PACKAGE_ALLOW_LIST = {
         "grpcio",
         "hf_transfer",
         "Markdown",
-        "MarkupSafe",
         "monarch",
         "opentelemetry_api",
         "pip",
@@ -818,12 +816,8 @@ class S3Index:
 
         packages_to_copy = set()
 
-        # Wheels in the subdirectory itself, not the root ones gen_file_list() adds
-        packages_in_subdir = {
-            self.obj_to_package_name(obj)
-            for obj in self.gen_file_list(subdir)
-            if not self.is_obj_at_root(obj)
-        }
+        # Get packages in the subdirectory
+        packages_in_subdir = set(self.get_package_names(subdir=subdir))
 
         # Batch process all objects with a single cached filter call
         prefix_to_search = f"{parent_prefix}/"
@@ -842,7 +836,7 @@ class S3Index:
         # Now filter for PACKAGE_LINKS_ALLOW_LIST packages not in subdirectory
         for pkg_name in parent_packages:
             if pkg_name.lower() in PACKAGE_LINKS_ALLOW_LIST:
-                if pkg_name.lower() not in packages_in_subdir:
+                if pkg_name.lower() not in {p.lower() for p in packages_in_subdir}:
                     packages_to_copy.add(pkg_name)
                     print(
                         f"INFO: Found PACKAGE_LINKS_ALLOW_LIST package '{pkg_name}' in '{parent_prefix}' to copy to '{subdir}'"
