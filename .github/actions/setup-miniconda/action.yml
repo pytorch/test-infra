@@ -224,4 +224,4 @@ runs:
           CONDA_RUNTIME=$(which conda)
 
           set -euxo pipefail
-          "${CONDA_RUNTIME}" config --set channel_priority false
+          "${CONDA_RUNTIME}" config --system --set channel_priority false
