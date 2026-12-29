@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 """
-Give the Linux and Windows torch wheels staged for PyPI the same Requires-Dist.
+Give the torch wheels staged for PyPI the same Requires-Dist.
 
 uv, Poetry and PDM apply one wheel's dependencies to every wheel of a version, so
 the wheels of one PyPI release must declare the same requirements. The builds don't
@@ -11,12 +11,15 @@ do that on their own:
   PYTORCH_EXTRA_INSTALL_REQUIREMENTS, but the Windows wheel on PyPI is a CPU build,
   so the Windows CUDA packages must not be declared there.
 - The Windows CPU wheel declares no platform requirements at all.
+- The macOS wheels declare the "linux" list. Up to release/2.16 they repeat the
+  triton requirement a different number of times in each wheel
+  (pytorch/pytorch#208654). Once every build declares only the requirements of its
+  own variant, they will declare none, like Windows.
 
-The platform requirements the Linux and Windows wheels get are the "linux" list of
+The platform requirements every wheel gets are the "linux" list of
 PYTORCH_EXTRA_INSTALL_REQUIREMENTS[CUDA_STABLE] plus the triton requirement that
 .ci/pytorch/binary_populate_env.sh appends, read from the pytorch release branch.
-Their markers keep them to Linux, so they install nothing on Windows. The macOS
-wheels are built with that list already and are staged as they are.
+Their markers keep them to Linux, so they install nothing on Windows or macOS.
 
 Usage, printing the platform requirements of a release branch one per line:
 $ python requires_dist.py --branch release/2.16
@@ -104,9 +107,10 @@ def uniform_requires_dist(metadata: str, platform_reqs: list[str]) -> str:
     """Replace the platform requirements of a wheel's METADATA with platform_reqs.
 
     Requirements with no marker and the extras are kept. A wheel that already
-    declares Linux platform requirements (a Linux CUDA wheel) must declare exactly
-    platform_reqs, apart from the Windows CUDA ones, so a version mismatch between
-    the build and the release branch fails here instead of being papered over.
+    declares Linux platform requirements (a Linux CUDA wheel, or a macOS wheel built
+    with that list) must declare exactly platform_reqs, apart from the Windows CUDA
+    ones and from repeats, so a version mismatch between the build and the release
+    branch fails here instead of being papered over.
     """
     wanted = [str(Requirement(r)) for r in platform_reqs]
     header, sep, body = metadata.partition("\n\n")

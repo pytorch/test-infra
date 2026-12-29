@@ -4,8 +4,8 @@
 Preps binaries for publishing to PyPI by removing the version suffix normally added for binaries.
 
 With --requires-dist-file, also replaces the wheel's platform requirements with the
-ones in that file (see requires_dist.py), so the Linux and Windows wheels of a
-release declare the same Requires-Dist.
+ones in that file (see requires_dist.py), so all the wheels of a release declare the
+same Requires-Dist. That includes wheels that have no version suffix (macOS).
 
 Usage:
 $ python prep_binary_for_pypi.py <path_to_whl_file> [<path_to_more_whl_files>...]
@@ -85,12 +85,18 @@ def process_wheel(whl_file, output_dir=None, platform_reqs=None):
 
             # Check if there's a suffix to remove
             if "+" not in version_with_suffix:
-                print(f"No suffix found in version {version_with_suffix}, skipping")
-                return
+                if platform_reqs is None:
+                    print(
+                        f"No suffix found in version {version_with_suffix}, skipping"
+                    )
+                    return
+                # A macOS wheel: nothing to rename below, only Requires-Dist changes
+                print(f"No suffix found in version {version_with_suffix}")
 
             # Remove suffix from version
             version_no_suffix = version_with_suffix.split("+")[0]
-            print(f"Removing suffix: {version_with_suffix} -> {version_no_suffix}")
+            if version_no_suffix != version_with_suffix:
+                print(f"Removing suffix: {version_with_suffix} -> {version_no_suffix}")
 
             # Update version in all files in dist-info
             for root, _dirs, files in os.walk(os.path.join(ctx.path, dist_info_dir)):
