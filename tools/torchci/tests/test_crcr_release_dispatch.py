@@ -45,9 +45,7 @@ class TestNewestCandidate(TestCase):
             side_effect=lambda repo, version: {
                 "2.16.0": ("rc9", "v2.16.0-rc9", SHA)
             }.get(version),
-        ), mock.patch(
-            f"{MODULE}.github_get", return_value=None
-        ):
+        ), mock.patch(f"{MODULE}.github_get", return_value=None):
             # 2.17.0 is not branched yet: no candidate, so the next release is used.
             self.assertEqual(dispatch.newest_candidate(), ("v2.16.0-rc9", SHA))
 

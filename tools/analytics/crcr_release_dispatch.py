@@ -43,9 +43,11 @@ def newest_candidate() -> Optional[Tuple[str, str]]:
     """The newest candidate of a release in flight that has no GA tag."""
     for version in releases_in_flight():
         found = latest_rc(UPSTREAM, version)
-        if found and github_get(
-            f"repos/{UPSTREAM}/git/ref/tags/v{version}", allow_404=True
-        ) is None:
+        if (
+            found
+            and github_get(f"repos/{UPSTREAM}/git/ref/tags/v{version}", allow_404=True)
+            is None
+        ):
             _, tag, sha = found
             return tag, sha
     return None
