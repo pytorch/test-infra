@@ -53,15 +53,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      # Build in /clang-tidy-checks, the path the Dockerfile used. The build
+      # path ends up in the binaries, and check_s3.py rejects a binary whose
+      # hash differs from the one already in S3 for this version.
       - name: Build
-        working-directory: ./tools/clang-tidy-checks
-        run: ./setup.sh
+        run: |
+          set -ex
+          cp -r tools/clang-tidy-checks /clang-tidy-checks
+          cd /clang-tidy-checks
+          ./setup.sh
 
       - name: Move files for upload
         run: |
           set -ex
-          mv tools/clang-tidy-checks/llvm-project/build/bin/clang-tidy \
-            tools/clang-tidy-checks/llvm-project/build/bin/clang-format \
+          mv /clang-tidy-checks/llvm-project/build/bin/clang-tidy \
+            /clang-tidy-checks/llvm-project/build/bin/clang-format \
             .
 
       - name: Upload binaries for the upload job
