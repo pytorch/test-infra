@@ -190,7 +190,7 @@
 /tools/torchci/queue_alert.py                                    @jeanschmidt @jathu @atalman
 /tools/torchci/check_live_runners.py                             @jeanschmidt @jathu @atalman
 /aws/cloudfront/grafana-proxy/                                   @jeanschmidt @jathu @atalman
-/tools/analytics/                                                @jeanschmidt @jathu @atalman
+/tools/analytics/                                                @jeanschmidt @jathu @atalman @mtarsel @zxiiro
 /torchci/pages/metrics.tsx                                       @jeanschmidt @jathu @atalman
 /torchci/pages/metrics/                                          @jeanschmidt @jathu @atalman
 /torchci/pages/kpis.tsx                                          @jeanschmidt @jathu @atalman
