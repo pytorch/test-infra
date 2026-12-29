@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "repo": "pytorch/pytorch",
+  "alerts": {"attribution": "test_ratio"},
+  "owners": {}
+}

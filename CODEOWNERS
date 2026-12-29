@@ -216,6 +216,9 @@
 /aws/lambda/oss_ci_cur/                                          @georgehong @huydhn @jathu
 /.github/actions/upload-claude-usage/                            @georgehong @huydhn @jathu
 /torchci/pages/cost_analysis.tsx                                 @georgehong @huydhn @jathu
+/ci_cost/                                                        @georgehong @huydhn @jathu
+/tools/torchci/ci_cost/                                          @georgehong @huydhn @jathu
+/tools/torchci/tests/test_ci_cost.py                             @georgehong @huydhn @jathu
 
 # EC2 runners (ALI), shared by Linux and Windows
 /terraform-aws-github-runner/                                    @jeanschmidt @huydhn @zxiiro @mtarsel @atalman

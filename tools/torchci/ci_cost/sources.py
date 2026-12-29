@@ -1,0 +1,213 @@
+"""What the CLI reads from ClickHouse, read-only: one function per input, one
+query each (ci.test_cost, ci.owners, ci.environments, default.push). Each
+query's first line names it (-- ci_cost:<name>), for query_log and test
+fakes. A test, or a later source, swaps the client or one function.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+from typing import Any, Dict, List, Optional, Protocol, Sequence
+
+from torchci.ci_cost import settings
+from torchci.ci_cost.compute import Day, Usage
+
+
+class Client(Protocol):
+    def query(self, sql: str, params: Dict[str, Any]) -> List[Dict[str, Any]]: ...
+
+
+CREDENTIALS = ("CLICKHOUSE_ENDPOINT", "CLICKHOUSE_USERNAME", "CLICKHOUSE_PASSWORD")
+
+
+class ClickHouse:
+    """torchci.clickhouse's client (CREDENTIALS from the environment),
+    connected on first use."""
+
+    def __init__(self) -> None:
+        self._client: Any = None
+
+    def _connected(self) -> Any:
+        if self._client is None:
+            missing = [v for v in CREDENTIALS if v not in os.environ]
+            if missing:
+                raise ValueError(
+                    f"set {', '.join(missing)} (read-only ClickHouse credentials)"
+                )
+            from torchci.clickhouse import get_clickhouse_client
+
+            self._client = get_clickhouse_client()
+        return self._client
+
+    def query(self, sql: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        res = self._connected().raw_query(sql, params, fmt="JSONEachRow")
+        return [json.loads(line) for line in res.decode().splitlines() if line]
+
+
+COMPUTED_SQL = """-- ci_cost:computed
+SELECT
+    toString(day) AS day_text,
+    max(computed_at) >= toDateTime(day, 'UTC') + toIntervalHour({filling:UInt32}) AS whole
+FROM ci.test_cost
+WHERE repo = {repo:String} AND day BETWEEN {start:Date} AND {end:Date}
+GROUP BY day
+ORDER BY day
+"""
+
+# As the cost page counts them (growth.ts reads query.ts's pushes).
+PUSHES_SQL = """-- ci_cost:pushes
+SELECT toString(toDate(head_commit.timestamp)) AS day_text, uniqExact(head_commit.id) AS pushes
+FROM default.push
+PREWHERE head_commit.timestamp >= {start:Date} AND head_commit.timestamp < {end:Date} + 1
+WHERE repository.full_name = {repo:String}
+    AND ref IN ('refs/heads/main', 'refs/heads/master') AND NOT deleted
+GROUP BY day_text
+ORDER BY day_text
+"""
+
+
+def calendar(client: Client, start: dt.date, end: dt.date) -> List[Day]:
+    """Each day start..end: whether it's whole (its latest computation started
+    at least FILLING_HOURS after it began) and its main pushes."""
+    params = {"repo": settings.REPO, "start": start.isoformat(), "end": end.isoformat()}
+    whole = {
+        r["day_text"]: bool(int(r["whole"]))
+        for r in client.query(
+            COMPUTED_SQL, {**params, "filling": settings.FILLING_HOURS}
+        )
+    }
+    pushes = {r["day_text"]: int(r["pushes"]) for r in client.query(PUSHES_SQL, params)}
+    days = []
+    d = start
+    while d <= end:
+        key = d.isoformat()
+        days.append(Day(d, whole.get(key, False), pushes.get(key, 0)))
+        d += dt.timedelta(days=1)
+    return days
+
+
+USAGE_SQL = """-- ci_cost:usage
+SELECT
+    test_file AS file,
+    toString(environments_id) AS environment,
+    arrayStringConcat(runner_labels, ',') AS labels,
+    toString(trigger) AS trigger_name,
+    sum(occupancy_runner_milliseconds) AS occupancy_ms,
+    sum(test_ratio_runner_milliseconds) AS test_ratio_ms
+FROM ci.test_cost
+WHERE repo = {repo:String}
+    AND day BETWEEN {first:Date} AND {last:Date} AND has({days:Array(Date)}, day)
+    AND (day, computed_at) IN (
+        SELECT day, max(computed_at)
+        FROM ci.test_cost
+        WHERE repo = {repo:String}
+            AND day BETWEEN {first:Date} AND {last:Date} AND has({days:Array(Date)}, day)
+        GROUP BY day
+    )
+    AND test_file != ''
+    AND has({triggers:Array(String)}, toString(trigger))
+    OWNERS_FILTER
+GROUP BY file, environment, labels, trigger_name
+HAVING occupancy_ms > 0 OR test_ratio_ms > 0
+"""
+
+
+def usage(
+    client: Client,
+    days: Sequence[dt.date],
+    owners: Optional[Sequence[str]] = None,
+    triggers: Sequence[str] = settings.TRIGGERS,
+) -> List[Usage]:
+    """Runner-hours on the days (each from its latest computation) by file,
+    environment, runner labels and trigger, under both attributions; only the
+    files of the owners given, if any (filtered in ClickHouse: a file list
+    would make the request too long for large owners)."""
+    if not days:
+        return []
+    params: Dict[str, Any] = {
+        "repo": settings.REPO,
+        "first": min(days).isoformat(),
+        "last": max(days).isoformat(),
+        "days": [d.isoformat() for d in sorted(days)],
+        "triggers": list(triggers),
+    }
+    sql = USAGE_SQL.replace("OWNERS_FILTER", "")
+    if owners is not None:
+        if not owners:
+            return []
+        params["owners"] = sorted(owners)
+        sql = USAGE_SQL.replace(
+            "OWNERS_FILTER",
+            "AND test_file IN (SELECT file FROM ci.owners FINAL"
+            " WHERE repo = {repo:String} AND hasAny(owners, {owners:Array(String)}))",
+        )
+    return [
+        Usage(
+            r["file"],
+            r["environment"],
+            r["labels"],
+            r["trigger_name"],
+            {
+                attribution: int(r[f"{attribution}_ms"])
+                for attribution in settings.ATTRIBUTIONS
+            },
+        )
+        for r in client.query(sql, params)
+    ]
+
+
+OWNERS_SQL = """-- ci_cost:owners
+SELECT file, owners
+FROM ci.owners FINAL
+WHERE repo = {repo:String} AND notEmpty(owners)
+"""
+
+
+def file_owners(client: Client) -> Dict[str, List[str]]:
+    """Each test file's owners now (ci.owners keeps no history)."""
+    return {
+        r["file"]: list(r["owners"])
+        for r in client.query(OWNERS_SQL, {"repo": settings.REPO})
+    }
+
+
+ENVIRONMENTS_SQL = """-- ci_cost:environments
+SELECT
+    toString(id) AS id,
+    any(os) AS os,
+    any(cpu_architecture) AS cpu_architecture,
+    any(cpu_capability) AS cpu_capability,
+    any(python_version) AS python_version,
+    any(cc_compiler) AS cc_compiler,
+    any(accelerator) AS accelerator,
+    any(accelerator_version) AS accelerator_version,
+    any(device_name) AS device_name,
+    any(device_count) AS device_count
+FROM ci.environments
+WHERE has({ids:Array(String)}, toString(id))
+GROUP BY id
+"""
+
+
+def environment_names(client: Client, ids: Sequence[str]) -> Dict[str, str]:
+    """A readable name for each environment id: linux x86_64 avx512 py3.12 clang cpu."""
+    if not ids:
+        return {}
+    names = {}
+    for r in client.query(ENVIRONMENTS_SQL, {"ids": sorted(set(ids))}):
+        device = r["device_name"]
+        if device and int(r["device_count"] or 0) > 1:
+            device = f"{r['device_count']}x{device}"
+        parts = [
+            r["os"],
+            r["cpu_architecture"],
+            r["cpu_capability"],
+            f"py{r['python_version']}" if r["python_version"] else "",
+            r["cc_compiler"],
+            f"{r['accelerator']}{r['accelerator_version']}",
+            device,
+        ]
+        names[r["id"]] = " ".join(p for p in parts if p) or "(no environment)"
+    return names
