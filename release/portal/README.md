@@ -148,6 +148,7 @@ cannot read the state, scans the release as before.
 | `nightly_binaries` | `repo`, `branch` | the wheel, libtorch and docker builds of the latest finished nightly of `repo` are green (below) |
 | `viable_strict_lag` | `repo`, `branch`, `base`, `max_hours` | `branch` is less than `max_hours` hours behind `base` by the commit time of their heads (below) |
 | `rc_binaries` | `repo` | the wheel, libtorch and docker builds of the newest release candidate tag of the release are green (below) |
+| `rc_validation` | `repo`, optional `manual_repo`, `manual_workflow` and `manual_ref` (all or none) | the validation jobs of the newest release candidate tag's own workflows are green; a manual run of `manual_workflow` is optional (below) |
 | `docs_build` | `repo`, `workflow`, `docs_repo`, `docs_branch`, `docs_path` | `workflow` is green on the commit of the newest release candidate tag, and `docs_path` exists on `docs_branch` of `docs_repo` (below) |
 | `triton_release_branch` | none | `triton-lang/triton` has the release branch `release/X.Y.x` of `versions.triton`, and the triton pin of pytorch is on it (below) |
 | `pypi_release` | `package`, `version` | `version` of the package is on PyPI |
@@ -320,7 +321,19 @@ shows them. The runs read are those of the tag, from the workflows `generated-*b
 are not binary builds), and are judged as the nightly is: the step is done when the wheel,
 libtorch and docker builds all ran and none failed, and blocked otherwise, so a red candidate
 shows in red on the board. It is RC-scoped: the row is the newest candidate's, and a new candidate
-starts the step again.
+starts the step again. The validation jobs of those runs (below) are left to `rc_validation`.
+
+`rc_validation` (steps 2.5 and 3.4) is checked by the same script, for the same newest release
+candidate. Since pytorch/pytorch#210639 the wheel workflows of an RC tag end with a `validate`
+job: once every upload succeeded and `whl/test` is refreshed, it runs Validate binaries
+(`channel=test`, torch only) for the tag's version, so the RC is built and validated in the same
+runs. The step reads their jobs named `validate / ...`: done when they ran and none failed,
+blocked when one failed, in progress while they run or while a binary workflow of the tag is
+still running (its `validate` jobs only appear once its builds are uploaded). A manual Validate
+binaries run (`manual_workflow` on `manual_ref`, with `channel=test` in its title or no channel,
+started after the tag's runs) is optional. It is listed in the evidence, a failed one blocks the step, and a
+green one validates the RC when its workflows ran no validation jobs, as on a release branch
+without #210639 (release/2.16). Without either, the step is to do and asks for the manual run.
 
 `docs_build` (step 2.12) is checked by the same script, for the same newest release candidate.
 The tag does not start the docs workflow; the push of its commit to the release branch does, so
@@ -332,7 +345,7 @@ green but `docs_path` (`{minor}`, e.g. `2.16`) is not yet on `docs_branch` (`sit
 Step 4.1 is done when the promoted wheels and libtorch archives are listed on
 download.pytorch.org (an `index_listing` check, like step 2.4 for the test channel).
 Steps 4.17 and 4.18 validate them. After the release-day stable version update, dispatch
-Validate binaries on the test-infra release branch with `channel=release` and `os=all`.
+[Validate binaries](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml) on the test-infra release branch with `channel=release` and `os=all`.
 Leave `version` empty and `torchonly`, `include-torchaudio`, `use-wheel-variants` and
 `use-extra-index-url` set to `false`.
 
@@ -352,10 +365,6 @@ can therefore use version settings changed after dispatch.
 PyTorch 2.15.0 keeps its original listing check and has no steps 4.17 and 4.18. The 2.15.1
 release was cancelled.
 [Release announcement](https://dev-discuss.pytorch.org/t/no-pytorch-2-15-1-release/3536)
-
-Steps 2.5 and 3.4 use `channel=test`,
-which includes older Validate binaries runs whose titles have no channel.
-[Validate binaries workflow](https://github.com/pytorch/test-infra/actions/workflows/validate-binaries.yml)
 
 A **blocked** step is the red flag: the collector writes it with the blocking flag, the board
 counts it in the blocking steps, shows the row in red and shows the release as blocked. A step

@@ -122,6 +122,10 @@ CHECK_TYPES: Dict[str, Dict[str, Set[str]]] = {
     "crcr_summary": {"required": set(), "optional": set()},
     "nightly_binaries": {"required": {"repo", "branch"}, "optional": set()},
     "rc_binaries": {"required": {"repo"}, "optional": set()},
+    "rc_validation": {
+        "required": {"repo"},
+        "optional": {"manual_repo", "manual_workflow", "manual_ref"},
+    },
     "docs_build": {
         "required": {"repo", "workflow", "docs_repo", "docs_branch", "docs_path"},
         "optional": set(),
@@ -389,6 +393,20 @@ def _check_errors(where: str, check: Any) -> List[str]:
         repo = check.get("repo")
         if "repo" in check and not (isinstance(repo, str) and "/" in repo):
             errors.append(f"{where}: check rc_binaries `repo` must be owner/name")
+    elif ctype == "rc_validation":
+        for key in ("repo", "manual_repo"):
+            value = check.get(key)
+            if key in check and not (isinstance(value, str) and "/" in value):
+                errors.append(
+                    f"{where}: check rc_validation `{key}` must be owner/name"
+                )
+        manual = [
+            k for k in ("manual_repo", "manual_workflow", "manual_ref") if k in check
+        ]
+        if manual and len(manual) != 3:
+            errors.append(
+                f"{where}: check rc_validation needs all of `manual_repo`, `manual_workflow` and `manual_ref`, or none"
+            )
     elif ctype == "docs_build":
         for key in ("repo", "docs_repo"):
             value = check.get(key)

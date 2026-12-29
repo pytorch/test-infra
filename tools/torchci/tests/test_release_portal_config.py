@@ -683,6 +683,26 @@ class TestChecks(TestCase):
             with self.subTest(check=bad):
                 self.assertNotEqual(self.errors(bad), [])
 
+    def test_the_rc_validation_check(self):
+        good = {"type": "rc_validation", "repo": "pytorch/pytorch"}
+        manual = {
+            **good,
+            "manual_repo": "pytorch/test-infra",
+            "manual_workflow": "validate-binaries.yml",
+            "manual_ref": "{branch}",
+        }
+        self.assertEqual(self.errors(good), [])
+        self.assertEqual(self.errors(manual), [])
+        for bad in (
+            {"type": "rc_validation"},
+            {**good, "repo": "pytorch"},
+            {**manual, "manual_repo": "test-infra"},
+            {**good, "manual_workflow": "validate-binaries.yml"},
+            {**good, "channel": "test"},
+        ):
+            with self.subTest(check=bad):
+                self.assertNotEqual(self.errors(bad), [])
+
     def test_the_viable_strict_lag_check(self):
         good = {
             "type": "viable_strict_lag",
