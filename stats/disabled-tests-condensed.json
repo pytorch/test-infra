@@ -811,6 +811,13 @@
       "macos"
     ]
   ],
+  "test_grouped_gemm_strided_False_a_row_major_False_b_row_major_False_2d_3d_gemv_cpu_bfloat16 (__main__.TestGroupedMMDeviceCPU)": [
+    "211726",
+    "https://github.com/pytorch/pytorch/issues/211726",
+    [
+      "linux"
+    ]
+  ],
   "test_hang_then_next_submission_succeeds (__main__.TunableOpRealWorkerTest)": [
     "207592",
     "https://github.com/pytorch/pytorch/issues/207592",
