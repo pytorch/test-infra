@@ -5,6 +5,9 @@ on:
       - "torchci/**"
       - "tools/torchci/**"
       - ".github/workflows/torchci.yml"
+      # Written by tools/torchci/ci_cost and checked by python-tests: a
+      # config-only PR still needs the check.
+      - "ci_cost/**"
       # Holds the other side of the outline parity contract: greenlightOutline.test.ts reads
       # this fixture out of the greenlight tree and asserts what the Python renderer produced.
       # Greenlight's own workflow does not run the TypeScript suite, so without these paths a
@@ -81,3 +84,13 @@ jobs:
           pip3 install -r requirements.txt
           pip3 install -e .
           pytest tests
+      # pytest checks ci_cost/owner-growth.json on its own; against the PR's
+      # base, owners re-baselined in the PR must also name the current
+      # runner-label map. The checkout is shallow, so fetch the base commit.
+      - name: Check ci_cost/owner-growth.json against the PR's base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          python3 -m torchci.ci_cost check --base "${BASE_SHA}"

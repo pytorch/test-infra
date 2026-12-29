@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import re
 import subprocess
@@ -288,6 +289,77 @@ def runner_label(label: str) -> Optional[str]:
     priceKey): without self-hosted, if one label remains."""
     labels = [x for x in label.split(",") if x != "self-hosted"]
     return labels[0] if len(labels) == 1 and labels[0] else None
+
+
+# Reading the written map, as the page reads it (capacity.ts): for Python
+# callers such as ci_cost, tested against the page's reader cases.
+BUCKETS = ("elastic_cpu", "elastic_gpu", "fixed")
+READ_SOURCES = ("osdc", "osdc_reserved", "scale_config", "default")
+# (bucket, source) of a label the map lacks: capacity.ts UNMAPPED.
+UNMAPPED = ("fixed", "unmapped")
+
+
+class CapacityMap:
+    """A written map: label -> (bucket, source), and the scale-config prefixes."""
+
+    def __init__(
+        self,
+        labels: Dict[str, Tuple[str, str]],
+        scale_config_prefixes: Iterable[str],
+        ci_infra_sha: str,
+        sha256: str = "",
+    ):
+        self.labels = labels
+        # Longest first, as capacityLookup tries them.
+        self.scale_config_prefixes = sorted(
+            (p for p in scale_config_prefixes if p), key=len, reverse=True
+        )
+        self.ci_infra_sha = ci_infra_sha
+        self.sha256 = sha256
+
+    def lookup(self, label: str) -> Tuple[str, str]:
+        """(bucket, source) of a job's comma-separated runner labels, as
+        capacity.ts capacityLookup reads them: the one label without
+        self-hosted; a scale-config alias the map lacks as its runner type
+        (without its longest prefix); anything else (fixed, unmapped)."""
+        key = runner_label(label)
+        if key is None:
+            return UNMAPPED
+        entry = self.labels.get(key)
+        if entry:
+            return entry
+        prefix = next(
+            (p for p in self.scale_config_prefixes if key.startswith(p)), None
+        )
+        base = None if prefix is None else self.labels.get(key[len(prefix) :])
+        return base if base and base[1] == "scale_config" else UNMAPPED
+
+
+def parse_map(data: Dict[str, Any], sha256: str = "") -> CapacityMap:
+    """A map from its JSON; an entry the page can't read counts as unmapped
+    (capacity.ts parseCapacityMap). Refuses a version this reader doesn't know."""
+    if not isinstance(data, dict) or data.get("version") != VERSION:
+        raise ValueError(
+            f"capacity map version {data.get('version') if isinstance(data, dict) else None!r}"
+            f" is not {VERSION}, the version this reader knows"
+        )
+    labels = {
+        label: (e["bucket"], e["source"])
+        for label, e in data["labels"].items()
+        if e.get("bucket") in BUCKETS and e.get("source") in READ_SOURCES
+    }
+    return CapacityMap(
+        labels,
+        data["prefixes"]["scale_config"],
+        data["source"]["ci_infra_sha"],
+        sha256,
+    )
+
+
+def read_map(path: Path = DEFAULT_OUT) -> CapacityMap:
+    """The map at path (the committed one by default), with its file's sha256."""
+    raw = path.read_bytes()
+    return parse_map(json.loads(raw), hashlib.sha256(raw).hexdigest())
 
 
 class Sources:
