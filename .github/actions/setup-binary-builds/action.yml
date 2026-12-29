@@ -19,7 +19,7 @@ inputs:
     type: string
     default: recursive
   setup-miniconda:
-    description: Set to true if setup-miniconda is needed
+    description: Set to true if setup-miniconda is needed. Ignored on macOS, which always installs Miniforge
     required: false
     type: boolean
     default: false
@@ -87,8 +87,36 @@ runs:
           # (e.g. 3.10), while preserving special suffixes like "t" (e.g. 3.13t, 3.14t)
           SHORT_PYTHON_VERSION=$(echo "${PYTHON_VERSION}" | sed -E 's/^([0-9]+\.[0-9]+[a-z]?).*/\1/')
           echo "ARTIFACT_NAME=${REPOSITORY//\//_}_${REF//\//_}_${SHORT_PYTHON_VERSION}_${CU_VERSION}_${ARCH}" >> "${GITHUB_ENV}"
+      # On macOS, use a Miniforge in RUNNER_TEMP rather than the runner's conda or
+      # conda-incubator/setup-miniconda, which edits the login profile of the self-hosted runners.
+      - name: Install Miniforge (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          MINIFORGE_VERSION: "26.11.0-0"
+        run: |
+          set -euxo pipefail
+          case "$(uname -m)" in
+            arm64) MINIFORGE_ARCH="MacOSX-arm64" ;;
+            x86_64) MINIFORGE_ARCH="MacOSX-x86_64" ;;
+            *) echo "::error::Unsupported macOS architecture $(uname -m)"; exit 1 ;;
+          esac
+          MINIFORGE_PREFIX="${RUNNER_TEMP}/miniforge"
+          rm -rf "${MINIFORGE_PREFIX}"
+          curl -fsSL -o "${RUNNER_TEMP}/miniforge.sh" \
+            "https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-${MINIFORGE_ARCH}.sh"
+          bash "${RUNNER_TEMP}/miniforge.sh" -b -p "${MINIFORGE_PREFIX}"
+          rm -f "${RUNNER_TEMP}/miniforge.sh"
+          # As in setup-miniconda: the user config on a self-hosted runner can add the defaults channel back
+          "${MINIFORGE_PREFIX}/bin/conda" config --system --add default_channels https://conda.anaconda.org/conda-forge
+          "${MINIFORGE_PREFIX}/bin/conda" config --system --set channel_priority false
+          # condabin has conda but no python, so it cannot shadow the build env's python
+          echo "${MINIFORGE_PREFIX}/condabin" >> "${GITHUB_PATH}"
+          # Login shells activate the runner's own conda. If `conda run` sees that activation, it
+          # puts the env where the runner's base is in PATH, behind the system python3.
+          echo "CONDA_BIN=env -u CONDA_SHLVL -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_EXE -u CONDA_PYTHON_EXE ${MINIFORGE_PREFIX}/bin/conda" >> "${GITHUB_ENV}"
       - name: Setup miniconda (for pytorch_pkg_helpers)
-        if: ${{ inputs.setup-miniconda == 'true' }}
+        if: ${{ inputs.setup-miniconda == 'true' && runner.os != 'macOS' }}
         uses: conda-incubator/setup-miniconda@v3.1.1
         with:
           miniconda-version: "latest"
@@ -99,9 +127,10 @@ runs:
         shell: bash -l {0}
         run: |
           set -euxo pipefail
-          conda info | grep -i 'base environment'
-          conda clean --all --quiet --yes
+          ${CONDA_BIN:-conda} info | grep -i 'base environment'
+          ${CONDA_BIN:-conda} clean --all --quiet --yes
       - name: Reset channel priority
+        if: ${{ runner.os != 'macOS' }}
         shell: bash -l {0}
         run: |
           set -euxo pipefail
@@ -116,13 +145,13 @@ runs:
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
             CONDA_CHANNEL_FLAGS="--override-channels -c conda-forge"
           fi
-          conda create \
+          ${CONDA_BIN:-conda} create \
             --yes --quiet \
             ${CONDA_CHANNEL_FLAGS} \
             --prefix "${CONDA_ENV}" \
             "python=3.11" pip
           CONDA_ENV="${CONDA_ENV}"
-          CONDA_RUN="conda run --no-capture-output -p ${CONDA_ENV}"
+          CONDA_RUN="${CONDA_BIN:-conda} run --no-capture-output -p ${CONDA_ENV}"
           ${CONDA_RUN} python -m pip install ${GITHUB_WORKSPACE}/test-infra/tools/pkg-helpers
           BUILD_ENV_FILE="${RUNNER_TEMP}/build_env_${GITHUB_RUN_ID}"
           ${CONDA_RUN} python -m pytorch_pkg_helpers > "${BUILD_ENV_FILE}"
@@ -136,7 +165,7 @@ runs:
           set -euxo pipefail
           CONDA_ENV="${RUNNER_TEMP}/conda_environment_${GITHUB_RUN_ID}"
           export CONDA_EXTRA_PARAM=""
-          conda --version
+          ${CONDA_BIN:-conda} --version
           CONDA_CHANNEL_FLAGS=""
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
             CONDA_CHANNEL_FLAGS="--override-channels -c conda-forge"
@@ -170,7 +199,7 @@ runs:
               ;;
           esac
 
-          conda create \
+          ${CONDA_BIN:-conda} create \
               --yes --quiet \
               ${CONDA_CHANNEL_FLAGS} \
               --prefix "${CONDA_ENV}" \
@@ -184,5 +213,11 @@ runs:
               ${OPENSSL_PIN} \
               ${CONDA_EXTRA_PARAM}
 
+          CONDA_RUN="${CONDA_BIN:-conda} run --no-capture-output -p ${CONDA_ENV}"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            # Fail here rather than build for the wrong Python if another conda's python3 comes first
+            ${CONDA_RUN} python3 -c 'import os, sys; os.path.samefile(sys.prefix, sys.argv[1]) or sys.exit(f"python3 is from {sys.prefix}, not {sys.argv[1]}")' "${CONDA_ENV}"
+          fi
+
           echo "CONDA_ENV=${CONDA_ENV}" >> "${GITHUB_ENV}"
-          echo "CONDA_RUN=conda run --no-capture-output -p ${CONDA_ENV}" >> "${GITHUB_ENV}"
+          echo "CONDA_RUN=${CONDA_RUN}" >> "${GITHUB_ENV}"

@@ -55,8 +55,7 @@ jobs:
       trigger-event: "${{ github.event_name }}"
       cache-path: ${{ matrix.cache-path }}
       cache-key: ${{ matrix.cache-key }}
-  # GitHub-hosted on purpose: setup-miniconda rewrites the login profile and ~/miniconda3, which
-  # persist on the self-hosted runners.
+  # GitHub-hosted, so it covers a runner without a preinstalled conda.
   test-setup-miniconda:
     name: setup-binary-builds with setup-miniconda
     runs-on: macos-latest
@@ -102,8 +101,8 @@ jobs:
               exit 1
             fi
           done
-      - name: Login shells only activate the base environment
+      - name: Login shells do not activate an environment from the action
         shell: bash -l {0}
         run: |
           set -euxo pipefail
-          [[ "${CONDA_DEFAULT_ENV}" == "base" ]]
+          [[ "${CONDA_DEFAULT_ENV:-base}" == "base" ]]
