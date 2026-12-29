@@ -1,6 +1,6 @@
 # setup-miniconda
 
-Sets up miniconda in your `${RUNNER_TEMP}` environment and gives you the `${CONDA_RUN}` environment variable so you don't have to worry about polluting non-empeheral runners anymore. Intended to be used for CI, rather than binary builds (specifically it does not install `conda-build`)
+Sets up conda in your `${RUNNER_TEMP}` environment, from [Miniforge](https://github.com/conda-forge/miniforge) so that packages come from conda-forge, and gives you the `${CONDA_RUN}` environment variable so you don't have to worry about polluting non-empeheral runners anymore. Intended to be used for CI, rather than binary builds (specifically it does not install `conda-build`)
 
 ## Supported platforms
 

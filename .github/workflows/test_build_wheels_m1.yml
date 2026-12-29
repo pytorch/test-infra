@@ -55,3 +55,55 @@ jobs:
       trigger-event: "${{ github.event_name }}"
       cache-path: ${{ matrix.cache-path }}
       cache-key: ${{ matrix.cache-key }}
+  # GitHub-hosted on purpose: setup-miniconda rewrites the login profile and ~/miniconda3, which
+  # persist on the self-hosted runners.
+  test-setup-miniconda:
+    name: setup-binary-builds with setup-miniconda
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PACKAGE_TYPE: wheel
+      REPOSITORY: ${{ github.repository }}
+      REF: ${{ github.ref }}
+      CU_VERSION: cpu
+      PYTHON_VERSION: "3.15.2"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: test-infra
+      - uses: ./test-infra/.github/actions/set-channel
+      - uses: ./test-infra/.github/actions/setup-binary-builds
+        with:
+          repository: ${{ env.REPOSITORY }}
+          ref: ${{ env.REF }}
+          submodules: "false"
+          setup-miniconda: true
+          python-version: ${{ env.PYTHON_VERSION }}
+          cuda-version: ${{ env.CU_VERSION }}
+          arch: arm64
+      - name: Build environment has the requested tools
+        shell: bash -l {0}
+        run: |
+          set -euxo pipefail
+          ${CONDA_RUN} python --version | grep -F "Python ${PYTHON_VERSION}"
+          ${CONDA_RUN} cmake --version
+          ${CONDA_RUN} ninja --version
+          ${CONDA_RUN} pkg-config --version
+      - name: Both environments only have conda-forge packages
+        shell: bash -l {0}
+        run: |
+          set -euxo pipefail
+          for env_dir in "${RUNNER_TEMP}/pytorch_pkg_helpers_${GITHUB_RUN_ID}" "${CONDA_ENV}"; do
+            conda list --explicit -p "${env_dir}" | grep '^http' > "${RUNNER_TEMP}/package_urls"
+            if grep -v '^https://conda.anaconda.org/conda-forge/' "${RUNNER_TEMP}/package_urls"; then
+              echo "::error::${env_dir} has packages from outside conda-forge"
+              exit 1
+            fi
+          done
+      - name: Login shells only activate the base environment
+        shell: bash -l {0}
+        run: |
+          set -euxo pipefail
+          [[ "${CONDA_DEFAULT_ENV}" == "base" ]]

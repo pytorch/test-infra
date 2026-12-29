@@ -21,6 +21,11 @@ jobs:
       script: |
         conda create --yes --quiet -n test python=3.11
         conda activate test
+        urls="$(conda list --explicit | grep '^http')"
+        if grep 'repo.anaconda.com' <<< "${urls}"; then
+          echo "::error::A plain conda create used the defaults channel"
+          exit 1
+        fi
         python3 -m pip install --index-url https://download.pytorch.org/whl/nightly/cpu --pre torch
         # Can import pytorch, cuda is available
         python3 -c 'import torch'
@@ -36,11 +41,35 @@ jobs:
       ref: main
       timeout: 60
       script: |
-        conda create --yes --quiet -n test python=3.11
+        conda create --yes --quiet -n test -c defaults python=3.11
         conda activate test
+        urls="$(conda list --explicit | grep '^http')"
+        if grep 'repo.anaconda.com' <<< "${urls}"; then
+          echo "::error::-c defaults did not resolve to conda-forge"
+          exit 1
+        fi
         python3 -m pip install --index-url https://download.pytorch.org/whl/nightly/cpu --pre torch
         # Can import pytorch, cuda is available
         python3 -c 'import torch'
+  test-m1-executorch-conda-setup:
+    uses: ./.github/workflows/macos_job.yml
+    with:
+      job-name: "macos-arm64-py3.11"
+      runner: macos-m1-stable
+      test-infra-repository: ${{ github.repository }}
+      test-infra-ref: ${{ github.ref }}
+      repository: pytorch/executorch
+      ref: main
+      default-packages: ""
+      timeout: 30
+      script: |
+        bash .ci/scripts/setup-conda.sh
+        ${CONDA_RUN} cmake --version
+        urls="$(conda list --explicit -p "${CONDA_ENV}" | grep '^http')"
+        if grep 'repo.anaconda.com' <<< "${urls}"; then
+          echo "::error::ExecuTorch's conda setup used the defaults channel"
+          exit 1
+        fi
   test-upload-artifact:
     uses: ./.github/workflows/macos_job.yml
     with:

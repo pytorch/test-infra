@@ -8,12 +8,11 @@ inputs:
     required: false
     type: string
     default: "3.11"
-  miniconda-version:
-    description: Miniconda version to install
+  miniforge-version:
+    description: Miniforge version to install. Its base config lists conda-forge as the only channel
     required: false
     type: string
-    # https://conda.org/blog/2024-07-23-july-releases to support the default conda-libmamba-solver
-    default: "26.10.0-0"
+    default: "26.11.0-0"
   environment-file:
     description: Environment file to install dependencies from
     required: false
@@ -28,7 +27,7 @@ inputs:
     description: Default packages to install
     required: false
     type: string
-    default: "cmake=3.22 ninja=1.10 pkg-config=0.29 wheel=0.37"
+    default: "cmake=3.31.2 ninja=1.10 pkg-config=0.29 wheel=0.37"
 
 runs:
   using: composite
@@ -57,15 +56,15 @@ runs:
 
       - name: Setup miniconda cache
         id: miniconda-cache
-        uses: actions/cache@v3
+        uses: actions/cache/restore@v3
         with:
           path: ${{ runner.temp }}/miniconda
-          key: miniconda-${{ inputs.miniconda-version }}-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}
+          key: miniforge-${{ inputs.miniforge-version }}-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}
 
-      - name: Install miniconda (${{ inputs.miniconda-version }})
+      - name: Install Miniforge (${{ inputs.miniforge-version }})
         if: steps.miniconda-cache.outputs.cache-hit != 'true'
         env:
-          MINICONDA_VERSION: ${{ inputs.miniconda-version }}
+          MINIFORGE_VERSION: ${{ inputs.miniforge-version }}
           ARCH: ${{ steps.arch.outputs.arch }}
         shell: bash -l {0}
         run: |
@@ -73,23 +72,23 @@ runs:
           mkdir -p "${MINICONDA_INSTALL_PATH}"
           case ${RUNNER_OS}-${ARCH} in
             Linux-X64)
-              MINICONDA_ARCH="Linux-x86_64"
+              MINIFORGE_ARCH="Linux-x86_64"
               ;;
             macOS-ARM64)
-              MINICONDA_ARCH="MacOSX-arm64"
+              MINIFORGE_ARCH="MacOSX-arm64"
               ;;
             macOS-X64)
-              MINICONDA_ARCH="MacOSX-x86_64"
+              MINIFORGE_ARCH="MacOSX-x86_64"
               ;;
             *)
             echo "::error::Platform ${RUNNER_OS}-${ARCH} currently unsupported using this action"
               exit 1
               ;;
           esac
-          MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-py311_${MINICONDA_VERSION}-${MINICONDA_ARCH}.sh"
-          curl -fsSL "${MINICONDA_URL}" -o "${MINICONDA_INSTALL_PATH}/miniconda.sh"
-          bash "${MINICONDA_INSTALL_PATH}/miniconda.sh" -b -u -p "${MINICONDA_INSTALL_PATH}"
-          rm -rf "${MINICONDA_INSTALL_PATH}/miniconda.sh"
+          MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-${MINIFORGE_ARCH}.sh"
+          curl -fsSL "${MINIFORGE_URL}" -o "${MINICONDA_INSTALL_PATH}/miniforge.sh"
+          bash "${MINICONDA_INSTALL_PATH}/miniforge.sh" -b -u -p "${MINICONDA_INSTALL_PATH}"
+          rm -rf "${MINICONDA_INSTALL_PATH}/miniforge.sh"
 
       - name: Update GitHub path to include miniconda install
         shell: bash
@@ -105,13 +104,20 @@ runs:
             echo "CONDA_EXE=${MINICONDA_INSTALL_PATH}/bin/conda";
           } >> "${GITHUB_ENV}"
 
+      # The user config on a self-hosted runner can add the defaults channel back, and scripts can ask
+      # for it with -c defaults
+      - name: Make the defaults channel resolve to conda-forge
+        shell: bash
+        run: |
+          "${RUNNER_TEMP}/miniconda/bin/conda" config --system --add default_channels https://conda.anaconda.org/conda-forge
+
       # When the environment-file or pip-requirements-file inputs are not set or are set to invalid paths, the hashFiles
       # function will return an empty string without failing the step. This works out nicely and we can have a various
       # combination of cache key such as:
-      # - Both are missing or invalid: miniconda-env-macOS-ARM64-20221022d--
-      # - Both are set: miniconda-env-macOS-ARM64-20221022d-HASH(environment-file)-HASH(pip-requirements-file)
-      # - The first one is missing or invalid: miniconda-env-macOS-ARM64-20221022d--HASH(pip-requirements-file)
-      # - The second one is missing or invalid: miniconda-env-macOS-ARM64-20221022d-HASH(environment-file)-
+      # - Both are missing or invalid: miniforge-env-macOS-ARM64-20221022d--
+      # - Both are set: miniforge-env-macOS-ARM64-20221022d-HASH(environment-file)-HASH(pip-requirements-file)
+      # - The first one is missing or invalid: miniforge-env-macOS-ARM64-20221022d--HASH(pip-requirements-file)
+      # - The second one is missing or invalid: miniforge-env-macOS-ARM64-20221022d-HASH(environment-file)-
       #
       # There is no need to skip or run actions/cache with complicated logic
       - name: Setup miniconda env cache
@@ -119,7 +125,7 @@ runs:
         uses: actions/cache@v3
         with:
           path: ${{ runner.temp }}/conda-python-${{ inputs.python-version }}
-          key: miniconda-env-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}-${{ hashFiles(inputs.environment-file) }}-${{ hashFiles(inputs.pip-requirements-file) }}
+          key: miniforge-env-${{ runner.os }}-${{ steps.arch.outputs.arch }}-${{ inputs.python-version }}-${{ steps.get-date.outputs.default_packages_checksum }}-${{ steps.get-date.outputs.today }}-${{ hashFiles(inputs.environment-file) }}-${{ hashFiles(inputs.pip-requirements-file) }}
 
       - name: Setup conda environment with python (v${{ inputs.python-version }})
         if: steps.miniconda-env-cache.outcome == 'success' && steps.miniconda-env-cache.outputs.cache-hit != 'true'
@@ -203,10 +209,19 @@ runs:
           echo "CONDA_RUN=${CONDA_RUNTIME} run -p ${CONDA_PREFIX} --no-capture-output" >> "${GITHUB_ENV}"
           echo "CONDA_INSTALL=${CONDA_RUNTIME} install --yes --quiet -p ${CONDA_PREFIX}" >> "${GITHUB_ENV}"
 
+      # Saved here rather than in a post-job step, so that the environments and packages the job adds
+      # to this conda do not end up in the cache other jobs restore
+      - name: Save miniconda cache
+        if: steps.miniconda-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v3
+        with:
+          path: ${{ runner.temp }}/miniconda
+          key: ${{ steps.miniconda-cache.outputs.cache-primary-key }}
+
       - name: Reset channel priority
         shell: bash
         run: |
           CONDA_RUNTIME=$(which conda)
 
           set -euxo pipefail
-          "${CONDA_RUNTIME}" config --set channel_priority false
+          "${CONDA_RUNTIME}" config --system --set channel_priority false

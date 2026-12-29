@@ -92,7 +92,9 @@ runs:
         uses: conda-incubator/setup-miniconda@v3.1.1
         with:
           miniconda-version: "latest"
-          python-version: "3.11"
+          # A named environment here would be activated from the login profile, which outlives
+          # the job on self-hosted runners and breaks later jobs when its creation failed.
+          activate-environment: ""
       - name: Clean conda environment
         shell: bash -l {0}
         run: |
@@ -110,8 +112,13 @@ runs:
         run: |
           set -euxo pipefail
           CONDA_ENV="${RUNNER_TEMP}/pytorch_pkg_helpers_${GITHUB_RUN_ID}"
+          CONDA_CHANNEL_FLAGS=""
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            CONDA_CHANNEL_FLAGS="--override-channels -c conda-forge"
+          fi
           conda create \
             --yes --quiet \
+            ${CONDA_CHANNEL_FLAGS} \
             --prefix "${CONDA_ENV}" \
             "python=3.11" pip
           CONDA_ENV="${CONDA_ENV}"
@@ -130,13 +137,9 @@ runs:
           CONDA_ENV="${RUNNER_TEMP}/conda_environment_${GITHUB_RUN_ID}"
           export CONDA_EXTRA_PARAM=""
           conda --version
-          if [[ "${RUNNER_OS}" == "macOS" && "${PYTHON_VERSION}" == 3.15* ]]; then
-            # Newer macOS base conda 400s on the 3.15 label download; pin an older one.
-            conda install -y python=3.11
-            if [[ -n "$(conda list | grep conda-anaconda-telemetry)" ]]; then
-              conda uninstall -y conda-anaconda-telemetry conda-anaconda-tos
-            fi
-            conda install -y conda=24.7.1 conda-libmamba-solver=24.1.0
+          CONDA_CHANNEL_FLAGS=""
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            CONDA_CHANNEL_FLAGS="--override-channels -c conda-forge"
           fi
 
           # Pin openssl=3.5.6 by default: openssl 3.5.7 regressed ASN.1 parsing
@@ -169,6 +172,7 @@ runs:
 
           conda create \
               --yes --quiet \
+              ${CONDA_CHANNEL_FLAGS} \
               --prefix "${CONDA_ENV}" \
               "python=${PYTHON_VERSION}" \
               cmake=3.31.2 \
