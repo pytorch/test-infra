@@ -177,10 +177,11 @@ test_cuda_device() {
     fi
 }
 
-# Remove the venv created for this run. Linux jobs run in throwaway containers;
-# the macOS and Windows runners are reused, so clean up there.
+# Remove the venv created for this run. Only the macOS runners keep their disk
+# between jobs: Linux jobs run in throwaway containers, and Windows runners are
+# ephemeral, their root volume replaced before they are given another job.
 cleanup_venv() {
-    if [[ ${TARGET_OS} != linux* ]]; then
+    if [[ ${TARGET_OS} == macos* ]]; then
         remove_uv_venv "${ENV_NAME}"
     fi
 }
@@ -254,7 +255,7 @@ check_wheel_size() {
 #
 # The report itself is built by build_report.py; see that script for what the
 # two size figures mean. Runs while the env is still active, because
-# cleanup_venv removes it on non-linux.
+# cleanup_venv removes it on macOS.
 write_build_report() {
     local torch_wheel_mb="${1:-}" vision_wheel_mb="${2:-}"
     local report

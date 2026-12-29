@@ -51,10 +51,6 @@ create_uv_venv() {
 # remove_uv_venv DIR
 #
 # Deactivate the active venv, if any, and delete DIR.
-#
-# On Windows runners deleting site-packages can fail with "Device or resource
-# busy". Callers clean up after their checks passed, so there the delete is
-# retried, and a DIR that still cannot be deleted is only a warning.
 remove_uv_venv() {
     local venv_dir="$1"
 
@@ -62,21 +58,5 @@ remove_uv_venv() {
     if declare -F deactivate > /dev/null; then
         deactivate
     fi
-
-    if [[ ${TARGET_OS:-} == 'windows' ]]; then
-        local attempt max_attempts=4 delay=2
-        for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
-            if rm -rf -- "${venv_dir}"; then
-                return 0
-            fi
-            if (( attempt < max_attempts )); then
-                echo "Failed to remove ${venv_dir} (attempt ${attempt}/${max_attempts}); retrying in ${delay}s" >&2
-                sleep "${delay}"
-                delay=$(( delay * 2 ))
-            fi
-        done
-        echo "::warning::Could not fully remove ${venv_dir} after ${max_attempts} attempts; continuing"
-    else
-        rm -rf -- "${venv_dir}"
-    fi
+    rm -rf "${venv_dir}"
 }
