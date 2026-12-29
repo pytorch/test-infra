@@ -865,18 +865,6 @@ class TestCommittedFile(TestCase):
             r"^ci_cost/runner-label-buckets.json: valid and canonical, \d+ labels.\n$",
         )
 
-    def test_the_rename_kept_its_bytes(self):
-        # Owner entries name this hash. A regeneration records the full
-        # ci-infra SHA and changes the bytes on purpose: only the moved map
-        # (still recording 8 hex digits) is pinned.
-        raw = settings.RUNNER_LABEL_BUCKETS.read_bytes()
-        if json.loads(raw)["source"]["ci_infra_sha"] != "9a00914b":
-            self.skipTest("regenerated since the move")
-        self.assertEqual(
-            hashlib.sha256(settings.RUNNER_LABEL_BUCKETS.read_bytes()).hexdigest(),
-            "bb162f1b3d7af2531414348c28625d7e651f856d9fb2700fabb0860cedbbbd2f",
-        )
-
 
 if __name__ == "__main__":
     main()

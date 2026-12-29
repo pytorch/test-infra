@@ -36,10 +36,8 @@ describe("capacity map", () => {
       ]).toEqual([label, bucket, source]);
     }
     expect(CAPACITY_MAP.version).toBe(2);
-    // The moved map records 8 hex digits; buckets update records all 40.
-    expect(CAPACITY_MAP.source.ci_infra_sha).toMatch(
-      /^[0-9a-f]{8}([0-9a-f]{32})?$/
-    );
+    // buckets update records the full ci-infra commit.
+    expect(CAPACITY_MAP.source.ci_infra_sha).toMatch(/^[0-9a-f]{40}$/);
     expect(CAPACITY_MAP.prefixes).toEqual({
       osdc: ["c-mt-", "d-mt-", "lf-", "mt-"],
       scale_config: ["c.", "lf.", "lf.c."],
