@@ -1,6 +1,6 @@
 # clang-tidy-checks
 
-This directory contains patches for additional `clang-tidy` that are not part of `llvm v11.1.0`. It includes a setup script that builds and applies the patches to `llvm v11.1.0`.
+`setup.sh` builds `clang-tidy` and `clang-format` from an unpatched LLVM release. When updating LLVM, keep the tag in `setup.sh` in sync with `version` in `.github/workflows/clang-tidy-linux.yml` and `.github/workflows/clang-tidy-macos.yml`.
 
 ## Usage
 
