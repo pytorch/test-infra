@@ -687,6 +687,20 @@
       "rocm"
     ]
   ],
+  "test_exponential_tails_xpu_bfloat16 (__main__.TestTorchDeviceTypeXPU)": [
+    "211852",
+    "https://github.com/pytorch/pytorch/issues/211852",
+    [
+      "xpu"
+    ]
+  ],
+  "test_exponential_tails_xpu_float32 (__main__.TestTorchDeviceTypeXPU)": [
+    "211853",
+    "https://github.com/pytorch/pytorch/issues/211853",
+    [
+      "xpu"
+    ]
+  ],
   "test_extract_gradients_from_optimizer_set_to_none_cpu (__main__.TestIdentifyGradientsCPU)": [
     "202747",
     "https://github.com/pytorch/pytorch/issues/202747",
