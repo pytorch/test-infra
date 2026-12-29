@@ -324,7 +324,7 @@ describe("cost runner-hours", () => {
           : [{ workflow: "trunk", runs: 3, seconds: [100, 200] }]
       );
     const answer = await getRunnerHours(
-      { repo: "pytorch/pytorch", window: "7d" },
+      { repo: "pytorch/pytorch", window: "7d", attribution: "occupancy" },
       NOW
     );
     expect(query.mock.calls.map((call) => call[2])).toEqual([

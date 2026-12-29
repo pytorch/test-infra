@@ -378,7 +378,12 @@ describe("getCostTrend", () => {
           : [{ day_utc: "2026-11-02", pushes: "48" }]
       );
     const answer = await getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "week", workflow: ["pull", "trunk"] },
+      {
+        repo: "pytorch/pytorch",
+        rollup: "week",
+        workflow: ["pull", "trunk"],
+        attribution: "occupancy",
+      },
       NOW
     );
     expect(query.mock.calls.map((c) => c[2])).toEqual([
@@ -454,7 +459,7 @@ describe("getCostTrend", () => {
         () => new Promise((resolve) => pending.push(resolve as never))
       );
     const answer = getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "day" },
+      { repo: "pytorch/pytorch", rollup: "day", attribution: "occupancy" },
       NOW
     );
     await Promise.resolve();
@@ -470,7 +475,12 @@ describe("getCostTrend", () => {
       .spyOn(clickhouse, "queryClickhouse")
       .mockResolvedValue([]);
     const answer = await getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "day", periods: 49 },
+      {
+        repo: "pytorch/pytorch",
+        rollup: "day",
+        periods: 49,
+        attribution: "occupancy",
+      },
       new Date("2027-01-02T06:00:00Z")
     );
     expect(
@@ -492,7 +502,7 @@ describe("getCostTrend", () => {
       .spyOn(clickhouse, "queryClickhouse")
       .mockResolvedValue([]);
     const answer = await getCostTrend(
-      { repo: "pytorch/pytorch", rollup: "day" },
+      { repo: "pytorch/pytorch", rollup: "day", attribution: "occupancy" },
       NOW
     );
     expect(query.mock.calls[0][1]).toMatchObject({ workflows: [] });
@@ -562,6 +572,7 @@ describe("app/api/tests/cost/trend", () => {
     expect(getTrend).toHaveBeenCalledWith({
       repo: "pytorch/pytorch",
       rollup: "day",
+      attribution: "occupancy",
     });
     expect(res.body).toEqual(ANSWER);
     expect(res.headers.get("Cache-Control")).toBe("private, max-age=600");
@@ -579,6 +590,7 @@ describe("app/api/tests/cost/trend", () => {
       repo: "pytorch/pytorch",
       rollup: "month",
       workflow: ["pull", "trunk"],
+      attribution: "occupancy",
     });
   });
 
@@ -589,6 +601,7 @@ describe("app/api/tests/cost/trend", () => {
       repo: "pytorch/pytorch",
       rollup: "day",
       periods: 366,
+      attribution: "occupancy",
     });
     const over = await get({ repo: "pytorch/pytorch", periods: "401" });
     expect(over.body.issues).toEqual([
@@ -628,6 +641,7 @@ describe("trend OpenAPI", () => {
       "rollup",
       "workflow",
       "periods",
+      "attribution",
     ]);
     const rollup = operation.parameters.find((p: any) => p.name === "rollup");
     expect(rollup.schema).toMatchObject({

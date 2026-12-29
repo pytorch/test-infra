@@ -36,8 +36,18 @@ const jobs = JOBS_JSON as unknown as CostCoverageJobs;
 // The URLs the banner asked for, in order, and what each answers: the
 // fixtures for their own URLs; any other /coverage range a synthetic answer
 // with a day of data for every day asked, so the banner can slice any B.
+// Each /coverage answer echoes occupancy, or (legacy) nothing, as one the
+// browser cached before the API echoed attribution.
 const asked: (string | null)[] = [];
+let legacy = false;
 function answer(url: string | null): unknown {
+  const data = fixture(url);
+  if (!legacy || !url?.startsWith("/api/tests/cost/coverage?")) return data;
+  const old: Partial<CostCoverage> = { ...(data as CostCoverage) };
+  delete old.attribution;
+  return old;
+}
+function fixture(url: string | null): unknown {
   if (url === null) return undefined;
   const params = new URL(url, "http://hud").searchParams;
   const from = params.get("from") ?? "";
@@ -76,6 +86,7 @@ const B: DayRange = { from: "2026-11-12", to: "2026-11-18" };
 const props = (b: DayRange | null): CoverageBannerProps => ({
   repo: REPO,
   workflows: [],
+  attribution: "occupancy",
   b,
   shown: { from: tests.from, to: tests.to },
   end: END,
@@ -110,6 +121,7 @@ function text(html: string): string {
 describe("coverage banner", () => {
   beforeEach(() => {
     asked.length = 0;
+    legacy = false;
   });
 
   test("SSR: the title, every part in its block, one bracket over this page and the ⓘ, light and dark", () => {
@@ -235,6 +247,47 @@ describe("coverage banner", () => {
     expect(
       asked.some((u) => u?.startsWith("/api/tests/cost/coverage/jobs"))
     ).toBe(false);
+  });
+
+  test("an answer cached before the API echoed attribution is occupancy's: drawn for occupancy, never for test ratio", () => {
+    legacy = true;
+    const html = renderToStaticMarkup(<CoverageBanner {...props(B)} />);
+    expect(text(html)).toContain("pytorch org CI runner-hours Nov 12 – 18 (B)");
+    expect(html).toContain("data-bracket");
+    const ratio = renderToStaticMarkup(
+      <CoverageBanner {...props(B)} attribution="test_ratio" />
+    );
+    expect(text(ratio)).toContain("What this page covers");
+    expect(ratio).not.toContain("data-bracket");
+  });
+
+  test("the last split's strip is never kept: a new split's banner waits for its own answer", () => {
+    jest.useFakeTimers();
+    let renderer!: ReturnType<typeof create>;
+    const words = () => JSON.stringify(renderer.toJSON());
+    const title = () => renderer.root.findByType("h2").children.join("");
+    act(() => {
+      renderer = create(<CoverageBanner {...props(B)} />);
+    });
+    expect(title()).toBe("pytorch org CI runner-hours");
+    // A new B: the strip drawn stays, dimmed, while its answer loads.
+    act(() => {
+      renderer.update(
+        <CoverageBanner {...props(B)} b={{ from: "2026-10-01", to: B.to }} />
+      );
+    });
+    expect(title()).toBe("pytorch org CI runner-hours");
+    expect(words()).toContain("data-bracket");
+    // Test ratio, whose answer has not come: occupancy's strip is gone.
+    act(() => {
+      renderer.update(
+        <CoverageBanner {...props(B)} attribution="test_ratio" />
+      );
+    });
+    expect(title()).toBe("What this page covers");
+    expect(words()).not.toContain("data-bracket");
+    act(() => renderer.unmount());
+    jest.useRealTimers();
   });
 
   test("no B: the last 7 whole days", () => {

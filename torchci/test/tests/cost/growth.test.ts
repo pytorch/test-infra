@@ -179,7 +179,7 @@ describe("growth reference numbers", () => {
     expect(g.elastic_gpu.floor).toBe(0.25);
   });
 
-  test("core_tests would have opened on CPU and fixed", () => {
+  test("core_tests exceeds projected growth on CPU and fixed", () => {
     const g = growth("core_tests");
     expect(runDays(TREND, g.elastic_cpu)).toEqual([
       ["2026-11-02", "2026-11-07"],
@@ -534,6 +534,7 @@ describe("the days shown", () => {
       repo: "pytorch/pytorch",
       rollup: "day",
       workflows: [],
+      attribution: "occupancy",
       start: periods[0],
       end: today,
       periods,

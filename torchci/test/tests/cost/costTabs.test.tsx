@@ -1,6 +1,7 @@
 // The cost page's sub-tabs (components/tests/cost/CostTabs.tsx): a link to
-// each view, the current one marked, in both themes, and places held until
-// the repository is known.
+// each view without parameters (each opens on its own default split), the
+// current one marked, in both themes, and places held until the repository
+// is known.
 
 import { createTheme, ThemeProvider } from "@mui/material/styles";
 import CostTabs from "components/tests/cost/CostTabs";

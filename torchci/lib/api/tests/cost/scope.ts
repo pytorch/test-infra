@@ -5,6 +5,7 @@ import {
   type ActivePrsRow,
 } from "lib/api/tests/cost/activePrs";
 import type {
+  Attribution,
   CostScope,
   Day,
   DayRange,
@@ -15,10 +16,15 @@ import type {
   ScopePiece,
   ScopeSide,
 } from "lib/api/tests/cost/contracts";
-import { addDays, UNKNOWN_MACHINE } from "lib/api/tests/cost/contracts";
+import {
+  addDays,
+  DEFAULT_ATTRIBUTION,
+  UNKNOWN_MACHINE,
+} from "lib/api/tests/cost/contracts";
 import type { CostScopeParams } from "lib/api/tests/cost/parameters";
 import { parseDayRange } from "lib/api/tests/cost/parameters";
 import {
+  ATTRIBUTION_MS,
   ENV_MACHINES,
   FILLING_HOURS,
   IN_RANGE,
@@ -26,10 +32,10 @@ import {
   IN_SIDES,
   latestDayRows,
   machinesQuery,
-  MAIN_MS,
   MAIN_PUSHES,
-  PR_MS,
+  mainMs,
   PR_SPLIT_ROWS,
+  prMs,
   SIDES,
   TEST_COST,
   weekLabelMachines,
@@ -79,7 +85,7 @@ export function trailParams(trail: readonly Pill[]): Record<string, string> {
 // test reports, else the machine the runner label's reporting rows ran on
 // most in that ISO week (weekLabelMachines), else Unknown machine. Owners
 // are those of ci.owners, read now, split evenly, or the buckets, as the
-// trend splits them.
+// trend splits them; files' shares of a job by the attribution.
 //
 // The rows are summed first by side and piece (or day), test file,
 // environment, runner label and workflow, keeping only the keys the scope
@@ -92,7 +98,8 @@ export function scopeQuery(
   grain: ScopeGrain,
   trail: readonly Pill[],
   by: ScopeBy,
-  span: PieceSpan = "week"
+  span: PieceSpan = "week",
+  attribution: Attribution = DEFAULT_ATTRIBUTION
 ): string {
   const has = (dim: Pill["dim"]) => trail.some((p) => p.dim === dim);
   const needMachine = by === "m" || has("m");
@@ -131,9 +138,9 @@ export function scopeQuery(
     ...(needEnv ? ["environments_id"] : []),
     "arrayStringConcat(runner_labels, ',') AS label",
     ...(needWorkflow ? [`${WORKFLOW} AS workflow`] : []),
-    "sum(occupancy_runner_milliseconds) AS ms",
-    MAIN_MS,
-    PR_MS,
+    `sum(${ATTRIBUTION_MS[attribution]}) AS ms`,
+    mainMs(attribution),
+    prMs(attribution),
     ...(needTests
       ? [
           "sum(executed_test_milliseconds) AS executed_ms",
@@ -547,6 +554,7 @@ export async function getCostScope(
   const trail = params.trail;
   const by = params.by;
   const piece = params.piece;
+  const attribution = params.attribution;
   const bound = {
     repo: params.repo,
     a_from: a.from,
@@ -569,7 +577,7 @@ export async function getCostScope(
     ActivePrsRow[]
   ] = await Promise.all([
     queryClickhouse(
-      scopeQuery("sides", trail, by, piece),
+      scopeQuery("sides", trail, by, piece, attribution),
       { ...bound, workflows, ...trailParams(trail) },
       "tests_cost_scope"
     ),
@@ -598,6 +606,7 @@ export async function getCostScope(
   return {
     repo: params.repo,
     workflows,
+    attribution,
     trail,
     by,
     a,

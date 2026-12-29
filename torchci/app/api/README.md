@@ -937,10 +937,13 @@ its columns). Its SQL is in
 - Runner-hours are test jobs' wall time, `started_at` to `completed_at`, of
   completed, not skipped jobs on a runner, at most 24 hours long, by the day
   they started. Builds and other jobs are not counted.
-- Each job's wall time is split among its test files by occupancy (the runner
-  time each file's test processes held, setup and idle time shared in
-  proportion), then evenly among each file's owners in `ci.owners`, read at
-  request time. Hours no owner can be given are `unattributed:no_owner` (files
+- Each job's wall time is split among its test files by `attribution`:
+  `occupancy`, the default (the runner time each file's test processes held,
+  setup and idle time shared in proportion), or `test_ratio` (each file's
+  share of the job's test time, executed and skipped), then evenly among each
+  file's owners in `ci.owners`, read at request time. Every endpoint but
+  `/coverage/jobs` and `/cases` takes it and echoes it; whole-job sums are
+  the same under either. Hours no owner can be given are `unattributed:no_owner` (files
   without owners) and `unattributed:no_test_reports` (test jobs without test
   reports); `contributors` lists the first by file and the second by runner
   label.

@@ -1,4 +1,5 @@
 import { Box, Stack } from "@mui/material";
+import AttributionSelect from "components/tests/cost/AttributionSelect";
 import CoverageBanner from "components/tests/cost/banner/CoverageBanner";
 import CostTabs from "components/tests/cost/CostTabs";
 import DrillTable from "components/tests/cost/drill/DrillTable";
@@ -17,6 +18,7 @@ import HubTabs from "components/tests/HubTabs";
 import LoadError from "components/tests/LoadError";
 import PageColumn from "components/tests/PageColumn";
 import {
+  answerAttribution,
   type CostSeries,
   costSeriesUrl,
   costTrendDaysUrl,
@@ -24,6 +26,7 @@ import {
   DEFAULT_SHOW,
   type DrillQuery,
   type RatesSet,
+  sameAttribution,
   seriesEcho,
   todayUtc,
   trendEcho,
@@ -74,8 +77,9 @@ function datesOf(answer: RunnerHours): string {
 }
 
 // Where a repository's test-job runner-hours go: the hub's row (HubTabs),
-// which is the page's title, with the workflow scope and the rates file at
-// its right end (WorkflowsSelect, RatesControl) and the cost views'
+// which is the page's title, with the split of each test job's time among
+// its files, the workflow scope and the rates file at its right end
+// (AttributionSelect, WorkflowsSelect, RatesControl) and the cost views'
 // sub-tabs under it (CostTabs, Overview here), any rates files that could
 // not be read in an alert, then the headline facts as a band
 // of figures with their window noted under it, the coverage banner of what
@@ -99,6 +103,8 @@ export default function Page() {
   const q = useMemo(() => resolveCostQuery(router.query), [router.query]);
   const write = useCostUrl();
   const workflows = q.workflows;
+  // Every request carries it.
+  const attribution = q.attribution;
   const t = q.trends;
   const show = t.show ?? DEFAULT_SHOW[t.rollup];
 
@@ -114,20 +120,28 @@ export default function Page() {
     ? costTrendDaysUrl(
         repo,
         workflows,
-        trendNeedDays(today, trendNeedRanges(t, today, kept))
+        trendNeedDays(today, trendNeedRanges(t, today, kept)),
+        attribution
       )
     : null;
   const trend = useCostTrend(trendUrl);
   useEffect(() => setKept(trend.trend), [trend.trend]);
-  // The facts read any trend of this repository and workflow scope: a new
-  // Show leaves them as they are.
+  // The facts read any trend of this repository, workflow scope and
+  // attribution: a new Show leaves them as they are.
   const factsTrend =
     repo !== undefined &&
     trend.trend !== undefined &&
-    costTrendDaysUrl(trend.trend.repo, trend.trend.workflows, 0) ===
-      costTrendDaysUrl(repo, workflows, 0)
+    costTrendDaysUrl(
+      trend.trend.repo,
+      trend.trend.workflows,
+      0,
+      answerAttribution(trend.trend)
+    ) === costTrendDaysUrl(repo, workflows, 0, attribution)
       ? trend.trend
       : undefined;
+  // The bars draw a kept trend of this split only; its days (ctx, kept)
+  // and labels hold for either split.
+  const trendAnswer = sameAttribution(trend.trend, attribution);
   const ctx = useMemo(
     () => (trend.trend ? trendContext(trend.trend) : null),
     [trend.trend]
@@ -197,8 +211,15 @@ export default function Page() {
 
   // ── The 7-day answer: machine hues, the facts' signals and the workflows
   // card ──
-  const request = useRunnerHours(repo ? costApiUrl(repo, q.window) : null);
-  const answer = request.runnerHours;
+  const request = useRunnerHours(
+    repo ? costApiUrl(repo, q.window, attribution) : null
+  );
+  // A kept answer of this split only: across a split change its parts load,
+  // or say it failed.
+  const answer = sameAttribution(request.runnerHours, attribution);
+  // The presets are a fixed list, the same under either split: any kept
+  // answer's do, so the hub's row doesn't flicker on a split change.
+  const presets = request.runnerHours?.workflow_presets;
   const prepared = useMemo(
     () => (answer === undefined ? undefined : prepareRunnerHours(answer)),
     [answer]
@@ -233,6 +254,7 @@ export default function Page() {
   const drill = useDrill({
     repo,
     workflows,
+    attribution,
     compare: settled,
     query: q.drill,
     onQueryChange: onDrillChange,
@@ -248,7 +270,14 @@ export default function Page() {
   // counts, so a settling scope keeps the last bars dimmed. ──
   const wantedSeriesUrl =
     repo && shown && !drill.bars.fromTrend
-      ? costSeriesUrl(repo, workflows, drill.bars.trail, drill.bars.by, shown)
+      ? costSeriesUrl(
+          repo,
+          workflows,
+          drill.bars.trail,
+          drill.bars.by,
+          shown,
+          attribution
+        )
       : null;
   const seriesUrl = useSettled(wantedSeriesUrl, 250, String);
   const seriesRes = useApiResource<CostSeries>(seriesUrl, {
@@ -264,20 +293,23 @@ export default function Page() {
       : prepared && view && view.scope.size > 0
       ? scopeName(prepared, view)
       : joinNames(workflows);
-  const preset = (answer?.workflow_presets ?? []).find(
+  const preset = (presets ?? []).find(
     (p) => workflows.length > 0 && isScope(workflows, p.workflows)
   );
 
-  // The hub's row is the page's title; its choices are the two that apply to
-  // everything the page shows. The presets wait for the 7-day answer, and
-  // are null once it fails, when the workflows card is not drawn either.
+  // The hub's row is the page's title; its choices are the three that apply
+  // to everything the page shows. The split and the workflow scope are each
+  // a new history entry. The presets wait for the 7-day answer, and are null
+  // once it fails, when the workflows card is not drawn either.
   const row = (
     <HubTabs repo={repo} current="cost">
+      <AttributionSelect
+        view="overview"
+        value={attribution}
+        onChange={(next) => write({ attribution: next }, "push")}
+      />
       <WorkflowsSelect
-        presets={
-          answer?.workflow_presets ??
-          (request.error === undefined ? undefined : null)
-        }
+        presets={presets ?? (request.error === undefined ? undefined : null)}
         scope={workflows}
         customLabel={workflowScope ?? ""}
         onScopeChange={setWorkflows}
@@ -319,6 +351,7 @@ export default function Page() {
         <CoverageBanner
           repo={repo}
           workflows={workflows}
+          attribution={attribution}
           b={compare?.b ?? null}
           shown={shown}
           end={ctx?.end ?? null}
@@ -329,6 +362,7 @@ export default function Page() {
       <OwnerBarsPanel
         repo={repo}
         workflows={workflows}
+        attribution={attribution}
         scopeLabel={preset?.label ?? workflowScope ?? "all workflows"}
         context={ctx}
         query={t}
@@ -342,7 +376,7 @@ export default function Page() {
         onTrailChange={drill.focus}
       />
       <TrendsPanel
-        answer={trend.trend}
+        answer={trendAnswer}
         context={ctx}
         loading={
           trendUrl !== null && !current(trend.trend, trendUrl, trendEcho)

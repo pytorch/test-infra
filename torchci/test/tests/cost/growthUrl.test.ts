@@ -3,7 +3,7 @@
 // typed baselines are written with their owner, a baseline range set is
 // written whole and kept until Reset, malformed values read as defaults,
 // and the writer merges a tick's patches, starts each write from the one
-// still in flight and clears typed baselines on a new owner.
+// still in flight and clears typed baselines on a new owner or attribution.
 
 import { type CostTrend, CostTrendSchema } from "lib/api/tests/cost/types";
 import { decodePageQuery } from "lib/api/tests/pages/parameters";
@@ -51,6 +51,7 @@ describe("growth URL", () => {
     const query = resolveGrowthQuery(PATH);
     expect(query).toEqual({
       owner: null,
+      attribution: "test_ratio",
       window: 5,
       from: null,
       to: null,
@@ -69,6 +70,7 @@ describe("growth URL", () => {
   test("choices round-trip; defaults are left off", () => {
     const query: GrowthQuery = {
       owner: "core_tests",
+      attribution: "occupancy",
       window: 7,
       from: "2026-11-01",
       to: "2026-11-25",
@@ -79,6 +81,7 @@ describe("growth URL", () => {
     };
     expect(written(query, DEFAULTS)).toEqual({
       owner: "core_tests",
+      attribution: "occupancy",
       window: "7d",
       // to equals the default's, but a baseline is written whole: it stays
       // put when Show moves the default.
@@ -92,13 +95,15 @@ describe("growth URL", () => {
     expect(resolveGrowthQuery(written(query, DEFAULTS))).toEqual(query);
     // Without the answer's defaults, every chosen value is written.
     expect(written(query)).toMatchObject({ to: "2026-11-25" });
-    // The defaults leave the URL: no owner named, window, X, no baseline
-    // days, Show 90, the elastic buckets in any order, no typed baselines.
+    // The defaults leave the URL: no owner named, test ratio, window, X, no
+    // baseline days, Show 90, the elastic buckets in any order, no typed
+    // baselines.
     expect(
       written(
         {
           ...query,
           owner: null,
+          attribution: "test_ratio",
           window: 5,
           growth: 25,
           from: null,
@@ -148,6 +153,7 @@ describe("growth URL", () => {
     ).toBe(true);
     expect(Object.keys(GROWTH_PAGE_PARAMETER_DEFINITIONS)).toEqual([
       "owner",
+      "attribution",
       "window",
       "from",
       "to",
@@ -163,6 +169,7 @@ describe("growth URL", () => {
       resolveGrowthQuery({
         ...PATH,
         owner: "",
+        attribution: "Occupancy",
         window: "4d",
         from: "2026-02-30",
         to: "yesterday",
@@ -244,6 +251,7 @@ describe("growth URL", () => {
     ).toBe(true);
     expect(sameGrowthQuery(a, { ...a, range: 90 })).toBe(false);
     expect(sameGrowthQuery(a, { ...a, owner: "inductor" })).toBe(false);
+    expect(sameGrowthQuery(a, { ...a, attribution: "occupancy" })).toBe(false);
   });
 
   test("a typed baseline is a number above 0, to two decimals", () => {
@@ -348,6 +356,54 @@ describe("growth URL", () => {
       owner: "inductor",
       window: "3d",
       growth: "10",
+    });
+  });
+
+  test("a baselines CLI link round-trips, its occupancy kept", () => {
+    const bare = {
+      ...PATH,
+      owner: "inductor",
+      from: "2026-10-29",
+      to: "2026-11-25",
+      growth: "30",
+      baseline: "cpu:33.00,gpu:13.49",
+    };
+    const link = { ...bare, attribution: "occupancy" };
+    const query = resolveGrowthQuery(link);
+    expect(query).toMatchObject({
+      owner: "inductor",
+      attribution: "occupancy",
+      baselines: { elastic_cpu: 33, elastic_gpu: 13.49 },
+    });
+    expect({ ...PATH, ...written(query, DEFAULTS) }).toEqual(link);
+    // Without attribution= the same link means test ratio.
+    expect(resolveGrowthQuery(bare).attribution).toBe("test_ratio");
+  });
+
+  test("a new attribution drops the typed baselines, as a new owner does", async () => {
+    const { router } = stubRouter({
+      owner: "inductor",
+      attribution: "occupancy",
+      baseline: "cpu:33.00",
+    });
+    router.push.mockResolvedValue(true);
+    const write = growthUrlWriter(router as unknown as CostRouter);
+    write({ attribution: "test_ratio" }, { push: true });
+    await tick();
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(lastQuery(router.push)).toEqual({ ...PATH, owner: "inductor" });
+    // The same attribution again keeps them.
+    const same = stubRouter({
+      owner: "inductor",
+      attribution: "occupancy",
+      baseline: "cpu:1",
+    });
+    const again = growthUrlWriter(same.router as unknown as CostRouter);
+    again({ attribution: "occupancy", growth: 30 });
+    await tick();
+    expect(lastQuery(same.router.replace)).toMatchObject({
+      attribution: "occupancy",
+      baseline: "cpu:1.00",
     });
   });
 

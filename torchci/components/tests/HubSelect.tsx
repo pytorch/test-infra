@@ -14,6 +14,7 @@ import {
   HEADER_KEY_RADIUS,
   headerKeyColors,
   headerKeyFocusRing,
+  headerRuleColor,
 } from "lib/tests/headerColors";
 import { MouseEvent, type ReactNode, useId, useState } from "react";
 
@@ -93,6 +94,9 @@ export interface HubSelectOption<Value extends string> {
   // leaves something to say: a preset's workflows, "pull + trunk". A long
   // one wraps (HUB_SELECT_TEXT_MAX_WIDTH).
   detail?: string;
+  // A few words in a small outlined pill after the label, in a menu of one
+  // choice: "default on Growth".
+  tag?: string;
   disabled?: boolean;
 }
 
@@ -152,6 +156,30 @@ function HubSelectHint({
   );
 }
 HubSelectHint.muiSkipListHighlight = true;
+
+// An option's tag (HubSelectOption.tag): muted words in a pill edged as the
+// keys are, beside the label.
+function HubSelectTag({ children }: { children: ReactNode }) {
+  return (
+    <Box
+      component="span"
+      sx={(theme) => ({
+        display: "inline-block",
+        ml: 0.5,
+        px: 0.75,
+        border: `1px solid ${headerRuleColor(theme)}`,
+        borderRadius: "10px",
+        typography: "caption",
+        lineHeight: "16px",
+        fontWeight: HUB_KEY_VALUE_WEIGHT,
+        color: "text.secondary",
+        verticalAlign: "1px",
+      })}
+    >
+      {children}
+    </Box>
+  );
+}
 
 interface HubSelectKeyProps {
   // What the control holds, muted: "Window".
@@ -332,7 +360,15 @@ export default function HubSelect<Value extends string>(
               onClick={() => choose(option.value)}
             >
               <ListItemText
-                primary={option.label}
+                primary={
+                  option.tag === undefined ? (
+                    option.label
+                  ) : (
+                    <>
+                      {option.label} <HubSelectTag>{option.tag}</HubSelectTag>
+                    </>
+                  )
+                }
                 secondary={option.detail}
                 slotProps={{
                   secondary: { sx: HUB_SELECT_TEXT_SX },

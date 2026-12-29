@@ -154,7 +154,7 @@ export default function GrowthReadout({
               Smallest X that stays closed
             </Box>
             <Box component="th" sx={th} title={shownTitle}>
-              Days above open line · shown range
+              Days exceeding projected growth · shown range
             </Box>
           </tr>
         </thead>

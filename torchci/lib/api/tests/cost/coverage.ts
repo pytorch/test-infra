@@ -3,7 +3,9 @@ import {
   addDays,
   COVERAGE_SEGMENTS,
   daysIn,
+  DEFAULT_ATTRIBUTION,
   JOB_SEGMENTS,
+  type Attribution,
   type CostCoverage,
   type CostCoverageJobs,
 } from "lib/api/tests/cost/contracts";
@@ -12,6 +14,7 @@ import type {
   CostCoverageParams,
 } from "lib/api/tests/cost/parameters";
 import {
+  ATTRIBUTION_MS,
   IN_RANGE,
   IN_SCOPE,
   latestDayRows,
@@ -25,7 +28,9 @@ import { CI_WORKLOAD_HEAVY } from "lib/api/tests/database";
 // computed: rows outside the workflow scope (out_of_scope), test jobs
 // without test reports (no_reports), and for jobs with reports the time
 // their test files ran (running: held time) and the rest of their time
-// (setup_idle: occupancy less held, never below 0).
+// (setup_idle: occupancy less held, never below 0). Occupancy under either
+// attribution: segments sum whole jobs, and only occupancy keeps every row
+// at or above its held time (query-validation.md).
 export function coverageTestsQuery(): string {
   return `
 SELECT toString(day) AS day_utc, seg.1 AS segment,
@@ -47,12 +52,15 @@ HAVING runner_hours > 0`;
 }
 
 // The scope's runner-hours of test jobs with reports, and of them those of
-// test files with an owner (ci.owners, read now, as the drill joins them).
-export function coverageOwnedQuery(): string {
+// test files with an owner (ci.owners, read now, as the drill joins them),
+// files' shares by the attribution; the first sums whole jobs either way.
+export function coverageOwnedQuery(
+  attribution: Attribution = DEFAULT_ATTRIBUTION
+): string {
   return `
 WITH
   cells AS (
-    SELECT test_file, sum(occupancy_runner_milliseconds) AS ms
+    SELECT test_file, sum(${ATTRIBUTION_MS[attribution]}) AS ms
     FROM ${TEST_COST}
     WHERE repo = {repo: String}
       AND ${IN_RANGE}
@@ -133,7 +141,7 @@ export async function getCostCoverage(
       "tests_cost_coverage"
     ),
     queryClickhouse(
-      coverageOwnedQuery(),
+      coverageOwnedQuery(params.attribution),
       { ...bound, workflows },
       "tests_cost_coverage_owned"
     ),
@@ -141,6 +149,7 @@ export async function getCostCoverage(
   return {
     repo: params.repo,
     workflows,
+    attribution: params.attribution,
     from: params.from,
     to: params.to,
     ...compactCoverage(rows),

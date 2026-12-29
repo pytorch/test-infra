@@ -131,7 +131,7 @@ export async function getCostSeries(
   const [rows, dayRows, prRows]: [ScopeRow[], ScopeDayRow[], ActivePrsRow[]] =
     await Promise.all([
       queryClickhouse(
-        scopeQuery("days", params.trail, params.by),
+        scopeQuery("days", params.trail, params.by, "week", params.attribution),
         { ...bound, workflows, ...trailParams(params.trail) },
         "tests_cost_series"
       ),
@@ -146,6 +146,7 @@ export async function getCostSeries(
   return {
     repo: params.repo,
     workflows,
+    attribution: params.attribution,
     trail: params.trail,
     by: params.by,
     from: params.from,

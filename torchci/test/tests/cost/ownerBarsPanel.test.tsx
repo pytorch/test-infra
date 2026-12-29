@@ -129,6 +129,7 @@ function props(patch: Partial<OwnerBarsPanelProps> = {}): OwnerBarsPanelProps {
   return {
     repo: "pytorch/pytorch",
     workflows: [],
+    attribution: "occupancy",
     scopeLabel: "all workflows",
     context: ctx,
     query: q,
@@ -750,6 +751,27 @@ describe("states", () => {
     expect(words(current)).toContain(
       "No test-job runner-hours in PR Critical Path on B's days."
     );
+  });
+
+  test("the last split's kept answer is never drawn: loading until the new split's arrives", () => {
+    // SWR hands back occupancy's answer while test ratio's loads.
+    mockRows = (a) => ({ ...a, attribution: "occupancy" });
+    current = render(props({ attribution: "test_ratio" }));
+    expect(mockAsked.filter((u) => u !== null).at(-1)).toContain(
+      "attribution=test_ratio"
+    );
+    expect(current.root.findAllByType(OwnerBars)).toHaveLength(0);
+    expect(words(current)).toContain("Loading usage by owner…");
+    act(() => current!.unmount());
+    // The same split's kept answer stays drawn, dimmed, as for a new B.
+    mockRows = (a) => ({ ...a, from: "2026-11-10" });
+    current = render(props());
+    expect(current.root.findByType(OwnerBars).props.stale).toBe(true);
+    act(() => current!.unmount());
+    // Test ratio's own answer.
+    mockRows = (a) => ({ ...a, attribution: "test_ratio" });
+    current = render(props({ attribution: "test_ratio" }));
+    expect(current.root.findByType(OwnerBars).props.stale).toBe(false);
   });
 
   test("before the first client render (SSR): the band only, nothing asked", () => {

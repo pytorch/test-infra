@@ -140,6 +140,7 @@ function ownersOf(workflows: string[]): CostOwners {
   return {
     repo: "pytorch/pytorch",
     workflows,
+    attribution: "occupancy",
     ...B,
     piece: "day",
     days: DAYS,
@@ -180,6 +181,7 @@ function scopeOf(workflows: string[], by: "o" | "m"): CostScope {
   return {
     repo: "pytorch/pytorch",
     workflows,
+    attribution: "occupancy",
     trail: [],
     by,
     a: A,

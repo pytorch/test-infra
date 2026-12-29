@@ -12,6 +12,7 @@ import {
   current,
   type OwnerBarsPanelProps,
   ownersEcho,
+  sameAttribution,
   type TrendContext,
   type TrendsQuery,
 } from "lib/api/tests/cost/contracts";
@@ -90,6 +91,7 @@ export default function OwnerBarsPanel(props: OwnerBarsPanelProps) {
   const {
     repo,
     workflows,
+    attribution,
     scopeLabel,
     context: ctx,
     query,
@@ -110,15 +112,15 @@ export default function OwnerBarsPanel(props: OwnerBarsPanelProps) {
   const hasData = ctx !== null && b !== null && dataDays(ctx, b) > 0;
   const url =
     mounted && open && repo !== undefined && b !== null && hasData
-      ? costOwnersUrl(repo, workflows, b, usd ? "day" : undefined)
+      ? costOwnersUrl(repo, workflows, b, usd ? "day" : undefined, attribution)
       : null;
   const res = useApiResource<CostOwners>(url, { keepPreviousData: true });
   const now = current(res.data, url, ownersEcho);
-  // A kept answer draws dimmed meanwhile; in $ only one with day cells.
+  // A kept answer draws dimmed meanwhile; in $ only one with day cells,
+  // and never one of another split.
+  const same = sameAttribution(res.data, attribution);
   const kept =
-    res.data !== undefined && (!usd || res.data.piece === "day")
-      ? res.data
-      : undefined;
+    same !== undefined && (!usd || same.piece === "day") ? same : undefined;
   const shown = url === null ? undefined : now ?? kept;
   const colored = useMemo(
     () =>

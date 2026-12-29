@@ -133,6 +133,7 @@ const TREND: CostTrend = {
   repo: REPO,
   rollup: "day",
   workflows: [],
+  attribution: "occupancy",
   start: DAYS[0],
   end: TODAY,
   periods: DAYS,
@@ -293,6 +294,7 @@ function dayScope(a: DayRange, b: DayRange): CostScope {
   return {
     repo: REPO,
     workflows: [],
+    attribution: "occupancy",
     trail: [],
     by: "o",
     a,
@@ -756,6 +758,7 @@ describe.each(CASES)(
         const drill = useDrill({
           repo: REPO,
           workflows: [],
+          attribution: "occupancy",
           compare,
           query: drillQuery,
           onQueryChange: () => {},

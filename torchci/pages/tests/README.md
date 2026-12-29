@@ -92,8 +92,9 @@ the page that shows it as `hud_url`.
   content starts under it. A choice that narrows one part of a page stays
   with that part, as a column's filter stays in its header. A page added
   to the hub is one more entry in `PAGES` and starts this way. The cost
-  page's two choices are the row's too: the workflow scope a `HubSelect`,
-  "Workflows All", and the rates file a split button in a key's frame
+  page's choices are the row's too: the attribution and the workflow scope
+  each a `HubSelect`, "Split by Occupancy" and "Workflows All", and the
+  rates file a split button in a key's frame
   (`hubKeyFrameSx`), "Download rates | Add rates…", since a file is fetched
   and added rather than chosen. Under the row, a page's
   headline figures are a band of cells (`FigureBand`), a name over a figure
@@ -1665,8 +1666,16 @@ section has the method. The old `/cost/v2` path redirects here with its
 query.
 
 - The hub's row (`HubTabs`), Cost its own tab, is the title (Best Practice
-  has the rule). At its right end are the page's two choices, as the tests
-  page's are. The workflow scope (`WorkflowsSelect`) is a `HubSelect`,
+  has the rule). At its right end are the page's choices, as the tests
+  page's are. Split by (`AttributionSelect`), a `HubSelect`, chooses how
+  each test job's runner time is split among its test files, and every
+  request it moves carries it (`attribution`): Occupancy or Test ratio, each
+  explained in the menu, which marks each view's default. Overview
+  defaults to Occupancy, Growth to Test ratio (steadier day to day); each
+  URL leaves its default off, and a choice is a new history entry. On
+  Growth it replaces the read-only "push:main · per commit" key, now the
+  band's note, and a new split drops the typed baselines, as a new owner
+  does. The workflow scope (`WorkflowsSelect`) is a `HubSelect`,
   "Workflows All": All, the API's presets, each with its workflows under its
   name ("PR Critical Path", "pull + trunk"), and, while the URL holds a set
   the workflows card ticked that is no preset, that set: the key shortens it
@@ -1819,8 +1828,8 @@ query.
 - Every choice lives in the URL under `COST_PAGE_PARAMETER_DEFINITIONS`
   (`lib/api/tests/cost/page.ts`), defaults left off, read by
   `lib/tests/cost/query.ts` and written by one writer
-  (`lib/tests/cost/urlState.ts`): a new workflow scope pushes a history
-  entry, anything else replaces. An older link's `owner` and `machine` become
+  (`lib/tests/cost/urlState.ts`): a new workflow scope or attribution
+  pushes a history entry, anything else replaces. An older link's `owner` and `machine` become
   the trail; `split_by`, `cells` and `only` leave the URL with the next
   write. Every color comes from the theme's mode (`lib/tests/cost/colors.ts`).
 
