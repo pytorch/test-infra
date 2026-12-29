@@ -24,6 +24,8 @@ from analytics.nightly_scan import (  # noqa: E402
     nightly_step_rows,
     rc_runs,
     rc_step_rows,
+    rc_validation_result,
+    rc_validation_step_rows,
     resolved_workflow_check,
     run_jobs,
     RUNS_PER_PAGE,
@@ -578,6 +580,143 @@ class TestRcBinaries(TestCase):
         lines = failed_job_lines(rows)
         self.assertEqual(lines[0], f"Failed jobs on {TAG}:")
         self.assertIn("wheel-py3_11-cuda13_5-build: failure", lines[2])
+
+
+VALIDATION_CHECK = {
+    "type": "rc_validation",
+    "repo": "pytorch/pytorch",
+    "manual_repo": "pytorch/test-infra",
+    "manual_workflow": "validate-binaries.yml",
+    "manual_ref": "release/2.15",
+}
+VALIDATION_JOBS = {
+    1: [
+        job("manywheel-py3_11-cpu-build"),
+        job("validate / linux / manywheel-py3_11-cpu / manywheel-py3_11-cpu"),
+        job("validate / win", "skipped"),
+    ],
+    2: [job("build (cpu, runtime)")],
+}
+
+
+def validation_result(jobs, manual_runs=(), runs=None):
+    return rc_validation_result(
+        VALIDATION_CHECK,
+        TAG,
+        finished() if runs is None else runs,
+        lambda r: jobs[r["id"]],
+        list(manual_runs),
+        RC_URL,
+    )
+
+
+def manual_run(rid, started, conclusion, channel="test"):
+    title = f"Validate binaries (channel={channel}, os=all)"
+    return workflow_run(rid, started, conclusion, display_title=title)
+
+
+class TestRcValidation(TestCase):
+    def test_green_validation_jobs_of_the_tag_are_done(self):
+        status, text, url, details = validation_result(VALIDATION_JOBS)
+        self.assertEqual(status, "done")
+        self.assertEqual(text, f"1 validation jobs are green on {TAG}")
+        self.assertEqual((url, details["jobs"]), (RC_URL, 1))
+
+    def test_a_failed_validation_job_blocks(self):
+        jobs = {**VALIDATION_JOBS, 2: [job("validate / mac-arm64 / x", "failure")]}
+        status, text, _, details = validation_result(jobs)
+        self.assertEqual(status, "blocked")
+        self.assertEqual(text, f"1 of 2 validation jobs failed on {TAG}")
+        self.assertEqual(details["failed"][0]["job"], "validate / mac-arm64 / x")
+
+    def test_running_validation_jobs_are_in_progress(self):
+        going = {"name": "validate / linux / x", "conclusion": None, "status": "queued"}
+        status, _, _, _ = validation_result({**VALIDATION_JOBS, 2: [going]})
+        self.assertEqual(status, "in_progress")
+
+    def test_a_manual_run_is_optional_and_reported(self):
+        manual = [manual_run(7, "2026-11-16T09:00:00Z", "success")]
+        status, text, _, details = validation_result(VALIDATION_JOBS, manual)
+        self.assertEqual(status, "done")
+        self.assertIn("manual validate-binaries.yml run 7 success", text)
+        self.assertEqual(details["manual_run"]["id"], 7)
+
+    def test_a_failed_manual_run_blocks(self):
+        manual = [manual_run(7, "2026-11-16T09:00:00Z", "failure")]
+        status, text, url, _ = validation_result(VALIDATION_JOBS, manual)
+        self.assertEqual(status, "blocked")
+        self.assertEqual(text, f"manual validate-binaries.yml run 7 failure for {TAG}")
+        self.assertEqual(url, "https://github.com/actions/runs/7")
+
+    def test_without_validation_jobs_a_manual_run_validates(self):
+        jobs = {1: [job("manywheel-py3_11-cpu-build")], 2: [job("build (cpu)")]}
+        status, text, _, _ = validation_result(jobs)
+        self.assertEqual(status, "todo")
+        self.assertIn("dispatch validate-binaries.yml on release/2.15", text)
+        ignored = [
+            # before the tag's runs, for another channel, or cancelled
+            manual_run(5, "2026-11-15T09:00:00Z", "success"),
+            manual_run(6, "2026-11-16T09:00:00Z", "success", channel="release"),
+            manual_run(8, "2026-11-16T10:00:00Z", "cancelled"),
+        ]
+        self.assertEqual(validation_result(jobs, ignored)[0], "todo")
+        manual = ignored + [manual_run(7, "2026-11-16T09:30:00Z", "success")]
+        status, text, url, _ = validation_result(jobs, manual)
+        self.assertEqual(status, "done")
+        self.assertEqual(
+            text, f"{TAG} validated by manual validate-binaries.yml run 7 success"
+        )
+        self.assertEqual(url, "https://github.com/actions/runs/7")
+
+    def test_no_runs_of_the_tag_yet(self):
+        self.assertEqual(validation_result({}, runs=[])[0], "todo")
+
+    def test_the_scan_splits_the_tag_jobs_between_build_and_validation(self):
+        jobs = {
+            1: VALIDATION_JOBS[1]
+            + [job("libtorch-cpu-shared-with-deps-release-build")],
+            2: [job("build (cpu)"), job("validate / mac-arm64 / x", "failure")],
+        }
+        run_jobs_mock = mock.Mock(side_effect=lambda repo, r: jobs[r["id"]])
+        workflow_runs_mock = mock.Mock(return_value=[])
+        rows = []
+        with mock.patch.multiple(
+            "analytics.nightly_scan",
+            github_get=mock.Mock(return_value=None),
+            branch_exists=mock.Mock(return_value=True),
+            latest_rc=mock.Mock(return_value=("rc1", "v2.17.0-rc1", "a" * 40)),
+            rc_runs=mock.Mock(return_value=finished()),
+            run_jobs=run_jobs_mock,
+            workflow_runs=workflow_runs_mock,
+            docs_runs=mock.Mock(return_value=[]),
+            docs_published=mock.Mock(return_value=False),
+        ):
+            self.assertTrue(scan_release("2.17.0", False, {}, {}, rows))
+        found = {row["step_id"]: row["status"] for row in rows}
+        # the failed validation job is 2.5's and 3.4's, not the build's
+        self.assertEqual(found["2.3"], "done")
+        self.assertEqual((found["2.5"], found["3.4"]), ("blocked", "blocked"))
+        workflow_runs_mock.assert_any_call(
+            "pytorch/test-infra", "validate-binaries.yml", "release/2.17"
+        )
+        # each run's jobs are fetched once
+        self.assertEqual(run_jobs_mock.call_count, 2)
+
+    def test_rows_are_rc_scoped(self):
+        config = {"steps": [{"id": "2.5", "check": VALIDATION_CHECK}]}
+        rows = rc_validation_step_rows(
+            "2.15.0",
+            config,
+            lambda check: ("rc10", validation_result(VALIDATION_JOBS)),
+            "0" * 40,
+            "1-1",
+            "",
+            NOW,
+        )
+        self.assertEqual(
+            [(r["step_id"], r["rc"], r["status"], r["check_type"]) for r in rows],
+            [("2.5", "rc10", "done", "rc_validation")],
+        )
 
 
 class TestWorkflowRuns(TestCase):
@@ -1267,9 +1406,7 @@ class TestConfig(TestCase):
     def test_workflow_checks_follow_the_release_branch(self):
         steps = {step["id"]: step for step in cfg.load_resolved("2.16.0")["steps"]}
         for step_id, channel in (
-            ("2.5", "test"),
             ("2.6", None),
-            ("3.4", "test"),
             ("4.17", "release"),
             ("4.18", "release"),
         ):
@@ -1286,6 +1423,22 @@ class TestConfig(TestCase):
                 {"type": "rc_binaries", "repo": "pytorch/pytorch"},
             )
             self.assertTrue(steps["2.3"]["rc_scoped"])
+
+    def test_steps_2_5_and_3_4_check_the_validation_of_the_release_candidate(self):
+        steps = {s["id"]: s for s in cfg.load_resolved("2.17.0")["steps"]}
+        for step_id in ("2.5", "3.4"):
+            with self.subTest(step_id=step_id):
+                self.assertEqual(
+                    steps[step_id]["check"],
+                    {
+                        "type": "rc_validation",
+                        "repo": "pytorch/pytorch",
+                        "manual_repo": "pytorch/test-infra",
+                        "manual_workflow": "validate-binaries.yml",
+                        "manual_ref": "{branch}",
+                    },
+                )
+                self.assertTrue(steps[step_id]["rc_scoped"])
 
     def test_step_1_4_checks_how_far_viable_strict_is_behind_main(self):
         steps = {s["id"]: s for s in cfg.load_resolved("2.16.0")["steps"]}

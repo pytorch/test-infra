@@ -71,7 +71,7 @@ Unless noted otherwise, the jobs below run in GitHub Analytics Daily at 14:00 UT
 | `dev_discuss_post` | `dev_discuss_scan.py` | `dev-discuss-scan` |
 | `index_listing` | `index_listing_scan.py` | `index-listing-targets`, then `index-listing-scan` (one per target) |
 | `url_exists` | `url_exists_scan.py` | `url-exists-scan` |
-| `nightly_binaries`, `rc_binaries`, `github_workflow_run`, `docs_build`, `viable_strict_lag` | `nightly_scan.py` | `nightly-scan` |
+| `nightly_binaries`, `rc_binaries`, `rc_validation`, `github_workflow_run`, `docs_build`, `viable_strict_lag` | `nightly_scan.py` | `nightly-scan` |
 | `pypi_release`, `triton_release_branch` | `triton_scan.py` | `triton-scan` |
 | `release_pipeline` | `release_pipeline_report.py` | none: the release workflow itself reports (e.g. `release-stage-pypi.yml`) |
 | `crcr_summary` | `crcr_scan.py` | CRCR release dispatch (`crcr-release-dispatch.yml`) / `scan`, after dispatch at 15:00 UTC |

@@ -61,6 +61,11 @@ from github_analyze import (  # noqa: E402
 CHECK_TYPE = "nightly_binaries"
 VIABLE_STRICT_CHECK_TYPE = "viable_strict_lag"
 RC_CHECK_TYPE = "rc_binaries"
+RC_VALIDATION_CHECK_TYPE = "rc_validation"
+# The validation the wheel workflows of an RC tag run once their uploads succeeded
+# (pytorch/pytorch#210639): the jobs of their `validate` job, which calls
+# validate-binaries.yml. rc_binaries leaves them to rc_validation.
+VALIDATION_JOB_PREFIX = "validate / "
 WORKFLOW_RUN_CHECK_TYPE = "github_workflow_run"
 # The inputs a release-channel Validate binaries run must record in its title
 # (validate-binaries.yml run-name). use-only-dl-pytorch-org=true checks only
@@ -594,6 +599,112 @@ def workflow_run_result(
     )
 
 
+def is_validation_job(job: Dict[str, Any]) -> bool:
+    return job["name"].startswith(VALIDATION_JOB_PREFIX)
+
+
+def rc_validation_result(
+    check: Dict[str, Any],
+    tag: str,
+    runs: List[Dict[str, Any]],
+    jobs_of: Callable[[Dict[str, Any]], List[Dict[str, Any]]],
+    manual_runs: List[Dict[str, Any]],
+    url: str,
+) -> Tuple[str, str, str, Dict[str, Any]]:
+    """
+    The rc_validation step of the newest release candidate. The validation jobs of the
+    tag's own binary workflows are what counts: done when they ran and are green, blocked
+    when one failed, in progress while they run. A manual Validate binaries run (the
+    check's manual_* workflow, channel test, started after the tag's runs) is optional:
+    one that failed blocks, and a green one validates the candidate when the tag's
+    workflows ran no validation (a release branch without pytorch/pytorch#210639).
+    """
+    details: Dict[str, Any] = {"repo": check["repo"], "tag": tag}
+    if not runs:
+        return "todo", f"no workflow runs on {tag}", url, details
+    started = min(parse_time(r["created_at"]) for r in runs)
+    jobs = [
+        job
+        for run in runs
+        for job in jobs_of(run)
+        if is_validation_job(job) and job.get("conclusion") != "skipped"
+    ]
+    running = [job for job in jobs if job.get("status") != "completed"]
+    failed = [
+        {
+            "job": job["name"],
+            "conclusion": job.get("conclusion") or "unknown",
+            "url": job.get("html_url", ""),
+        }
+        for job in jobs
+        if job.get("status") == "completed" and job.get("conclusion") not in GREEN
+    ]
+    details.update(jobs=len(jobs), failed=failed[:MAX_FAILED_LISTED])
+
+    manual = None
+    for run in sorted(manual_runs, key=run_started_at, reverse=True):
+        match = re.search(r"\bchannel=([\w-]+)", run.get("display_title") or "")
+        if (
+            run.get("conclusion") not in WORKFLOW_IGNORED
+            and (match[1] if match else "test") == "test"
+            and run_started_at(run) >= started
+        ):
+            manual = run
+            break
+    manual_text = ""
+    if manual is not None:
+        conclusion = manual.get("conclusion") or "unknown"
+        details["manual_run"] = {
+            "id": manual["id"],
+            "conclusion": conclusion,
+            "url": manual.get("html_url", ""),
+        }
+        manual_text = (
+            f"manual {check['manual_workflow']} run {manual['id']} {conclusion}"
+        )
+
+    if failed:
+        return (
+            "blocked",
+            f"{len(failed)} of {len(jobs)} validation jobs failed on {tag}",
+            url,
+            details,
+        )
+    if manual is not None and manual.get("conclusion") not in WORKFLOW_GREEN:
+        return (
+            "blocked",
+            f"{manual_text} for {tag}",
+            manual.get("html_url", ""),
+            details,
+        )
+    if running:
+        return (
+            "in_progress",
+            f"{len(running)} of {len(jobs)} validation jobs still running on {tag}",
+            url,
+            details,
+        )
+    if jobs:
+        text = f"{len(jobs)} validation jobs are green on {tag}"
+        return "done", f"{text}; {manual_text}" if manual_text else text, url, details
+    if manual is not None:
+        return (
+            "done",
+            f"{tag} validated by {manual_text}",
+            manual.get("html_url", ""),
+            details,
+        )
+    if any(r.get("status") != "completed" for r in runs):
+        return "in_progress", f"the workflows of {tag} are still running", url, details
+    text = f"the workflows of {tag} ran no validation jobs"
+    if check.get("manual_workflow"):
+        text += (
+            f"; dispatch {check['manual_workflow']} on {check['manual_ref']} "
+            "with channel=test"
+        )
+    return "todo", text, url, details
+
+
 def workflow_step_rows(
     release: str,
     config: Dict[str, Any],
@@ -680,6 +791,41 @@ def rc_step_rows(
                     release,
                     step["id"],
                     RC_CHECK_TYPE,
+                    result,
+                    config_sha,
+                    run_id,
+                    run_url,
+                    observed_at,
+                    rc,
+                )
+            )
+    return rows
+
+
+def rc_validation_step_rows(
+    release: str,
+    config: Dict[str, Any],
+    result_for: Callable[
+        [Dict[str, Any]], Optional[Tuple[str, Tuple[str, str, str, Dict]]]
+    ],
+    config_sha: str,
+    run_id: str,
+    run_url: str,
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """One row per rc_validation step, for the newest release candidate."""
+    rows = []
+    for step in config["steps"]:
+        if step["check"]["type"] != RC_VALIDATION_CHECK_TYPE:
+            continue
+        found = result_for(step["check"])
+        if found is not None:
+            rc, result = found
+            rows.append(
+                step_row(
+                    release,
+                    step["id"],
+                    RC_VALIDATION_CHECK_TYPE,
                     result,
                     config_sha,
                     run_id,
@@ -891,6 +1037,7 @@ def scan_release(
     if not (
         before_cut
         or RC_CHECK_TYPE in types
+        or RC_VALIDATION_CHECK_TYPE in types
         or DOCS_CHECK_TYPE in types
         or workflow_checks
     ):
@@ -934,6 +1081,12 @@ def scan_release(
     # Only the newest release candidate is shown on the board: older ones are not looked
     # up, because their binary jobs are the slowest pages to fetch.
     candidate_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+    jobs_cache: Dict[int, List[Dict[str, Any]]] = {}
+
+    def candidate_jobs(repo: str, run: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if run["id"] not in jobs_cache:
+            jobs_cache[run["id"]] = run_jobs(repo, run)
+        return jobs_cache[run["id"]]
 
     def newest_candidate(repo: str, version: str) -> Optional[Dict[str, Any]]:
         key = (repo, version)
@@ -943,11 +1096,16 @@ def scan_release(
                 candidate_cache[key] = None
             else:
                 rc, tag, sha = found
+                runs = rc_runs(repo, tag, sha)
                 result = nightly_result(
                     repo,
                     tag,
-                    rc_runs(repo, tag, sha),
-                    lambda run: run_jobs(repo, run),
+                    runs,
+                    lambda run: [
+                        job
+                        for job in candidate_jobs(repo, run)
+                        if not is_validation_job(job)
+                    ],
                     f"https://hud.pytorch.org/hud/{repo}/"
                     f"{quote(config['branch'], safe='')}/1?per_page=50",
                 )
@@ -956,6 +1114,7 @@ def scan_release(
                     "rc": rc,
                     "tag": tag,
                     "sha": sha,
+                    "runs": runs,
                     "result": result,
                 }
         return candidate_cache[key]
@@ -968,6 +1127,37 @@ def scan_release(
             print(f"{release}: no release candidate tag yet")
             return None
         return latest["rc"], latest["result"]
+
+    def rc_validation_for(
+        check: Dict[str, Any],
+    ) -> Optional[Tuple[str, Tuple[str, str, str, Dict[str, Any]]]]:
+        latest = newest_candidate(check["repo"], release)
+        if latest is None:
+            return None
+        manual_runs = []
+        if check.get("manual_workflow"):
+            check = {
+                **check,
+                "manual_ref": check["manual_ref"].replace("{branch}", config["branch"]),
+            }
+            manual_runs = workflow_runs_for(
+                {
+                    "repo": check["manual_repo"],
+                    "workflow": check["manual_workflow"],
+                    "ref": check["manual_ref"],
+                }
+            )
+        result = rc_validation_result(
+            check,
+            latest["tag"],
+            latest["runs"],
+            lambda run: candidate_jobs(check["repo"], run),
+            manual_runs,
+            f"https://hud.pytorch.org/hud/{check['repo']}/"
+            f"{quote(config['branch'], safe='')}/1?per_page=50",
+        )
+        result[3]["rc"] = latest["rc"]
+        return latest["rc"], result
 
     def docs_for(
         check: Dict[str, Any],
@@ -1004,6 +1194,7 @@ def scan_release(
             release, config, result_for, *common
         ) + viable_strict_step_rows(release, config, viable_strict_for, *common)
     rows += rc_step_rows(release, config, rc_for, *common)
+    rows += rc_validation_step_rows(release, config, rc_validation_for, *common)
     rows += docs_step_rows(release, config, docs_for, *common)
     if workflow_checks:
         workflow_config = {**config, "steps": workflow_steps}
