@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
-"""Write the cost page's capacity map: runner label -> capacity bucket.
+"""ci_cost/runner-label-buckets.json: runner label -> capacity bucket.
 
-The cost page's Growth tab groups push:main runner-hours into three capacity
-buckets: elastic CPU and elastic GPU (autoscaled runners) and fixed
-(everything else).
+The cost page's Growth tab and ci_cost's baselines group push:main
+runner-hours into three capacity buckets: elastic CPU and elastic GPU
+(autoscaled runners) and fixed (everything else).
 A label's bucket comes from the runner definitions:
 
 - OSDC runners (ci-infra osdc/modules/arc-runners*/defs/*.yaml) are labelled
@@ -26,7 +25,7 @@ answer, a JSON list, or one label per line). It records the prefixes too: the
 page reads a scale-config alias the map lacks as its runner type. The page
 reads a label missing from the map as fixed and flags it.
 
-Runner definitions that don't say one bucket stop the script (exit 2): a
+Runner definitions that don't say one bucket stop update (exit 2): a
 runner defined twice differently, an instance type reserved in one nodepool
 and not another (unless RESERVED_OVERRIDES says), an instance family that is
 neither CPU nor GPU, an OSDC runner whose gpu doesn't match its instance type,
@@ -34,38 +33,37 @@ one whose instance type no nodepool lists, or a nodepool, fleet or instance
 field other than capacity_type that names capacity or a reservation (a renamed
 capacity_type would read as on-demand).
 
-A label already in the map that would change bucket stops the script too (exit
+A label already in the map that would change bucket stops update too (exit
 2, each move listed), unless --accept-bucket-changes says the moves are meant.
 
 Run from tools/:
 
-    python3 -m torchci.capacity_map --ci-infra /path/to/ci-infra            # rewrite the map
-    python3 -m torchci.capacity_map --ci-infra /path/to/ci-infra --check    # exit 1 if stale
-    python3 -m torchci.capacity_map --ci-infra /path/to/ci-infra --labels trend.json
-    python3 -m torchci.capacity_map --ci-infra /path/to/ci-infra --accept-bucket-changes
+    python3 -m torchci.ci_cost buckets update --ci-infra /path/to/ci-infra   # rewrite the map
+    python3 -m torchci.ci_cost buckets update --ci-infra /path/to/ci-infra --labels trend.json
+    python3 -m torchci.ci_cost buckets check                                 # valid and canonical
+    python3 -m torchci.ci_cost buckets check --ci-infra /path/to/ci-infra    # and not stale
+    python3 -m torchci.ci_cost buckets diff [--ref REV]                      # label changes since REV
 
---check compares the labels and their buckets, sources and reasons, not the
-recorded ci-infra commit.
+update records the ci-infra checkout's full HEAD commit (or --ci-infra-sha).
+check --ci-infra compares the labels and their buckets, sources and reasons,
+not the recorded commit.
 """
 
 from __future__ import annotations
 
-import argparse
 import ast
 import hashlib
 import json
 import re
 import subprocess
-import sys
 import warnings
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import yaml
+from torchci.ci_cost import config, settings
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUT = REPO_ROOT / "torchci" / "lib" / "tests" / "cost" / "capacityMap.json"
 # test-infra's list of scale configs: X_SCALE_CONFIG_PATH and PREFIX_X pairs.
 SCALE_REGISTRY = ".github/scripts/validate_scale_config.py"
 VERSION = 2
@@ -340,7 +338,7 @@ def parse_map(data: Dict[str, Any], sha256: str = "") -> CapacityMap:
     (capacity.ts parseCapacityMap). Refuses a version this reader doesn't know."""
     if not isinstance(data, dict) or data.get("version") != VERSION:
         raise ValueError(
-            f"capacity map version {data.get('version') if isinstance(data, dict) else None!r}"
+            f"runner-label buckets version {data.get('version') if isinstance(data, dict) else None!r}"
             f" is not {VERSION}, the version this reader knows"
         )
     labels = {
@@ -356,7 +354,7 @@ def parse_map(data: Dict[str, Any], sha256: str = "") -> CapacityMap:
     )
 
 
-def read_map(path: Path = DEFAULT_OUT) -> CapacityMap:
+def read_map(path: Path = settings.RUNNER_LABEL_BUCKETS) -> CapacityMap:
     """The map at path (the committed one by default), with its file's sha256."""
     raw = path.read_bytes()
     return parse_map(json.loads(raw), hashlib.sha256(raw).hexdigest())
@@ -465,6 +463,102 @@ def render(cmap: Dict[str, Any]) -> str:
     )
 
 
+LABEL_KEYS = ("bucket", "source", "reason")
+
+
+def canonical(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A valid map as build_map writes it: labels and prefixes sorted, keys
+    in a fixed order."""
+    return {
+        "version": data["version"],
+        "source": {"ci_infra_sha": data["source"]["ci_infra_sha"]},
+        "prefixes": {k: sorted(data["prefixes"][k]) for k in ("osdc", "scale_config")},
+        "labels": {
+            label: {k: e[k] for k in LABEL_KEYS}
+            for label, e in sorted(data["labels"].items())
+        },
+    }
+
+
+def schema_problems(data: Any) -> List[str]:
+    """Why parsed JSON isn't a valid map; empty when it is."""
+    if not isinstance(data, dict) or set(data) != {
+        "version",
+        "source",
+        "prefixes",
+        "labels",
+    }:
+        return ["must be an object with exactly version, source, prefixes and labels"]
+    if data["version"] != VERSION:
+        return [
+            f"version {data['version']!r} is not {VERSION}, the version this CLI knows"
+        ]
+    found = []
+    src = data["source"]
+    if not (
+        isinstance(src, dict)
+        and set(src) == {"ci_infra_sha"}
+        and isinstance(src["ci_infra_sha"], str)
+        and src["ci_infra_sha"]
+    ):
+        found.append(
+            f'source must be {{"ci_infra_sha": a ci-infra commit}}, not {src!r}'
+        )
+    pre = data["prefixes"]
+    if not (
+        isinstance(pre, dict)
+        and set(pre) == {"osdc", "scale_config"}
+        and all(
+            isinstance(v, list) and all(isinstance(p, str) for p in v)
+            for v in pre.values()
+        )
+    ):
+        found.append(
+            f"prefixes must be lists of strings under osdc and scale_config, not {pre!r}"
+        )
+    labels = data["labels"]
+    if not isinstance(labels, dict) or not labels:
+        return found + ["labels must be a non-empty object"]
+    for label, e in labels.items():
+        where = f"labels.{label}"
+        if runner_label(label) != label:
+            found.append(f"{where}: not one runner label")
+        elif not isinstance(e, dict) or set(e) != set(LABEL_KEYS):
+            found.append(f"{where}: must have exactly {', '.join(LABEL_KEYS)}")
+        elif e["bucket"] not in BUCKETS:
+            found.append(
+                f"{where}: bucket must be one of {', '.join(BUCKETS)}, not {e['bucket']!r}"
+            )
+        elif e["source"] not in READ_SOURCES:
+            found.append(
+                f"{where}: source must be one of {', '.join(READ_SOURCES)}, not {e['source']!r}"
+            )
+        elif not isinstance(e["reason"], str) or not e["reason"]:
+            found.append(f"{where}: reason must be a non-empty string")
+    return found
+
+
+def problems(raw: bytes) -> List[str]:
+    """Why the bytes aren't a valid map in canonical form; empty when they are."""
+    try:
+        text = raw.decode("utf-8")
+        data = json.loads(text)
+    except ValueError as e:  # UnicodeDecodeError is one too
+        return [f"not UTF-8 JSON ({e})"]
+    found = schema_problems(data)
+    if found:
+        return found
+    want = render(canonical(data))
+    if want == text:
+        return []
+    diff = config.unified_diff(text, want, "file", "canonical")
+    shown = "".join(diff[:40]) + ("...\n" if len(diff) > 40 else "")
+    return [
+        "not in canonical form (labels sorted, one per line, fixed key order, LF,"
+        " one trailing newline). Rewrite it with buckets update, or apply:\n" + shown
+    ]
+
+
 def read_labels(path: Path) -> List[str]:
     """Labels from a /trend or /cost answer ({"labels": [...]}), a JSON list, or lines."""
     text = path.read_text()
@@ -486,15 +580,42 @@ def committed(out: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def git_sha(repo: Path) -> str:
+# The runner definitions Sources.read globs, as a git pathspec.
+DEFINITIONS = ":(glob)osdc/modules/*/defs/*.yaml"
+DEFINITION_FILE = re.compile(r"osdc/modules/[^/]+/defs/[^/]+\.yaml")
+
+
+def uncommitted_definitions(repo: Path) -> List[str]:
+    """Runner definitions in a ci-infra checkout that aren't its HEAD's:
+    changed, staged, untracked or ignored. update reads the files but records
+    HEAD, so these would land in the map under a commit that lacks them."""
+    found = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "-z", "--no-renames"]
+        + ["--untracked-files=all", "--ignored=traditional", "--", DEFINITIONS],
+        capture_output=True,
+    )
+    if found.returncode:
+        raise SourceError(
+            f"git status failed in {repo}: {found.stderr.decode(errors='replace').strip()}"
+        )
+    # NUL-separated "XY path" entries, so names aren't quoted (spaces,
+    # non-ASCII); files only, as git can also name a directory.
+    entries = found.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    paths = (entry[3:] for entry in entries if entry)
+    return sorted(p for p in paths if DEFINITION_FILE.fullmatch(p))
+
+
+def git_sha(repo: Path) -> Optional[str]:
+    """The checkout's HEAD commit, all 40 hex digits; None when repo isn't a
+    git checkout (with a commit)."""
     if not (repo / ".git").exists():
-        return "unknown"
-    return subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--short=8", "HEAD"],
+        return None
+    found = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD^{commit}"],
         capture_output=True,
         text=True,
-        check=True,
-    ).stdout.strip()
+    )
+    return found.stdout.strip() if found.returncode == 0 else None
 
 
 def stale_labels(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> List[str]:
@@ -517,87 +638,3 @@ def bucket_moves(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> List[str
                 f" -> {entry['bucket']} ({entry['source']})"
             )
     return moves
-
-
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument(
-        "--ci-infra", type=Path, required=True, help="a pytorch/ci-infra checkout"
-    )
-    parser.add_argument(
-        "--ci-infra-sha",
-        help="the ci-infra commit to record (default: the checkout's HEAD)",
-    )
-    parser.add_argument("--test-infra", type=Path, default=REPO_ROOT)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    parser.add_argument(
-        "--labels",
-        type=Path,
-        action="append",
-        default=[],
-        help="more labels to list (repeatable)",
-    )
-    parser.add_argument(
-        "--check", action="store_true", help="exit 1 if --out is stale; write nothing"
-    )
-    parser.add_argument(
-        "--accept-bucket-changes",
-        action="store_true",
-        help="let labels already in --out change bucket (exit 2 otherwise)",
-    )
-    args = parser.parse_args(argv)
-
-    try:
-        src = Sources.read(args.ci_infra, args.test_infra)
-    except SourceError as e:
-        print(f"capacity_map: {e}", file=sys.stderr)
-        return 2
-    old = committed(args.out)
-    labels: Set[str] = set((old or {}).get("labels") or {})
-    for path in args.labels:
-        labels.update(read_labels(path))
-    sha = args.ci_infra_sha or git_sha(args.ci_infra)
-    new = build_map(src, labels, sha)
-    # A fixed runner turning elastic (or back) must be a reviewed change.
-    moves = bucket_moves(old, new)
-    if moves and not args.accept_bucket_changes:
-        print(
-            f"capacity_map: {len(moves)} labels in {args.out} would change bucket:\n  "
-            + "\n  ".join(moves)
-            + "\nIf the runner definitions mean it, rerun with --accept-bucket-changes.",
-            file=sys.stderr,
-        )
-        return 2
-    changed = stale_labels(old, new)
-
-    if args.check:
-        if changed:
-            print(
-                f"{args.out} is stale: {len(changed)} labels differ "
-                f"({', '.join(changed[:10])}{', ...' if len(changed) > 10 else ''}). "
-                "Rerun python3 -m torchci.capacity_map without --check.",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"{args.out} is up to date ({len(new['labels'])} labels)")
-        return 0
-
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(render(new))
-    counts: Dict[str, int] = {}
-    for entry in new["labels"].values():
-        key = f"{entry['bucket']}/{entry['source']}"
-        counts[key] = counts.get(key, 0) + 1
-    print(f"wrote {args.out}: {len(new['labels'])} labels, {len(changed)} changed")
-    for key in sorted(counts):
-        print(f"  {key}: {counts[key]}")
-    for move in moves:
-        print(f"  changed bucket: {move}")
-    unread = sorted(label for label in labels if runner_label(label) is None)
-    if unread:
-        print(f"  left out, not one runner label: {', '.join(unread)}")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

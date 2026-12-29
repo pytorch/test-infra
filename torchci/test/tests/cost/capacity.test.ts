@@ -1,7 +1,7 @@
-// The capacity map (capacityMap.json, written by tools/torchci/capacity_map.py):
-// each kind of runner lands in its bucket, a label the map lacks reads as
-// fixed and is flagged, and a job's runner labels are read without
-// self-hosted.
+// The capacity map (ci_cost/runner-label-buckets.json, written by
+// tools/torchci/ci_cost/buckets.py): each kind of runner lands in its bucket,
+// a label the map lacks reads as fixed and is flagged, and a job's runner
+// labels are read without self-hosted.
 
 import { readFileSync } from "fs";
 import {
@@ -36,7 +36,10 @@ describe("capacity map", () => {
       ]).toEqual([label, bucket, source]);
     }
     expect(CAPACITY_MAP.version).toBe(2);
-    expect(CAPACITY_MAP.source.ci_infra_sha).toMatch(/^[0-9a-f]{8}$/);
+    // The moved map records 8 hex digits; buckets update records all 40.
+    expect(CAPACITY_MAP.source.ci_infra_sha).toMatch(
+      /^[0-9a-f]{8}([0-9a-f]{32})?$/
+    );
     expect(CAPACITY_MAP.prefixes).toEqual({
       osdc: ["c-mt-", "d-mt-", "lf-", "mt-"],
       scale_config: ["c.", "lf.", "lf.c."],
@@ -101,8 +104,8 @@ describe("capacity map", () => {
   });
 });
 
-// tools/torchci/tests/test_capacity_map.py writes this from its fixtures: a
-// map built from labels as jobs report them, and what capacity_map.py says
+// tools/torchci/tests/test_ci_cost_buckets.py writes this from its fixtures: a
+// map built from labels as jobs report them, and what tools/torchci/ci_cost/buckets.py says
 // each label (and some scale-config aliases the map lacks) reads as.
 interface ReaderCases {
   map: Parameters<typeof parseCapacityMap>[0];
@@ -136,7 +139,7 @@ describe("capacity map from the generator", () => {
   });
 
   test.each(Object.entries(READER_CASES.expect))(
-    "reads %s as capacity_map.py derives it",
+    "reads %s as torchci.ci_cost.buckets derives it",
     (label, want) => {
       const got = lookup(label);
       expect({ bucket: got.bucket, source: got.source }).toEqual({

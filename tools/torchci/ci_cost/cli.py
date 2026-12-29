@@ -1,9 +1,12 @@
-"""ci_cost: per-owner CI usage baselines and the growth allowed over them.
+"""ci_cost: per-owner CI usage baselines, the growth allowed over them, and
+the runner-label buckets (runner label -> capacity bucket) they are computed
+under.
 
-ci_cost/owner-growth.json, at the repository root, is the source of truth:
-this CLI writes its owner entries, and a PR reviews each change (switching
-alerts.attribution is a one-line edit by hand). The CLI reads ClickHouse
-(ci.test_cost, ci.owners, ci.environments, default.push) and never writes it.
+ci_cost/owner-growth.json and ci_cost/runner-label-buckets.json, at the
+repository root, are the source of truth: this CLI writes them, and a PR
+reviews each change (switching alerts.attribution is a one-line edit by hand).
+The CLI reads ClickHouse (ci.test_cost, ci.owners, ci.environments,
+default.push) and never writes it.
 
 Run from tools/ (python3 -m torchci.ci_cost <command> --help for more):
 
@@ -14,10 +17,14 @@ Run from tools/ (python3 -m torchci.ci_cost <command> --help for more):
   remove OWNER...                            stop tracking owners
   show [OWNER...] [--ref REV] [--envs]       the file's entries (at a git revision, if given)
   check [--base REV]                         the file is valid and canonical; with --base, every
-                                             owner re-baselined since REV names the current map
+                                             owner re-baselined since REV names the current buckets
+  buckets update --ci-infra PATH             rewrite the runner-label buckets from the runner definitions
+  buckets check [--ci-infra PATH]            they are valid and canonical (and current, given ci-infra)
+  buckets diff [--ref REV]                   label changes since REV (default: HEAD)
 
 --file points every command at another copy, e.g. one in /tmp to try things
-on; --ref and --base then read ci_cost/owner-growth.json at REV.
+on; --ref and --base then read the checkout's file at REV
+(ci_cost/owner-growth.json, or ci_cost/runner-label-buckets.json for buckets).
 
 Owners are ranked and shown under the file's alerts.attribution; both
 attributions are always written. Mutating commands print the diff and rewrite
@@ -30,15 +37,16 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import json
 import math
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 from urllib.parse import urlencode
 
-from torchci.capacity_map import DEFAULT_OUT, read_map
-from torchci.ci_cost import compute, config, settings, sources
+from torchci.ci_cost import buckets, compute, config, settings, sources
 from torchci.ci_cost.config import (
     ConfigError,
     Growth,
@@ -122,6 +130,12 @@ def _growth_arg(text: str) -> Optional[int]:
         raise argparse.ArgumentTypeError(str(e))
 
 
+def _commit(text: str) -> str:
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", text):
+        raise argparse.ArgumentTypeError(f"expected a full 40-hex commit, not {text!r}")
+    return text.lower()
+
+
 def parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -133,11 +147,14 @@ def parser() -> argparse.ArgumentParser:
     )
     runner_map = argparse.ArgumentParser(add_help=False)
     runner_map.add_argument(
-        "--capacity-map",
+        "--buckets-file",
         type=Path,
         metavar="PATH",
-        default=DEFAULT_OUT,
-        help="runner label -> capacity bucket map (default: the checkout's)",
+        default=settings.RUNNER_LABEL_BUCKETS,
+        help=(
+            "the runner-label buckets, runner label -> capacity bucket"
+            " (default: the checkout's ci_cost/runner-label-buckets.json)"
+        ),
     )
     growth_flags = argparse.ArgumentParser(add_help=False)
     growth_flags.add_argument(
@@ -257,7 +274,7 @@ def parser() -> argparse.ArgumentParser:
         description=(
             "Check the file's schema and canonical bytes. With --base, also check that "
             "every owner re-baselined since REV (or new there) names the current "
-            "runner-label map's sha256; an untouched entry, or one changed only by set, "
+            "runner-label buckets' sha256; an untouched entry, or one changed only by set, "
             "may keep an older one."
         ),
     )
@@ -270,7 +287,106 @@ def parser() -> argparse.ArgumentParser:
         ),
     )
     c.set_defaults(run=cmd_check)
+    _buckets_parser(sub)
     return p
+
+
+def _buckets_parser(sub: Any) -> None:
+    map_file = argparse.ArgumentParser(add_help=False)
+    map_file.add_argument(
+        "--file",
+        type=Path,
+        metavar="PATH",
+        default=settings.RUNNER_LABEL_BUCKETS,
+        help="the runner-label buckets (default: the checkout's ci_cost/runner-label-buckets.json)",
+    )
+    test_infra = argparse.ArgumentParser(add_help=False)
+    test_infra.add_argument(
+        "--test-infra",
+        type=Path,
+        metavar="PATH",
+        default=settings.REPO_ROOT,
+        help="the test-infra checkout with the scale configs (default: this one)",
+    )
+    b = sub.add_parser(
+        "buckets",
+        allow_abbrev=False,
+        help="the runner-label buckets: update, check, diff",
+        description=buckets.__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    bsub = b.add_subparsers(dest="buckets_command", required=True)
+
+    u = bsub.add_parser(
+        "update",
+        parents=[map_file, test_infra],
+        allow_abbrev=False,
+        help="rewrite the map from the runner definitions",
+    )
+    u.add_argument(
+        "--ci-infra",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="a pytorch/ci-infra checkout",
+    )
+    u.add_argument(
+        "--ci-infra-sha",
+        type=_commit,
+        metavar="SHA",
+        help=(
+            "the full ci-infra commit to record, for a copy that isn't a git"
+            " checkout (a checkout records its HEAD)"
+        ),
+    )
+    u.add_argument(
+        "--labels",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="more labels to list (repeatable)",
+    )
+    u.add_argument(
+        "--accept-bucket-changes",
+        action="store_true",
+        help="let labels already in the map change bucket (exit 2 otherwise)",
+    )
+    u.set_defaults(run=cmd_buckets_update)
+
+    c = bsub.add_parser(
+        "check",
+        parents=[map_file, test_infra],
+        allow_abbrev=False,
+        help="the map is valid and canonical (and current, given --ci-infra)",
+    )
+    c.add_argument(
+        "--ci-infra",
+        type=Path,
+        metavar="PATH",
+        help=(
+            "also exit 1 if the map is stale against this ci-infra checkout's runner"
+            " definitions (labels, buckets, sources and reasons; not the recorded commit)"
+        ),
+    )
+    c.set_defaults(run=cmd_buckets_check)
+
+    d = bsub.add_parser(
+        "diff",
+        parents=[map_file],
+        allow_abbrev=False,
+        help="label changes since a revision",
+    )
+    d.add_argument(
+        "--ref",
+        metavar="REV",
+        default="HEAD",
+        help=(
+            "the revision of the checkout to compare against (default: HEAD); a"
+            " --file outside the checkout compares against ci_cost/runner-label-buckets.json"
+        ),
+    )
+    d.set_defaults(run=cmd_buckets_diff)
 
 
 # ----------------------------------------------------------------- output
@@ -349,9 +465,8 @@ def _read(path: Path) -> Tuple[str, OwnerGrowth]:
         raise CliError(f"{path} doesn't exist") from None
 
 
-def _apply(ctx: Context, path: Path, old: str, new: OwnerGrowth) -> None:
-    """Print the diff and rewrite the file (unless nothing changed)."""
-    text = config.render(new)
+def _apply(ctx: Context, path: Path, old: str, text: str) -> None:
+    """Print the diff and rewrite the file with text (unless nothing changed)."""
     name = _name(path)
     if text == old:
         ctx.print(f"\n{name}: no change.")
@@ -421,7 +536,7 @@ def cmd_propose(args: argparse.Namespace, ctx: Context) -> int:
         raise CliError(f"--to must be a day before today ({ctx.now.date()} UTC)")
     text, cfg = _read(args.file)
     attribution = cfg.alert_attribution
-    cmap = read_map(args.capacity_map)
+    cmap = buckets.read_map(args.buckets_file)
     cal = sources.calendar(ctx.client, args.first, args.last)
     # A recent day that isn't whole yet will be: pooling without it would
     # freeze a baseline the Growth tab stops showing once it is. Older days
@@ -523,7 +638,7 @@ def cmd_propose(args: argparse.Namespace, ctx: Context) -> int:
 
     ctx.print(
         f"Window {win.first}..{win.last}: {len(win.days)} whole days, {win.pushes} main pushes;"
-        f" runner-label map sha256 {cmap.sha256} ({args.capacity_map})."
+        f" runner-label buckets sha256 {cmap.sha256} ({_name(args.buckets_file)})."
     )
     if win.excluded:
         ctx.print(
@@ -540,8 +655,8 @@ def cmd_propose(args: argparse.Namespace, ctx: Context) -> int:
             unmapped[label] = unmapped.get(label, 0.0) + h
     if unmapped:
         ctx.print(
-            f"\nLabels the runner-label map lacks, counted as fixed ({sum(unmapped.values()):.1f} push:main hours): "
-            f"{', '.join(sorted(unmapped))}. Regenerate the map if one is an elastic runner."
+            f"\nLabels {_name(args.buckets_file)} lacks, counted as fixed ({sum(unmapped.values()):.1f} push:main hours): "
+            f"{', '.join(sorted(unmapped))}. Run buckets update if one is an elastic runner."
         )
     if left:
         ctx.print(
@@ -552,7 +667,7 @@ def cmd_propose(args: argparse.Namespace, ctx: Context) -> int:
         ctx,
         args.file,
         text,
-        dataclasses.replace(cfg, owners={**cfg.owners, **entries}),
+        config.render(dataclasses.replace(cfg, owners={**cfg.owners, **entries})),
     )
     return 0
 
@@ -611,7 +726,7 @@ def cmd_set(args: argparse.Namespace, ctx: Context) -> int:
             growth_pct=_growth(args, old),
             note=old.note if args.note is None else args.note,
         )
-    _apply(ctx, args.file, text, dataclasses.replace(cfg, owners=owners))
+    _apply(ctx, args.file, text, config.render(dataclasses.replace(cfg, owners=owners)))
     return 0
 
 
@@ -620,7 +735,7 @@ def cmd_remove(args: argparse.Namespace, ctx: Context) -> int:
     _tracked(cfg, args.owners, args.file, "")
     gone = set(args.owners)
     owners = {o: e for o, e in cfg.owners.items() if o not in gone}
-    _apply(ctx, args.file, text, dataclasses.replace(cfg, owners=owners))
+    _apply(ctx, args.file, text, config.render(dataclasses.replace(cfg, owners=owners)))
     return 0
 
 
@@ -763,7 +878,7 @@ def cmd_check(args: argparse.Namespace, ctx: Context) -> int:
             ctx.print(
                 f"{at} doesn't parse at {args.base}: every owner counts as re-baselined."
             )
-    map_sha256 = read_map(args.capacity_map).sha256
+    map_sha256 = buckets.read_map(args.buckets_file).sha256
     found = config.map_problems(cfg, base, map_sha256)
     if found:
         raise CliError(f"{name}:\n" + "\n".join(f"  {p}" for p in found))
@@ -797,6 +912,180 @@ def cmd_check(args: argparse.Namespace, ctx: Context) -> int:
     )
     if changes["new"] or changes["re-baselined"]:
         ctx.print(
-            f"Each new or re-baselined owner names the current map ({map_sha256})."
+            f"Each new or re-baselined owner names the current"
+            f" {_name(args.buckets_file)} ({map_sha256})."
         )
+    return 0
+
+
+# ---------------------------------------------------------------- buckets
+
+
+def _older_checkout(ci_infra: Path, recorded: Optional[str]) -> str:
+    """A hint for a refusal when the checkout isn't at the commit the map
+    records: an older checkout would undo the map's newer runners."""
+    head = buckets.git_sha(ci_infra)
+    if not recorded or not head or head.startswith(recorded):
+        return ""
+    return (
+        f"\nThe map records ci-infra {recorded[:8]}; {ci_infra} is at {head[:8]}."
+        " If that checkout is older, update it (git pull) instead."
+    )
+
+
+def cmd_buckets_update(args: argparse.Namespace, ctx: Context) -> int:
+    head = buckets.git_sha(args.ci_infra)
+    if args.ci_infra_sha and head and args.ci_infra_sha != head:
+        raise CliError(
+            f"--ci-infra-sha {args.ci_infra_sha} isn't the commit {args.ci_infra} is at"
+            f" ({head}): check that commit out instead. --ci-infra-sha is for a copy"
+            " of ci-infra that isn't a git checkout."
+        )
+    if head:
+        try:
+            dirty = buckets.uncommitted_definitions(args.ci_infra)
+        except buckets.SourceError as e:
+            raise CliError(str(e)) from None
+        if dirty:
+            raise CliError(
+                f"{args.ci_infra} has runner definitions that aren't in its commit"
+                f" {head[:8]}, which update records: {', '.join(dirty[:10])}"
+                f"{', ...' if len(dirty) > 10 else ''}. Commit or stash them first."
+            )
+    sha = args.ci_infra_sha or head
+    if sha is None:
+        raise CliError(
+            f"{args.ci_infra} isn't a git checkout: pass --ci-infra-sha, the full"
+            " commit its runner definitions are from"
+        )
+    try:
+        src = buckets.Sources.read(args.ci_infra, args.test_infra)
+    except buckets.SourceError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    # Bytes, not read_text: newline translation would hide CRLF, which
+    # update must rewrite.
+    old_text = args.file.read_bytes().decode("utf-8") if args.file.exists() else ""
+    old = buckets.committed(args.file)
+    labels = set((old or {}).get("labels") or {})
+    for path in args.labels:
+        labels.update(buckets.read_labels(path))
+    new = buckets.build_map(src, labels, sha)
+    # A fixed runner turning elastic (or back) must be a reviewed change.
+    moves = buckets.bucket_moves(old, new)
+    if moves and not args.accept_bucket_changes:
+        print(
+            f"error: {_n(len(moves), 'label')} in {_name(args.file)} would change bucket:\n  "
+            + "\n  ".join(moves)
+            + "\nIf the runner definitions mean it, rerun with --accept-bucket-changes."
+            + _older_checkout(
+                args.ci_infra, (old or {}).get("source", {}).get("ci_infra_sha")
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    changed = buckets.stale_labels(old, new)
+    counts: Dict[str, int] = {}
+    for entry in new["labels"].values():
+        key = f"{entry['bucket']}/{entry['source']}"
+        counts[key] = counts.get(key, 0) + 1
+    ctx.print(
+        f"{_n(len(new['labels']), 'label')} from ci-infra {sha}, {len(changed)} changed:"
+    )
+    for key in sorted(counts):
+        ctx.print(f"  {key}: {counts[key]}")
+    for move in moves:
+        ctx.print(f"  changed bucket: {move}")
+    unread = sorted(label for label in labels if buckets.runner_label(label) is None)
+    if unread:
+        ctx.print(f"  left out, not one runner label: {', '.join(unread)}")
+    _apply(ctx, args.file, old_text, buckets.render(new))
+    return 0
+
+
+def cmd_buckets_check(args: argparse.Namespace, ctx: Context) -> int:
+    name = _name(args.file)
+    try:
+        raw = args.file.read_bytes()
+    except FileNotFoundError:
+        raise CliError(f"{args.file} doesn't exist") from None
+    found = buckets.problems(raw)
+    if found:
+        raise CliError(f"{name}:\n" + "\n".join(f"  {p}" for p in found))
+    data = json.loads(raw)
+    ctx.print(f"{name}: valid and canonical, {_n(len(data['labels']), 'label')}.")
+    if args.ci_infra is None:
+        return 0
+    try:
+        src = buckets.Sources.read(args.ci_infra, args.test_infra)
+    except buckets.SourceError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    new = buckets.build_map(src, data["labels"], data["source"]["ci_infra_sha"])
+    changed = buckets.stale_labels(data, new)
+    if changed:
+        moves = buckets.bucket_moves(data, new)
+        raise CliError(
+            f"{name} is stale against {args.ci_infra}: {_n(len(changed), 'label')} differ"
+            f" ({', '.join(changed[:10])}{', ...' if len(changed) > 10 else ''})."
+            + "".join(f"\n  changed bucket: {m}" for m in moves)
+            + "\nRun buckets update"
+            + (" --accept-bucket-changes" if moves else "")
+            + "."
+            + _older_checkout(args.ci_infra, data["source"]["ci_infra_sha"])
+        )
+    ctx.print(f"{name}: up to date with the runner definitions in {args.ci_infra}.")
+    return 0
+
+
+def _map(raw: bytes, where: str) -> Dict[str, Any]:
+    """A valid map (canonical or not) from its bytes."""
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise CliError(f"{where}: not JSON ({e})") from None
+    found = buckets.schema_problems(data)
+    if found:
+        raise CliError(f"{where}:\n" + "\n".join(f"  {p}" for p in found))
+    return data
+
+
+def cmd_buckets_diff(args: argparse.Namespace, ctx: Context) -> int:
+    at = config.rev_path(args.file, settings.RUNNER_LABEL_BUCKETS)
+    raw = config.at_rev(args.file, args.ref, settings.RUNNER_LABEL_BUCKETS)
+    if raw is None:
+        raise CliError(f"{at} doesn't exist at {args.ref}")
+    try:
+        now = args.file.read_bytes()
+    except FileNotFoundError:
+        raise CliError(f"{args.file} doesn't exist") from None
+    name = _name(args.file)
+    old, new = _map(raw, f"{at} at {args.ref}"), _map(now, name)
+    before, after = old["labels"], new["labels"]
+    both = set(before) & set(after)
+    changes = {
+        "added": sorted(set(after) - set(before)),
+        "removed": sorted(set(before) - set(after)),
+        "moved": sorted(buckets.bucket_moves(old, new)),
+        "source or reason only": sorted(
+            k
+            for k in both
+            if before[k] != after[k] and before[k]["bucket"] == after[k]["bucket"]
+        ),
+    }
+    shas = [m["source"]["ci_infra_sha"] for m in (old, new)]
+    ctx.print(
+        f"{at} at {args.ref} -> {name}"
+        + (f" (ci-infra {shas[0]} -> {shas[1]})" if shas[0] != shas[1] else "")
+        + ":"
+    )
+    if old["prefixes"] != new["prefixes"]:
+        ctx.print(f"prefixes: {old['prefixes']} -> {new['prefixes']}")
+    if not any(changes.values()):
+        ctx.print("no label changed")
+    for kind, labels in changes.items():
+        if labels:
+            ctx.print(f"{kind} ({len(labels)}):")
+            for label in labels:
+                ctx.print(f"  {label}")
     return 0

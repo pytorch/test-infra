@@ -2,10 +2,10 @@
 functions, no database.
 
 An owner's hours are each of its files' hours split evenly among the file's
-owners. A job's runner labels go to a capacity bucket through the capacity map
-(a label it lacks is fixed). A baseline is a bucket's push:main hours over the
-window's whole days divided by those days' main pushes (growth.ts pools the
-same way); days still filling are left out of both.
+owners. A job's runner labels go to a capacity bucket through the runner-label
+buckets (a label they lack is fixed). A baseline is a bucket's push:main hours
+over the window's whole days divided by those days' main pushes (growth.ts
+pools the same way); days still filling are left out of both.
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from torchci.capacity_map import CapacityMap, runner_label
 from torchci.ci_cost import settings
+from torchci.ci_cost.buckets import CapacityMap, runner_label
 
 
 @dataclass(frozen=True)

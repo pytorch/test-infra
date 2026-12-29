@@ -1,10 +1,11 @@
-// Runner label -> capacity bucket, from capacityMap.json (written by
-// tools/torchci/capacity_map.py from the runner definitions): elastic CPU and
-// elastic GPU are autoscaled runners, fixed is everything else. A label
-// missing from the map reads as fixed and is flagged (source "unmapped"), so
-// a new runner shows up rather than vanishing from a bucket.
+// Runner label -> capacity bucket, from ci_cost/runner-label-buckets.json
+// (written by python3 -m torchci.ci_cost buckets update from the runner
+// definitions): elastic CPU and elastic GPU are autoscaled runners, fixed is
+// everything else. A label missing from the map reads as fixed and is flagged
+// (source "unmapped"), so a new runner shows up rather than vanishing from a
+// bucket.
 import { priceKey } from "lib/tests/cost/rates";
-import CAPACITY_JSON from "./capacityMap.json";
+import CAPACITY_JSON from "../../../../ci_cost/runner-label-buckets.json";
 
 // The buckets in their fixed order. Not runnerHours.ts' owner buckets
 // (unattributed:*), which are pseudo-owners.
@@ -39,8 +40,9 @@ export interface Capacity {
   reason: string;
 }
 
-// The label prefixes capacity_map.py writes the map with: OSDC runner
-// prefixes, and the scale configs' runner-type prefixes (lf., c., lf.c.).
+// The label prefixes tools/torchci/ci_cost/buckets.py writes the map with:
+// OSDC runner prefixes, and the scale configs' runner-type prefixes (lf., c.,
+// lf.c.).
 export interface CapacityPrefixes {
   osdc: readonly string[];
   scale_config: readonly string[];
@@ -95,8 +97,9 @@ export type CapacityLookup = (_label: string) => Capacity;
 
 // A label as the cost answers write it (runner labels, comma-separated) is
 // read by its one label without self-hosted, as rates price it (priceKey) and
-// capacity_map.py lists it. A scale-config alias the map lacks reads as its
-// runner type, as capacity_map.py derives it: without its longest prefix.
+// tools/torchci/ci_cost/buckets.py lists it. A scale-config alias the map
+// lacks reads as its runner type, as buckets.py derives it: without its
+// longest prefix.
 export function capacityLookup(map: CapacityMap): CapacityLookup {
   const prefixes = map.prefixes.scale_config
     .filter((p) => p !== "")

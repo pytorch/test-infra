@@ -84,9 +84,11 @@ jobs:
           pip3 install -r requirements.txt
           pip3 install -e .
           pytest tests
+      - name: Check ci_cost/runner-label-buckets.json
+        run: python3 -m torchci.ci_cost buckets check
       # pytest checks ci_cost/owner-growth.json on its own; against the PR's
       # base, owners re-baselined in the PR must also name the current
-      # runner-label map. The checkout is shallow, so fetch the base commit.
+      # runner-label buckets. The checkout is shallow, so fetch the base commit.
       - name: Check ci_cost/owner-growth.json against the PR's base
         if: github.event_name == 'pull_request'
         env:
