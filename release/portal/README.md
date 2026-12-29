@@ -328,9 +328,10 @@ candidate. Since pytorch/pytorch#210639 the wheel workflows of an RC tag end wit
 job: once every upload succeeded and `whl/test` is refreshed, it runs Validate binaries
 (`channel=test`, torch only) for the tag's version, so the RC is built and validated in the same
 runs. The step reads their jobs named `validate / ...`: done when they ran and none failed,
-blocked when one failed, in progress while they run. A manual Validate binaries run
-(`manual_workflow` on `manual_ref`, with `channel=test` in its title or no channel, started after
-the tag's runs) is optional. It is listed in the evidence, a failed one blocks the step, and a
+blocked when one failed, in progress while they run or while a binary workflow of the tag is
+still running (its `validate` jobs only appear once its builds are uploaded). A manual Validate
+binaries run (`manual_workflow` on `manual_ref`, with `channel=test` in its title or no channel,
+started after the tag's runs) is optional. It is listed in the evidence, a failed one blocks the step, and a
 green one validates the RC when its workflows ran no validation jobs, as on a release branch
 without #210639 (release/2.16). Without either, the step is to do and asks for the manual run.
 

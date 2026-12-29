@@ -614,10 +614,11 @@ def rc_validation_result(
     """
     The rc_validation step of the newest release candidate. The validation jobs of the
     tag's own binary workflows are what counts: done when they ran and are green, blocked
-    when one failed, in progress while they run. A manual Validate binaries run (the
-    check's manual_* workflow, channel test, started after the tag's runs) is optional:
-    one that failed blocks, and a green one validates the candidate when the tag's
-    workflows ran no validation (a release branch without pytorch/pytorch#210639).
+    when one failed, in progress while they or the binary workflows run. A manual
+    Validate binaries run (the check's manual_* workflow, channel test, started after the
+    tag's runs) is optional: one that failed blocks, and a green one validates the
+    candidate when the tag's workflows ran no validation (a release branch without
+    pytorch/pytorch#210639).
     """
     details: Dict[str, Any] = {"repo": check["repo"], "tag": tag}
     if not runs:
@@ -684,6 +685,17 @@ def rc_validation_result(
             url,
             details,
         )
+    # A wheel workflow adds its validation jobs only after its builds are uploaded, so
+    # green jobs of the finished workflows say nothing about the ones still building
+    binary_runs = [r for r in runs if BINARY_WORKFLOW.match(r["path"])]
+    building = [r for r in binary_runs if r.get("status") != "completed"]
+    if building:
+        return (
+            "in_progress",
+            f"{len(building)} of {len(binary_runs)} binary workflows still running on {tag}",
+            url,
+            details,
+        )
     if jobs:
         text = f"{len(jobs)} validation jobs are green on {tag}"
         return "done", f"{text}; {manual_text}" if manual_text else text, url, details
@@ -694,8 +706,6 @@ def rc_validation_result(
             manual.get("html_url", ""),
             details,
         )
-    if any(r.get("status") != "completed" for r in runs):
-        return "in_progress", f"the workflows of {tag} are still running", url, details
     text = f"the workflows of {tag} ran no validation jobs"
     if check.get("manual_workflow"):
         text += (

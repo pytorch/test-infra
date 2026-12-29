@@ -634,6 +634,24 @@ class TestRcValidation(TestCase):
         status, _, _, _ = validation_result({**VALIDATION_JOBS, 2: [going]})
         self.assertEqual(status, "in_progress")
 
+    def test_green_jobs_wait_for_the_binary_workflows_still_building(self):
+        # A workflow still building has no validation jobs yet
+        runs = finished() + [run(3, "a", "2026-11-16T07:02:00Z", status="in_progress")]
+        jobs = {**VALIDATION_JOBS, 3: [job("manywheel-py3_12-cuda13_5-build")]}
+        status, text, _, _ = validation_result(jobs, runs=runs)
+        self.assertEqual(status, "in_progress")
+        self.assertEqual(text, f"1 of 2 binary workflows still running on {TAG}")
+        # unless one of the finished workflows' validation jobs failed
+        jobs[1] = [job("validate / linux / x", "failure")]
+        self.assertEqual(validation_result(jobs, runs=runs)[0], "blocked")
+
+    def test_the_docker_workflow_is_not_waited_for(self):
+        runs = [
+            run(1, "a", "2026-11-16T07:00:00Z"),
+            run(2, "a", "2026-11-16T07:01:00Z", "docker", DOCKER, status="in_progress"),
+        ]
+        self.assertEqual(validation_result(VALIDATION_JOBS, runs=runs)[0], "done")
+
     def test_a_manual_run_is_optional_and_reported(self):
         manual = [manual_run(7, "2026-11-16T09:00:00Z", "success")]
         status, text, _, details = validation_result(VALIDATION_JOBS, manual)
