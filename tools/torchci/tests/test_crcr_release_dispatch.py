@@ -45,9 +45,43 @@ class TestNewestCandidate(TestCase):
             side_effect=lambda repo, version: {
                 "2.16.0": ("rc9", "v2.16.0-rc9", SHA)
             }.get(version),
-        ):
+        ), mock.patch(f"{MODULE}.github_get", return_value=None):
             # 2.17.0 is not branched yet: no candidate, so the next release is used.
             self.assertEqual(dispatch.newest_candidate(), ("v2.16.0-rc9", SHA))
+
+    def test_skip_a_candidate_when_its_ga_tag_exists(self):
+        with mock.patch(
+            f"{MODULE}.releases_in_flight", return_value=["2.16.0", "2.15.1"]
+        ), mock.patch(
+            f"{MODULE}.latest_rc",
+            side_effect=lambda repo, version: ("rc1", f"v{version}-rc1", SHA),
+        ), mock.patch(
+            f"{MODULE}.github_get", side_effect=[{"ref": "v2.16.0"}, None]
+        ) as github_get:
+            self.assertEqual(dispatch.newest_candidate(), ("v2.15.1-rc1", SHA))
+        github_get.assert_has_calls(
+            [
+                mock.call("repos/pytorch/pytorch/git/ref/tags/v2.16.0", allow_404=True),
+                mock.call("repos/pytorch/pytorch/git/ref/tags/v2.15.1", allow_404=True),
+            ]
+        )
+
+    def test_no_candidate_when_every_release_has_a_ga_tag(self):
+        with mock.patch(
+            f"{MODULE}.releases_in_flight", return_value=["2.15.0"]
+        ), mock.patch(
+            f"{MODULE}.latest_rc", return_value=("rc10", "v2.15.0-rc10", SHA)
+        ), mock.patch(f"{MODULE}.github_get", return_value={"ref": "v2.15.0"}):
+            self.assertIsNone(dispatch.newest_candidate())
+
+    def test_a_ga_tag_lookup_error_does_not_dispatch(self):
+        with mock.patch(
+            f"{MODULE}.releases_in_flight", return_value=["2.16.0"]
+        ), mock.patch(
+            f"{MODULE}.latest_rc", return_value=("rc1", "v2.16.0-rc1", SHA)
+        ), mock.patch(f"{MODULE}.github_get", side_effect=http_error(503)):
+            with self.assertRaises(HTTPError):
+                dispatch.newest_candidate()
 
     def test_none_when_no_release_has_a_candidate(self):
         with mock.patch(

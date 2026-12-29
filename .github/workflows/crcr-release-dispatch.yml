@@ -9,14 +9,13 @@ name: CRCR release dispatch
 # main). If the path or name of this file changes, change release_dispatchers in
 # aws/lambda/cross_repo_ci_relay/config/ci_providers.yml too.
 #
-# The scan job then records the downstream CI results (crcr_summary, step 2.11).
+# The scan records already-reported downstream CI results (crcr_summary, step 2.11);
+# it does not wait for the newly dispatched jobs.
 
 on:
-  # The schedule is commented out util it is tested and ready to be used.
-  # schedule:
-  #   # Every day at 15:00 UTC. The candidate is sent again each day until the next one
-  #   # is tagged.
-  #   - cron: 0 15 * * *
+  # Resend the newest release candidate every day at 15:00 UTC.
+  schedule:
+    - cron: "0 15 * * *"
   pull_request:
     paths:
       - .github/workflows/crcr-release-dispatch.yml
@@ -60,6 +59,9 @@ jobs:
     - name: Send the newest release candidate to the downstream repos
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        CLICKHOUSE_ENDPOINT: ${{ secrets.CLICKHOUSE_HUD_USER_URL }}
+        CLICKHOUSE_USERNAME: ${{ secrets.CLICKHOUSE_HUD_USER_USERNAME }}
+        CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_HUD_USER_PASSWORD }}
         TAG: ${{ inputs.tag }}
         # A pull request only shows what would be sent.
         DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run }}

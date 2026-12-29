@@ -1,6 +1,6 @@
 ---
 name: release-portal-triage
-description: Triage PyTorch releases on the Release Portal (hud.pytorch.org/release). Prints a report of what needs attention (blocking, overdue, due soon, ready, needs a person, stale, never collected) and diagnoses why a step is not done or why the portal did not pick something up, by finding the step's check, its collector in the GitHub Analytics Daily workflow, the collector's log line and a local dry run. Triggered by "what needs attention for 2.17", "release report", "daily release check", "why is step 4.9 not done", "why didn't the portal pick up ...", "step is stale" or "the board is wrong".
+description: Triage PyTorch releases on the Release Portal (hud.pytorch.org/release). Prints a report of what needs attention (blocking, overdue, due soon, ready, needs a person, stale, never collected) and diagnoses why a step is not done or why the portal did not pick something up, by finding the step's check, its collector and workflow, the collector's log line and a local dry run. Triggered by "what needs attention for 2.17", "release report", "daily release check", "why is step 4.9 not done", "why didn't the portal pick up ...", "step is stale" or "the board is wrong".
 ---
 
 # Release Portal triage
@@ -34,17 +34,18 @@ only. It lists the open steps that are not informational, grouped as:
 | Overdue / Due soon | not done and `due` is past, or within `--due-days` (7) |
 | Ready | every `depends_on` step is done |
 | Needs a person | `manual` is set: the portal cannot observe it; pass on `what_to_check` and `link` |
-| Stale | not done and `last_checked` older than `--stale-hours` (36). The collectors run daily at 14:00 UTC, so the collector skipped the step or failed |
+| Stale | not done and `last_checked` older than `--stale-hours` (36). The collector may be delayed, have skipped the step, found no new evidence, or failed |
 | Not collected yet | in the current or an earlier phase, and never recorded |
 | Later phases | never recorded, in a phase the release has not reached: normal |
 
 A release that is Released or Cancelled is not scanned any more, so its report is one line
 (`--show-finished` lists what was left open).
 
-Done steps are never rechecked, so their age means nothing. Give the user the board link
-(`https://hud.pytorch.org/release/<version>`) and the evidence links with the report.
-Diagnose (below) the stale and never-collected steps, and any step the user expected to
-be done.
+Many done steps are not rechecked; `crcr_summary` can be updated by later scans. Give the
+user the board link (`https://hud.pytorch.org/release/<version>`) and the evidence links
+with the report. Diagnose (below) the stale and never-collected steps, and any step the
+user expected to be done. `crcr_summary` is informational and omitted from the report;
+inspect the board or `https://hud.pytorch.org/release/<version>/crcr` for its results.
 
 ## 2. Why a step is not done
 
@@ -62,7 +63,9 @@ python3 -m torchci.release_portal_config --release 2.17.0 --print | \
 
 ### Find its collector
 
-| Check type | Collector (`tools/analytics/`) | Job in GitHub Analytics Daily |
+Unless noted otherwise, the jobs below run in GitHub Analytics Daily at 14:00 UTC.
+
+| Check type | Collector (`tools/analytics/`) | Workflow / job |
 |---|---|---|
 | `github_issue_state`, `github_ref_exists`, `github_release_exists`, `issue_checklist`, `milestone_outstanding_items`, `milestone_prs_on_branch`, `release_only_changes`, `release_test_pr`, `release_tracker_cherry_picks`, `reverts_missing_from_branch`, `tag_workflow_run`, `version_bumped` | `github_analyze.py` | `github-analyze` |
 | `dev_discuss_post` | `dev_discuss_scan.py` | `dev-discuss-scan` |
@@ -71,7 +74,8 @@ python3 -m torchci.release_portal_config --release 2.17.0 --print | \
 | `nightly_binaries`, `rc_binaries`, `github_workflow_run`, `docs_build`, `viable_strict_lag` | `nightly_scan.py` | `nightly-scan` |
 | `pypi_release`, `triton_release_branch` | `triton_scan.py` | `triton-scan` |
 | `release_pipeline` | `release_pipeline_report.py` | none: the release workflow itself reports (e.g. `release-stage-pypi.yml`) |
-| `manual_link`, `crcr_summary` | none | never collected |
+| `crcr_summary` | `crcr_scan.py` | CRCR release dispatch (`crcr-release-dispatch.yml`) / `scan`, after dispatch at 15:00 UTC |
+| `manual_link` | none | manual; no collector |
 
 If a check type is not in this table, find its collector with
 `grep -l '"<type>"' tools/analytics/*.py`.
@@ -97,6 +101,13 @@ the step means the collector did not check it; look for:
   an RC or GA tag and an open milestone.
 - `::error::` or `::warning::` lines for the version: the check failed to run.
 
+For `crcr_summary`, inspect the `scan` job of `crcr-release-dispatch.yml` instead of
+GitHub Analytics Daily. It prints `<version> <rc>: <status>: <summary>`, or says no RC
+has reported yet. It reads the newest RC with downstream reports in ClickHouse; a newly
+dispatched RC is not visible until its callbacks arrive and a later scan runs. Check the
+workflow's `dispatch` job and the downstream runs when reports are missing. A manual
+workflow run with `dry_run=true` does not dispatch or write; a normal run can do both.
+
 ### Common reasons a step is not checked or stays open
 
 - **Window**: before `window.opens` (`branch_cut`: the release branch exists) the step is to
@@ -104,8 +115,8 @@ the step means the collector did not check it; look for:
 - **Phase or type**: `types: [minor]` steps do not exist in a patch release. Later-phase
   steps are not collected until their inputs exist (release branch, RC tag, GA tag).
 - **RC scope**: `rc_scoped` steps are tracked per RC; the board shows the newest RC.
-- **Done is final**: a done step is not rechecked, so a regression after it was recorded
-  does not show.
+- **Rechecks**: many done steps are not rechecked, so a later regression may not show.
+  `crcr_summary` is updated by subsequent scans as new downstream results arrive.
 - **Discovery**: steps on `{tracker_issue}`, `{validation_issue}`, `{milestone}` or
   `{release_notes_issue}` need the object found by its title rules (README, "What is found
   on GitHub"). A wrong title means an empty link and a step left to do; set the link in the
@@ -120,15 +131,17 @@ the step means the collector did not check it; look for:
 ### Reproduce locally
 
 From the repository root, with PyYAML and `GITHUB_TOKEN` set. Without
-`--write-to-clickhouse` nothing is written, and do not pass it locally: the daily job owns
+`--write-to-clickhouse` nothing is written, and do not pass it locally: the workflows own
 the rows. Without ClickHouse credentials the collectors cannot read the board's state, so
-they also scan releases that are over.
+they also scan releases that are over. `crcr_scan.py` needs ClickHouse read credentials
+even for a dry run; without them it cannot read downstream results.
 
 ```sh
 python3 tools/analytics/url_exists_scan.py --release 2.17.0
 python3 tools/analytics/dev_discuss_scan.py --release 2.17.0
 python3 tools/analytics/triton_scan.py --release 2.17.0
 python3 tools/analytics/nightly_scan.py --release 2.17.0
+python3 tools/analytics/crcr_scan.py --release 2.17.0
 python3 tools/analytics/index_listing_scan.py --release 2.16.0 --pytorch-path ../pytorch   # pytorch at the RC/GA tag
 python3 tools/analytics/github_analyze.py --repo-path ../pytorch --remote origin --in-flight
 python3 tools/analytics/github_analyze.py --repo-path ../pytorch --remote origin --release 2.17.0 --github-issue-state
@@ -141,7 +154,7 @@ python3 tools/analytics/github_analyze.py --repo-path ../pytorch --remote origin
 
 | Cause | Fix |
 |---|---|
-| The work is not done | Do it, or say who owns it (the step's `owner`) and its runbook. Then wait for the next daily run, or dispatch GitHub Analytics Daily (`gh workflow run github-analytics-daily.yml -R pytorch/test-infra`, needs write access) |
+| The work is not done | Do it, or say who owns it (the step's `owner`) and its runbook. Then wait for its collector's next run; most use GitHub Analytics Daily, while `crcr_summary` uses CRCR release dispatch |
 | The check expects the wrong thing for one release | `override` or `remove` in `release/portal/config/releases/<version>.yml` (README, "releases/<version>.yml") |
 | The check is wrong for every release | `release/portal/config/steps.yml` |
 | The collector is wrong | Fix it in `tools/analytics/` with a test in `tools/torchci/tests/` (e.g. `test_url_exists_scan.py`, `test_release_in_flight.py`); `github_analyze.py`'s `release_outcome` and `torchci/lib/api/releases/board.ts` must agree |
