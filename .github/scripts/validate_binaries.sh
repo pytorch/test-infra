@@ -177,10 +177,12 @@ test_cuda_device() {
     fi
 }
 
-# Remove the venv created for this run. Linux jobs run in throwaway containers;
-# the macOS and Windows runners are reused, so clean up there.
+# Remove the venv created for this run on macOS, whose runners are reused. Linux
+# jobs run in throwaway containers, and the Windows runners are ephemeral. Deleting
+# it on Windows could fail the job after its checks passed with "Device or resource
+# busy" (pytorch/pytorch-gha-infra#1699).
 cleanup_venv() {
-    if [[ ${TARGET_OS} != linux* ]]; then
+    if [[ ${TARGET_OS} == macos* ]]; then
         remove_uv_venv "${ENV_NAME}"
     fi
 }
@@ -254,7 +256,7 @@ check_wheel_size() {
 #
 # The report itself is built by build_report.py; see that script for what the
 # two size figures mean. Runs while the env is still active, because
-# cleanup_venv removes it on non-linux.
+# cleanup_venv removes it on macOS.
 write_build_report() {
     local torch_wheel_mb="${1:-}" vision_wheel_mb="${2:-}"
     local report
