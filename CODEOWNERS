@@ -9,7 +9,6 @@
 /docker/                                                         @atalman @huydhn @scotts @zklaus
 /tools/scripts/generate_binary_build_matrix.py                   @atalman @huydhn @scotts @zklaus
 /tools/pkg-helpers/                                              @atalman @huydhn @scotts @zklaus
-/.github/workflows/linux_job_v2.yml                              @atalman @huydhn @scotts @zklaus
 /.github/workflows/linux_job_v3.yml                              @atalman @huydhn @scotts @zklaus
 /.github/workflows/macos_job.yml                                 @atalman @huydhn @scotts @zklaus
 /.github/workflows/windows_job.yml                               @atalman @huydhn @scotts @zklaus

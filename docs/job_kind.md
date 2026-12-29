@@ -14,7 +14,7 @@ Undeclared jobs (`unset`) are counted as they are today.
 
 ## How to declare it
 
-Pass `job-kind` to `linux_job_v2.yml`, `linux_job_v3.yml`, `macos_job.yml` or `windows_job.yml`:
+Pass `job-kind` to `linux_job_v3.yml`, `macos_job.yml` or `windows_job.yml`:
 
 ```yaml
 jobs:

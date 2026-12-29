@@ -75,21 +75,6 @@ runs:
         mkdir -p "${RUNNER_DOCS_DIR}"
         echo "RUNNER_DOCS_DIR=${RUNNER_DOCS_DIR}" >> "${GITHUB_ENV}"
 
-    - name: Needs nvidia driver?
-      if: ${{ steps.check_container_runner.outputs.IN_CONTAINER_RUNNER == 'false' }}
-      shell: bash
-      id: needs-nvidia-driver
-      run: |
-        needs=0
-        if lspci -v | grep -e 'controller.*NVIDIA' >/dev/null 2>/dev/null; then
-          needs=1
-        fi
-        echo "does=${needs}" >> $GITHUB_OUTPUT
-
-    - name: Install nvidia driver, nvidia-docker runtime, set GPU_FLAG
-      uses: pytorch/test-infra/.github/actions/setup-nvidia@main
-      if: ${{ steps.needs-nvidia-driver.outputs.does == 1 && steps.check_container_runner.outputs.IN_CONTAINER_RUNNER == 'false'}}
-
     - name: Set GPU_FLAG if in a container that has a NVIDIA GPU
       if: ${{ steps.check_container_runner.outputs.IN_CONTAINER_RUNNER == 'true' }}
       shell: bash

@@ -7,17 +7,6 @@ on:
       - .github/actions/export-matrix-variables/*
 
 jobs:
-  test-linux:
-    uses: ./.github/workflows/linux_job_v2.yml
-    strategy:
-      fail-fast: false
-      matrix:
-        installation:
-          - pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
-    with:
-      binary-matrix: ${{ toJSON(matrix) }}
-      script: |
-        [[ "${MATRIX_INSTALLATION}" = "${{ matrix.installation }}" ]] || exit 1
   test-windows:
     uses: ./.github/workflows/windows_job.yml
     strategy:
