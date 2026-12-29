@@ -99,38 +99,6 @@ class TestLambdaHandler(unittest.TestCase):
         self.assertEqual(second["statusCode"], 200)
         mock_env.assert_called_once()
 
-    @patch("utils.config.RelayConfig.from_env")
-    def test_release_tag_push_is_dispatched_only_for_the_upstream_repo(self, mock_env):
-        mock_env.return_value = _cfg()
-        body = {
-            "repository": {"full_name": REPO},
-            "ref": "refs/tags/v2.16.0-rc3",
-            "created": True,
-            "deleted": False,
-            "after": "a" * 40,
-        }
-        headers = {"x-github-event": "push", "x-github-delivery": "delivery"}
-        with patch(
-            "webhook.event_handler.release_dispatch.tag_targets",
-            return_value={"org/repo"},
-        ), patch(
-            "webhook.event_handler.release_dispatch.dispatch",
-            return_value={"ok": True, "failed": []},
-        ) as dispatch:
-            response = lambda_handler(
-                _event(body=json.dumps(body), headers=headers), None
-            )
-            self.assertEqual(response["statusCode"], 200)
-            dispatch.assert_called_once()
-
-            dispatch.reset_mock()
-            body["repository"]["full_name"] = "another/repo"
-            response = lambda_handler(
-                _event(body=json.dumps(body), headers=headers), None
-            )
-            self.assertEqual(response["statusCode"], 200)
-            dispatch.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

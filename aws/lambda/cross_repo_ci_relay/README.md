@@ -267,10 +267,8 @@ A downstream repo can run its CI against the newest PyTorch **release candidate*
      - org/repo:
          events: [pull_request, nightly, release]
    ```
-2. **The upstream asks for a run.** Source-building repos can also be listed under `providers.github.release_tag_targets` in [`ci_providers.yml`](config/ci_providers.yml). When the upstream pushes a new `vX.Y.Z-rcN` or `vX.Y.Z` tag, the relay verifies its commit and sends a `release` dispatch to the listed repos that also opted in through the allowlist. Repeated webhook deliveries for the same tag, commit and repo are deduplicated. Failed deliveries need to be redelivered; a manual dispatch remains available for retries.
-
-   The [`crcr-release-dispatch`](../../../.github/workflows/crcr-release-dispatch.yml) workflow can also be started manually. Without a tag override, it selects the newest RC of a release in flight and waits for its binary builds to succeed. Its recurring schedule is disabled. A tag override skips the binary-build readiness check.
-3. **The downstream runs and reports.** It builds from the tag or installs the candidate from the index in the dispatch, runs its CI and reports with `event-type: release`, naming both the build and its tag:
+2. **The upstream asks for a run.** The [`crcr-release-dispatch`](../../../.github/workflows/crcr-release-dispatch.yml) workflow of this repo takes the newest `vX.Y.Z-rcN` tag of the release in flight, waits until its binary builds have all succeeded (a failed build sends nothing, since the test index may still hold the previous candidate), and sends the tag to the relay. The relay checks the tag on the upstream repo and sends each repo from step 1 a `repository_dispatch` of type `release`. Nothing is stored: no dispatch record, no state machine. A candidate is sent again each day until the next one is tagged, because the test index is updated hourly and may not hold it yet (step 3 checks the installed wheel).
+3. **The downstream runs and reports.** It installs the candidate from the index in the dispatch, runs its CI and reports with `event-type: release`, naming both the build and its tag:
    - `delivery-id`: the full SHA of the PyTorch commit that was tested, **read from the build itself** (`torch.version.git_version` for an installed wheel, `git rev-parse HEAD` for a build from source).
    - `release-tag`: the `vX.Y.Z-rcN` tag of that commit (or the release's own tag `vX.Y.Z`), which the dispatch carries.
    ```yaml

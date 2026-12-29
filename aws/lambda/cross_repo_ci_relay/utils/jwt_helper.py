@@ -216,13 +216,13 @@ def _fetch_github_file(url: str) -> str:
     return gh_helper.get_repo_file(owner, repo, "/".join(file_parts), ref)
 
 
-def get_ci_providers(config) -> dict | None:
-    """Fetch CI provider config from the configured URL, with Redis caching."""
+def load_ci_providers(config) -> None:
+    """Load CI provider config from the configured URL, with Redis caching."""
     if not config.ci_providers_url:
         logger.warning(
             "ci_providers_url is empty; skipping Buildkite repo mapping load"
         )
-        return None
+        return
 
     from utils import redis_helper
 
@@ -234,16 +234,7 @@ def get_ci_providers(config) -> dict | None:
         yaml_str = _fetch_github_file(config.ci_providers_url)
         redis_helper.set_cached_ci_providers(config, yaml_str)
     raw = yaml.safe_load(yaml_str) or {}
-    if not isinstance(raw, dict):
-        raise RuntimeError("CI provider configuration must be a mapping")
-    return raw
-
-
-def load_ci_providers(config) -> None:
-    """Load CI provider authorization mappings."""
-    raw = get_ci_providers(config)
-    if raw is not None:
-        load_ci_provider_mappings(raw)
+    load_ci_provider_mappings(raw)
 
 
 def _detect_issuer(token: str) -> Optional[str]:

@@ -3,11 +3,11 @@
 Ask the downstream repos that opted in to CRCR release runs (`release` in their allowlist
 events) to run their CI against the newest release candidate of pytorch/pytorch.
 
-The candidate is the highest v<version>-rc<N> tag of the newest release in flight. Nothing
-is sent until its binary builds have all succeeded. The tag goes to the relay with a
-GitHub OIDC token (see the README of aws/lambda/cross_repo_ci_relay). Run daily, a
-candidate is sent again each day until the next one is tagged: the test index is updated
-hourly, so the downstream checks the wheel it installed.
+The candidate is the highest v<version>-rc<N> tag of the newest release in flight that
+has no GA tag. Nothing is sent until its binary builds have all succeeded. The tag goes
+to the relay with a GitHub OIDC token (see the README of aws/lambda/cross_repo_ci_relay).
+Run daily, a candidate is sent again until the next one or GA is tagged: the test index
+is updated hourly, so the downstream checks the wheel it installed.
 
 Only the standard library and PyYAML (through the portal config) are needed.
 """
@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from dev_discuss_scan import releases_in_flight  # noqa: E402
+from dev_discuss_scan import github_get, releases_in_flight  # noqa: E402
 from nightly_scan import DOCKER_WORKFLOW, latest_rc, rc_runs  # noqa: E402
 
 
@@ -40,10 +40,12 @@ ATTEMPTS = 4
 
 
 def newest_candidate() -> Optional[Tuple[str, str]]:
-    """The (tag, commit) of the newest candidate of the newest release in flight."""
+    """The newest candidate of a release in flight that has no GA tag."""
     for version in releases_in_flight():
         found = latest_rc(UPSTREAM, version)
-        if found:
+        if found and github_get(
+            f"repos/{UPSTREAM}/git/ref/tags/v{version}", allow_404=True
+        ) is None:
             _, tag, sha = found
             return tag, sha
     return None
