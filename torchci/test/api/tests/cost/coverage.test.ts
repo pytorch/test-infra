@@ -176,6 +176,7 @@ describe("getCostCoverage and getCostCoverageJobs", () => {
       repo: "pytorch/pytorch",
       ...B,
       workflow: ["pull"],
+      attribution: "occupancy",
     });
     expect(query.mock.calls.map((c) => [c[2], c[4]])).toEqual([
       ["tests_cost_coverage", undefined],

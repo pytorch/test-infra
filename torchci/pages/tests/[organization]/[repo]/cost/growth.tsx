@@ -1,18 +1,13 @@
-import { Box, useTheme } from "@mui/material";
+import { Box } from "@mui/material";
+import AttributionSelect from "components/tests/cost/AttributionSelect";
 import CostTabs from "components/tests/cost/CostTabs";
 import GrowthPanel from "components/tests/cost/growth/GrowthPanel";
-import {
-  HUB_KEY_GAP,
-  HUB_KEY_PADDING,
-  HUB_KEY_VALUE_WEIGHT,
-  HUB_SELECT_HEIGHT,
-  hubKeyFrameSx,
-} from "components/tests/HubSelect";
 import HubTabs from "components/tests/HubTabs";
 import LoadError from "components/tests/LoadError";
 import PageColumn from "components/tests/PageColumn";
 import {
   addDays,
+  answerAttribution,
   costTrendDaysUrl,
   current,
   type Day,
@@ -46,17 +41,18 @@ function useGrowthUrl(): GrowthUrlWriter {
   return shared;
 }
 
-// The cost page's Growth view: the hub's row (HubTabs) with the one fact
-// that scopes everything under it, push:main hours per commit, then the
-// cost views' sub-tabs (CostTabs, Growth here) and one panel (GrowthPanel)
-// on one trend request: rollup=day over every workflow, as many days as
-// the view needs (growth.ts growthFetchDays: the days shown, back to the
-// baseline's first day, and to January 1 once the baseline editor has
-// asked for its Year to date value). Only an answer for the request made
-// now counts: while a new one settles, or after it failed, the last one
-// stays, drawn with the choices it was asked for (dimmed unless they are
-// the URL's). The choices live in the URL (growthUrl.ts), each left off at
-// its default.
+// The cost page's Growth view: the hub's row (HubTabs) with its one choice,
+// how each test job's time is split among its files (AttributionSelect, a
+// new history entry), then the cost views' sub-tabs (CostTabs, Growth here)
+// and one panel (GrowthPanel) on one trend request: rollup=day over every
+// workflow in that split, as many days as the view needs (growth.ts
+// growthFetchDays: the days shown, back to the baseline's first day, and to
+// January 1 once the baseline editor has asked for its Year to date
+// value). Only an answer for the request made
+// now counts: while a new one settles, or after it failed, the last one of
+// the same split stays, drawn with the choices it was asked for (dimmed
+// unless they are the URL's). The choices live in the URL (growthUrl.ts),
+// each left off at its default.
 export default function Page() {
   const router = useRouter();
   const { organization, repo: repoName } = router.query;
@@ -73,7 +69,8 @@ export default function Page() {
     ? costTrendDaysUrl(
         repo,
         [],
-        growthFetchDays(todayUtc(), { ...query, yearToDate })
+        growthFetchDays(todayUtc(), { ...query, yearToDate }),
+        query.attribution
       )
     : null;
   const trend = useCostTrend(trendUrl);
@@ -83,7 +80,10 @@ export default function Page() {
     if (now !== undefined) kept.current = { answer: now, query };
   });
   const last =
-    now === undefined && kept.current?.answer.repo === repo
+    now === undefined &&
+    kept.current !== null &&
+    kept.current.answer.repo === repo &&
+    answerAttribution(kept.current.answer) === query.attribution
       ? kept.current
       : null;
   const answer = now ?? last?.answer;
@@ -91,7 +91,11 @@ export default function Page() {
     <PageColumn>
       <Box>
         <HubTabs repo={repo} current="cost">
-          <PushMainKey />
+          <AttributionSelect
+            view="growth"
+            value={query.attribution}
+            onChange={(attribution) => write({ attribution }, { push: true })}
+          />
         </HubTabs>
         <CostTabs repo={repo} current="growth" />
       </Box>
@@ -116,37 +120,5 @@ export default function Page() {
         />
       )}
     </PageColumn>
-  );
-}
-
-// The view's scope in the hub's row, read and not pressed: a key's frame
-// (HubSelect's, as "Workflows All" beside the cost page's tabs) holding
-// "push:main · per commit", without a chevron.
-function PushMainKey() {
-  const theme = useTheme();
-  const frame = hubKeyFrameSx(theme, false);
-  return (
-    <Box
-      component="span"
-      title="Runner-hours of jobs triggered by pushes to main, per commit pushed to main, over every workflow"
-      sx={{
-        ...frame,
-        "&:hover": {},
-        display: "inline-flex",
-        alignItems: "center",
-        flex: "none",
-        height: HUB_SELECT_HEIGHT,
-        px: HUB_KEY_PADDING,
-        gap: HUB_KEY_GAP,
-        cursor: "default",
-      }}
-    >
-      <Box component="span" sx={{ fontWeight: HUB_KEY_VALUE_WEIGHT }}>
-        push:main
-      </Box>
-      <Box component="span" sx={{ color: "text.secondary" }}>
-        · per commit
-      </Box>
-    </Box>
   );
 }

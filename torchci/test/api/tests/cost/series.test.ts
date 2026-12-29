@@ -133,6 +133,7 @@ describe("getCostSeries", () => {
       by: "m",
       ...RANGE,
       workflow: ["pull"],
+      attribution: "occupancy",
     });
     expect(query.mock.calls.map((c) => c[2])).toEqual([
       "tests_cost_series",
@@ -186,6 +187,7 @@ describe("getCostSeries", () => {
       trail: [],
       by: "o",
       ...RANGE,
+      attribution: "occupancy",
     });
     await Promise.resolve();
     expect(pending).toHaveLength(3);

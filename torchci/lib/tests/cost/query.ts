@@ -1,10 +1,13 @@
 import type { RawQuery } from "lib/api/parameters";
 import {
+  type Attribution,
+  ATTRIBUTIONS,
   CASES_VIEWS,
   COMPARE_PRESETS,
   type DayRange,
   dayRangeParam,
   decodeTrail,
+  DEFAULT_ATTRIBUTION,
   DEFAULT_PRESET,
   DEFAULT_SHOW,
   type Dim,
@@ -32,16 +35,18 @@ import type { CostChoices, CostUnit } from "lib/tests/cost/runnerHours";
 
 // What the cost page shows, read from and written to its URL under
 // COST_PAGE_PARAMETER_DEFINITIONS' names, defaults left off: the workflow
-// scope (empty for every workflow), the trends' state (rollup, bars shown, A
-// and B or a relative preset, per day, per commit or per active PR, hours or
-// $), the
-// drill-down's (the trail and how its tables are drawn), and the days of the
-// PR signals and the workflows card. Nothing is checked against an answer
-// here: names the data lacks stay in the URL, and the drill-down decides
-// what to do with them once its answers are in (validTrail in drill.ts).
+// scope (empty for every workflow), the attribution every request carries
+// (occupancy, the API's default, unless the URL says), the trends' state
+// (rollup, bars shown, A and B or a relative preset, per day, per commit or
+// per active PR, hours or $), the drill-down's (the trail and how its tables
+// are drawn), and the days of the PR signals and the workflows card. Nothing
+// is checked against an answer here: names the data lacks stay in the URL,
+// and the drill-down decides what to do with them once its answers are in
+// (validTrail in drill.ts).
 export interface CostQuery {
   window: CostWindow;
   workflows: string[];
+  attribution: Attribution;
   trends: TrendsQuery;
   drill: DrillQuery;
 }
@@ -160,6 +165,8 @@ export function resolveCostQuery(url: RawQuery): CostQuery {
   return {
     window: COST_WINDOWS.find((w) => w === asked.window) ?? DEFAULT_COST_WINDOW,
     workflows: names(asked.workflow?.map((w) => w.toLowerCase())),
+    attribution:
+      ATTRIBUTIONS.find((a) => a === asked.attribution) ?? DEFAULT_ATTRIBUTION,
     trends: resolveTrends(asked),
     drill: resolveDrill(asked),
   };
@@ -184,6 +191,7 @@ export function costUrlParams(query: CostQuery) {
   return pageUrlParams(
     {
       workflow: query.workflows,
+      attribution: query.attribution,
       rollup: t.rollup,
       show: validShow(t.rollup, t.show)?.toString(),
       minslot: validMinSlot(t.minSlot)?.toString(),
@@ -215,9 +223,17 @@ export function costUrlParams(query: CostQuery) {
 // The page's path, for the hub's tabs (HubTabs).
 export { costPagePath };
 
-// The GET /api/tests/cost request: the repository and the window.
-export function costApiUrl(repo: string, window: CostWindow): string {
-  return `/api/tests/cost?${new URLSearchParams({ repo, window })}`;
+// The GET /api/tests/cost request: the repository, the window and the
+// attribution, left off at the API's default as the other requests leave it.
+export function costApiUrl(
+  repo: string,
+  window: CostWindow,
+  attribution: Attribution = DEFAULT_ATTRIBUTION
+): string {
+  const search = new URLSearchParams({ repo, window });
+  if (attribution !== DEFAULT_ATTRIBUTION)
+    search.append("attribution", attribution);
+  return `/api/tests/cost?${search}`;
 }
 
 const COMPACT = new Intl.NumberFormat("en-US", {

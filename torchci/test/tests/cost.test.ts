@@ -74,6 +74,7 @@ const row = (
 const ANSWER: RunnerHours = {
   repo: "pytorch/pytorch",
   window: "7d",
+  attribution: "occupancy",
   workflow_presets: [],
   days: 7,
   start: "2026-10-18T00:00:00.000Z",

@@ -126,6 +126,7 @@ function Inner({
   const drill = useDrill({
     repo: REPO,
     workflows: [],
+    attribution: "occupancy",
     compare,
     query,
     onQueryChange,

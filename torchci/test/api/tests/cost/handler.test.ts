@@ -70,6 +70,7 @@ describe("app/api/tests/cost", () => {
       expect(getRunnerHours).toHaveBeenCalledWith({
         repo: "pytorch/pytorch",
         window,
+        attribution: "occupancy",
       });
     }
   );
@@ -80,6 +81,7 @@ describe("app/api/tests/cost", () => {
     expect(getRunnerHours).toHaveBeenCalledWith({
       repo: "pytorch/pytorch",
       window: "7d",
+      attribution: "occupancy",
     });
     expect(res.body).toEqual(ANSWER);
     expect(RunnerHoursSchema.parse(res.body)).toEqual(res.body);

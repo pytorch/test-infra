@@ -178,6 +178,7 @@ describe("getCostOwners", () => {
       ...RANGE,
       workflow: ["pull", "trunk"],
       piece: "day",
+      attribution: "occupancy",
     });
     expect(query.mock.calls.map((c) => c[2])).toEqual([
       "tests_cost_owners",
@@ -200,7 +201,7 @@ describe("getCostOwners", () => {
     ]);
     expect(CostOwnersSchema.parse(answer)).toEqual(answer);
     expect(answer.piece).toBe("day");
-    expect(answer.method).toBe(METHOD);
+    expect(answer.method).toBe(METHOD.occupancy);
     expect(answer.machines.map((m) => m.machine)).toEqual(["NVIDIA L4"]);
     expect(answer.unprobed_labels).toEqual([
       { label: "linux.idc.xpu", runner_hours: 2 },
@@ -221,7 +222,11 @@ describe("getCostOwners", () => {
           ? DAY_ROWS
           : []
       );
-    const answer = await getCostOwners({ repo: REPO, ...RANGE });
+    const answer = await getCostOwners({
+      repo: REPO,
+      ...RANGE,
+      attribution: "occupancy",
+    });
     expect(query.mock.calls[0][0]).toBe(ownersQuery(false));
     expect(query.mock.calls[0][1]).toEqual({
       repo: REPO,

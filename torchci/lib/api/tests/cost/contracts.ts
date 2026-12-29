@@ -213,8 +213,15 @@ export function decodeTrail(text: string | null | undefined): Pill[] {
   return pills;
 }
 
+// ── Attribution: how a test job's runner time is split among its test files (test_cost, 000004). occupancy: among
+// the files running at each moment; test_ratio: by each file's share of the job's test time. Both split the same
+// job hours, so only per-file (and per-owner) figures differ. ──
+export const ATTRIBUTIONS = ["occupancy", "test_ratio"] as const;
+export type Attribution = (typeof ATTRIBUTIONS)[number];
+export const DEFAULT_ATTRIBUTION: Attribution = "occupancy"; // the API's; a URL without attribution= means it
+
 // ── API answers: the API's zod schemas infer to exactly these (test/api/tests/cost/contracts.test.ts). Each echoes its
-// request (workflows sorted, trail canonical) so current() tells a kept previous answer from this URL's. ──
+// request (workflows sorted, trail canonical, attribution) so current() tells a kept previous answer from this URL's. ──
 // Machine, in /scope and /series alike (one SQL builder): the environment's machine; else the machine the runner
 // label's reporting rows ran on most in that ISO week; else Unknown machine.
 export interface ScopeSide {
@@ -249,6 +256,7 @@ export interface ScopeChildInfo {
 export interface CostScope {
   repo: string;
   workflows: string[];
+  attribution: Attribution;
   trail: Pill[];
   by: ScopeBy;
   a: DayRange;
@@ -276,6 +284,7 @@ export const SERIES_TOP = 30; // by=f | lane | label: children kept, by hours in
 export interface CostSeries {
   repo: string;
   workflows: string[];
+  attribution: Attribution;
   trail: Pill[];
   by: ScopeBy;
   from: Day;
@@ -366,6 +375,7 @@ export const jobsWindow = (end: Day): DayRange => ({
 export interface CostCoverage {
   repo: string;
   workflows: string[];
+  attribution: Attribution; // moves owned_h only
   from: Day;
   to: Day;
   days: Day[];
@@ -391,6 +401,7 @@ export interface CostCoverageJobs {
 export interface CostOwners {
   repo: string;
   workflows: string[];
+  attribution: Attribution;
   from: Day;
   to: Day;
   piece: "day" | null;
@@ -404,20 +415,25 @@ export interface CostOwners {
   query_duration_ms: number;
 }
 
-// ── Request URLs (workflows sorted, so one scope is one cache key) ──
+// ── Request URLs (workflows sorted, so one scope is one cache key; attribution only when not occupancy, so those
+// URLs and caches stay as they were) ──
 function apiUrl(
   path: string,
   params: [string, string][],
-  workflows: readonly string[] = []
+  workflows: readonly string[] = [],
+  attribution: Attribution = DEFAULT_ATTRIBUTION
 ): string {
   const search = new URLSearchParams(params);
+  if (attribution !== DEFAULT_ATTRIBUTION)
+    search.append("attribution", attribution);
   for (const w of [...workflows].sort()) search.append("workflow", w);
   return `/api/tests/cost${path}?${search}`;
 }
 export const costTrendDaysUrl = (
   repo: string,
   workflows: readonly string[],
-  days: number
+  days: number,
+  attribution?: Attribution
 ) =>
   apiUrl(
     "/trend",
@@ -426,7 +442,8 @@ export const costTrendDaysUrl = (
       ["rollup", "day"],
       ["periods", String(Math.min(days, MAX_TREND_DAYS))],
     ],
-    workflows
+    workflows,
+    attribution
   );
 export const costScopeUrl = (
   repo: string,
@@ -435,7 +452,8 @@ export const costScopeUrl = (
   b: DayRange,
   trail: readonly Pill[],
   by: ScopeBy,
-  piece: PieceSpan = "week"
+  piece: PieceSpan = "week",
+  attribution?: Attribution
 ) =>
   apiUrl(
     "/scope",
@@ -447,14 +465,16 @@ export const costScopeUrl = (
       ["by", by],
       ...(piece === "day" ? ([["piece", "day"]] as [string, string][]) : []),
     ],
-    workflows
+    workflows,
+    attribution
   );
 export const costSeriesUrl = (
   repo: string,
   workflows: readonly string[],
   trail: readonly Pill[],
   by: ScopeBy,
-  range: DayRange
+  range: DayRange,
+  attribution?: Attribution
 ) =>
   apiUrl(
     "/series",
@@ -465,7 +485,8 @@ export const costSeriesUrl = (
       ["from", range.from],
       ["to", range.to],
     ],
-    workflows
+    workflows,
+    attribution
   );
 export const costCasesUrl = (
   repo: string,
@@ -488,7 +509,8 @@ export const costCasesUrl = (
 export const costCoverageUrl = (
   repo: string,
   workflows: readonly string[],
-  range: DayRange
+  range: DayRange,
+  attribution?: Attribution
 ) =>
   apiUrl(
     "/coverage",
@@ -497,8 +519,10 @@ export const costCoverageUrl = (
       ["from", range.from],
       ["to", range.to],
     ],
-    workflows
+    workflows,
+    attribution
   );
+// Job wall time from the jobs table: no split among files, so no attribution.
 export const costCoverageJobsUrl = (repo: string, range: DayRange) =>
   apiUrl("/coverage/jobs", [
     ["repo", repo],
@@ -510,7 +534,8 @@ export const costOwnersUrl = (
   repo: string,
   workflows: readonly string[],
   range: DayRange,
-  piece?: "day"
+  piece?: "day",
+  attribution?: Attribution
 ) =>
   apiUrl(
     "/owners",
@@ -520,8 +545,25 @@ export const costOwnersUrl = (
       ["to", range.to],
       ...(piece === "day" ? ([["piece", "day"]] as [string, string][]) : []),
     ],
-    workflows
+    workflows,
+    attribution
   );
+
+// The split an answer was computed under. One the browser cached before the API echoed it is occupancy's, as every
+// answer was then; every client-side echo match reads it through here.
+export const answerAttribution = (answer: {
+  attribution?: Attribution;
+}): Attribution => answer.attribution ?? DEFAULT_ATTRIBUTION;
+// A kept answer serves only its own split: across a split change a view shows its loading or error state, never the
+// last split's figures, dimmed or not.
+export function sameAttribution<T extends { attribution?: Attribution }>(
+  answer: T | undefined,
+  attribution: Attribution
+): T | undefined {
+  return answer !== undefined && answerAttribution(answer) === attribution
+    ? answer
+    : undefined;
+}
 
 // keepPreviousData hands back the last URL's answer while this URL loads. An answer is current when its echo rebuilds
 // the URL asked for. Draw anything else dimmed, and never validate the trail or write the URL from it.
@@ -535,15 +577,36 @@ export function current<T>(
     : undefined;
 }
 export const trendEcho = (t: CostTrend) =>
-  costTrendDaysUrl(t.repo, t.workflows, t.periods.length);
+  costTrendDaysUrl(t.repo, t.workflows, t.periods.length, answerAttribution(t));
 export const scopeEcho = (s: CostScope) =>
-  costScopeUrl(s.repo, s.workflows, s.a, s.b, s.trail, s.by, s.piece);
+  costScopeUrl(
+    s.repo,
+    s.workflows,
+    s.a,
+    s.b,
+    s.trail,
+    s.by,
+    s.piece,
+    answerAttribution(s)
+  );
 export const seriesEcho = (s: CostSeries) =>
-  costSeriesUrl(s.repo, s.workflows, s.trail, s.by, { from: s.from, to: s.to });
+  costSeriesUrl(
+    s.repo,
+    s.workflows,
+    s.trail,
+    s.by,
+    { from: s.from, to: s.to },
+    answerAttribution(s)
+  );
 export const casesEcho = (c: CostCases) =>
   costCasesUrl(c.repo, c.file, c.machine, c.a, c.b, c.environment ?? undefined);
 export const coverageEcho = (c: CostCoverage) =>
-  costCoverageUrl(c.repo, c.workflows, { from: c.from, to: c.to });
+  costCoverageUrl(
+    c.repo,
+    c.workflows,
+    { from: c.from, to: c.to },
+    answerAttribution(c)
+  );
 export const jobsEcho = (c: CostCoverageJobs) =>
   costCoverageJobsUrl(c.repo, { from: c.from, to: c.to });
 export const ownersEcho = (o: CostOwners) =>
@@ -551,7 +614,8 @@ export const ownersEcho = (o: CostOwners) =>
     o.repo,
     o.workflows,
     { from: o.from, to: o.to },
-    o.piece ?? undefined
+    o.piece ?? undefined,
+    answerAttribution(o)
   );
 
 // ── Rates, in browser memory only (ratePeriods.ts implements) ──
@@ -631,6 +695,7 @@ export interface TrendsPanelProps {
 export interface DrillInput {
   repo: string | undefined;
   workflows: string[];
+  attribution: Attribution;
   compare: Compare | null; // settled (useSettled, 400 ms): /scope refetches once a gesture stops
   query: DrillQuery;
   onQueryChange(patch: Partial<DrillQuery>): void;
@@ -646,6 +711,7 @@ export interface DrillModelBase {
 export interface OwnerBarsPanelProps {
   repo: string | undefined;
   workflows: string[];
+  attribution: Attribution;
   scopeLabel: string; // the heading's scope in words: "all workflows", "PR Critical Path"
   context: TrendContext | null;
   query: TrendsQuery;
@@ -661,6 +727,7 @@ export interface OwnerBarsPanelProps {
 export interface CoverageBannerProps {
   repo: string | undefined;
   workflows: string[];
+  attribution: Attribution;
   b: DayRange | null;
   shown: DayRange | null;
   end: Day | null; // end = TrendContext.end

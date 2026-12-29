@@ -181,7 +181,7 @@ export default function GrowthTooltip({
                   {g.above[index] && (
                     <Box
                       component="i"
-                      aria-label="above the open line"
+                      aria-label="exceeds projected growth"
                       sx={{
                         display: "inline-block",
                         width: 8,

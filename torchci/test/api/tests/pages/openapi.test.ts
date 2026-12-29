@@ -292,4 +292,12 @@ describe("the pages in /api/openapi.json", () => {
       /pullPage/
     );
   });
+
+  test("the Growth page names its strip as the page does", () => {
+    const page = operations.testsCostGrowthPage;
+    for (const text of [page.summary, page.description]) {
+      expect(text).toContain("exceeds projected growth");
+      expect(text).not.toMatch(/would have opened/i);
+    }
+  });
 });

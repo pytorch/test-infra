@@ -1,4 +1,5 @@
 import {
+  answerAttribution,
   casesEcho,
   childBy,
   type CostCases,
@@ -6,6 +7,7 @@ import {
   type CostScope,
   costScopeUrl,
   current,
+  DEFAULT_ATTRIBUTION,
   type Dim,
   type DrillInput,
   type DrillModelBase,
@@ -158,11 +160,17 @@ export function useLevel(
   );
   const now = current(res.data, url, scopeEcho);
   // A kept answer of another dimension (the hook's last URL listed owners,
-  // this one machines) would draw the wrong rows: skeleton instead.
-  const by =
-    url === null ? null : new URL(url, "http://x").searchParams.get("by");
+  // this one machines) would draw the wrong rows, and one of another split
+  // the wrong figures: skeleton instead.
+  const asked = url === null ? null : new URL(url, "http://x").searchParams;
   const kept =
-    res.data !== undefined && res.data.by === by ? res.data : undefined;
+    res.data !== undefined &&
+    asked !== null &&
+    res.data.by === asked.get("by") &&
+    answerAttribution(res.data) ===
+      (asked.get("attribution") ?? DEFAULT_ATTRIBUTION)
+      ? res.data
+      : undefined;
   const shown = url === null ? undefined : now ?? kept;
   const { unit, per, pricer, rollup } = opts;
   const view = useMemo(
@@ -190,6 +198,7 @@ export function useDrill(
   const {
     repo,
     workflows,
+    attribution,
     compare,
     query,
     onQueryChange,
@@ -209,7 +218,16 @@ export function useDrill(
   const span = unit === "usd" ? "day" : "week";
   const urlOf = (pills: readonly Pill[], by: ScopeBy) =>
     repo && compare
-      ? costScopeUrl(repo, workflows, compare.a, compare.b, pills, by, span)
+      ? costScopeUrl(
+          repo,
+          workflows,
+          compare.a,
+          compare.b,
+          pills,
+          by,
+          span,
+          attribution
+        )
       : null;
   const opts = { unit, per, pricer, rollup };
   // Fixed hook count: three levels and the canvas, null URLs when unused.
@@ -309,17 +327,19 @@ export function useDrill(
       : [...trail, { dim: nextDim(trail, root) as Dim, value: preview.value }];
   // Its own row sits in the last level of the previewed trail: loaded unless
   // a pill above the last is swapped, then asked once the hover settles.
-  const previewLevelUrl = useSettled(
+  const wantedLevelUrl =
     previewTrail !== null && preview !== null && preview.k < trail.length - 1
       ? urlOf(
           previewTrail.slice(0, -1),
           previewTrail[previewTrail.length - 1].dim
         )
-      : null,
-    300,
-    String
-  );
+      : null;
+  const previewLevelUrl = useSettled(wantedLevelUrl, 300, String);
   const previewLevel = useLevel(previewLevelUrl, fetcher, opts);
+  // Its row only once the settled URL is the one wanted now: until then the
+  // last hover's or the last split's answer would name the wrong figures.
+  const previewAnswered =
+    previewLevel.current !== undefined && previewLevel.url === wantedLevelUrl;
   const barsTrail = previewTrail ?? trail;
   const barsRoot = rootOf(barsTrail, root);
   const bars = {
@@ -339,7 +359,7 @@ export function useDrill(
           ? canvas.view
           : preview.k === trail.length - 1
           ? levels[preview.k]?.view
-          : previewLevel.current
+          : previewAnswered
           ? previewLevel.view
           : null;
       const row = rowByKey(
@@ -432,7 +452,7 @@ export function useDrill(
     canvas.stale,
     canvasBy,
     previewLevel.view,
-    previewLevel.current,
+    previewAnswered,
     unit,
     per,
     rollup,

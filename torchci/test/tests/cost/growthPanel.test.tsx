@@ -94,7 +94,7 @@ function markup(p: GrowthPanelProps, mode: "light" | "dark" = "light") {
 // The readout's rows as their cells' words.
 function readout(html: string): string[][] {
   const table =
-    /<table[^>]*>(?:(?!<\/table>)[\s\S])*?Days above open line[\s\S]*?<\/table>/.exec(
+    /<table[^>]*>(?:(?!<\/table>)[\s\S])*?Days exceeding projected growth[\s\S]*?<\/table>/.exec(
       html
     )?.[0];
   expect(table).toBeDefined();
@@ -169,7 +169,7 @@ describe("readout", () => {
   test("the days shown bound the strip and the stats; before the data, hatched", () => {
     const html = markup(props({ owner: "core_tests" }));
     expect(html).toContain("Peak 5d rise · shown range");
-    expect(html).toContain("Days above open line · shown range");
+    expect(html).toContain("Days exceeding projected growth · shown range");
     expect(html).toContain("no owner data before Oct 29");
     // The last 30 days: the default baseline is their first 28 with data,
     // and CPU's November stretch is no longer shown.
@@ -184,6 +184,29 @@ describe("readout", () => {
       "Baseline · Nov 22 – Dec 19"
     );
   });
+
+  test("the band says the scope, push:main a step heavier", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const html = markup(props(), mode);
+      expect(html).toMatch(
+        /<h2[^>]*>Growth<\/h2>(?:(?!<h2)[\s\S])*?<span class="[^"]*">· <span class="[^"]*">push:main<\/span> runner-hours per commit<\/span>/
+      );
+    }
+  });
+
+  test.each([3, 5, 7] as const)(
+    "the strip's title, then its subtitle on the same line of text, never over it (%sd)",
+    (window) => {
+      const html = markup(props({ window }));
+      // One <text>: the subtitle's tspan follows the title's, a gap apart.
+      expect(html).toMatch(
+        new RegExp(
+          `<text x="\\d+(?:\\.\\d+)?" y="[^"]+" font-size="11"><tspan font-weight="600" letter-spacing="0.06em" fill="[^"]+">EXCEEDS PROJECTED GROWTH</tspan><tspan dx="12" fill="[^"]+">${window}d value above its open line · shown range</tspan></text>`
+        )
+      );
+      expect(html).not.toContain("WOULD HAVE OPENED");
+    }
+  );
 
   test("the strip has a row per bucket drawn", () => {
     const strip = (html: string) =>
@@ -227,8 +250,8 @@ describe("readout", () => {
     });
     const html = markup(p);
     expect(html).toContain("No push:main hours for nativert in these days.");
-    expect(html).not.toContain("Days above open line");
-    expect(html).not.toContain("WOULD HAVE OPENED");
+    expect(html).not.toContain("Days exceeding projected growth");
+    expect(html).not.toContain("EXCEEDS PROJECTED GROWTH");
     expect(html).not.toContain("inductor");
   });
 
@@ -297,7 +320,7 @@ describe("readout", () => {
   test("while the answer loads, a placeholder and no readout", () => {
     const html = markup({ ...props(), answer: undefined, loading: true });
     expect(html).toContain("MuiSkeleton");
-    expect(html).not.toContain("Days above open line");
+    expect(html).not.toContain("Days exceeding projected growth");
   });
 });
 

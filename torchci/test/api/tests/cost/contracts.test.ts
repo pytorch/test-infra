@@ -17,6 +17,7 @@ import {
   costScopeUrl,
   type CostSeries,
   costSeriesUrl,
+  costTrendDaysUrl,
   coverageEcho,
   current,
   type Day,
@@ -31,6 +32,7 @@ import {
   ownersEcho,
   scopeEcho,
   seriesEcho,
+  trendEcho,
   trendNeedDays,
   type TrendsQuery,
 } from "lib/api/tests/cost/contracts";
@@ -80,6 +82,7 @@ describe("the drill, bars, banner and cases answers", () => {
     const scope = CostScopeSchema.parse({
       repo: "pytorch/pytorch",
       workflows: ["pull", "trunk"],
+      attribution: "occupancy",
       trail: TRAIL,
       by: "f",
       a: A,
@@ -100,6 +103,7 @@ describe("the drill, bars, banner and cases answers", () => {
     const series = CostSeriesSchema.parse({
       repo: "pytorch/pytorch",
       workflows: [],
+      attribution: "occupancy",
       trail: [],
       by: "o",
       from: "2026-10-08",
@@ -144,6 +148,7 @@ describe("the drill, bars, banner and cases answers", () => {
     const coverage = CostCoverageSchema.parse({
       repo: "pytorch/pytorch",
       workflows: ["trunk"],
+      attribution: "occupancy",
       ...B,
       days: [],
       labels: [],
@@ -169,6 +174,7 @@ describe("the drill, bars, banner and cases answers", () => {
       const owners = CostOwnersSchema.parse({
         repo: "pytorch/pytorch",
         workflows: ["pull", "trunk"],
+        attribution: "occupancy",
         ...B,
         piece,
         days: ["2026-11-12"],
@@ -205,6 +211,63 @@ describe("the drill, bars, banner and cases answers", () => {
     expect(
       current(jobs, costCoverageJobsUrl("pytorch/pytorch", B), jobsEcho)
     ).toBe(jobs);
+  });
+
+  test("attribution=test_ratio is in every URL that splits time among files and its answer's echo; occupancy, the default, in none", () => {
+    const repo = "pytorch/pytorch";
+    const urls = (attribution?: "occupancy" | "test_ratio") => [
+      costTrendDaysUrl(repo, ["pull"], 49, attribution),
+      costScopeUrl(repo, ["pull"], A, B, TRAIL, "f", "day", attribution),
+      costSeriesUrl(repo, ["pull"], TRAIL, "f", B, attribution),
+      costCoverageUrl(repo, ["pull"], B, attribution),
+      costOwnersUrl(repo, ["pull"], B, "day", attribution),
+    ];
+    expect(urls("occupancy")).toEqual(urls());
+    for (const url of urls()) expect(url).not.toContain("attribution");
+    for (const url of urls("test_ratio")) {
+      // Before the workflows, which apiUrl appends last.
+      expect(url).toMatch(/[?&]attribution=test_ratio(&workflow=pull)?$/);
+    }
+    // Echoes: an answer for test_ratio is not current for the occupancy URL.
+    const owners = CostOwnersSchema.parse({
+      repo,
+      workflows: ["pull"],
+      attribution: "test_ratio",
+      ...B,
+      piece: null,
+      days: [],
+      filling: [],
+      rows: [],
+      machines: [],
+      unprobed_labels: [],
+      cells: [],
+      method: "",
+      query_duration_ms: 1,
+    });
+    expect(ownersEcho(owners)).toBe(
+      costOwnersUrl(repo, ["pull"], B, undefined, "test_ratio")
+    );
+    expect(
+      current(owners, costOwnersUrl(repo, ["pull"], B), ownersEcho)
+    ).toBeUndefined();
+    const trend: CostTrend = {
+      repo,
+      rollup: "day",
+      workflows: [],
+      attribution: "test_ratio",
+      start: "2026-11-18",
+      end: "2026-11-19",
+      periods: ["2026-11-18"],
+      owners: [],
+      labels: [],
+      cells: [],
+      daily: { start: "2026-11-18", ...SIDE, cells: [] },
+      query_duration_ms: 1,
+    };
+    expect(trendEcho(trend)).toBe(costTrendDaysUrl(repo, [], 1, "test_ratio"));
+    expect(trendEcho({ ...trend, attribution: "occupancy" })).toBe(
+      costTrendDaysUrl(repo, [], 1)
+    );
   });
 
   test("the API takes exactly the trails the page writes", () => {
@@ -281,6 +344,7 @@ describe("trendNeedDays: the one trend request holds every day the page reads ho
       repo: "pytorch/pytorch",
       rollup: "day",
       workflows: [],
+      attribution: "occupancy",
       start: w.start,
       end: w.end,
       periods: w.periods,

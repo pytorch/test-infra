@@ -56,6 +56,12 @@ export const COST_PAGE_PARAMETER_DEFINITIONS = {
         "The workflows whose runner-hours the page counts, lowercase as GET /api/tests/cost names them; repeat the parameter for several. Every workflow when absent; pull and trunk are the PR Critical Path preset."
       ),
   },
+  attribution: {
+    encoding: "single",
+    schema: COST_PARAMETER_DEFINITIONS.attribution.schema.describe(
+      "How each test job's runner time is split among its test files, for every request the page makes (Split by): occupancy, among the files running at each moment; test_ratio, by each file's share of the job's test time. occupancy when absent."
+    ),
+  },
   rollup: {
     encoding: "single",
     schema: z

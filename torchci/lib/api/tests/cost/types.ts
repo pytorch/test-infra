@@ -1,3 +1,4 @@
+import { ATTRIBUTIONS } from "lib/api/tests/cost/contracts";
 import { COST_WINDOWS, TREND_ROLLUPS } from "lib/api/tests/cost/windows";
 import {
   EnvironmentRecordSchema,
@@ -8,6 +9,13 @@ import { z } from "zod/v4";
 // Where a row's machine came from: its jobs' test reports, their runner
 // label (an estimate, for test jobs without reports), or nowhere.
 export const MACHINE_SOURCES = ["environment", "runner_label", "none"] as const;
+
+// The attribution asked for, echoed.
+const ATTRIBUTION = z
+  .enum(ATTRIBUTIONS)
+  .describe(
+    "How each test job's runner time was split among its test files, as asked: occupancy or test_ratio."
+  );
 
 export const OWNER_BUCKETS = [
   "unattributed:no_test_reports",
@@ -148,6 +156,7 @@ export const RunnerHoursSchema = z
     window: z
       .enum(COST_WINDOWS)
       .describe("The window asked for: the last whole UTC days."),
+    attribution: ATTRIBUTION,
     days: z
       .number()
       .int()
@@ -246,6 +255,9 @@ export const CostTrendSchema = z
     workflows: z
       .array(z.string())
       .describe("The workflows counted, lowercase; empty for every workflow."),
+    attribution: ATTRIBUTION.describe(
+      "The attribution asked for, which splits cells among owners: daily sums whole jobs, the same under either split."
+    ),
     start: DAY.describe("The first period's first day, YYYY-MM-DD."),
     end: DAY.describe(
       "Today (UTC), YYYY-MM-DD, exclusive: the last period runs through yesterday."
@@ -398,6 +410,7 @@ export const CostScopeSchema = z
   .object({
     repo: z.string().describe("Repository as owner/name."),
     workflows: WORKFLOWS,
+    attribution: ATTRIBUTION,
     trail: TRAIL,
     by: SCOPE_BY,
     a: DAY_RANGE.describe("A, as asked."),
@@ -449,6 +462,7 @@ export const CostSeriesSchema = z
   .object({
     repo: z.string().describe("Repository as owner/name."),
     workflows: WORKFLOWS,
+    attribution: ATTRIBUTION,
     trail: TRAIL,
     by: SCOPE_BY,
     from: DAY.describe("The first day, as asked."),
@@ -617,6 +631,9 @@ export const CostCoverageSchema = z
   .object({
     repo: z.string().describe("Repository as owner/name."),
     workflows: WORKFLOWS,
+    attribution: ATTRIBUTION.describe(
+      "The attribution asked for, which moves owned_h only: cells and with_reports_h sum whole jobs, the same under either split."
+    ),
     from: DAY.describe("The first day, as asked."),
     to: DAY.describe("The last day, as asked, included."),
     days: z.array(DAY).describe("The range's days the rollup holds."),
@@ -667,6 +684,7 @@ export const CostOwnersSchema = z
   .object({
     repo: z.string().describe("Repository as owner/name."),
     workflows: WORKFLOWS,
+    attribution: ATTRIBUTION,
     from: DAY.describe("The first day, as asked."),
     to: DAY.describe("The last day, as asked, included."),
     piece: z

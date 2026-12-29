@@ -55,16 +55,16 @@ export function applyPatch(base: CostQuery, patch: CostQueryPatch): CostQuery {
   };
 }
 
-// The page's one URL writer. Patches made in one tick (a click that sets
-// the trail and clears cfg, say) merge and are written once, on a
-// microtask. Each write starts from the query this writer last wrote while
-// that write is in flight (the router's query catches up only when it
-// lands), else from the router's query, so quick writes never undo one
-// another. It pushes a history entry when any merged patch asked to (the
-// workflow scope), else replaces; always shallow, never scrolling, and it
-// never drops a name for being absent from an answer. Retired parameters
-// (split_by, cells, only) and an older link's owner and machine, which the
-// trail now says, leave the URL with the first write.
+// The page's one URL writer. Patches made in one tick (a click that sets the
+// trail and clears cfg, say) merge and are written once, on a microtask. Each
+// write starts from the query this writer last wrote while that write is in
+// flight (the router's query catches up only when it lands), else from the
+// router's query, so quick writes never undo one another. It pushes a history
+// entry when any merged patch asked to (the workflow scope, the attribution),
+// else replaces; always shallow, never scrolling, and it never drops a name
+// for being absent from an answer. Retired parameters (split_by, cells, only)
+// and an older link's owner and machine, which the trail now says, leave the
+// URL with the first write.
 export function costUrlWriter(router: CostRouter): CostUrlWriter {
   let pending: { patch: CostQueryPatch; push: boolean } | null = null;
   let inFlight: { query: CostQuery } | null = null;

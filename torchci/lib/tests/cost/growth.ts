@@ -23,12 +23,12 @@ import { isBucket as isPseudoOwner } from "lib/tests/cost/runnerHours";
 // same way over a range the reader picks, or typed in for a bucket, which
 // then replaces the pooled one everywhere downstream. The open line is the
 // baseline plus the larger of X% of it and the bucket's floor, the design
-// doc's least rise worth an issue; a value above it would have opened one
-// (close conditions are left out for now). Fixed capacity is for
-// information only. The days shown (the last 30, 90, 180 or 365) bound the
-// request, the default baseline and the peak, smallest X and days above.
-// Days still filling, or missing from the daily totals, are in no pooled
-// value, as the cost page leaves them out of its comparisons. The
+// doc's least rise worth an issue; a value above it exceeds projected growth,
+// where an issue would open (close conditions are left out for now). Fixed
+// capacity is for information only. The days shown (the last 30, 90, 180 or
+// 365) bound the request, the default baseline and the peak, smallest X and
+// days above. Days still filling, or missing from the daily totals, are in no
+// pooled value, as the cost page leaves them out of its comparisons. The
 // components only draw what these return.
 
 // The pooled windows offered, in days: 5 is the doc's "averaged over the
@@ -517,7 +517,7 @@ export function runsOf(flags: readonly boolean[]): DayRun[] {
 // the bucket's entered value when it has one (entered), else computed; null
 // leaves open null and the comparison unavailable (no day above, no peak).
 // above marks the shown days whose value is over the open line: the days it
-// would have opened, runs their stretches. peak is the largest value −
+// exceeds projected growth, runs their stretches. peak is the largest value −
 // baseline shown, daysValued the shown days with a value, latest the last
 // day with one, shown or not.
 export interface BucketGrowth {

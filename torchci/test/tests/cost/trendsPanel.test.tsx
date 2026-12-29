@@ -345,6 +345,48 @@ function mount(p: TrendsPanelProps) {
   return { r, svg, group, chips };
 }
 
+describe("bars kept while a scope's series loads", () => {
+  it("are the same split's only: a new split's trend draws its own owners meanwhile", () => {
+    const series = SERIES_OWNER as unknown as CostSeries;
+    const c = {
+      ...ctx,
+      end: "2026-11-19",
+      lastFull: "2026-11-18",
+      days: new Set(series.days),
+      filling: new Set(["2026-11-18"]),
+      firstDay: series.days[0],
+    };
+    const q = query({
+      a: { from: "2026-11-05", to: "2026-11-11" },
+      b: { from: "2026-11-12", to: "2026-11-18" },
+    });
+    const p = props({
+      context: c,
+      query: q,
+      compare: resolveCompare(q, c),
+      scope: {
+        ...ROOT,
+        trail: [{ dim: "o", value: "inductor" }],
+        by: "m",
+        fromTrend: false,
+      },
+      series,
+    });
+    const { r } = mount(p);
+    const drawn = () => JSON.stringify(r.toJSON());
+    expect(drawn()).toContain("Linux x86_64 avx512");
+    // The same split's series loading: inductor's machines stay.
+    const loading = { ...p, series: undefined, seriesLoading: true };
+    act(() => r.update(<TrendsPanel {...loading} />));
+    expect(drawn()).toContain("Linux x86_64 avx512");
+    // Test ratio's trend in, its series not: occupancy's machines never.
+    const ratio = { ...answer, attribution: "test_ratio" as const };
+    act(() => r.update(<TrendsPanel {...loading} answer={ratio} />));
+    expect(drawn()).not.toContain("Linux x86_64 avx512");
+    act(() => r.unmount());
+  });
+});
+
 describe("TrendsPanel gestures", () => {
   // Bar 40 is Nov 3 (bars run Sep 24 – Nov 4).
   it("places B with a click and writes only a and b", () => {
