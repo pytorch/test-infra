@@ -19,34 +19,82 @@ permissions:
   id-token: write
 
 jobs:
+  # Builds on OSDC (ARC on EKS). OSDC pods have no Docker daemon, so the build
+  # runs directly in an ubuntu:26.04 job container instead of `docker build`,
+  # with the same packages Dockerfile.cilint-clang-tidy installs.
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
-            runner: linux.12xlarge
+            runner: mt-l-x86iavx512-46-85
             platform: linux-x86_64
           - arch: aarch64
-            runner: linux.arm64.m8g.4xlarge
+            runner: mt-l-arm64g4-16-62
             platform: linux-aarch64
     runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:26.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install dependencies
+        run: |
+          set -ex
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang cmake git libc++-dev libc++abi-dev lld \
+            llvm ninja-build python3
+
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build
+        working-directory: ./tools/clang-tidy-checks
+        run: ./setup.sh
+
+      - name: Move files for upload
+        run: |
+          set -ex
+          mv tools/clang-tidy-checks/llvm-project/build/bin/clang-tidy \
+            tools/clang-tidy-checks/llvm-project/build/bin/clang-format \
+            .
+
+      - name: Upload binaries for the upload job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clang-tools-${{ matrix.platform }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            clang-tidy
+            clang-format
+
+  # The sanity check and S3 upload stay on a GitHub-hosted runner. A local
+  # `uses: ./...` action can't be resolved inside an OSDC job container, and
+  # this job only needs python3 and the AWS credentials.
+  upload:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, linux-aarch64]
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Build docker image and extract binary
-        run: |
-          set -ex
-          echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build ./tools/clang-tidy-checks --tag ghcr.io/pytorch/cilint-clang-tidy:"$GITHUB_SHA"-${{ matrix.arch }} -f tools/clang-tidy-checks/Dockerfile.cilint-clang-tidy
+      - name: Download binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: clang-tools-${{ matrix.platform }}
 
-          # Copying files directly from a docker image is not supported
-          # As a workaround, we create a temporary container, copy the binary, and remove it
-          image_id=$(docker create ghcr.io/pytorch/cilint-clang-tidy:"$GITHUB_SHA"-${{ matrix.arch }})
-          docker cp "$image_id":/clang-tidy-checks/build/bin/clang-tidy ./clang-tidy
-          docker cp "$image_id":/clang-tidy-checks/build/bin/clang-format ./clang-format
-          docker rm -v "$image_id"
+      - name: Restore executable bit
+        run: chmod +x clang-tidy clang-format
 
       - name: Sanity check and upload
         uses: ./.github/actions/clang-tidy-upload

@@ -13,6 +13,7 @@ self-hosted-runner:
     - mt-l-x86iamx-8-16
     - mt-l-arm64g2-6-32
     - mt-l-x86iavx512-8-64
+    - mt-l-x86iavx512-46-85
     - mt-l-arm64g4-16-62
     - mt-rel-l-x86iavx512-8-64
     - mt-rel-l-arm64g4-16-62
