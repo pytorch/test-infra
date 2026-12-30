@@ -8,6 +8,8 @@ on:
       - '**requirements.txt'
       - .github/scripts/**
       - tools/tests/assets/**
+      - .github/workflows/build_wheels_*.yml
+      - .github/workflows/generate_binary_build_matrix.yml
       - .github/workflows/tests.yml
   push:
     branches:
@@ -31,6 +33,9 @@ jobs:
 
         # Test tools
         PYTHONPATH=tools/scripts python3 -m unittest discover -vs tools/tests -p 'test_*.py'
+
+        # Test tools/pkg-helpers
+        (cd tools/pkg-helpers && python3 -m pytest tests/test_version.py)
 
         # Test .github/scripts
         (cd .github/scripts && python3 -m unittest -v test_update_commit_hashes)
