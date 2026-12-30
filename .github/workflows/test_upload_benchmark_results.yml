@@ -24,7 +24,7 @@ jobs:
   test-upload-benchmark-results-gha:
     strategy:
       matrix:
-        runner: [linux.2xlarge, macos-m1-stable]
+        runner: [ubuntu-24.04, macos-m1-stable]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
