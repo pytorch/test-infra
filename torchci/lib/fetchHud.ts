@@ -77,6 +77,16 @@ export default async function fetchHud(
       }
     )
   );
+  const forcedMergeCiOutageShas = new Set(
+    _.map(
+      _.filter(filterForcedMergePr, (r) => {
+        return r.force_merge_ci_outage === 1;
+      }),
+      (r) => {
+        return r.merge_commit_sha;
+      }
+    )
+  );
 
   // Check if any of these commits were autoreverted
   const autorevertedCommits = await queryClickhouseSaved("autorevert_commits", {
@@ -185,6 +195,7 @@ export default async function fetchHud(
       jobs: jobs,
       isForcedMerge: forcedMergeShas.has(commit.sha),
       isForcedMergeWithFailures: forcedMergeWithFailuresShas.has(commit.sha),
+      isForcedMergeCiOutage: forcedMergeCiOutageShas.has(commit.sha),
       isAutoreverted: autorevertData !== undefined,
       autorevertWorkflows: autorevertData?.workflows,
       autorevertSignals: autorevertData?.signals,

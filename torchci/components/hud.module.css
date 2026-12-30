@@ -139,6 +139,12 @@
   background-color: var(--forced-merge-failure-bg);
 }
 
+.forcedMergeCiOutage {
+  background-color: var(--forced-merge-ci-outage-bg);
+  /* <mark> text is black by default, which is hard to read on the dark mode purple */
+  color: var(--text-color);
+}
+
 .autoreverted {
   background-color: var(--autoreverted-bg);
 }
