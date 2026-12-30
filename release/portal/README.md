@@ -422,8 +422,8 @@ proposed rows without ClickHouse credentials.
 dispatch workflow, after the dispatch) for each release in flight, at the newest RC that any
 downstream repo has reported. That is the RC `crcr_release_dispatch.py` sent, which it does
 not record. A release or RC that was not sent is not written, and one just sent shows nothing
-until a repo reports. It lists every repo at
-L2 or above with `release` in its allowlist `events`, from the reports in
+until a repo reports. It lists every repo on the
+allowlist's `Release` list, from the reports in
 `default.crcr_workflow_job`; a repo that reported nothing is `no_result`. Each job counts at
 its newest report across runs, so a resent run that has not finished keeps the earlier
 results; a repo fails when any job did not end in `success`, `skipped` or `neutral`. The step

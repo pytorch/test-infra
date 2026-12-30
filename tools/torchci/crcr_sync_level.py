@@ -66,19 +66,19 @@ def _is_content(line: str) -> bool:
 
 
 def _section(lines: list[str], name: str) -> tuple[int, int]:
-    """(header, end) line indexes of a top-level key and its block, which must
-    be in block style."""
-    headers = [i for i, line in enumerate(lines) if re.match(rf"{name}\s*:", line)]
+    """(header, end) line indexes of a key (top-level or under PerPR) and its
+    block, which must be in block style."""
+    headers = [i for i, line in enumerate(lines) if re.match(rf"\s*{name}\s*:", line)]
     if len(headers) != 1:
-        raise AllowlistEditError(f"expected one top-level {name} key")
+        raise AllowlistEditError(f"expected one {name} key")
     header = headers[0]
-    if not re.match(rf"{name}\s*:\s*(#.*)?$", lines[header].rstrip("\n")):
+    if not re.match(rf"\s*{name}\s*:\s*(#.*)?$", lines[header].rstrip("\n")):
         raise AllowlistEditError(f"{name} must be in block style")
     end = next(
         (
             i
             for i in range(header + 1, len(lines))
-            if _is_content(lines[i]) and _indent(lines[i]) == 0
+            if _is_content(lines[i]) and _indent(lines[i]) <= _indent(lines[header])
         ),
         len(lines),
     )
@@ -134,7 +134,11 @@ def _cut(lines: list[str], start: int, end: int) -> None:
 
 def _without_empty_sections(data: dict) -> dict:
     # An emptied section parses back as None rather than {} or [].
-    return {key: value for key, value in data.items() if value not in (None, {}, [])}
+    return {
+        key: _without_empty_sections(value) if key == "PerPR" else value
+        for key, value in data.items()
+        if value not in (None, {}, [])
+    }
 
 
 def _repo_name(key: Any) -> str:
@@ -145,9 +149,10 @@ def demote_in_allowlist(text: str, repo: str) -> str:
     """Move `repo` from L3 to the end of L2 as a bare name: L2 entries have no
     oncalls or device."""
     data = yaml.safe_load(text) or {}
+    tiers = data.get("PerPR") or data
     found = [
         (device, key)
-        for device, repos in (data.get("L3") or {}).items()
+        for device, repos in (tiers.get("L3") or {}).items()
         for key in repos or {}
         if _repo_name(key) == repo
     ]
@@ -182,7 +187,9 @@ def demote_in_allowlist(text: str, repo: str) -> str:
         for i in range(l2 + 1, l2_end)
         if _is_content(lines[i]) and re.match(r"\s*-(\s|$)", lines[i])
     ]
-    item_indent = min((_indent(lines[i]) for i in dashes), default=2)
+    item_indent = min(
+        (_indent(lines[i]) for i in dashes), default=_indent(lines[l2]) + 2
+    )
     items = [i for i in dashes if _indent(lines[i]) == item_indent]
     insert_at = _block_end(lines, items[-1], l2_end) if items else l2 + 1
     pad = " " * item_indent
@@ -192,10 +199,10 @@ def demote_in_allowlist(text: str, repo: str) -> str:
     new_text = "".join(lines)
 
     # `data` is no longer needed as parsed: turn it into what the file should say.
-    del data["L3"][device][key]
-    if not data["L3"][device]:
-        del data["L3"][device]
-    data["L2"] = (data.get("L2") or []) + [repo]
+    del tiers["L3"][device][key]
+    if not tiers["L3"][device]:
+        del tiers["L3"][device]
+    tiers["L2"] = (tiers.get("L2") or []) + [repo]
     if _without_empty_sections(yaml.safe_load(new_text) or {}) != (
         _without_empty_sections(data)
     ):
@@ -216,7 +223,7 @@ def l3_repos(data: dict) -> dict[str, list[str]]:
     """Every L3 repo in a parsed allowlist, with its oncalls."""
     return {
         _repo_name(key): _oncalls(metadata)
-        for repos in (data.get("L3") or {}).values()
+        for repos in ((data.get("PerPR") or data).get("L3") or {}).values()
         for key, metadata in (repos or {}).items()
     }
 

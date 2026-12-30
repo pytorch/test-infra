@@ -12,7 +12,7 @@ import logging
 from concurrent.futures import as_completed, ThreadPoolExecutor
 
 from utils import gh_helper, jwt_helper, release_tag
-from utils.allowlist import AllowlistLevel, CrcrEvent, load_allowlist
+from utils.allowlist import load_allowlist
 from utils.config import RelayConfig
 from utils.misc import HTTPException
 
@@ -26,12 +26,8 @@ RELEASE_INDEX = "https://download.pytorch.org/whl"
 
 
 def _targets(config: RelayConfig) -> list[str]:
-    """The repos at L2 or above that opted in to release runs."""
-    allowlist = load_allowlist(config)
-    repos, _ = allowlist.get_repos_at_or_above_level(AllowlistLevel.L2)
-    return sorted(
-        repo for repo in repos if CrcrEvent.RELEASE in allowlist.get_repo_events(repo)
-    )
+    """The repos on the Release roster."""
+    return sorted(load_allowlist(config).get_release_repos())
 
 
 def _dispatch_one(

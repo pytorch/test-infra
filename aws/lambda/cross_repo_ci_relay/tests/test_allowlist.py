@@ -152,6 +152,17 @@ class TestAllowlistMap(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             AllowlistMap._parse({"L1": ["org/repo"], "L2": ["org/repo"]})
 
+    def test_per_pr_layout_keeps_the_rosters_apart_from_the_tiers(self):
+        amap = AllowlistMap._parse(
+            {"PerPR": {"L2": ["a/2"]}, "Nightly": ["n/only"], "Release": ["r/only"]}
+        )
+        self.assertEqual(amap.get_repo_level("a/2"), AllowlistLevel.L2)
+        self.assertIsNone(amap.get_repo_level("n/only"))
+        self.assertEqual(amap.get_nightly_repos(), {"n/only"})
+        self.assertEqual(amap.get_release_repos(), {"r/only"})
+        with self.assertRaisesRegex(RuntimeError, "list of owner/repo"):
+            AllowlistMap._parse({"PerPR": {}, "Nightly": "n/only"})
+
     def test_l3_non_dict_raises(self):
         with self.assertRaises(RuntimeError):
             AllowlistMap._parse({"L3": ["org/repo"]})

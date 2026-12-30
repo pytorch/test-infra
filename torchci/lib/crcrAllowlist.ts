@@ -116,19 +116,32 @@ function parseMetadata(
   };
 }
 
+// Only counted on the dashboard, so a bad entry is skipped, not a parse error.
+function parseRoster(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((repo): repo is string => typeof repo === "string")
+    : [];
+}
+
 /**
  * Parsed and indexed CRCR allowlist.
  *
  * The source YAML format (from .github/allowlist.yml):
- *   L1:
- *     - org1/repo1
- *   L2:
+ *   PerPR:
+ *     L1:
+ *       - org1/repo1
+ *     L3:
+ *       device1:
+ *         org3/device1-repo: [oncall1, oncall2]
+ *     L4:
+ *       - org5/repo5: [oncall1]
+ *   Nightly:
  *     - org2/repo2
- *   L3:
- *     device1:
- *       org3/device1-repo: [oncall1, oncall2]
- *   L4:
- *     - org5/repo5: oncall1, oncall2
+ *   Release:
+ *     - org2/repo2
+ *
+ * The old layout (L1-L4 at the top level) is still accepted; there the Nightly
+ * and Release lists come from the events of the L2+ entries.
  *
  * Entries may specify `events: [pull_request, nightly, release]`; omitted events
  * retain the legacy behavior of participating in pull_request and nightly. A repo
@@ -137,7 +150,16 @@ function parseMetadata(
 export class CrcrAllowlist {
   private repoMap: Map<string, CrcrRepoEntry>;
 
-  constructor(entries: CrcrRepoEntry[]) {
+  readonly nightly: string[];
+  readonly release: string[];
+
+  constructor(
+    entries: CrcrRepoEntry[],
+    nightly: string[] = [],
+    release: string[] = []
+  ) {
+    this.nightly = nightly;
+    this.release = release;
     this.repoMap = new Map();
     for (const entry of entries) {
       this.repoMap.set(entry.repo.toLowerCase(), entry);
@@ -193,12 +215,17 @@ export class CrcrAllowlist {
       throw new Error("Invalid allowlist: root must be a mapping");
     }
 
+    const tiers = ("PerPR" in raw ? raw.PerPR ?? {} : raw) as Record<
+      string,
+      unknown
+    >;
+
     const entries: CrcrRepoEntry[] = [];
     const seenRepos = new Set<string>();
 
     for (const level of ["L1", "L2", "L3", "L4"] as AllowlistLevel[]) {
       if (level === "L3") {
-        const l3Raw = raw[level];
+        const l3Raw = tiers[level];
         // L3 is a device mapping: { device: { repo: [oncalls] } }
         if (l3Raw === undefined || l3Raw === null) continue;
         if (typeof l3Raw !== "object" || Array.isArray(l3Raw)) {
@@ -253,7 +280,7 @@ export class CrcrAllowlist {
           }
         }
       } else {
-        const rawEntries = raw[level];
+        const rawEntries = tiers[level];
         if (rawEntries === undefined || rawEntries === null) continue;
         if (!Array.isArray(rawEntries)) {
           throw new Error(
@@ -295,7 +322,18 @@ export class CrcrAllowlist {
       }
     }
 
-    return new CrcrAllowlist(entries);
+    if ("PerPR" in raw) {
+      return new CrcrAllowlist(
+        entries,
+        parseRoster(raw.Nightly),
+        parseRoster(raw.Release)
+      );
+    }
+    const l2Up = entries.filter((entry) => entry.level !== "L1");
+    const [nightly, release] = (["nightly", "release"] as const).map((event) =>
+      filterCrcrEntriesByEvent(l2Up, event).map((entry) => entry.repo)
+    );
+    return new CrcrAllowlist(entries, nightly, release);
   }
 }
 

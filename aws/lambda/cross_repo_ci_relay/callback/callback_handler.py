@@ -6,7 +6,7 @@ import time
 import utils.redis_helper as redis_helper
 from redis.exceptions import RedisError
 from utils import demotion, gh_helper, release_tag
-from utils.allowlist import AllowlistLevel, AllowlistMap, CrcrEvent, load_allowlist
+from utils.allowlist import AllowlistLevel, AllowlistMap, load_allowlist
 from utils.config import RelayConfig
 from utils.hud import forward_to_hud
 from utils.misc import (
@@ -56,7 +56,7 @@ def _sanitize_triage_verdict(body: dict, verified_repo: str) -> None:
 
 def _build_trusted(
     verified_repo: str,
-    repo_level: AllowlistLevel,
+    repo_level: AllowlistLevel | None,
     ci_metrics: dict | None = None,
 ) -> dict:
     """Build the trusted payload block forwarded to HUD."""
@@ -65,7 +65,7 @@ def _build_trusted(
     return {
         "ci_metrics": ci_metrics,
         "verified_repo": verified_repo,
-        "downstream_repo_level": repo_level.value,
+        "downstream_repo_level": repo_level.value if repo_level else "",
     }
 
 
@@ -84,19 +84,32 @@ def _safe_delta(
 
 
 def _verify_access(
-    config: RelayConfig, verified_repo: str
-) -> tuple[AllowlistMap, AllowlistLevel] | None:
-    """Return (AllowlistMap, repo_level) when ``verified_repo`` is L2+, else None.
+    config: RelayConfig, verified_repo: str, event_type: str
+) -> tuple[AllowlistMap, AllowlistLevel | None] | None:
+    """Return (AllowlistMap, repo_level) when ``verified_repo`` may report
+    ``event_type``, else None. ``repo_level`` is None for a repo in no PerPR tier.
 
     Raises HTTPException(429) if the per-repo rate limit is exceeded.
     A ``None`` return signals the caller to silently ignore the request.
     """
     allowlist = load_allowlist(config)
     repo_level = allowlist.get_repo_level(verified_repo)
-    if repo_level is None or repo_level.value < AllowlistLevel.L2.value:
+    per_pr = repo_level is not None and repo_level.value >= AllowlistLevel.L2.value
+    nightly = verified_repo in allowlist.get_nightly_repos()
+    release = verified_repo in allowlist.get_release_repos()
+    if event_type == _RELEASE_EVENT_TYPE:
+        allowed = release
+    elif event_type in _NIGHTLY_EVENT_TYPES:
+        allowed = nightly
+    elif event_type == _LATE_REPORT_EVENT_TYPE:
+        allowed = per_pr or nightly or release
+    else:
+        allowed = per_pr
+    if not allowed:
         logger.info(
-            "verified_repo %s is not configured for L2+ features, ignoring result",
+            "verified_repo %s is not allowlisted for %r, ignoring result",
             verified_repo,
+            event_type,
         )
         return None
     if not check_rate_limit(config, verified_repo):
@@ -330,7 +343,7 @@ def _handle_nightly_callback(
     config: RelayConfig,
     body: dict,
     verified_repo: str,
-    repo_level: AllowlistLevel,
+    repo_level: AllowlistLevel | None,
     release: dict[str, str] | None = None,
 ) -> dict:
     """Handle a nightly/periodic self-report callback.
@@ -420,7 +433,7 @@ def _handle_release_callback(
     config: RelayConfig,
     body: dict,
     verified_repo: str,
-    repo_level: AllowlistLevel,
+    repo_level: AllowlistLevel | None,
 ) -> dict:
     """Handle a self-report of a run against a release candidate (or the release).
 
@@ -492,7 +505,7 @@ def _handle_late_report(
     config: RelayConfig,
     body: dict,
     verified_repo: str,
-    repo_level: AllowlistLevel,
+    repo_level: AllowlistLevel | None,
 ) -> dict:
     """Add triage verdicts to rows that were reported earlier (a late report).
 
@@ -581,7 +594,8 @@ def handle(config: RelayConfig, body: dict, verified_repo: str) -> dict:
     - Duplicate callbacks are handled gracefully
     - State transitions follow valid lifecycle paths
     """
-    result = _verify_access(config, verified_repo)
+    event_type = body.get("event_type", "")
+    result = _verify_access(config, verified_repo, event_type)
     if result is None:
         return {"ok": True, "status": "ignored"}
     allowlist, repo_level = result
@@ -591,18 +605,9 @@ def handle(config: RelayConfig, body: dict, verified_repo: str) -> dict:
     # never grants additional capability (no check runs, no Redis writes, no
     # state machine bypass for PR events).  HUD treats nightly rows as
     # informational, attributed to the OIDC-verified repo.
-    event_type = body.get("event_type", "")
     if event_type == _LATE_REPORT_EVENT_TYPE:
         return _handle_late_report(config, body, verified_repo, repo_level)
     if event_type == _RELEASE_EVENT_TYPE:
-        # Opt-in: release runs show on the release views of the repos that asked for
-        # them (``events: [release]`` in the allowlist), so no other repo adds rows.
-        if CrcrEvent.RELEASE not in allowlist.get_repo_events(verified_repo):
-            logger.info(
-                "verified_repo %s has not opted in to release runs, ignoring result",
-                verified_repo,
-            )
-            return {"ok": True, "status": "ignored"}
         return _handle_release_callback(config, body, verified_repo, repo_level)
     if event_type in _NIGHTLY_EVENT_TYPES:
         return _handle_nightly_callback(config, body, verified_repo, repo_level)

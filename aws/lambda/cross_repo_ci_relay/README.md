@@ -14,19 +14,26 @@ Those downstream targets are defined through an allowlist file which is pointed 
 
 
 ```yaml
-L1:
-  - org1/repo1
-  - org2/repo2
-L2:
+PerPR:                # per-PR tiers
+  L1:
+    - org1/repo1
+    - org2/repo2
+  L2:
+    - org3/repo3
+  L3:
+    device1:
+      org41/device1-repo: [oncall1, oncall2]
+    device2:
+      org42/device2-repo: [oncall3]
+  L4:
+    - org5/repo5: oncall1, oncall2
+Nightly:              # flat list, no levels
   - org3/repo3
-L3:
-  device1:
-    org41/device1-repo: [oncall1, oncall2]
-  device2:
-    org42/device2-repo: [oncall3]
-L4:
-  - org5/repo5: oncall1, oncall2
+Release:              # flat list, no levels
+  - org3/repo3
 ```
+
+The tiers apply to PR events only. `Nightly` lists the repos whose nightly/periodic reports are accepted; `Release` lists the repos that are sent release candidates and whose release reports are accepted. A repo can be in a tier, a list, or both.
 
 All levels (L1–L4) are dispatched to. Dispatch targets are the union of all repositories across every level.
 
@@ -52,7 +59,7 @@ The dispatch/HUD-reporting path (L1/L2) is covered below; the upstream check run
 
 ## Reporting Results from Downstream CI
 
-L2+ downstream repositories can report the status of their CI workflows back to the relay server using the [`cross-repo-ci-relay-callback`](../../../.github/actions/cross-repo-ci-relay-callback/action.yml) composite action.
+L2+ downstream repositories, and those on `Nightly` or `Release`, can report the status of their CI workflows back to the relay server using the [`cross-repo-ci-relay-callback`](../../../.github/actions/cross-repo-ci-relay-callback/action.yml) composite action.
 
 ### Security and the Relay/HUD boundary
 
@@ -60,7 +67,7 @@ The callback endpoint validates incoming callbacks and forwards them to HUD for 
 
 #### Relay's responsibilities:
 
-- **Identity**: the `Authorization: Bearer <oidc-token>` header is verified against GitHub's JWKS.  The OIDC `repository` claim is a trusted identity for the caller and is used for the L2+ allowlist check. Relay forwards this trusted value to HUD as a top-level `verified_repo` field; HUD should prefer it over anything self-reported in `callback_payload`.
+- **Identity**: the `Authorization: Bearer <oidc-token>` header is verified against GitHub's JWKS.  The OIDC `repository` claim is a trusted identity for the caller and is used for the allowlist check. Relay forwards this trusted value to HUD as a top-level `verified_repo` field; HUD should prefer it over anything self-reported in `callback_payload`.
   - Non-GitHub issuers (currently Buildkite) have no `repository` claim, so the relay resolves one from the immutable `organization_id`/`pipeline_id` pair using the mappings in [`config/ci_providers.yml`](config/ci_providers.yml). That file is fetched at runtime from `CI_PROVIDERS_URL` (a GitHub blob URL) and cached in Redis for `ALLOWLIST_TTL_SECONDS`, so registering a new pipeline is a config change rather than a redeployment. `CI_PROVIDERS_URL` defaults to the copy on `pytorch/test-infra` `main`; point it elsewhere to test a mapping before landing it. An unresolvable pipeline gets a `403`.
 - **Repo level**: Relay determines the downstream repository's allowlist level (L1–L4) and forwards it to HUD as `downstream_repo_level`. This authoritative level information is determined once by the relay, ensuring HUD doesn't need to recompute it and avoiding synchronization/timing issues if tiering information becomes dynamic.
 - **Schema validation**: Relay validates that required fields (`delivery_id` and `workflow.status`) are present in the callback body.  Missing fields result in a `400` error to signal contract violations to the caller.  HUD receives validated data and does not need to perform schema checks.
@@ -155,7 +162,7 @@ Trust boundaries inside `untrusted.callback_payload`:
 
 A row is written by the callback that finalizes it (`completed`) and is then write-once, so a verdict that only exists later cannot ride on that callback. An agent summary that runs hours after the build is the typical case. When the verdict does exist at report time, send it in the callback (`workflow.triage_verdict`) and skip this.
 
-A **late report** is a callback with `event_type: "late-report"`, sent to the same endpoint as any other, with the same OIDC authentication, allowlist (L2+) and rate limit. One request carries the verdicts of **several jobs**, since one triage usually explains many failures. HUD fills in a verdict **only** on a row that already exists, is finished, and has none: it never creates a row and never changes the reported result. It works for PR rows and nightly/periodic rows alike. For a PR row the verdict reaches the HUD only: the upstream check run and comment were written when the job completed and are not redone.
+A **late report** is a callback with `event_type: "late-report"`, sent to the same endpoint as any other, with the same OIDC authentication, allowlist (L2+, `Nightly` or `Release`) and rate limit. One request carries the verdicts of **several jobs**, since one triage usually explains many failures. HUD fills in a verdict **only** on a row that already exists, is finished, and has none: it never creates a row and never changes the reported result. It works for PR rows and nightly/periodic rows alike. For a PR row the verdict reaches the HUD only: the upstream check run and comment were written when the job completed and are not redone.
 
 In the action the reports go in the `triage-verdict-list` input: a JSON array with one element per job, or `@path` to a file holding one (an environment value is capped at about 128 KB). For example, `verdicts.json`:
 
@@ -221,7 +228,7 @@ All three attacks are **scoped to the attacker's own OIDC-authenticated repo ide
 
 ### Prerequisites
 
-- The downstream repository must be listed at level **L2 or higher** in the allowlist.
+- The downstream repository must be in the allowlist: at level **L2 or higher** for PR runs, on `Nightly` for nightly/periodic runs, on `Release` for release runs.
 - The **calling job** must declare `permissions: id-token: write` so that the action can mint a GitHub OIDC token for authentication.
 - The upstream check run is named after the calling job. By default it uses `github.job` (the job's workflow-file key), which is fine for a normal single job. A **matrix** job shares one `github.job` across all legs, so pass the `job-name` input with the matrix values (e.g. `job-name: build-${{ matrix.config }}`) to give each leg its own check run; otherwise the legs collide on the same name.
 - Each downstream **job** that should surface as its own upstream check run must invoke the action itself (one `in_progress`, one `completed`), so multi-job / matrix workflows report per job with no extra configuration.
@@ -261,11 +268,10 @@ jobs:
 
 A downstream repo can run its CI against the newest PyTorch **release candidate** (RC) and report the result, so it shows on the release views of HUD (`/release/<version>/crcr`). The upstream asks for the run; the downstream reports it like a nightly, in one `completed` callback.
 
-1. **Opt in.** The repo is listed at L2 or higher and lists `release` in its `events` in the allowlist (`.github/allowlist.yml` in pytorch/pytorch). `release` is not in the default events, so a repo that does not list it is sent no run, and its release callbacks are ignored.
+1. **Opt in.** The repo is on the `Release` list in the allowlist (`.github/allowlist.yml` in pytorch/pytorch); no tier is needed. A repo that is not listed is sent no run, and its release callbacks are ignored.
    ```yaml
-   L2:
-     - org/repo:
-         events: [pull_request, nightly, release]
+   Release:
+     - org/repo
    ```
 2. **The upstream asks for a run.** The [`crcr-release-dispatch`](../../../.github/workflows/crcr-release-dispatch.yml) workflow of this repo takes the newest `vX.Y.Z-rcN` tag of the release in flight, waits until its binary builds have all succeeded (a failed build sends nothing, since the test index may still hold the previous candidate), and sends the tag to the relay. The relay checks the tag on the upstream repo and sends each repo from step 1 a `repository_dispatch` of type `release`. Nothing is stored: no dispatch record, no state machine. A candidate is sent again each day until the next one is tagged, because the test index is updated hourly and may not hold it yet (step 3 checks the installed wheel).
 3. **The downstream runs and reports.** It installs the candidate from the index in the dispatch, runs its CI and reports with `event-type: release`, naming both the build and its tag:

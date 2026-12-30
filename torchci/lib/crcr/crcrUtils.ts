@@ -206,7 +206,8 @@ export function extractDynamoRecord(
     status: wf.status,
     downstream_repo: trusted.verified_repo,
     upstream_repo: upstreamRepo,
-    pr_number: prNumber,
+    // A nightly/release run belongs to no PR, whatever its payload says.
+    pr_number: isNightly ? 0 : prNumber,
     pytorch_head_sha: headSha || cb.payload?.head_sha || cb.delivery_id || "",
     delivery_id: cb.delivery_id,
     workflow_run_url: wf.url ?? "",

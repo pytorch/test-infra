@@ -62,6 +62,25 @@ class TestParseAllowlist(TestCase):
             ],
         )
 
+    def test_per_pr_layout_lists_the_release_roster(self):
+        text = """
+PerPR:
+  L3:
+    npu:
+      Ascend/pytorch: [a, b]
+Release:
+  - Ascend/pytorch
+  - Org/Release-Only
+  - org/release-only  # listed twice
+"""
+        self.assertEqual(
+            scan.parse_allowlist(text),
+            [
+                scan.Backend("Ascend/pytorch", "L3", "a, b"),
+                scan.Backend("org/release-only", None, None),
+            ],
+        )
+
 
 class TestRepoResult(TestCase):
     def test_no_rows_is_no_result(self):

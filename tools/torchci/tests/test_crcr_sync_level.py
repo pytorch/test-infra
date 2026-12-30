@@ -71,6 +71,13 @@ L3:
         self.assertIn("  npu:\n    Other/npu: [bob]\n", new_text)
         self.assertIn("  - Ascend/pytorch\n", new_text)
 
+    def test_demotes_within_per_pr_and_leaves_the_rosters(self):
+        text = "PerPR:\n  L2:\n    - a/one\n  L3:\n    npu:\n      a/b: [x]\nNightly:\n  - a/b\n"
+        self.assertEqual(
+            demote_in_allowlist(text, "a/b"),
+            "PerPR:\n  L2:\n    - a/one\n    - a/b\n  L3:\nNightly:\n  - a/b\n",
+        )
+
     def test_rejects_a_repo_that_is_not_at_l3(self):
         with self.assertRaises(AllowlistEditError):
             demote_in_allowlist(ALLOWLIST, "a/one")
