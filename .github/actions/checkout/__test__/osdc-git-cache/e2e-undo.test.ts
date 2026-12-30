@@ -163,7 +163,8 @@ describeOnLinux('recovery', () => {
 
   it('leaves nothing of failed attempts, and what is not its own', async () => {
     const shallow = {commit: project.commit, fetchDepth: 1, filter: undefined}
-    const full = {commit, clean: false, submodules: false, filter: 'tree:0'}
+    // Not tree:0: git 2.56.1 aborts when that follows an unfiltered shallow fetch.
+    const full = {commit, clean: false, submodules: false, filter: 'blob:none'}
     const work = async (name: string): Promise<void> => {
       const repositoryPath = directory(name)
       await world.checkout({...shallow, repositoryPath, submodules: false})
