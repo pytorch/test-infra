@@ -3,6 +3,7 @@
 # `run.sh digest` posts the digest now; `run.sh act [<release>:<step> ...]` prepares the artifacts of the ready steps now.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export RELWATCH_TOOLS="$HERE"
 export RELWATCH_HOME="${RELWATCH_HOME:-$HOME/.release-watcher}"
 mkdir -p "$RELWATCH_HOME" && cd "$RELWATCH_HOME" || exit 1
 # shellcheck source=/dev/null

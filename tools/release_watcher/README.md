@@ -36,6 +36,7 @@ changed since the portal's refresh.
 | `act.py` | Drafts, and with `AUTO_PUBLISH=1` opens, the artifacts of the ready steps. |
 | `live.py` | Runs the collectors in `tools/analytics` locally and writes `live.json`. |
 | `gh_context.sh` | The failed runs and jobs of the newest nightly, given to the diagnosis. |
+| `slack_post.sh` | Posts a message file to Slack through an incoming webhook or a bot token; for `NOTIFY_CMD`. |
 
 State, logs and the blobless pytorch clone that `github_analyze.py` needs are kept in
 `$RELWATCH_HOME` (default `~/.release-watcher`).
