@@ -118,13 +118,16 @@ def gather(version: str, step: dict, release: dict, workdir: Path) -> list[str]:
 
 def draft(version: str, step: dict, workdir: Path, files: list[str]) -> dict:
     (workdir / "result.json").unlink(missing_ok=True)
+    branch = json.loads((workdir / "release.json").read_text())["branch"]
     prompt = (
         f"Use the release-artifacts agent to prepare the artifact of step {step['id']}"
         f" ({step['name']}) of PyTorch {version}.\n"
         "GitHub and dev-discuss may be unreachable from this session, so their data was"
         f" fetched into {workdir}: {', '.join(files)}. release.json is the release portal's"
-        " view of the release; announcements.json lists the Release Announcements posts of"
-        " dev-discuss, with the text of the ones about this release and the previous one;"
+        " view of the release, updated with the results of checks run since its last"
+        f" refresh: the release branch {branch} exists in pytorch/pytorch now;"
+        " announcements.json lists the Release Announcements posts of dev-discuss, with"
+        " the text of the ones about this release and the previous one;"
         " issues.json, when present, has the recent issues of this kind in pytorch/pytorch.\n"
         f"The release config is release/portal/config/releases/{version}.yml in this"
         " repository. Draft only: do not publish, post, push or comment.\n"
@@ -210,6 +213,7 @@ def main() -> int:
             "status": "done",
             "evidence": f"branch {release['branch']} exists in pytorch/pytorch",
         }
+        current = {**release, "phases": digest.split(release, observed)[0]}
         for step in digest.ready_steps(release, observed):
             key = f"{version}:{step['id']}"
             if step["id"] not in ACTIONS or (only and key not in only):
@@ -226,7 +230,7 @@ def main() -> int:
             workdir = HOME / "act" / f"{version}-{step['id']}"
             workdir.mkdir(parents=True, exist_ok=True)
             result = draft(
-                version, step, workdir, gather(version, step, release, workdir)
+                version, step, workdir, gather(version, step, current, workdir)
             )
             label = f"*{version}* `{step['id']}` {step['name']}"
             entry = {
