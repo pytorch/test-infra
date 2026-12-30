@@ -26,7 +26,7 @@ Two files switch it on: `config.json` and `ca.pem` in `/etc/osdc-git-cache/v1/`,
 | Submodules | `https://github.com/<owner>/<repo>`, any pin, also when the root itself came from GitHub | other URLs, `submodule.active` set, an update strategy other than `checkout`, a `.gitmodules` over 1 MiB |
 | Modes | any depth, filter and sparse checkout | `ssh-key`, `lfs`, the REST API fallback |
 
-Only this action's own commands use the cache: the fetch, the objects a filtered checkout reads later, and the submodules. A `git fetch`, `git push` or lazy read in a later step goes to GitHub, because the remotes keep their GitHub URLs. A submodule from the cache has its commit and history, but no remote branches or tags until something fetches them. With a `fetch-depth` or `shallow = true`, a later `git fetch` in it gets all branches, where one cloned from GitHub follows only the default branch.
+Only this action's own commands use the cache: the fetch, the objects a filtered checkout reads later, and the submodules. A `git fetch`, `git push` or lazy read in a later step goes to GitHub, because the remotes keep their GitHub URLs. A submodule from the cache has its commit and history, but no remote branches or tags until something fetches them. With a `fetch-depth`, a later `git fetch` in it gets all branches, where one cloned from GitHub follows only the default branch. One marked `shallow = true` in `.gitmodules` comes with its whole history, unless there is a `fetch-depth`.
 
 ## What it does
 
@@ -42,7 +42,7 @@ A failed command is undone (refs, index, shallow boundary, configuration, packs)
 
 | Limit | |
 |---|---|
-| A lookup | 2.5 s; a replica that fails is asked last from then on, and failed lookups cost at most 5 s per checkout |
+| A lookup | 2.5 s; a replica that fails is asked last from then on. Failed lookups cost at most 5 s per checkout, and 2.5 s more for each replica that had answered before |
 | A connection for git | 10 s |
 | A transfer without a byte | 60 s |
 | One git command from the cache | 600 s; a replica that takes 10 s or more to fail is not used again in that checkout |
@@ -84,7 +84,7 @@ Every mounted checkout of a root repository ends with one log line, `OSDC_GIT_CA
 | Key | |
 |---|---|
 | `repository`, `commit`, `control`, `outcome` | `control` is `normal`, `direct` or `mixed`; `outcome` is `success` or `failure`; `commit` is `null` for a ref without a pinned commit |
-| `path.root`, `path.dependency` | where git got objects from: `cache`, `direct`, `mixed`, or `none` when nothing had to be transferred |
+| `path.root`, `path.dependency` | where git got objects from: `cache`, `direct`, `mixed`, or `none` when nothing had to be transferred; `null` when that could not be measured |
 | `git.<root or dependency>.<cache or direct>` | `commands`, `failed`, `requests`, `headerBytes`, `bodyBytes`, `statuses` (HTTP 400 and up). Failed attempts, retries and later reads of a filtered checkout are included |
 | `lookups` | answers by status, `failed`, `responseBytes`, `askingMs`, and `waitingMs` for commits still being fetched |
 | `fallbacks.<root or dependency>` | how often something went to GitHub, by reason: `control`, `unsupported`, `conflicting_config`, `miss`, `busy`, `pending_budget`, `stale_main`, `unreachable`, `gone`, `withdrawn`, `timeout`, `git_error`, `wrong_output` |

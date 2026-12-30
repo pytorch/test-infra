@@ -7,27 +7,27 @@ import * as os from 'os'
 import * as path from 'path'
 import {performance} from 'perf_hooks'
 import {
+  areDependencies,
   contractVersion,
   FallbackReason,
   handlePattern,
   hasExactKeys,
-  hasUniqueNames,
   ICacheConfig,
   IDependencyEntry,
   IHit,
   ILookupReply,
-  IMainObservation,
   isInteger,
-  isRepoEntry,
+  isMain,
   LookupStatus,
   matches,
-  oidPattern,
   Profile
 } from './types'
 
 const lookupTimeoutMs = 2500
 const maxReplyBytes = 4 * 1024 * 1024
 const pendingBudgetMs = 15000
+/** Kept of the budget for asking a last time after the last wait. */
+const lastRoundMs = 500
 const failedBudgetMs = 5000
 const replyKeys = [
   ...['version', 'repoId', 'oid', 'profile', 'status', 'generation', 'main'],
@@ -122,9 +122,10 @@ export class LookupClient {
   async find(request: ILookupRequest): Promise<LookupResult> {
     const {clock, ledger} = this
     const savedLedger = JSON.stringify(ledger)
-    const budgetMs = pendingBudgetMs - ledger.pendingMs
-    let pendingSince = Infinity
+    const unspentMs = pendingBudgetMs - ledger.pendingMs
     // Without a budget to begin with, there is one round and it is not cut.
+    const budgetMs = request.wait && unspentMs > lastRoundMs ? unspentMs : 0
+    let pendingSince = Infinity
     const leftMs = (): number =>
       budgetMs ? pendingSince + budgetMs - clock.now() : Infinity
     try {
@@ -151,9 +152,9 @@ export class LookupClient {
           }
         }
         const jitteredMs = retryAfterMs * (0.85 + 0.3 * clock.random())
-        const waitMs = Math.min(Math.max(jitteredMs, 100), 3000)
-        const mayWait = request.wait && budgetMs && pending.length
-        if (!mayWait || waitMs >= leftMs()) {
+        const restMs = leftMs() - lastRoundMs
+        const waitMs = Math.min(Math.max(jitteredMs, 100), 3000, restMs)
+        if (!budgetMs || !pending.length || waitMs <= 0) {
           if (leftMs() < 1) {
             seen.add('pending_budget')
           }
@@ -202,7 +203,8 @@ export class LookupClient {
     const {ledger, totals} = this
     const answered = ledger.answered.includes(replica)
     const failedLeftMs = answered ? Infinity : failedBudgetMs - ledger.failedMs
-    const timeoutMs = Math.ceil(Math.min(lookupTimeoutMs, leftMs, failedLeftMs))
+    const allowedMs = Math.min(lookupTimeoutMs, failedLeftMs)
+    const timeoutMs = Math.ceil(Math.min(allowedMs, leftMs))
     if (timeoutMs <= 0) {
       return undefined
     }
@@ -220,12 +222,16 @@ export class LookupClient {
       core.debug(`Git cache ${replica} answered a lookup: ${reply.status}`)
       return reply
     } catch (error) {
+      core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`)
+      if (leftMs < allowedMs) {
+        // It had less time than a replica may take.
+        return undefined
+      }
       const failedMs = ledger.failedMs + this.clock.now() - started
       ledger.failed = [...others, replica]
       ledger.answered = ledger.answered.filter(name => name !== replica)
       ledger.failedMs = Math.min(Math.ceil(failedMs), failedBudgetMs)
       totals.failed++
-      core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`)
       return undefined
     } finally {
       totals.askingMs += this.clock.now() - started
@@ -372,29 +378,4 @@ function isReply(
 
 function includes(allowed: unknown[], value: unknown): boolean {
   return allowed.includes(value)
-}
-
-function isMain(value: unknown): value is IMainObservation {
-  return (
-    hasExactKeys(value, ['oid', 'observedAt', 'refresh']) &&
-    matches(value.oid, oidPattern) &&
-    isInteger(value.observedAt, 1) &&
-    includes(['fresh', 'transient', 'backoff'], value.refresh)
-  )
-}
-
-function isDependency(value: unknown): value is IDependencyEntry {
-  const pins = (value as IDependencyEntry | null)?.pins
-  return (
-    isRepoEntry(value, ['pins']) &&
-    Array.isArray(pins) &&
-    pins.every(pin => matches(pin, oidPattern)) &&
-    new Set(pins).size === pins.length
-  )
-}
-
-function areDependencies(value: unknown): value is IDependencyEntry[] {
-  return (
-    Array.isArray(value) && value.every(isDependency) && hasUniqueNames(value)
-  )
 }

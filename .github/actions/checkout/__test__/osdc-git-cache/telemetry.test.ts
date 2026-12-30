@@ -153,11 +153,19 @@ describe('Telemetry', () => {
     })
   })
 
-  it.each<[string, [Source, TrafficCounter, boolean][], string]>([
+  it.each<[string, [Source, TrafficCounter, boolean][], string | null]>([
     ['nothing', [], 'none'],
     ['local commands', [['direct', counterOf(), true]], 'none'],
     ['one source', [['direct', counterOf(...request), true]], 'direct'],
-    ['an unknown', [['direct', counterOf('garbage'), true]], 'direct'],
+    ['an unknown', [['direct', counterOf('garbage'), true]], null],
+    [
+      'one source, partly unknown',
+      [
+        ['direct', counterOf(...request), true],
+        ['direct', counterOf('garbage'), true]
+      ],
+      'direct'
+    ],
     [
       'the cache and local commands',
       [
@@ -181,7 +189,7 @@ describe('Telemetry', () => {
         ['cache', counterOf(...request), true],
         ['direct', counterOf('garbage'), true]
       ],
-      'mixed'
+      null
     ]
   ])('names the path of %s', (_, commands, expected) => {
     const telemetry = new Telemetry(checkout)

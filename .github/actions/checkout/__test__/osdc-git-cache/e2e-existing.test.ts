@@ -91,7 +91,6 @@ describeOnLinux('a checkout that the cache can serve in part', () => {
       lib: {url: libUrl, oid},
       none: {url: `${libUrl}\n\tupdate = none`, oid},
       relative: {url: '../../fixtures/lib.git', oid},
-      shallow: {url: `${libUrl}\n\tshallow = 1k`, oid},
       stranger: {
         url: 'https://github.com/fixtures/stranger',
         oid: await stranger.commit({a: '1'})
@@ -169,6 +168,41 @@ describeOnLinux('a second call of the action', () => {
       await fsck(world.workspace)
     }
   )
+
+  it('writes only into the workspace, wherever a submodule says it is', async () => {
+    const {commit} = project
+    await world.checkout({commit})
+    const state = await checkoutState(world.workspace)
+    const outside = path.join(world.root, 'outside')
+    fs.mkdirSync(outside)
+    fs.writeFileSync(path.join(outside, 'source.c'), 'not ours\n')
+    const directory = path.join(world.workspace, 'third_party/lib')
+    fs.writeFileSync(path.join(directory, 'source.c'), 'changed\n')
+    await world.git(['config', 'core.worktree', outside], directory)
+    await world.checkout({commit})
+    expect(fs.readdirSync(outside)).toEqual(['source.c'])
+    const file = path.join(outside, 'source.c')
+    expect(fs.readFileSync(file, 'utf8')).toBe('not ours\n')
+    expect(await checkoutState(world.workspace)).toEqual(state)
+  })
+
+  it('leaves to git a submodule that does not stay at its pin', async () => {
+    const {commit} = project
+    world.github.goOnline()
+    await world.checkout({commit})
+    const modules = path.join(world.workspace, '.git/modules/third_party')
+    const once = path.join(world.root, 'moved')
+    afterCheckout(
+      path.join(modules, 'lib'),
+      `[ -e '${once}' ] || { touch '${once}'; git update-ref --no-deref HEAD HEAD~1; }`
+    )
+    await world.checkout({commit})
+    expect(fs.existsSync(once)).toBe(true)
+    expect(updates()).toEqual([expect.stringContaining('--recursive')])
+    const directory = path.join(world.workspace, 'third_party/lib')
+    const head = await world.git(['rev-parse', 'HEAD'], directory)
+    expect(head.trim()).toBe(pinOf(lib))
+  })
 
   it('reads no file that a sparse checkout leaves out', async () => {
     const root = await world.repository(pytorch)

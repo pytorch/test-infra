@@ -121,10 +121,10 @@ export class Telemetry {
     root: {cache: newTotals(), direct: newTotals()},
     dependency: {cache: newTotals(), direct: newTotals()}
   }
-  /** The sources of successful commands that had traffic, or may have had. */
-  private readonly used: Record<Scope, Set<Source>> = {
-    root: new Set(),
-    dependency: new Set()
+  /** Sources of successful commands: whether they had traffic, if known. */
+  private readonly used: Record<Scope, Map<Source, boolean>> = {
+    root: new Map(),
+    dependency: new Map()
   }
   private readonly fallbacks: Record<
     Scope,
@@ -155,7 +155,8 @@ export class Telemetry {
     totals.headerBytes = add(totals.headerBytes, headerBytes)
     totals.bodyBytes = add(totals.bodyBytes, bodyBytes)
     if (ok && requests !== 0) {
-      this.used[scope].add(source)
+      const isKnown = requests !== null || !!this.used[scope].get(source)
+      this.used[scope].set(source, isKnown)
     }
     for (const [status, count] of counter.statuses) {
       if (status >= 400) {
@@ -205,8 +206,13 @@ export class Telemetry {
     }
   }
 
-  private path(scope: Scope): Source | 'mixed' | 'none' {
-    const [source, another] = this.used[scope]
+  /** null when traffic that was not measured could change the answer. */
+  private path(scope: Scope): Source | 'mixed' | 'none' | null {
+    const used = this.used[scope]
+    if ([...used.values()].includes(false)) {
+      return null
+    }
+    const [source, another] = used.keys()
     return another ? 'mixed' : (source ?? 'none')
   }
 }

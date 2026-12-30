@@ -118,6 +118,18 @@ describeOnLinux('refs and modes', () => {
     expect(telemetry(world).path.root).toBe('cache')
   })
 
+  it('sparse checkout from GitHub, submodules from the cache', async () => {
+    await expectSameAsDirect(world, {
+      ...{commit: project.commit, filter: undefined},
+      ...{sparseCheckout: ['/torch/deep/'], sparseCheckoutConeMode: false},
+      env: {OSDC_GIT_CACHE_CONTROL: 'mixed'}
+    })
+    const {path: found, git} = telemetry(world)
+    expect(found).toEqual({root: 'direct', dependency: 'cache'})
+    const seen = world.github.seen(undefined, pytorch)
+    expect(git).toMatchObject({root: {direct: {requests: seen.length / 2}}})
+  })
+
   it('all branches from GitHub, submodules from the cache', async () => {
     await expectSameAsDirect(world, {
       ...{commit: project.commit, singleBranch: false}

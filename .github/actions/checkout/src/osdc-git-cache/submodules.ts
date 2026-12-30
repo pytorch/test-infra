@@ -15,9 +15,6 @@ import {IOrigin, Sources, UndoError, WrongOutputError} from './sources'
 import {IHit, findRepository} from './types'
 
 const maxModulesBytes = 1024 * 1024
-/** What git reads as a boolean, but for its rarer spellings. */
-const truePattern = /^(?:true|yes|on|-?[1-9]\d{0,8})$/i
-const falsePattern = /^(?:false|no|off|0)$/i
 
 interface ISubmodule {
   parent: string
@@ -28,8 +25,6 @@ interface ISubmodule {
   gitDirectory: string
   pin: string
   url: string
-  /** Whether .gitmodules wants a new clone to have no history. */
-  isShallow: boolean
 }
 
 interface IWalkOptions {
@@ -47,6 +42,8 @@ interface IWalkOptions {
  */
 export class SubmoduleWalk {
   private readonly git = this.sources.git
+  private readonly depth =
+    this.options.depth > 0 ? [`--depth=${this.options.depth}`] : []
 
   constructor(
     private readonly sources: Sources,
@@ -106,30 +103,30 @@ export class SubmoduleWalk {
     if (text.includes('\ufffd')) {
       throw new Error('.gitmodules is not UTF-8')
     }
-    const modules = parseModules(text)
-    if (!modules.size) {
+    const names = parseModules(text)
+    if (!names.size) {
       return []
     }
     const pattern = String.raw`^submodule\..*\.(url|update)$`
     const settings = new Map(
       readEntries(await read(['config', '-z', '--get-regexp', pattern], true))
     )
-    const clones = path.join(await gitDirectoryOf(this.git, parent), 'modules')
+    const modules = path.join(await gitDirectoryOf(this.git, parent), 'modules')
     const links = await read([
       ...['--literal-pathspecs', 'ls-files', '-s', '-z', '--'],
-      ...modules.keys()
+      ...names.keys()
     ])
     return [
       ...links.matchAll(/(?<=^|\0)160000 ([0-9a-f]{40}) 0\t([^\0]*)\0/g)
     ].map(([, pin, name]) => {
-      const {section, isShallow = false} = modules.get(name) ?? {}
+      const section = names.get(name)
       const url = settings.get(`submodule.${section}.url`)
       const strategy = settings.get(`submodule.${section}.update`)
       return section && url && (strategy ?? 'checkout') === 'checkout'
         ? {
-            ...{parent, path: name, pin, url, isShallow},
+            ...{parent, path: name, pin, url},
             directory: path.join(parent, name),
-            gitDirectory: path.join(clones, section)
+            gitDirectory: path.join(modules, section)
           }
         : undefined
     })
@@ -142,6 +139,9 @@ export class SubmoduleWalk {
     if (!(await this.reset(submodule)) && !(await this.checkOut(submodule))) {
       return false
     }
+    if ((await headOf(this.git, submodule.directory)) !== submodule.pin) {
+      return false
+    }
     return !this.options.recursive || (await this.walk(submodule.directory))
   }
 
@@ -149,25 +149,21 @@ export class SubmoduleWalk {
    * Whether the submodule was at its pin, and has its index and files as there
    * now, with nothing but what is here.
    */
-  private async reset({
-    directory,
-    path: name,
-    pin
-  }: ISubmodule): Promise<boolean> {
-    if ((await headOf(this.git, directory)) !== pin) {
+  private async reset(submodule: ISubmodule): Promise<boolean> {
+    if ((await headOf(this.git, submodule.directory)) !== submodule.pin) {
       return false
     }
     try {
-      const checkout = ['checkout', '--quiet', '--force', pin]
-      await local(this.git, ['-C', directory, ...checkout])
+      await local(this.git, this.updateArgs(submodule, ['--no-fetch']))
       return true
     } catch (error) {
-      core.info(`${name} is not all here: ${(error as Error).message}`)
+      const {message} = error as Error
+      core.info(`${submodule.path} is not all here: ${message}`)
       return false
     }
   }
 
-  /** Whether the submodule is at its pin now. Fails when GitHub does. */
+  /** Whether the submodule was checked out. Fails when GitHub does. */
   private async checkOut(submodule: ISubmodule): Promise<boolean> {
     const {directory, gitDirectory} = submodule
     const content = await fs.promises.readdir(directory)
@@ -176,26 +172,27 @@ export class SubmoduleWalk {
       return false
     }
     if (!(await this.fetchCached(submodule, isNew))) {
-      await this.sources.direct('dependency', async () =>
-        this.updateOne(submodule, depthOptions(this.options.depth))
-      )
+      const args = this.updateArgs(submodule, this.depth)
+      await this.sources.direct('dependency', async () => {
+        await this.git.execGit(args)
+      })
     }
     return true
   }
 
-  private async updateOne(
+  private updateArgs(
     {parent, path: relative}: ISubmodule,
     options: string[]
-  ): Promise<void> {
+  ): string[] {
     const {filter} = this.options
-    await this.git.execGit([
+    return [
       ...['-C', parent, '--literal-pathspecs', '-c', 'protocol.version=2'],
       ...['-c', 'fetch.recurseSubmodules=no', '-c', 'submodule.recurse=false'],
       ...['submodule', 'update', '--init', '--force'],
       ...options,
       ...(filter ? [`--filter=${filter}`] : []),
       ...['--', relative]
-    ])
+    ]
   }
 
   private async fetchCached(
@@ -223,10 +220,10 @@ export class SubmoduleWalk {
       return false
     }
 
-    const isShallow = isNew && submodule.isShallow
-    const depth = depthOptions(options.depth || (isShallow ? 1 : 0))
-    // A depth implies a single branch, but views of submodules have none.
-    const branches = depth.length ? ['--no-single-branch'] : []
+    // A depth, asked for or recommended by .gitmodules, implies a single
+    // branch, but views of submodules have none.
+    const branches = ['--no-recommend-shallow', '--no-single-branch']
+    const update = this.updateArgs(submodule, [...this.depth, ...branches])
     let before: RepositorySnapshot | undefined
     const work = async (hit: IHit): Promise<void> => {
       if (!isNew) {
@@ -235,12 +232,12 @@ export class SubmoduleWalk {
         if (!options.clean) {
           await git.execGit([
             ...['-C', directory, 'fetch', '--no-tags'],
-            ...['--no-recurse-submodules', ...depth, 'origin', pin]
+            ...['--no-recurse-submodules', ...this.depth, 'origin', pin]
           ])
           await sources.completeCommit(directory, pin)
         }
       }
-      await this.updateOne(submodule, [...depth, ...branches])
+      await git.execGit(update)
       if ((await headOf(git, directory)) !== pin) {
         throw new WrongOutputError(`${directory} is not at ${pin}`)
       }
@@ -263,10 +260,6 @@ function left(error: unknown): false {
   core.info(`Left to git submodule update: ${(error as Error).message}`)
   core.debug(`${(error as Error).stack}`)
   return false
-}
-
-function depthOptions(depth: number): string[] {
-  return depth > 0 ? [`--depth=${depth}`] : []
 }
 
 /**
@@ -294,40 +287,33 @@ async function makeDirectories(
   return true
 }
 
-/** The keys and values that `git config -z` prints. A key alone is true. */
+/** The keys and values that `git config -z` prints. */
 function readEntries(output: string): [string, string][] {
   return output
     .split('\0')
     .slice(0, -1)
     .map(entry => {
       const [key, ...value] = entry.split('\n')
-      return [key, value.length ? value.join('\n') : 'true']
+      return [key, value.join('\n')]
     })
 }
 
-interface IModule {
-  /** The submodule's name, or '' when git has to deal with it. */
-  section: string
-  isShallow: boolean
-}
-
 /**
- * The submodules by their paths, from the text of `.gitmodules`. git has to
- * deal with one whose name is not safe to use as a path, that has two paths or
- * URLs, or that is shallow in a way not understood here.
+ * The names of submodules by their paths, from the text of `.gitmodules`. ''
+ * when the name is not safe to use as a path, or when a path or a URL is given
+ * twice: git has to deal with those.
  */
-function parseModules(output: string): Map<string, IModule> {
+function parseModules(output: string): Map<string, string> {
   const names = new Map<string, string>()
   const seen = new Set<string>()
   const odd = new Set<string>()
-  const shallow = new Set<string>()
   for (const [key, value] of readEntries(output)) {
     const [, name, variable] = /^submodule\.([^]+)\.(\w+)$/.exec(key) ?? []
     if (!name) {
       continue
     }
     if (
-      (seen.has(key) && ['path', 'url', 'shallow'].includes(variable)) ||
+      (seen.has(key) && ['path', 'url'].includes(variable)) ||
       name.split('/').includes('..') ||
       path.isAbsolute(name)
     ) {
@@ -336,16 +322,9 @@ function parseModules(output: string): Map<string, IModule> {
     seen.add(key)
     if (variable === 'path') {
       names.set(value, names.has(value) ? '' : name)
-    } else if (variable === 'shallow' && truePattern.test(value)) {
-      shallow.add(name)
-    } else if (variable === 'shallow' && !falsePattern.test(value)) {
-      odd.add(name)
     }
   }
   return new Map(
-    [...names].map(([key, name]): [string, IModule] => [
-      key,
-      {section: odd.has(name) ? '' : name, isShallow: shallow.has(name)}
-    ])
+    [...names].map(([key, name]) => [key, odd.has(name) ? '' : name])
   )
 }

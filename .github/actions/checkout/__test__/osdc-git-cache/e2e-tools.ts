@@ -88,8 +88,8 @@ export async function replicasFor(
 /**
  * What must be equal wherever submodules came from. One from the cache lacks
  * the branches and tags of its upstream, and so the boundary of a shallow
- * clone of its default branch. A shallow one also fetches all branches later,
- * for the cache does not name the default one.
+ * clone of its default branch. With a depth, it also fetches all branches
+ * later, for the cache does not name the default one.
  */
 export function comparable(
   state: ICheckoutState,
@@ -105,9 +105,7 @@ export function comparable(
         ),
         shallow: repository.shallow.length ? ['(some)'] : [],
         config: repository.config.filter(
-          line =>
-            !line.startsWith('remote.origin.fetch=') ||
-            (fetchDepth === 0 && !repository.shallow.length)
+          line => fetchDepth === 0 || !line.startsWith('remote.origin.fetch=')
         )
       }
     }

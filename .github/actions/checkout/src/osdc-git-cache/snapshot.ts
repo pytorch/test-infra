@@ -32,7 +32,8 @@ export async function local(
     async (gitPath, allArgs, options) =>
       defaultExecutor(gitPath, allArgs, {
         ...options,
-        env: {...options.env, GIT_NO_LAZY_FETCH: '1'},
+        // Also stops the reads of missing objects, in every version of git.
+        env: {...options.env, GIT_ALLOW_PROTOCOL: 'none'},
         input: input === undefined ? undefined : Buffer.from(input)
       }),
     async () =>

@@ -94,8 +94,8 @@ export class GitCacheSession
       if (!this.isRootDirect) {
         await this.expect('HEAD', this.root.oid)
       }
-      if (hit && this.settings.submodules) {
-        await this.readModules()
+      if (this.settings.submodules) {
+        await this.readModules(!!hit)
       }
     })
   }
@@ -213,12 +213,12 @@ export class GitCacheSession
   }
 
   /** git submodule reads .gitmodules even when a sparse checkout leaves it out. */
-  private async readModules(): Promise<void> {
+  private async readModules(isRequired: boolean): Promise<void> {
     const list = ['ls-tree', 'HEAD', '--', '.gitmodules']
-    const entry = await local(this.git, list)
+    const entry = await local(this.git, list, {optional: !isRequired})
     const [, oid] = / blob ([0-9a-f]{40})\t/.exec(entry) ?? []
     if (oid) {
-      await this.git.execGit(['cat-file', '-s', oid], false, true)
+      await this.git.execGit(['cat-file', '-s', oid], !isRequired, true)
     }
   }
 

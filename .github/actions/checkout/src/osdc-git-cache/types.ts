@@ -175,3 +175,28 @@ export function findRepository<T extends IRepoEntry>(
     )
   )
 }
+
+export function isMain(value: unknown): value is IMainObservation {
+  return (
+    hasExactKeys(value, ['oid', 'observedAt', 'refresh']) &&
+    matches(value.oid, oidPattern) &&
+    isInteger(value.observedAt, 1) &&
+    matches(value.refresh, /^(?:fresh|transient|backoff)$/)
+  )
+}
+
+function isDependency(value: unknown): value is IDependencyEntry {
+  const pins = (value as IDependencyEntry | null)?.pins
+  return (
+    isRepoEntry(value, ['pins']) &&
+    Array.isArray(pins) &&
+    pins.every(pin => matches(pin, oidPattern)) &&
+    new Set(pins).size === pins.length
+  )
+}
+
+export function areDependencies(value: unknown): value is IDependencyEntry[] {
+  return (
+    Array.isArray(value) && value.every(isDependency) && hasUniqueNames(value)
+  )
+}

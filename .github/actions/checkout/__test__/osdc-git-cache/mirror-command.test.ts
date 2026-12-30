@@ -101,6 +101,7 @@ describe('with real git', () => {
     global = path.join(jobHome, '.gitconfig')
     fs.writeFileSync(global, '')
     await run('git', ['init', '--quiet', repository])
+    await run('git', ['remote', 'add', 'origin', url], {cwd: repository})
     git = await createCommandManager(repository, false, false)
     git.setEnvironmentVariable('HOME', jobHome)
     git.setEnvironmentVariable('GIT_CONFIG_SYSTEM', `${jobHome}/system`)
@@ -185,7 +186,6 @@ describe('with real git', () => {
     ['url.https://user:token@a.b/.insteadOf', 'git@github.com:', true],
     ['http.https://user:token@a.b/.proxy', 'x', true],
     ['url.git@github.com:.pushInsteadOf', github, true],
-    ['remote.origin.url', url, false],
     ['remote.origin.promisor', 'true', false],
     ['remote.origin.partialCloneFilter', 'blob:none', false],
     ['remote.fork.promisor', 'true', true],
@@ -220,7 +220,7 @@ describe('with real git', () => {
 
   const other = 'https://user:token@github.com/pytorch/pytorch'
   it.each<[string, string[], string | undefined]>([
-    ['no URL', [], undefined],
+    ['no URL', [], 'remote.url'],
     ['the URL', [url], undefined],
     ['another URL', [other], 'remote.url'],
     ['another URL first', [other, url], 'remote.url'],
@@ -228,6 +228,7 @@ describe('with real git', () => {
     ['the URL twice', [url, url], 'remote.url']
   ])('findConflictingConfig with %s in origin', async (_, urls, expected) => {
     const file = path.join(repository, '.git', 'config')
+    await config('--file', file, '--unset', 'remote.origin.url')
     for (const value of urls) {
       await config('--file', file, '--add', 'remote.origin.url', value)
     }
@@ -335,6 +336,18 @@ describe('with real git', () => {
         }
       }
       expect(await mirrorGit(['config', 'core.autocrlf'])).toBe('true\n')
+    })
+
+    it('asks no other remote of the repository', async () => {
+      const git = async (...args: string[]): Promise<string> =>
+        run('git', args, {cwd: repository})
+      await git('remote', 'add', 'other', `${hit.replica}/other.git`)
+      await git('config', 'fetch.all', 'true')
+      await mirrorGit([...options, 'fetch'])
+      expect(requests.length).toBeGreaterThan(0)
+      for (const request of requests) {
+        expect(request.path).toMatch(/^\/v1\/git\/pt\.git\//)
+      }
     })
 
     it('honours safe.directory of the job', async () => {

@@ -8,6 +8,7 @@ import {World} from './test-harness'
 import {
   comparable,
   describeOnLinux,
+  directState,
   expectIsolated,
   expectSameAsDirect,
   lib,
@@ -167,17 +168,8 @@ describeOnLinux('submodules', () => {
     expect(files).not.toHaveProperty(['none/source.c'])
   })
 
-  it('shallow in .gitmodules, true and false', async () => {
-    const counts = {
-      'shallow = true': 1,
-      'shallow = Yes': 1,
-      'shallow = 2': 1,
-      shallow: 1,
-      'shallow = false': 2,
-      'shallow = OFF': 2,
-      'shallow = 0': 2
-    }
-    const settings = Object.keys(counts)
+  it('shallow in .gitmodules: with all of the history', async () => {
+    const settings = ['shallow = true', 'shallow = 1k', 'shallow', 'shallow =']
     const modules = settings.map((more, i) =>
       gitmodules([`m${i}`], {more: `\t${more}\n`})
     )
@@ -188,17 +180,17 @@ describeOnLinux('submodules', () => {
       )
     )
     world.github.goOffline()
-    await expectSameAsDirect(world, {commit})
+    await world.checkout({commit, repositoryPath: directory('cached')})
     expect(telemetry(world)).toMatchObject({
       path: {root: 'cache', dependency: 'cache'},
       fallbacks: {dependency: {}}
     })
-    const found: Record<string, number> = {}
-    for (const [i, setting] of settings.entries()) {
+    for (const i of settings.keys()) {
       const count = ['rev-list', '--count', 'HEAD']
-      found[setting] = Number(await world.git(count, directory(`cached/m${i}`)))
+      expect(await world.git(count, directory(`cached/m${i}`))).toBe('2\n')
     }
-    expect(found).toEqual(counts)
+    const {files} = await checkoutState(directory('cached'))
+    expect(files).toEqual((await directState(world, {commit})).files)
   })
 
   it('a .gitmodules without a submodule', async () => {

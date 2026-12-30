@@ -154,6 +154,7 @@ export function mirrorOptions(
     'credential.helper=',
     'core.askPass=',
     'protocol.version=2',
+    'fetch.all=false',
     'fetch.recurseSubmodules=no',
     'submodule.recurse=false',
     'gc.auto=0',
@@ -221,13 +222,12 @@ export async function findConflictingConfig(
       ...((await readSettings(git, ['--worktree'], repository)) ?? [])
     )
   }
-  // git fetches from the first of several URLs.
+  const names = settings.find(isConflicting)?.key.split('.')
+  if (names) {
+    return `${names[0]}.${names[names.length - 1]}`
+  }
   const urls = settings.filter(({key}) => key === 'remote.origin.url')
-  const conflict =
-    settings.find(isConflicting) ??
-    urls.find(({value}, index) => index > 0 || value !== url)
-  const names = conflict?.key.split('.')
-  return names && `${names[0]}.${names[names.length - 1]}`
+  return urls.length === 1 && urls[0].value === url ? undefined : 'remote.url'
 }
 
 async function readFile(file: string): Promise<string | undefined> {

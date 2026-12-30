@@ -2425,6 +2425,7 @@ function mirrorOptions(hit, url, caPath, emptyDirectory) {
         'credential.helper=',
         'core.askPass=',
         'protocol.version=2',
+        'fetch.all=false',
         'fetch.recurseSubmodules=no',
         'submodule.recurse=false',
         'gc.auto=0',
@@ -2473,11 +2474,12 @@ function findConflictingConfig(git, directory, url) {
         if (settings.some(({ key }) => key === 'extensions.worktreeconfig')) {
             settings.push(...((_a = (yield readSettings(git, ['--worktree'], repository))) !== null && _a !== void 0 ? _a : []));
         }
-        // git fetches from the first of several URLs.
+        const names = (_b = settings.find(isConflicting)) === null || _b === void 0 ? void 0 : _b.key.split('.');
+        if (names) {
+            return `${names[0]}.${names[names.length - 1]}`;
+        }
         const urls = settings.filter(({ key }) => key === 'remote.origin.url');
-        const conflict = (_b = settings.find(isConflicting)) !== null && _b !== void 0 ? _b : urls.find(({ value }, index) => index > 0 || value !== url);
-        const names = conflict === null || conflict === void 0 ? void 0 : conflict.key.split('.');
-        return names && `${names[0]}.${names[names.length - 1]}`;
+        return urls.length === 1 && urls[0].value === url ? undefined : 'remote.url';
     });
 }
 function readFile(file) {
@@ -3152,6 +3154,8 @@ const types_1 = __nccwpck_require__(982);
 const lookupTimeoutMs = 2500;
 const maxReplyBytes = 4 * 1024 * 1024;
 const pendingBudgetMs = 15000;
+/** Kept of the budget for asking a last time after the last wait. */
+const lastRoundMs = 500;
 const failedBudgetMs = 5000;
 const replyKeys = [
     ...['version', 'repoId', 'oid', 'profile', 'status', 'generation', 'main'],
@@ -3200,9 +3204,10 @@ class LookupClient {
             var _a;
             const { clock, ledger } = this;
             const savedLedger = JSON.stringify(ledger);
-            const budgetMs = pendingBudgetMs - ledger.pendingMs;
-            let pendingSince = Infinity;
+            const unspentMs = pendingBudgetMs - ledger.pendingMs;
             // Without a budget to begin with, there is one round and it is not cut.
+            const budgetMs = request.wait && unspentMs > lastRoundMs ? unspentMs : 0;
+            let pendingSince = Infinity;
             const leftMs = () => budgetMs ? pendingSince + budgetMs - clock.now() : Infinity;
             try {
                 let replicas = this.inOrder(request);
@@ -3230,9 +3235,9 @@ class LookupClient {
                         }
                     }
                     const jitteredMs = retryAfterMs * (0.85 + 0.3 * clock.random());
-                    const waitMs = Math.min(Math.max(jitteredMs, 100), 3000);
-                    const mayWait = request.wait && budgetMs && pending.length;
-                    if (!mayWait || waitMs >= leftMs()) {
+                    const restMs = leftMs() - lastRoundMs;
+                    const waitMs = Math.min(Math.max(jitteredMs, 100), 3000, restMs);
+                    if (!budgetMs || !pending.length || waitMs <= 0) {
                         if (leftMs() < 1) {
                             seen.add('pending_budget');
                         }
@@ -3273,7 +3278,8 @@ class LookupClient {
             const { ledger, totals } = this;
             const answered = ledger.answered.includes(replica);
             const failedLeftMs = answered ? Infinity : failedBudgetMs - ledger.failedMs;
-            const timeoutMs = Math.ceil(Math.min(lookupTimeoutMs, leftMs, failedLeftMs));
+            const allowedMs = Math.min(lookupTimeoutMs, failedLeftMs);
+            const timeoutMs = Math.ceil(Math.min(allowedMs, leftMs));
             if (timeoutMs <= 0) {
                 return undefined;
             }
@@ -3292,12 +3298,16 @@ class LookupClient {
                 return reply;
             }
             catch (error) {
+                core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`);
+                if (leftMs < allowedMs) {
+                    // It had less time than a replica may take.
+                    return undefined;
+                }
                 const failedMs = ledger.failedMs + this.clock.now() - started;
                 ledger.failed = [...others, replica];
                 ledger.answered = ledger.answered.filter(name => name !== replica);
                 ledger.failedMs = Math.min(Math.ceil(failedMs), failedBudgetMs);
                 totals.failed++;
-                core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`);
                 return undefined;
             }
             finally {
@@ -3416,7 +3426,7 @@ function isReply(value, { repoId, oid, profile }) {
         includes(['hit', 'pending', 'busy', 'miss'], status) &&
         (isHit ? (0, types_1.matches)(generation, types_1.handlePattern) : generation === null) &&
         (isHit && profile !== 'pin'
-            ? isMain(main) && (!hasTags || main.refresh === 'fresh')
+            ? (0, types_1.isMain)(main) && (!hasTags || main.refresh === 'fresh')
             : main === null) &&
         (isHit && !hasTags
             ? typeof tagsComplete === 'boolean'
@@ -3424,26 +3434,10 @@ function isReply(value, { repoId, oid, profile }) {
         (status === 'pending'
             ? (0, types_1.isInteger)(retryAfterMs, 1)
             : retryAfterMs === null) &&
-        areDependencies(value.dependencies));
+        (0, types_1.areDependencies)(value.dependencies));
 }
 function includes(allowed, value) {
     return allowed.includes(value);
-}
-function isMain(value) {
-    return ((0, types_1.hasExactKeys)(value, ['oid', 'observedAt', 'refresh']) &&
-        (0, types_1.matches)(value.oid, types_1.oidPattern) &&
-        (0, types_1.isInteger)(value.observedAt, 1) &&
-        includes(['fresh', 'transient', 'backoff'], value.refresh));
-}
-function isDependency(value) {
-    const pins = value === null || value === void 0 ? void 0 : value.pins;
-    return ((0, types_1.isRepoEntry)(value, ['pins']) &&
-        Array.isArray(pins) &&
-        pins.every(pin => (0, types_1.matches)(pin, types_1.oidPattern)) &&
-        new Set(pins).size === pins.length);
-}
-function areDependencies(value) {
-    return (Array.isArray(value) && value.every(isDependency) && (0, types_1.hasUniqueNames)(value));
 }
 
 
@@ -3551,8 +3545,8 @@ class GitCacheSession {
                 if (!this.isRootDirect) {
                     yield this.expect('HEAD', this.root.oid);
                 }
-                if (hit && this.settings.submodules) {
-                    yield this.readModules();
+                if (this.settings.submodules) {
+                    yield this.readModules(!!hit);
                 }
             }));
         });
@@ -3657,14 +3651,14 @@ class GitCacheSession {
         });
     }
     /** git submodule reads .gitmodules even when a sparse checkout leaves it out. */
-    readModules() {
+    readModules(isRequired) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a;
             const list = ['ls-tree', 'HEAD', '--', '.gitmodules'];
-            const entry = yield (0, snapshot_1.local)(this.git, list);
+            const entry = yield (0, snapshot_1.local)(this.git, list, { optional: !isRequired });
             const [, oid] = (_a = / blob ([0-9a-f]{40})\t/.exec(entry)) !== null && _a !== void 0 ? _a : [];
             if (oid) {
-                yield this.git.execGit(['cat-file', '-s', oid], false, true);
+                yield this.git.execGit(['cat-file', '-s', oid], !isRequired, true);
             }
         });
     }
@@ -3866,7 +3860,9 @@ function local(git_1, args_1) {
     return __awaiter(this, arguments, void 0, function* (git, args, { input, optional } = {}) {
         const output = [];
         const { exitCode } = yield git.withExecutor((gitPath, allArgs, options) => __awaiter(this, void 0, void 0, function* () {
-            return (0, git_exec_helper_1.defaultExecutor)(gitPath, allArgs, Object.assign(Object.assign({}, options), { env: Object.assign(Object.assign({}, options.env), { GIT_NO_LAZY_FETCH: '1' }), input: input === undefined ? undefined : Buffer.from(input) }));
+            return (0, git_exec_helper_1.defaultExecutor)(gitPath, allArgs, Object.assign(Object.assign({}, options), { 
+                // Also stops the reads of missing objects, in every version of git.
+                env: Object.assign(Object.assign({}, options.env), { GIT_ALLOW_PROTOCOL: 'none' }), input: input === undefined ? undefined : Buffer.from(input) }));
         }), () => __awaiter(this, void 0, void 0, function* () {
             return git.execGit(args, optional, true, {
                 stdout: (data) => output.push(data)
@@ -4340,9 +4336,6 @@ const snapshot_1 = __nccwpck_require__(4437);
 const sources_1 = __nccwpck_require__(1955);
 const types_1 = __nccwpck_require__(982);
 const maxModulesBytes = 1024 * 1024;
-/** What git reads as a boolean, but for its rarer spellings. */
-const truePattern = /^(?:true|yes|on|-?[1-9]\d{0,8})$/i;
-const falsePattern = /^(?:false|no|off|0)$/i;
 /**
  * Updates submodules one by one: locally when all of it is there, else each by
  * a `git submodule update` of its own, from the cache or from GitHub. What is
@@ -4354,6 +4347,7 @@ class SubmoduleWalk {
         this.sources = sources;
         this.options = options;
         this.git = this.sources.git;
+        this.depth = this.options.depth > 0 ? [`--depth=${this.options.depth}`] : [];
     }
     /**
      * Whether nothing below this repository is left. Fails only with an
@@ -4412,26 +4406,25 @@ class SubmoduleWalk {
             if (text.includes('\ufffd')) {
                 throw new Error('.gitmodules is not UTF-8');
             }
-            const modules = parseModules(text);
-            if (!modules.size) {
+            const names = parseModules(text);
+            if (!names.size) {
                 return [];
             }
             const pattern = String.raw `^submodule\..*\.(url|update)$`;
             const settings = new Map(readEntries(yield read(['config', '-z', '--get-regexp', pattern], true)));
-            const clones = path.join(yield (0, snapshot_1.gitDirectoryOf)(this.git, parent), 'modules');
+            const modules = path.join(yield (0, snapshot_1.gitDirectoryOf)(this.git, parent), 'modules');
             const links = yield read([
                 ...['--literal-pathspecs', 'ls-files', '-s', '-z', '--'],
-                ...modules.keys()
+                ...names.keys()
             ]);
             return [
                 ...links.matchAll(/(?<=^|\0)160000 ([0-9a-f]{40}) 0\t([^\0]*)\0/g)
             ].map(([, pin, name]) => {
-                var _a;
-                const { section, isShallow = false } = (_a = modules.get(name)) !== null && _a !== void 0 ? _a : {};
+                const section = names.get(name);
                 const url = settings.get(`submodule.${section}.url`);
                 const strategy = settings.get(`submodule.${section}.update`);
                 return section && url && (strategy !== null && strategy !== void 0 ? strategy : 'checkout') === 'checkout'
-                    ? Object.assign({ parent, path: name, pin, url, isShallow }, { directory: path.join(parent, name), gitDirectory: path.join(clones, section) }) : undefined;
+                    ? Object.assign({ parent, path: name, pin, url }, { directory: path.join(parent, name), gitDirectory: path.join(modules, section) }) : undefined;
             });
         });
     }
@@ -4443,6 +4436,9 @@ class SubmoduleWalk {
             if (!(yield this.reset(submodule)) && !(yield this.checkOut(submodule))) {
                 return false;
             }
+            if ((yield (0, snapshot_1.headOf)(this.git, submodule.directory)) !== submodule.pin) {
+                return false;
+            }
             return !this.options.recursive || (yield this.walk(submodule.directory));
         });
     }
@@ -4450,23 +4446,23 @@ class SubmoduleWalk {
      * Whether the submodule was at its pin, and has its index and files as there
      * now, with nothing but what is here.
      */
-    reset(_a) {
-        return __awaiter(this, arguments, void 0, function* ({ directory, path: name, pin }) {
-            if ((yield (0, snapshot_1.headOf)(this.git, directory)) !== pin) {
+    reset(submodule) {
+        return __awaiter(this, void 0, void 0, function* () {
+            if ((yield (0, snapshot_1.headOf)(this.git, submodule.directory)) !== submodule.pin) {
                 return false;
             }
             try {
-                const checkout = ['checkout', '--quiet', '--force', pin];
-                yield (0, snapshot_1.local)(this.git, ['-C', directory, ...checkout]);
+                yield (0, snapshot_1.local)(this.git, this.updateArgs(submodule, ['--no-fetch']));
                 return true;
             }
             catch (error) {
-                core.info(`${name} is not all here: ${error.message}`);
+                const { message } = error;
+                core.info(`${submodule.path} is not all here: ${message}`);
                 return false;
             }
         });
     }
-    /** Whether the submodule is at its pin now. Fails when GitHub does. */
+    /** Whether the submodule was checked out. Fails when GitHub does. */
     checkOut(submodule) {
         return __awaiter(this, void 0, void 0, function* () {
             const { directory, gitDirectory } = submodule;
@@ -4476,23 +4472,24 @@ class SubmoduleWalk {
                 return false;
             }
             if (!(yield this.fetchCached(submodule, isNew))) {
-                yield this.sources.direct('dependency', () => __awaiter(this, void 0, void 0, function* () { return this.updateOne(submodule, depthOptions(this.options.depth)); }));
+                const args = this.updateArgs(submodule, this.depth);
+                yield this.sources.direct('dependency', () => __awaiter(this, void 0, void 0, function* () {
+                    yield this.git.execGit(args);
+                }));
             }
             return true;
         });
     }
-    updateOne(_a, options_1) {
-        return __awaiter(this, arguments, void 0, function* ({ parent, path: relative }, options) {
-            const { filter } = this.options;
-            yield this.git.execGit([
-                ...['-C', parent, '--literal-pathspecs', '-c', 'protocol.version=2'],
-                ...['-c', 'fetch.recurseSubmodules=no', '-c', 'submodule.recurse=false'],
-                ...['submodule', 'update', '--init', '--force'],
-                ...options,
-                ...(filter ? [`--filter=${filter}`] : []),
-                ...['--', relative]
-            ]);
-        });
+    updateArgs({ parent, path: relative }, options) {
+        const { filter } = this.options;
+        return [
+            ...['-C', parent, '--literal-pathspecs', '-c', 'protocol.version=2'],
+            ...['-c', 'fetch.recurseSubmodules=no', '-c', 'submodule.recurse=false'],
+            ...['submodule', 'update', '--init', '--force'],
+            ...options,
+            ...(filter ? [`--filter=${filter}`] : []),
+            ...['--', relative]
+        ];
     }
     fetchCached(submodule, isNew) {
         return __awaiter(this, void 0, void 0, function* () {
@@ -4514,10 +4511,10 @@ class SubmoduleWalk {
                 sources.fallBack(origin, 'conflicting_config');
                 return false;
             }
-            const isShallow = isNew && submodule.isShallow;
-            const depth = depthOptions(options.depth || (isShallow ? 1 : 0));
-            // A depth implies a single branch, but views of submodules have none.
-            const branches = depth.length ? ['--no-single-branch'] : [];
+            // A depth, asked for or recommended by .gitmodules, implies a single
+            // branch, but views of submodules have none.
+            const branches = ['--no-recommend-shallow', '--no-single-branch'];
+            const update = this.updateArgs(submodule, [...this.depth, ...branches]);
             let before;
             const work = (hit) => __awaiter(this, void 0, void 0, function* () {
                 if (!isNew) {
@@ -4526,12 +4523,12 @@ class SubmoduleWalk {
                     if (!options.clean) {
                         yield git.execGit([
                             ...['-C', directory, 'fetch', '--no-tags'],
-                            ...['--no-recurse-submodules', ...depth, 'origin', pin]
+                            ...['--no-recurse-submodules', ...this.depth, 'origin', pin]
                         ]);
                         yield sources.completeCommit(directory, pin);
                     }
                 }
-                yield this.updateOne(submodule, [...depth, ...branches]);
+                yield git.execGit(update);
                 if ((yield (0, snapshot_1.headOf)(git, directory)) !== pin) {
                     throw new sources_1.WrongOutputError(`${directory} is not at ${pin}`);
                 }
@@ -4555,9 +4552,6 @@ function left(error) {
     core.info(`Left to git submodule update: ${error.message}`);
     core.debug(`${error.stack}`);
     return false;
-}
-function depthOptions(depth) {
-    return depth > 0 ? [`--depth=${depth}`] : [];
 }
 /**
  * Whether the path below the parent is a directory now. One behind a symbolic
@@ -4583,33 +4577,32 @@ function makeDirectories(parent, relative) {
         return true;
     });
 }
-/** The keys and values that `git config -z` prints. A key alone is true. */
+/** The keys and values that `git config -z` prints. */
 function readEntries(output) {
     return output
         .split('\0')
         .slice(0, -1)
         .map(entry => {
         const [key, ...value] = entry.split('\n');
-        return [key, value.length ? value.join('\n') : 'true'];
+        return [key, value.join('\n')];
     });
 }
 /**
- * The submodules by their paths, from the text of `.gitmodules`. git has to
- * deal with one whose name is not safe to use as a path, that has two paths or
- * URLs, or that is shallow in a way not understood here.
+ * The names of submodules by their paths, from the text of `.gitmodules`. ''
+ * when the name is not safe to use as a path, or when a path or a URL is given
+ * twice: git has to deal with those.
  */
 function parseModules(output) {
     var _a;
     const names = new Map();
     const seen = new Set();
     const odd = new Set();
-    const shallow = new Set();
     for (const [key, value] of readEntries(output)) {
         const [, name, variable] = (_a = /^submodule\.([^]+)\.(\w+)$/.exec(key)) !== null && _a !== void 0 ? _a : [];
         if (!name) {
             continue;
         }
-        if ((seen.has(key) && ['path', 'url', 'shallow'].includes(variable)) ||
+        if ((seen.has(key) && ['path', 'url'].includes(variable)) ||
             name.split('/').includes('..') ||
             path.isAbsolute(name)) {
             odd.add(name);
@@ -4618,17 +4611,8 @@ function parseModules(output) {
         if (variable === 'path') {
             names.set(value, names.has(value) ? '' : name);
         }
-        else if (variable === 'shallow' && truePattern.test(value)) {
-            shallow.add(name);
-        }
-        else if (variable === 'shallow' && !falsePattern.test(value)) {
-            odd.add(name);
-        }
     }
-    return new Map([...names].map(([key, name]) => [
-        key,
-        { section: odd.has(name) ? '' : name, isShallow: shallow.has(name) }
-    ]));
+    return new Map([...names].map(([key, name]) => [key, odd.has(name) ? '' : name]));
 }
 
 
@@ -4771,10 +4755,10 @@ class Telemetry {
             root: { cache: newTotals(), direct: newTotals() },
             dependency: { cache: newTotals(), direct: newTotals() }
         };
-        /** The sources of successful commands that had traffic, or may have had. */
+        /** Sources of successful commands: whether they had traffic, if known. */
         this.used = {
-            root: new Set(),
-            dependency: new Set()
+            root: new Map(),
+            dependency: new Map()
         };
         this.fallbacks = { root: {}, dependency: {} };
         this.durationsMs = {};
@@ -4790,7 +4774,8 @@ class Telemetry {
         totals.headerBytes = add(totals.headerBytes, headerBytes);
         totals.bodyBytes = add(totals.bodyBytes, bodyBytes);
         if (ok && requests !== 0) {
-            this.used[scope].add(source);
+            const isKnown = requests !== null || !!this.used[scope].get(source);
+            this.used[scope].set(source, isKnown);
         }
         for (const [status, count] of counter.statuses) {
             if (status >= 400) {
@@ -4836,8 +4821,13 @@ class Telemetry {
             core.debug(`Telemetry was not written: ${error === null || error === void 0 ? void 0 : error.stack}`);
         }
     }
+    /** null when traffic that was not measured could change the answer. */
     path(scope) {
-        const [source, another] = this.used[scope];
+        const used = this.used[scope];
+        if ([...used.values()].includes(false)) {
+            return null;
+        }
+        const [source, another] = used.keys();
         return another ? 'mixed' : (source !== null && source !== void 0 ? source : 'none');
     }
 }
@@ -4865,6 +4855,8 @@ exports.isInteger = isInteger;
 exports.isRepoEntry = isRepoEntry;
 exports.hasUniqueNames = hasUniqueNames;
 exports.findRepository = findRepository;
+exports.isMain = isMain;
+exports.areDependencies = areDependencies;
 exports.contractVersion = 1;
 exports.generationHeader = 'X-OSDC-Git-Generation';
 exports.oidPattern = /^[0-9a-f]{40}$/;
@@ -4915,6 +4907,22 @@ function hasUniqueNames(entries) {
 function findRepository(entries, name) {
     const wanted = normalizeName(name);
     return Array.from(entries).find(entry => [entry.name, ...entry.aliases].some(known => normalizeName(known) === wanted));
+}
+function isMain(value) {
+    return (hasExactKeys(value, ['oid', 'observedAt', 'refresh']) &&
+        matches(value.oid, exports.oidPattern) &&
+        isInteger(value.observedAt, 1) &&
+        matches(value.refresh, /^(?:fresh|transient|backoff)$/));
+}
+function isDependency(value) {
+    const pins = value === null || value === void 0 ? void 0 : value.pins;
+    return (isRepoEntry(value, ['pins']) &&
+        Array.isArray(pins) &&
+        pins.every(pin => matches(pin, exports.oidPattern)) &&
+        new Set(pins).size === pins.length);
+}
+function areDependencies(value) {
+    return (Array.isArray(value) && value.every(isDependency) && hasUniqueNames(value));
 }
 
 
