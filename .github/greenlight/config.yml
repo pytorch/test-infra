@@ -2,5 +2,5 @@
 status_comment: greenlight
 safety: gate
 eligibility: write_permission
-mode: shadow
+mode: active
 change_source: clickhouse
