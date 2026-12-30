@@ -86,9 +86,7 @@ def process_wheel(whl_file, output_dir=None, platform_reqs=None):
             # Check if there's a suffix to remove
             if "+" not in version_with_suffix:
                 if platform_reqs is None:
-                    print(
-                        f"No suffix found in version {version_with_suffix}, skipping"
-                    )
+                    print(f"No suffix found in version {version_with_suffix}, skipping")
                     return
                 # A macOS wheel: nothing to rename below, only Requires-Dist changes
                 print(f"No suffix found in version {version_with_suffix}")
