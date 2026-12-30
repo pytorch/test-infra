@@ -6,8 +6,8 @@ inputs:
     description: 'Repository to run BC Lint on'
     required: true
   base_sha:
-    description: 'PR base SHA (events.pull_request.base.sha)'
-    required: true
+    description: 'Unused: the base comes from the merge commit GitHub makes for the PR'
+    required: false
   head_sha:
     description: 'PR head SHA (events.pull_request.head.sha)'
     required: true
@@ -38,32 +38,36 @@ runs:
     - name: Checkout ${{ inputs.repo }}
       uses: actions/checkout@v4
       with:
-        ref: ${{ inputs.head_sha }}
-        fetch-depth: -1
+        # On pull_request events this is GitHub's merge of the PR into its base.
+        ref: ${{ github.sha }}
+        # The merge and its two parents. 0 or -1 would download every branch and tag.
+        fetch-depth: 2
         submodules: false
         show-progress: false
         path: _repo
 
-    - name: Merge PR changes onto base
-      id: merge_changes
+    - name: Find the commits to compare
+      id: commits
       working-directory: _repo
       shell: bash
+      env:
+        HEAD_SHA: ${{ inputs.head_sha }}
       run: |
-        git config --local user.email "action@github.com"
-        git config --local user.name "GitHub Action"
-        git fetch origin "${{ inputs.head_sha }}"
-        git fetch origin "${{ inputs.base_sha }}"
-        git reset --hard "${{ inputs.base_sha }}"
-        git merge "${{ inputs.head_sha }}" || MERGE_CONFLICT=1
-        if [ -z "$MERGE_CONFLICT" ]; then
-          NEW_HEAD_SHA=$(git rev-parse HEAD)
-          echo "new_head_sha=${NEW_HEAD_SHA}" >> "${GITHUB_OUTPUT}"
-        else
-          echo "Hit merge conflict, skipping BC-linter. You PR is too old. Please rebase it to resolve the conflict."
+        # Also covers the fetch check-api-compatibility runs itself.
+        git config --local remote.origin.tagOpt --no-tags
+        if [ -z "$HEAD_SHA" ] || [ "$(git rev-parse --quiet --verify HEAD^2)" != "$HEAD_SHA" ]; then
+          echo "::error::BC-linter needs a pull_request event: $(git rev-parse HEAD) is not a merge of '$HEAD_SHA'"
+          exit 1
         fi
+        echo "base_sha=$(git rev-parse HEAD^1)" >> "${GITHUB_OUTPUT}"
+        # When the PR is up to date with its base, use its own commit, whose
+        # message can carry a suppression tag.
+        if git diff --quiet HEAD HEAD^2; then
+          git checkout --quiet HEAD^2
+        fi
+        echo "head_sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
     - name: Build and run BC-linter
-      if: steps.merge_changes.outputs.new_head_sha != ''
       working-directory: _repo
       shell: bash
       run: |
@@ -71,8 +75,8 @@ runs:
         python3 -m pip install -r ../_test-infra/tools/stronghold/requirements.runtime.txt
         ../_test-infra/tools/stronghold/bin/build-check-api-compatibility
         ../_test-infra/tools/stronghold/bin/check-api-compatibility \
-            --base-commit=${{ inputs.base_sha }} \
-            --head-commit=${{ steps.merge_changes.outputs.new_head_sha }} \
+            --base-commit=${{ steps.commits.outputs.base_sha }} \
+            --head-commit=${{ steps.commits.outputs.head_sha }} \
             ${{ inputs.suppression == 'true' && '--suppressed' || '' }} \
             ${{ inputs.config_dir != '' && format('--config-dir={0}', inputs.config_dir) || '' }}
 
