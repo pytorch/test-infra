@@ -1,6 +1,6 @@
 #!/bin/bash
 # One watch cycle: post the daily digest when it is due, then report new alarms.
-# `run.sh digest` posts the digest now and stops.
+# `run.sh digest` posts the digest now; `run.sh act [<release>:<step> ...]` prepares the artifacts of the ready steps now.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export RELWATCH_HOME="${RELWATCH_HOME:-$HOME/.release-watcher}"
@@ -19,8 +19,10 @@ notify() {
   fi
 }
 
+mode="${1:-}"
+[[ $# -gt 0 ]] && shift
 today=$(date -u +%F)
-if [[ "${1:-}" == digest || ( "$(date -u +%H%M)" -ge "${DIGEST_AFTER_UTC:-1415}" && "$(cat digest_last 2>/dev/null)" != "$today" ) ]]; then
+if [[ "$mode" == digest || ( "$(date -u +%H%M)" -ge "${DIGEST_AFTER_UTC:-1415}" && "$(cat digest_last 2>/dev/null)" != "$today" ) ]]; then
   if [[ "${LIVE_CHECK:-1}" == 1 ]]; then
     python3 "$HERE/live.py" 2>>watcher.log || log "live check failed"
   fi
@@ -33,7 +35,18 @@ if [[ "${1:-}" == digest || ( "$(date -u +%H%M)" -ge "${DIGEST_AFTER_UTC:-1415}"
   else
     log "digest failed"
   fi
-  [[ "${1:-}" == digest ]] && exit 0
+  [[ "$mode" == digest ]] && exit 0
+  run_act=1
+fi
+
+if [[ "$mode" == act || ( "${run_act:-0}" == 1 && "${AUTO_ACT:-1}" == 1 ) ]]; then
+  if python3 "$HERE/act.py" "$@" > act.md 2>>watcher.log; then
+    [[ -s act.md ]] && { notify "$PWD/act.md" || log "act notify failed"; }
+    log "act done"
+  else
+    log "act failed"
+  fi
+  [[ "$mode" == act ]] && exit 0
 fi
 
 if ! alarms=$(python3 -I "$HERE/check.py" 2>>watcher.log); then

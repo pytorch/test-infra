@@ -77,10 +77,29 @@ def key(s: dict):
     )
 
 
-def release(version: str, today: dt.date, live: dict) -> list[str]:
-    r = get(f"/api/authed/releases/{version}")
+def split(r: dict, live: dict) -> tuple[list[dict], dict, list[dict], list[dict]]:
+    """The phases with live results merged, the current phase, its open steps, and those of them that are ready."""
     phases = [{**p, "steps": [merge(s, live) for s in p["steps"]]} for p in r["phases"]]
     cur = next((p for p in phases if p["name"] == r["phase"]), phases[0])
+    done = {s["id"] for p in phases for s in p["steps"] if s["status"] == "done"}
+    pending = [
+        s
+        for s in cur["steps"]
+        if s["status"] != "done" and (s.get("manual") or not s.get("informational"))
+    ]
+    ready = sorted(
+        (s for s in pending if set(s.get("depends_on") or []) <= done), key=key
+    )
+    return phases, cur, pending, ready
+
+
+def ready_steps(r: dict, live: dict) -> list[dict]:
+    return split(r, live)[3]
+
+
+def release(version: str, today: dt.date, live: dict) -> list[str]:
+    r = get(f"/api/authed/releases/{version}")
+    phases, cur, pending, ready = split(r, live)
     st = r["stats"]
     head = (
         f"*{version}* ({r['type']}) · phase {cur['id']}/{len(phases)} *{cur['name']}*"
@@ -92,15 +111,6 @@ def release(version: str, today: dt.date, live: dict) -> list[str]:
         head += f" · next: {m['name']} {m['date']} ({days}d)"
     out = [head, f"<{HUD}/release/{version}|Release board>"]
 
-    done = {s["id"] for p in phases for s in p["steps"] if s["status"] == "done"}
-    pending = [
-        s
-        for s in cur["steps"]
-        if s["status"] != "done" and (s.get("manual") or not s.get("informational"))
-    ]
-    ready = sorted(
-        (s for s in pending if set(s.get("depends_on") or []) <= done), key=key
-    )
     out.append(
         f"*Ready to complete now ({len(ready)}):*"
         if ready
