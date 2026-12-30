@@ -1,7 +1,8 @@
-"""What the CLI reads from ClickHouse, read-only: one function per input, one
-query each (ci.test_cost, ci.owners, ci.environments, default.push). Each
-query's first line names it (-- ci_cost:<name>), for query_log and test
-fakes. A test, or a later source, swaps the client or one function.
+"""What the CLI reads from ClickHouse: one function per input, one query each
+(ci.test_cost, ci.owners, ci.environments, default.push), and the client,
+which sync also inserts with (mirror.py). Each query's first line names it
+(-- ci_cost:<name>), for query_log and test fakes. A test, or a later source,
+swaps the client or one function.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, Iterator, List, Optional, Protocol, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from torchci.ci_cost import settings
@@ -23,12 +24,27 @@ class Client(Protocol):
     def query(self, sql: str, params: Dict[str, Any]) -> List[Dict[str, Any]]: ...
 
 
+class Writer(Client, Protocol):
+    """sync's client: it also inserts."""
+
+    def insert(
+        self,
+        database: str,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        settings: Dict[str, Any],
+    ) -> None: ...
+
+
 CREDENTIALS = ("CLICKHOUSE_ENDPOINT", "CLICKHOUSE_USERNAME", "CLICKHOUSE_PASSWORD")
+# ClickHouse's HTTPS port, when CLICKHOUSE_ENDPOINT names none.
+DEFAULT_PORT = 8443
 
 
 class ClickHouse:
-    """torchci.clickhouse's client (CREDENTIALS from the environment),
-    connected on first use."""
+    """A clickhouse_connect client over HTTPS to CLICKHOUSE_ENDPOINT's host and
+    port (8443 by default), as CLICKHOUSE_USERNAME, connected on first use."""
 
     def __init__(self) -> None:
         self._client: Any = None
@@ -39,13 +55,22 @@ class ClickHouse:
             missing = [v for v in CREDENTIALS if v not in os.environ]
             if missing:
                 raise ValueError(
-                    f"set {', '.join(missing)} (read-only ClickHouse credentials)"
+                    f"set {', '.join(missing)} (ClickHouse credentials: read-only,"
+                    " or a writer's for sync --execute)"
                 )
-            self._host = endpoint_host(os.environ["CLICKHOUSE_ENDPOINT"])
-            from torchci.clickhouse import get_clickhouse_client
+            host, port = endpoint_address(os.environ["CLICKHOUSE_ENDPOINT"])
+            self._host = f"{host}:{port}" if port else host
+            import clickhouse_connect
 
             with _reported(self._host):
-                self._client = get_clickhouse_client()
+                self._client = clickhouse_connect.get_client(
+                    host=host,
+                    port=port or DEFAULT_PORT,
+                    username=os.environ["CLICKHOUSE_USERNAME"],
+                    password=os.environ["CLICKHOUSE_PASSWORD"],
+                    secure=True,
+                    interface="https",
+                )
         return self._client
 
     def query(self, sql: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -54,11 +79,38 @@ class ClickHouse:
             res = client.raw_query(sql, params, fmt="JSONEachRow")
         return [json.loads(line) for line in res.decode().splitlines() if line]
 
+    def insert(
+        self,
+        database: str,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        settings: Dict[str, Any],
+    ) -> None:
+        """The rows in one INSERT of one native block: the block size is
+        pinned to the row count, and checked before anything is sent."""
+        client = self._connected()
+        with _reported(self._host):
+            context = client.create_insert_context(
+                table, list(columns), database, settings=settings
+            )
+            # The driver sizes blocks by bytes otherwise (InsertContext's
+            # block_size; mirror.MAX_SYNC_BYTES keeps under its limit anyway).
+            context.req_block_size = len(rows)
+            context.data = rows
+            if context.block_row_count < len(rows):
+                raise ValueError(
+                    f"the driver would split {len(rows)} rows into blocks of"
+                    f" {context.block_row_count}: refusing an insert that isn't one block"
+                )
+            client.insert(context=context)
 
-def endpoint_host(endpoint: str) -> str:
-    """CLICKHOUSE_ENDPOINT's host[:port]. Anything else in it (a user,
-    password, path, query or fragment) is refused before connecting, so no
-    credential can reach a URL the driver quotes; the value is never echoed."""
+
+def endpoint_address(endpoint: str) -> Tuple[str, Optional[int]]:
+    """CLICKHOUSE_ENDPOINT's host and port (None when it names none). Anything
+    else in it (a user, password, path, query or fragment) is refused before
+    connecting, so no credential can reach a URL the driver quotes; the value
+    is never echoed."""
     refused = ValueError(
         "CLICKHOUSE_ENDPOINT must be just https://<host>[:port], with no"
         " credentials, path or query (set CLICKHOUSE_USERNAME and"
@@ -81,7 +133,13 @@ def endpoint_host(endpoint: str) -> str:
         or not re.fullmatch(r"[a-z0-9.-]+", parts.hostname or "")
     ):
         raise refused
-    return f"{parts.hostname}:{port}" if port else str(parts.hostname)
+    return str(parts.hostname), port
+
+
+def endpoint_host(endpoint: str) -> str:
+    """CLICKHOUSE_ENDPOINT's host[:port], as errors name it."""
+    host, port = endpoint_address(endpoint)
+    return f"{host}:{port}" if port else host
 
 
 @contextlib.contextmanager
@@ -115,8 +173,30 @@ def _failure(host: str, e: BaseException) -> str:
         root = root.__cause__
         seen.add(id(root))
     if root is not e:
-        return f"couldn't connect to ClickHouse at {host} ({type(root).__name__})"
+        why = _reason(e)
+        return (
+            f"couldn't connect to ClickHouse at {host}"
+            f" ({type(root).__name__}{': ' + why if why else ''})"
+        )
     return f"ClickHouse at {host} failed ({type(e).__name__})"
+
+
+def _reason(e: BaseException) -> str:
+    """The first reason code anywhere in e's causes (an SSL library's
+    CERTIFICATE_VERIFY_FAILED, say): a fixed upper-case token, never text that
+    could hold a URL or a credential; '' when there is none."""
+    seen, todo = set(), [e]
+    while todo:
+        x = todo.pop(0)
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        reason = getattr(x, "reason", None)
+        if isinstance(reason, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", reason):
+            return reason
+        nexts = (x.__cause__, x.__context__, reason, *getattr(x, "args", ()))
+        todo += [n for n in nexts if isinstance(n, BaseException)]
+    return ""
 
 
 COMPUTED_SQL = """-- ci_cost:computed

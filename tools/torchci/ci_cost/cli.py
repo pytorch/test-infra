@@ -6,7 +6,8 @@ ci_cost/owner-growth.json and ci_cost/runner-label-buckets.json, at the
 repository root, are the source of truth: this CLI writes them, and a PR
 reviews each change (switching alerts.attribution is a one-line edit by hand).
 The CLI reads ClickHouse (ci.test_cost, ci.owners, ci.environments,
-default.push) and never writes it.
+default.push); only sync writes it, copying both files into
+<database>.cost_config, where alerts read them.
 
 Run from tools/ (python3 -m torchci.ci_cost <command> --help for more):
 
@@ -21,6 +22,12 @@ Run from tools/ (python3 -m torchci.ci_cost <command> --help for more):
   buckets update --ci-infra PATH             rewrite the runner-label buckets from the runner definitions
   buckets check [--ci-infra PATH]            they are valid and canonical (and current, given ci-infra)
   buckets diff [--ref REV]                   label changes since REV (default: HEAD)
+  sync --database fortesting [--execute]     copy both files into fortesting.cost_config
+                                             (prints what it would insert unless --execute)
+  alerts plan [OWNER...]                     the growth alert rules in Grafana: what apply would change
+  alerts apply [OWNER...] [--execute]        create and delete rules to match the latest sync
+  alerts pause|resume OWNER... [--execute]   pause or resume owners' rules (each resets their alerts)
+  alerts teardown --all [--execute]          delete every growth alert rule
 
 --file points every command at another copy, e.g. one in /tmp to try things
 on; --ref and --base then read the checkout's file at REV
@@ -28,8 +35,9 @@ on; --ref and --base then read the checkout's file at REV
 
 Owners are ranked and shown under the file's alerts.attribution; both
 attributions are always written. Mutating commands print the diff and rewrite
-the file. propose and show --envs need ClickHouse credentials:
-CLICKHOUSE_ENDPOINT, CLICKHOUSE_USERNAME, CLICKHOUSE_PASSWORD.
+the file. propose, show --envs, sync and alerts need ClickHouse credentials
+(a writer's for sync --execute): CLICKHOUSE_ENDPOINT, CLICKHOUSE_USERNAME,
+CLICKHOUSE_PASSWORD. alerts also needs Grafana's: GRAFANA_URL, GRAFANA_TOKEN.
 """
 
 from __future__ import annotations
@@ -43,10 +51,10 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
+from typing import Any, Callable, cast, Dict, List, Optional, Sequence, TextIO, Tuple
 from urllib.parse import urlencode
 
-from torchci.ci_cost import buckets, compute, config, settings, sources
+from torchci.ci_cost import buckets, compute, config, grafana, mirror, settings, sources
 from torchci.ci_cost.config import (
     ConfigError,
     Growth,
@@ -67,8 +75,11 @@ UNSET: Any = object()
 @dataclass
 class Context:
     client: sources.Client
+    # To the second; now_ms to the millisecond (sync's synced_at).
     now: dt.datetime
     out: TextIO
+    now_ms: dt.datetime
+    grafana: grafana.Client
 
     def print(self, *parts: Any) -> None:
         print(*parts, file=self.out)
@@ -79,17 +90,20 @@ def main(
     client: Optional[sources.Client] = None,
     now: Optional[dt.datetime] = None,
     out: Optional[TextIO] = None,
+    grafana_api: Optional[grafana.Client] = None,
 ) -> int:
     args = parser().parse_args(argv)
-    now = (
-        (now or dt.datetime.now(dt.timezone.utc))
-        .astimezone(dt.timezone.utc)
-        .replace(microsecond=0)
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+    ctx = Context(
+        client or sources.ClickHouse(),
+        now.replace(microsecond=0),
+        out or sys.stdout,
+        now.replace(microsecond=now.microsecond // 1000 * 1000),
+        grafana_api or grafana.Http(),
     )
-    ctx = Context(client or sources.ClickHouse(), now, out or sys.stdout)
     try:
         return int(args.run(args, ctx))
-    except (CliError, ValueError, OSError) as e:
+    except (CliError, ValueError, OSError, grafana.GrafanaError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
@@ -288,7 +302,107 @@ def parser() -> argparse.ArgumentParser:
     )
     c.set_defaults(run=cmd_check)
     _buckets_parser(sub)
+
+    sy = sub.add_parser(
+        "sync",
+        parents=[common, runner_map],
+        allow_abbrev=False,
+        help="copy both files into DATABASE.cost_config, where alerts read them",
+        description=(
+            "Copy the owner growth file and the runner-label buckets, byte for byte,"
+            " into DATABASE.cost_config in one INSERT: a row per file under one"
+            " synced_at, with the checkout's HEAD commit and the pull request its"
+            " subject names. Prints which bytes aren't HEAD's (an edit, a file not in"
+            " HEAD, or --file or --buckets-file). Refuses files that fail check, and an owner"
+            " file without owners. Skips when the latest sync has both files with the"
+            " same sha256, and reads the rows back after inserting. Without"
+            " --execute, prints what it would insert and writes nothing."
+        ),
+    )
+    sy.add_argument(
+        "--database",
+        required=True,
+        metavar="DATABASE",
+        help="fortesting (ci comes with the workflow that syncs main's commits)",
+    )
+    sy.add_argument(
+        "--execute",
+        action="store_true",
+        help="insert (default: print what would be inserted)",
+    )
+    sy.set_defaults(run=cmd_sync)
+    _alerts_parser(sub)
     return p
+
+
+def _alerts_parser(sub: Any) -> None:
+    # alerts imports this module (Context, CliError and the output helpers).
+    from torchci.ci_cost import alerts
+
+    a = sub.add_parser(
+        "alerts",
+        allow_abbrev=False,
+        help=f"the growth alert rules in Grafana (reading {settings.ALERT_DATABASE}.cost_config)",
+        description=alerts.__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    # No --database: the rules read settings.ALERT_DATABASE.
+    asub = a.add_subparsers(dest="alerts_command", required=True)
+    interval = argparse.ArgumentParser(add_help=False)
+    interval.add_argument(
+        "--interval",
+        type=alerts.interval_arg,
+        default=alerts.default_interval(),
+        metavar="DURATION",
+        help=f"how often the group evaluates, like 2m for a drill (default: {settings.ALERT_INTERVAL})",
+    )
+    execute = argparse.ArgumentParser(add_help=False)
+    execute.add_argument(
+        "--execute", action="store_true", help="write (default: print the plan)"
+    )
+    execute.add_argument(
+        "--expect-plan",
+        metavar="HASH",
+        help="the plan hash the dry run printed: --execute refuses any other plan",
+    )
+    ap = asub.add_parser(
+        "plan",
+        parents=[interval],
+        allow_abbrev=False,
+        help="what apply would change, each bucket's growth used now, and a plan hash",
+    )
+    ap.add_argument("owners", nargs="*", metavar="OWNER")
+    ap.set_defaults(run=alerts.cmd_plan)
+    aa = asub.add_parser(
+        "apply",
+        parents=[interval, execute],
+        allow_abbrev=False,
+        help="create and delete rules to match the latest sync (dry run without --execute)",
+    )
+    aa.add_argument("owners", nargs="*", metavar="OWNER")
+    aa.add_argument(
+        "--allow-delete",
+        action="store_true",
+        help=f"delete more than {settings.ALERT_MAX_DELETES} rule",
+    )
+    aa.set_defaults(run=alerts.cmd_apply)
+    for name, run, text in (
+        ("pause", alerts.cmd_pause, "pause owners' rules: a reset; nothing evaluates"),
+        ("resume", alerts.cmd_resume, "resume owners' rules: each starts fresh"),
+    ):
+        pr = asub.add_parser(name, parents=[execute], allow_abbrev=False, help=text)
+        pr.add_argument("owners", nargs="+", metavar="OWNER")
+        pr.set_defaults(run=run)
+    at = asub.add_parser(
+        "teardown",
+        parents=[execute],
+        allow_abbrev=False,
+        help="delete the whole group",
+    )
+    at.add_argument(
+        "--all", action="store_true", required=True, help="every rule: required"
+    )
+    at.set_defaults(run=alerts.cmd_teardown)
 
 
 def _buckets_parser(sub: Any) -> None:
@@ -1088,4 +1202,159 @@ def cmd_buckets_diff(args: argparse.Namespace, ctx: Context) -> int:
             ctx.print(f"{kind} ({len(labels)}):")
             for label in labels:
                 ctx.print(f"  {label}")
+    return 0
+
+
+# ------------------------------------------------------------------- sync
+
+
+def _config_bytes(path: Path, problems: Callable[[bytes], List[str]]) -> bytes:
+    """The file's bytes, refused unless they pass check."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise CliError(f"{path} doesn't exist") from None
+    found = problems(raw)
+    if found:
+        raise CliError(
+            f"{_name(path)} fails check, so sync refuses it:\n"
+            + "\n".join(f"  {p}" for p in found)
+        )
+    return raw
+
+
+def _sync(args: argparse.Namespace) -> mirror.Sync:
+    """What sync would insert, refused unless both files pass check, the
+    owner file has owners, and they fit one block (mirror.MAX_SYNC_BYTES)."""
+    owner_raw = _config_bytes(args.file, config.problems)
+    owners = config.parse(owner_raw.decode("utf-8")).owners
+    if not owners:
+        raise CliError(
+            f"{_name(args.file)} has no owners, so alerts would have nothing to compare."
+            " The committed file has none until the first owners are proposed in"
+            " their own PR; to sync to fortesting before then, pass --file with a"
+            " seeded copy (one that propose --file /tmp/owner-growth.json wrote, say)."
+        )
+    # buckets.problems refuses an empty map too.
+    map_raw = _config_bytes(args.buckets_file, buckets.problems)
+    labels = json.loads(map_raw)["labels"]
+    sha, pull_request = mirror.head()
+    sync = mirror.Sync(
+        args.database,
+        sha,
+        pull_request,
+        [
+            mirror.File(
+                mirror.OWNER_GROWTH,
+                args.file,
+                owner_raw,
+                _n(len(owners), "owner"),
+                mirror.uncommitted(
+                    args.file, settings.OWNER_GROWTH, owner_raw, sha, "--file"
+                ),
+            ),
+            mirror.File(
+                mirror.RUNNER_LABEL_BUCKETS,
+                args.buckets_file,
+                map_raw,
+                _n(len(labels), "label"),
+                mirror.uncommitted(
+                    args.buckets_file,
+                    settings.RUNNER_LABEL_BUCKETS,
+                    map_raw,
+                    sha,
+                    "--buckets-file",
+                ),
+            ),
+        ],
+    )
+    problem = sync.too_big()
+    if problem:
+        raise CliError(f"sync refuses this: {problem}")
+    return sync
+
+
+def _print_sync(ctx: Context, sync: mirror.Sync) -> None:
+    reasons = "; ".join(
+        f"{f.name}: {f.uncommitted}" for f in sync.files if f.uncommitted
+    )
+    pull_request = "NULL" if sync.pull_request is None else sync.pull_request
+    ctx.print(f"{sync.database}.{mirror.TABLE}, one sync of {len(sync.files)} files:")
+    ctx.print("  synced_at     the time of the insert, to the millisecond (UTC)")
+    ctx.print(f"  git_sha       {sync.git_sha}")
+    ctx.print(f"  pull_request  {pull_request}")
+    ctx.print(f"  uncommitted   {reasons or 'no'}")
+    table = _table(
+        ["file", "sha256", "bytes", "entries"],
+        [[f.name, f.sha256, str(len(f.raw)), f.entries] for f in sync.files],
+    )
+    ctx.print("\n".join("  " + line for line in table.splitlines()))
+
+
+def cmd_sync(args: argparse.Namespace, ctx: Context) -> int:
+    if args.database not in mirror.DATABASES:
+        raise CliError(
+            f"sync writes only --database fortesting, not {args.database}: ci comes"
+            " with the workflow that syncs main's commits"
+        )
+    sync = _sync(args)
+    _print_sync(ctx, sync)
+    where = f"{sync.database}.{mirror.TABLE}"
+    try:
+        last = mirror.latest(ctx.client, sync.database, consistent=args.execute)
+    except ValueError as e:
+        # 60: UNKNOWN_TABLE.
+        if str(e).endswith("(error code 60)"):
+            raise CliError(
+                f"{e}. Is there a {where}? clickhouse_db_schema/ci/000010-cost-config.sql"
+                " creates it."
+            ) from None
+        raise
+    if last is None:
+        ctx.print(f"\nNo sync in {where} yet.")
+    else:
+        changes = last.changes(sync)
+        if not changes:
+            ctx.print(f"\n{where}: unchanged since {last.label}; nothing to insert.")
+            return 0
+        ctx.print(f"\nLatest sync: {last.label}: {', '.join(changes)}.")
+        if mirror.millis(ctx.now_ms) <= last.synced_ms:
+            raise CliError(
+                f"the latest sync, at {last.synced_at}, isn't before now"
+                f" ({mirror.stamp(ctx.now_ms)}): is this machine's clock behind? Alerts"
+                " read the latest synced_at, so an older one would never be read."
+            )
+    if not args.execute:
+        ctx.print(
+            f"Dry run: would insert {_n(len(sync.files), 'row')}; pass --execute to insert."
+        )
+        return 0
+    at = mirror.stamp(ctx.now_ms)
+    again = (
+        "\nThe rows stay: alert rules read a bad latest sync as no data. Run sync"
+        " again, which skips a good one."
+    )
+    try:
+        mirror.insert(cast(sources.Writer, ctx.client), sync, ctx.now_ms)
+    except ValueError as e:
+        raise CliError(
+            f"the insert into {where} at {at} failed: {e}. It may still have"
+            " landed; run sync again, which skips it if so."
+        ) from None
+    try:
+        found = mirror.read_back(ctx.client, sync, ctx.now_ms)
+    except ValueError as e:
+        raise CliError(
+            f"inserted into {where} at {at}, but the read back failed: {e}.{again}"
+        ) from None
+    if found:
+        raise CliError(
+            f"inserted into {where} at {at}, but the read back found:\n"
+            + "\n".join(f"  {p}" for p in found)
+            + again
+        )
+    ctx.print(
+        f"Inserted {_n(len(sync.files), 'row')} into {where} at {at}, and read them"
+        " back: every file, json hashing to its sha256 in ClickHouse."
+    )
     return 0

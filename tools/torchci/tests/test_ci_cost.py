@@ -680,12 +680,12 @@ class TestCommands(Run):
 
     def clickhouse_error(self, endpoint: str, factory: Any) -> str:
         """propose's stderr with the real client, a given endpoint and a fake
-        torchci.clickhouse.get_clickhouse_client."""
+        clickhouse_connect.get_client."""
         env = {name: "not-a-real-secret" for name in sources.CREDENTIALS}
         env["CLICKHOUSE_ENDPOINT"] = endpoint
         err = io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch(
-            "torchci.clickhouse.get_clickhouse_client", factory
+            "clickhouse_connect.get_client", factory
         ), contextlib.redirect_stderr(err):
             code = cli(
                 ["propose", "optimizer", *WINDOW, "--file", str(self.file)]
@@ -704,6 +704,17 @@ class TestCommands(Run):
         class SSLError(Exception):
             pass
 
+        class SSLCertVerificationError(Exception):
+            reason = "CERTIFICATE_VERIFY_FAILED"
+
+        class Lowercase(Exception):
+            reason = "s3cret in https://ch.example"
+
+        # As urllib3 wraps it: the reason code sits under the root cause.
+        unverified = OperationalError("Error HTTPSConnectionPool(...): s3cret")
+        unverified.__cause__ = SSLError(SSLCertVerificationError("s3cret"))
+        unverified.__cause__.__context__ = Lowercase()  # skipped: not a token
+
         down = OperationalError("Error HTTPSConnectionPool(...): s3cret")
         down.__cause__ = SSLError("wrong version number")
         rejected = DatabaseError(
@@ -719,6 +730,11 @@ class TestCommands(Run):
             (
                 mock.Mock(side_effect=down),
                 "couldn't connect to ClickHouse at ch.example:8443 (SSLError)",
+            ),
+            (
+                mock.Mock(side_effect=unverified),
+                "couldn't connect to ClickHouse at ch.example:8443"
+                " (SSLError: CERTIFICATE_VERIFY_FAILED)",
             ),
             (
                 mock.Mock(return_value=client),
@@ -765,6 +781,35 @@ class TestCommands(Run):
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(sources.endpoint_host(endpoint), host)
+
+    def test_the_client_connects_to_the_endpoints_port(self):
+        for endpoint, port in (
+            ("https://ch.example:9440", 9440),
+            ("ch.example:18443", 18443),
+            ("https://ch.example", 8443),
+            ("ch.example", 8443),
+        ):
+            with self.subTest(endpoint=endpoint):
+                client = mock.Mock()
+                client.raw_query.return_value = b""
+                factory = mock.Mock(return_value=client)
+                env = {
+                    "CLICKHOUSE_ENDPOINT": endpoint,
+                    "CLICKHOUSE_USERNAME": "reader",
+                    "CLICKHOUSE_PASSWORD": "not-a-real-secret",
+                }
+                with mock.patch.dict(os.environ, env), mock.patch(
+                    "clickhouse_connect.get_client", factory
+                ):
+                    self.assertEqual(sources.ClickHouse().query("SELECT 1", {}), [])
+                factory.assert_called_once_with(
+                    host="ch.example",
+                    port=port,
+                    username="reader",
+                    password="not-a-real-secret",
+                    secure=True,
+                    interface="https",
+                )
 
     def test_propose_keeps_growth_and_note_unless_given(self):
         self.ok(
