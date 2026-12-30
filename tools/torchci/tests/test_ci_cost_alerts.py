@@ -3,8 +3,8 @@ against a fake ClickHouse and a fake Grafana, offline.
 
 FakeClickHouse stands in for fortesting.cost_config: it answers alerts' read
 of the latest sync as SYNCED_SQL would (hashing json in Python as
-SHA256(json) does in ClickHouse), and each rule's SQL with a rise ratio set
-per owner. The fake Grafana keeps rule groups as its provisioning API does
+SHA256(json) does in ClickHouse), and each rule's queries with a growth used
+set per owner and bucket. The fake Grafana keeps rule groups as its provisioning API does
 (Grafana 13.4): a PUT replaces the group by rule UID (rules missing from the
 body are deleted, unchanged ones aren't rewritten), takes isPaused as sent
 (missing is false), fails on a receiver that doesn't exist, and a GET
@@ -97,13 +97,66 @@ def git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def stats(bucket: str, used: Optional[float]) -> Dict[str, Any]:
+    """A bucket in the detail query's data, for entry()'s test_ratio baseline
+    at 25% (the floor applies): None for not alerted."""
+    base = entry().baseline["test_ratio"][bucket]
+    if used is None:
+        return {
+            **dict.fromkeys(alerts.STATS),
+            **dict(baseline=base, current=base, growth_used=0.0),
+        }
+    allowance = max(0.25 * base, settings.ALERT_FLOORS[bucket])
+    return dict(
+        growth_pct=25,
+        baseline=base,
+        allowance=allowance,
+        floor=0.25 * base < settings.ALERT_FLOORS[bucket],
+        open_above=base + allowance,
+        close_below=base + 0.8 * allowance,
+        current=round(base + used * allowance, 4),
+        growth_used=round(used, 4),
+    )
+
+
+# Each bucket's growth used, None for not alerted (0); None for no rows.
+Used = Optional[Tuple[Optional[float], Optional[float]]]
+
+
+def rule_rows(owner: str, used: Used, detail: bool) -> List[Dict[str, Any]]:
+    """What an owner's rule query (A), or detail query (D), returns."""
+    if used is None:
+        return []
+    data = json.dumps(
+        {
+            "v": 1,
+            "owner": owner,
+            "attribution": "test_ratio",
+            "window": ["2026-12-25", "2026-12-29"],
+            "baseline_window": ["2026-11-10", "2026-11-23"],
+            "sync": {"synced_at": "2026-12-30T12:00:01.000Z", "git_sha": GIT_SHA},
+            **{b: stats(b, v) for b, v in zip(settings.ELASTIC, used)},
+        }
+    )
+    rows = []
+    for b, v in zip(settings.ELASTIC, used):
+        row: Dict[str, Any] = {"owner": owner, "bucket": b, "growth_used": v or 0.0}
+        if detail:
+            row.update(detail=f"{b} in words", data=data)
+        rows.append(row)
+    return rows
+
+
 class FakeClickHouse:
-    """fortesting.cost_config in memory; each rule's SQL answers its owner's
-    ratio (0.5 unless set; None for no row)."""
+    """fortesting.cost_config in memory; each rule's queries answer their
+    owner's growth used per bucket ((0.5, 0.25) unless set in used), the
+    detail query with words and data to match; answers replaces an owner's
+    rows from one query, by (owner, "A" or "D")."""
 
     def __init__(self) -> None:
         self.rows: List[Dict[str, Any]] = []
-        self.ratios: Dict[str, Optional[float]] = {}
+        self.used: Dict[str, Used] = {}
+        self.answers: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         self.fail: Set[str] = set()
         self.queries: List[Tuple[str, str]] = []
         self._at = dt.datetime(2026, 12, 30, 12, 0, tzinfo=dt.timezone.utc)
@@ -169,8 +222,13 @@ class FakeClickHouse:
         who = re.search(r"^  '((?:[^'\\]|\\.)*)' AS who,$", sql, re.M)
         assert who, "no owner in the rule's SQL"
         owner = re.sub(r"\\(.)", r"\1", who.group(1))
-        v = self.ratios.get(owner, 0.5)
-        return [] if v is None else [{"owner": owner, "rise_ratio": v}]
+        final = sql[sql.rindex("\nSELECT ") :].split("\n")[1]
+        ref = {f"SELECT {rules.COLUMNS}": "A", f"SELECT {rules.DETAIL_COLUMNS}": "D"}[
+            final
+        ]
+        if (owner, ref) in self.answers:
+            return copy.deepcopy(self.answers[(owner, ref)])
+        return rule_rows(owner, self.used.get(owner, (0.5, 0.25)), ref == "D")
 
 
 _PROM = (("y", 365 * 86400), ("w", 7 * 86400), ("d", 86400), ("h", 3600), ("m", 60))
@@ -386,14 +444,22 @@ class Run(TestCase):
         return [c for c in self.gr.calls if c[0] != "GET"]
 
     def change(self, text: str, owner: str) -> List[str]:
-        """The owner's row in the plan table."""
+        """The owner's row in the change table."""
         rows = [
             line.split("  ")
             for line in text.splitlines()
-            if line.startswith(owner + " ")
+            if line.startswith(owner + " ") and f" {rules.uid(owner)} " in line
         ]
         self.assertEqual(len(rows), 1, text)
         return [c.strip() for c in rows[0] if c.strip()]
+
+    def numbers(self, text: str, owner: str) -> List[List[str]]:
+        """The owner's rows in the numbers table: one per bucket."""
+        return [
+            re.split(r"\s{2,}", line.strip())
+            for line in text.splitlines()
+            if line.startswith(owner + " ") and rules.uid(owner) not in line
+        ]
 
     def stale(self, uid: str, change: Callable[[Dict[str, Any]], None]) -> None:
         """Edit a live rule in place, as if an older version had written it."""
@@ -422,7 +488,8 @@ class TestRules(TestCase):
             r["title"], "Growth: optimizer push:main h/commit above baseline"
         )
         self.assertEqual(r["condition"], "C")
-        query, value, condition = r["data"]
+        self.assertEqual([q["refId"] for q in r["data"]], ["A", "B", "C", "D"])
+        query, value, condition, detail = r["data"]
         self.assertEqual(
             {k: v for k, v in query["model"].items() if k != "rawSql"},
             {
@@ -441,6 +508,20 @@ class TestRules(TestCase):
         self.assertEqual(
             (query["refId"], query["datasourceUid"], query["relativeTimeRange"]),
             ("A", "ceczcsck1b20wb", {"from": 600, "to": 0}),
+        )
+        self.assertEqual(query["model"]["rawSql"], rules.rule_sql("optimizer"))
+        # D: A's shape, with the detail query.
+        self.assertEqual(
+            detail,
+            {
+                **query,
+                "refId": "D",
+                "model": {
+                    **query["model"],
+                    "refId": "D",
+                    "rawSql": rules.rule_sql("optimizer", detail=True),
+                },
+            },
         )
         self.assertEqual(
             (
@@ -472,21 +553,59 @@ class TestRules(TestCase):
             r["notification_settings"],
             {
                 "receiver": "growth-canary-george",
-                "group_by": ["..."],
+                # One notification per owner, with each firing (or just
+                # resolved) bucket.
+                "group_by": ["grafana_folder", "alertname"],
                 "repeat_interval": "24h",
             },
         )
         self.assertIs(r["isPaused"], False)
         self.assertIs(rules.rule("optimizer", paused=True)["isPaused"], True)
         a = r["annotations"]
-        self.assertEqual((a["Team"], a["Priority"]), ("pytorch-dev-infra", "P3"))
-        self.assertIn("$values.B.Value", a["summary"])
-        self.assertIn("opens above 1 and closes below 0.8", a["summary"])
-        self.assertIn(
-            "python3 -m torchci.ci_cost show {{ $labels.owner }}", a["description"]
+        self.assertEqual(
+            list(a),
+            [
+                "Team",
+                "Priority",
+                "summary",
+                "description",
+                "runbook_url",
+                "ci_cost_data",
+            ],
         )
-        self.assertIn("fortesting.cost_config", a["description"])
+        self.assertEqual((a["Team"], a["Priority"]), ("pytorch-dev-infra", "P3"))
+        self.assertTrue(
+            a["summary"].startswith(
+                "{{ $labels.owner }} {{ if eq $labels.bucket `elastic_cpu` }}elastic CPU"
+            ),
+            a["summary"],
+        )
+        for part in (
+            ": growth used {{ humanizePercentage $values.B.Value }}; ",
+            "{{ with $values.D }}{{ if eq (printf `%.4f` .Value)"
+            " (printf `%.4f` $values.B.Value) }}{{ .Labels.detail }}"
+            "{{ else }}details changed during evaluation{{ end }}"
+            "{{ else }}details unavailable{{ end }}",
+        ):
+            self.assertIn(part, a["summary"])
+        for part in (
+            "opening above 100% and closing below 80% on its own",
+            "one alert per owner and elastic bucket",
+            "python3 -m torchci.ci_cost show {{ $labels.owner }}",
+            "fortesting.cost_config",
+        ):
+            self.assertIn(part, a["description"])
         self.assertEqual(a["runbook_url"], f"{settings.HUD_GROWTH_URL}?owner=optimizer")
+        self.assertEqual(
+            a["ci_cost_data"], "{{ with $values.D }}{{ .Labels.data }}{{ end }}"
+        )
+        # Every block closed (Go templates; else if opens none).
+        for text in a.values():
+            self.assertEqual(text.count("{{"), text.count("}}"))
+            self.assertEqual(
+                text.count("{{ end }}"),
+                text.count("{{ if ") + text.count("{{ with "),
+            )
 
     def test_group_is_sorted_by_uid(self):
         g = rules.group([rules.rule("optimizer"), rules.rule("autograd")], 3600)
@@ -516,9 +635,28 @@ class TestRules(TestCase):
         # The guards sit on the final output, and nothing is left unfilled.
         self.assertIn(
             "\nWHERE config_ok AND (NOT present OR entry_ok) AND (NOT alerted OR data_ok)"
-            "\nSETTINGS enable_analyzer = 1,",
+            "\nORDER BY bucket\nSETTINGS enable_analyzer = 1,",
             sql,
         )
+        # Two rows, one per elastic bucket: 0 where growth is null.
+        self.assertIn(
+            "\nSELECT who AS owner, bucket, growth_used\nFROM (\n", sql[-6000:]
+        )
+        self.assertIn(
+            "arrayJoin([\n          ('elastic_cpu', cpu_growth, b.elastic_cpu,"
+            " cpu_floor, ifNull(hp.cpu, nan)),\n          ('elastic_gpu', gpu_growth,"
+            " b.elastic_gpu, gpu_floor, ifNull(hp.gpu, nan))]) AS k",
+            sql,
+        )
+        self.assertIn(
+            "toFloat64(ifNull(if(isNull(g), 0, (cur - base) / allowance), 0))"
+            " AS growth_used",
+            sql,
+        )
+        self.assertIn("greatest(g / 100 * base, fl)) AS allowance", sql)
+        self.assertIn("base + 1 * allowance AS open_above", sql)
+        self.assertIn("base + 0.8 * allowance AS close_below", sql)
+        self.assertNotIn("rise_ratio", sql)
         for guard in (
             "lower(hex(SHA256(json))) = sha256",
             "uniqExact(git_sha)",
@@ -531,13 +669,44 @@ class TestRules(TestCase):
             "mapContains(m, key)",
         ):
             self.assertIn(guard, sql)
-        self.assertNotRegex(re.sub(r"'(?:[^'\\]|\\.)*'", "", sql), r"[{}]")
+        for text in (sql, rules.rule_sql("it's", detail=True)):
+            self.assertNotRegex(re.sub(r"'(?:[^'\\]|\\.)*'", "", text), r"[{}]")
         self.assertEqual(rules.rule_sql("it's"), sql)
+
+    def test_detail_query_is_the_rule_query_but_for_its_final_select(self):
+        for owner in ("inductor", "it's"):
+            a, d = rules.rule_sql(owner), rules.rule_sql(owner, detail=True)
+            final = a.rindex("\nSELECT ")
+            self.assertEqual(a.index(f"\nSELECT {rules.COLUMNS}\nFROM"), final)
+            # Every WITH entry, subquery and guard the same: only the columns differ.
+            self.assertEqual(d[:final], a[:final])
+            self.assertEqual(
+                d,
+                a[:final]
+                + f"\nSELECT {rules.DETAIL_COLUMNS}\n"
+                + a[final:].split("\n", 2)[2],
+            )
+        self.assertEqual(rules.DETAIL_COLUMNS, rules.COLUMNS + ", detail, data")
+        d = rules.rule_sql("inductor", detail=True)
+        # detail: words without what alerting-infra strips; data: JSON.
+        words = d[d.index("    -- In words") : d.index(" AS detail\n")]
+        self.assertFalse(
+            set("".join(re.findall(r"'((?:[^'\\]|\\.)*)'", words))) & rules.STRIPPED
+        )
+        self.assertIn("toJSONString(CAST((1, who, attr,", d)
+        self.assertIn(
+            "anyIf(stats, bucket = 'elastic_cpu') OVER (), anyIf(stats, bucket ="
+            " 'elastic_gpu') OVER ()",
+            d,
+        )
+        self.assertEqual(d.count(rules.STATS_TYPE), 3)
+        for k in alerts.STATS:
+            self.assertIn(f" {k} ", rules.STATS_TYPE.replace("(", " "))
 
     def test_sql_refuses_what_check_refuses(self):
         """Config that config.parse or buckets.schema_problems refuses, in
-        what the rules read, gives no row: never a ratio, and never 0 (which
-        would close the alert)."""
+        what the rules read, gives no rows: never a growth used, and never 0
+        (which would close the alerts)."""
         sql = rules.rule_sql("inductor")
         guards = sql[sql.index("AS prefixes,") : sql.index("AS config_ok,")]
         for guard in (
@@ -627,8 +796,8 @@ class TestRules(TestCase):
         for owner in ("optimizer", "scatter & gather ops", "it's", "a<b>", 'say "x"'):
             with self.subTest(owner=owner):
                 a = rules.rule(owner)["annotations"]
-                for key in ("summary", "description"):
-                    self.assertFalse(set(a[key]) & rules.STRIPPED, a[key])
+                for key, text in a.items():
+                    self.assertFalse(set(text) & rules.STRIPPED, (key, text))
                 # Owners reach the text only through their label.
                 self.assertNotIn(owner, a["summary"] + a["description"])
 
@@ -725,8 +894,8 @@ class TestPlan(Run):
         )
         self.assertEqual(self.writes(), [])
 
-    def test_plan_shows_the_sync_ratios_and_a_hash_and_writes_nothing(self):
-        self.ch.ratios.update(optimizer=1.234, inductor=None)
+    def test_plan_shows_growth_used_per_bucket_and_a_hash_and_writes_nothing(self):
+        self.ch.used.update(optimizer=(1.234, None), inductor=None)
         text = self.ok("alerts", "plan")
         self.assertIn(
             "Synced config: fortesting.cost_config at 2026-12-30 12:00:01.000 UTC,"
@@ -739,10 +908,68 @@ class TestPlan(Run):
         self.assertIn("No group growth in folder ftpx6r yet.", text)
         self.assertEqual(
             self.change(text, "optimizer"),
-            ["optimizer", "growth-optimizer", "create", "no", "1.23"],
+            ["optimizer", "growth-optimizer", "create", "no"],
         )
-        self.assertEqual(self.change(text, "inductor")[-1], "no row")
-        self.assertIn("Interval: 1h (a new group).", text)
+        self.assertEqual(
+            self.change(text, "inductor"),
+            ["inductor", "growth-inductor", "create", "no"],
+        )
+        self.assertIn("Interval: 6h (a new group).", text)
+        # The numbers, apart from the changes: per owner and bucket, from D's data.
+        self.assertIn(
+            "\nowner       bucket       growth used            now   baseline"
+            "  allowed rise  opens above  closes below\n",
+            text,
+        )
+        self.assertEqual(
+            self.numbers(text, "optimizer"),
+            [
+                [
+                    "optimizer",
+                    "elastic_cpu",
+                    "123.4%",
+                    "1.87",
+                    "1.25",
+                    "0.50 (floor)",
+                    "1.75",
+                    "1.65",
+                ],
+                [
+                    "optimizer",
+                    "elastic_gpu",
+                    "not alerted",
+                    "0.50",
+                    "0.50",
+                    "-",
+                    "-",
+                    "-",
+                ],
+            ],
+        )
+        self.assertEqual(
+            self.numbers(text, "inductor"),
+            [["inductor", "both", "no rows (keeps state)"]],
+        )
+        self.assertEqual(
+            self.numbers(text, "dataloader")[1],
+            [
+                "dataloader",
+                "elastic_gpu",
+                "25.0%",
+                "0.56",
+                "0.50",
+                "0.25 (floor)",
+                "0.75",
+                "0.70",
+            ],
+        )
+        self.assertIn(
+            "Growth used: what each bucket's alert reads now, (now - baseline) /"
+            " allowed rise; it opens above 100% and closes below 80%, each bucket on"
+            " its own. No rows keeps every alert's state. h/commit: push:main, over"
+            " the last 5 whole days (2026-12-25..2026-12-29).",
+            text,
+        )
         digest = re.search(r"^Plan ([0-9a-f]{16}): 3 create\.$", text, re.M).group(1)
         self.assertIn(
             f"  python3 -m torchci.ci_cost alerts apply --execute --expect-plan {digest}",
@@ -754,9 +981,10 @@ class TestPlan(Run):
         # Only reads reach Grafana without --execute.
         self.assertIn("Dry run: nothing sent to Grafana.", self.ok("alerts", "apply"))
         self.assertEqual(self.writes(), [])
+        # A and D per owner, once per command.
         self.assertEqual(
             [n for n, _ in self.ch.queries if n == "growth_rule"],
-            ["growth_rule"] * 9,
+            ["growth_rule"] * 18,
         )
 
     def test_config_changes_leave_every_rule_byte_identical(self):
@@ -864,7 +1092,7 @@ class TestApply(Run):
         self.assertEqual(
             live["growth-optimizer"]["notification_settings"]["repeat_interval"], "1d"
         )
-        self.assertEqual(self.gr.sent[0]["interval"], 3600)
+        self.assertEqual(self.gr.sent[0]["interval"], 21600)
         # The rule sent is exactly the rendered one.
         self.assertEqual(
             {r["uid"]: r for r in self.gr.sent[0]["rules"]}["growth-inductor"],
@@ -946,7 +1174,8 @@ class TestApply(Run):
         self.apply()
         rewritten = len(self.gr.written)
         text = self.apply("--interval", "5m")
-        self.assertIn("Interval: 1h -> 5m (SAFE).", text)
+        self.assertIn("Interval: 6h -> 5m (SAFE).", text)
+        self.assertNotIn("If a drill is firing", text)
         self.assertRegex(text, r"Plan [0-9a-f]{16}: the interval only\.")
         self.assertEqual(self.gr.groups[KEY]["interval"], 300)
         # No rule rewritten.
@@ -954,8 +1183,10 @@ class TestApply(Run):
         text = self.ok("alerts", "plan", "--interval", "5m")
         self.assertIn("Interval: 5m.", text)
         self.assertIn("nothing to change.", text)
-        # Without --interval, back to settings' 1h.
-        self.assertIn("Interval: 5m -> 1h (SAFE).", self.ok("alerts", "plan"))
+        # Without --interval, back to settings' 6h, with the drill caveat.
+        text = self.ok("alerts", "plan")
+        self.assertIn("Interval: 5m -> 6h (SAFE).", text)
+        self.assertIn("If a drill is firing, resolve or tear it down first", text)
 
     def test_a_settings_change_resets_state(self):
         self.apply()
@@ -977,7 +1208,7 @@ class TestApply(Run):
                 "growth-dataloader: labels differ",
             ),
             (lambda g: g["rules"].pop(), "growth-optimizer is missing"),
-            (lambda g: g.update(interval=60), "interval 60, not 3600"),
+            (lambda g: g.update(interval=60), "interval 60, not 21600"),
             (
                 lambda g: g["rules"][1].update(provenance=""),
                 "growth-inductor: provenance None, not 'api'",
@@ -1523,6 +1754,155 @@ class TestGuards(Run):
         self.assertEqual([c[0] for c in self.writes()].count("DELETE"), 1)
 
 
+class TestReader(Run):
+    """The rule's queries as alerts reads them: refused, naming the owner and
+    the problem, unless the rule query (A) returns no rows or one per elastic
+    bucket and the detail query (D) matches it."""
+
+    def answers(self, used: Used = (0.5, 0.25)) -> Tuple[List[Any], List[Any]]:
+        return rule_rows("inductor", used, False), rule_rows("inductor", used, True)
+
+    def test_a_reading(self):
+        a, d = self.answers((1.25, None))
+        self.ch.used["inductor"] = (1.25, None)
+        got = alerts.growth_used(self.ch, "inductor")
+        assert got is not None
+        self.assertEqual(got.growth_used, {"elastic_cpu": 1.25, "elastic_gpu": 0.0})
+        self.assertEqual(got.detail["elastic_gpu"], "elastic_gpu in words")
+        self.assertEqual(got.data, json.loads(d[0]["data"]))
+        self.assertIsNone(got.data["elastic_gpu"]["growth_pct"])
+        self.ch.used["inductor"] = None
+        self.assertIsNone(alerts.growth_used(self.ch, "inductor"))
+        self.assertIsNone(alerts.reading_problem("inductor", a, d))
+        self.assertIsNone(alerts.reading_problem("inductor", [], []))
+
+    def test_refusals(self):
+        a, d = self.answers()
+        data = json.loads(d[0]["data"])
+
+        def with_data(**kw: Any) -> List[Dict[str, Any]]:
+            text = json.dumps({**data, **kw})
+            return [{**r, "data": text} for r in d]
+
+        cases = {
+            "1 row": (
+                {"A": a[:1]},
+                "the rule query (A) returned 1 row (inductor/elastic_cpu),"
+                " not one per elastic bucket",
+            ),
+            "3 rows": ({"A": a + a[1:]}, "the rule query (A) returned 3 rows"),
+            "a duplicate bucket": (
+                {"A": [a[0], dict(a[0])], "D": [d[0], dict(d[0])]},
+                "the rule query (A) returned 2 rows (inductor/elastic_cpu,"
+                " inductor/elastic_cpu)",
+            ),
+            "another owner's rows": (
+                {"A": [{**r, "owner": "dynamo"} for r in a]},
+                "(dynamo/elastic_cpu, dynamo/elastic_gpu), not one per elastic bucket",
+            ),
+            "A with rows, D none": (
+                {"D": []},
+                "the detail query (D) returned 0 rows (none), not the rule query's"
+                " (A) two",
+            ),
+            "D with rows, A none": (
+                {"A": []},
+                "the rule query (A) returned no rows, but the detail query (D) 2 rows",
+            ),
+            "D one row": ({"D": d[:1]}, "the detail query (D) returned 1 row"),
+            "D disagreeing with A": (
+                {"D": [d[0], {**d[1], "growth_used": 0.2500001}]},
+                "elastic_gpu's growth_used is 0.2500001 in the detail query (D), 0.25"
+                " in the rule query (A)",
+            ),
+            "A not a number": (
+                {"A": [a[0], {**a[1], "growth_used": float("nan")}]},
+                "elastic_gpu's growth_used is 0.25 in the detail query (D), nan in the"
+                " rule query (A)",
+            ),
+            "empty detail": (
+                {"D": [{**d[0], "detail": ""}, d[1]]},
+                "the detail query (D) gave elastic_cpu an empty detail",
+            ),
+            "null data": (
+                {"D": [d[0], {**d[1], "data": None}]},
+                "the detail query (D) gave elastic_gpu an empty data",
+            ),
+            "bad JSON": (
+                {"D": [{**r, "data": "{not json"} for r in d]},
+                "the detail query's (D) data isn't JSON",
+            ),
+            "other data per bucket": (
+                {
+                    "D": [
+                        d[0],
+                        {**d[1], "data": d[1]["data"].replace('"v": 1', '"v": 2')},
+                    ]
+                },
+                "the detail query (D) gave each bucket other data",
+            ),
+            "data without a bucket": (
+                {"D": with_data(elastic_gpu=None)},
+                "the detail query's (D) data for elastic_gpu lacks growth_pct,",
+            ),
+            "data of the wrong type": (
+                {"D": with_data(elastic_cpu={**data["elastic_cpu"], "current": "1.5"})},
+                "the detail query's (D) data for elastic_cpu has current of the wrong"
+                " type",
+            ),
+        }
+        for name, (answers, want) in cases.items():
+            with self.subTest(name):
+                self.ch.answers = {("inductor", k): v for k, v in answers.items()}
+                for command in ("plan", "apply"):
+                    err = self.refused("alerts", command, "inductor", want=want)
+                    self.assertTrue(err.startswith("error: inductor: "), err)
+                    self.assertIn("so nothing is planned", err)
+        self.assertEqual(self.writes(), [])
+        # D failing alone is refused too.
+        self.ch.answers = {}
+        self.ch.query = self.fail_detail(self.ch.query)  # type: ignore[method-assign]
+        self.refused(
+            "alerts", "apply", want="inductor: the rule's SQL failed (D failed)"
+        )
+
+    @staticmethod
+    def fail_detail(query: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapped(sql: str, params: Dict[str, Any]) -> Any:
+            if (
+                f"\nSELECT {rules.DETAIL_COLUMNS}\n" in sql
+                and "'inductor' AS who" in sql
+            ):
+                raise ValueError("D failed")
+            return query(sql, params)
+
+        return wrapped
+
+    def test_numbers_name_the_growth_or_the_floor(self):
+        _, d = self.answers()
+        data = json.loads(d[0]["data"])
+        data["elastic_cpu"] = dict(
+            growth_pct=25,
+            baseline=34.0194,
+            allowance=8.5048,
+            floor=False,
+            open_above=42.5242,
+            close_below=40.8233,
+            current=33.8567,
+            growth_used=-0.0191,
+        )
+        r = alerts.Reading({"elastic_cpu": -0.01913, "elastic_gpu": 0.25}, {}, data)
+        self.assertEqual(
+            alerts._numbers("inductor", r),
+            [
+                ["inductor", "elastic_cpu", "-1.9%", "33.86", "34.02", "8.50 (25%)"]
+                + ["42.52", "40.82"],
+                ["inductor", "elastic_gpu", "25.0%", "0.56", "0.50", "0.25 (floor)"]
+                + ["0.75", "0.70"],
+            ],
+        )
+
+
 class TestPauseResume(Run):
     def test_pause_and_resume(self):
         self.apply()
@@ -1663,7 +2043,8 @@ class TestFlags(Run):
     def test_interval(self):
         for text, want in (("5m", 300), ("1h", 3600), ("90s", 90), ("1h30m", 5400)):
             self.assertEqual(alerts.interval_arg(text), want)
-        self.assertEqual(alerts.default_interval(), 3600)
+        self.assertEqual(settings.ALERT_INTERVAL, "6h")
+        self.assertEqual(alerts.default_interval(), 21600)
         for text in ("30s", "65s", "5", "soon", "0"):
             with self.subTest(text=text):
                 code, _, err = self.run_cli("alerts", "plan", "--interval", text)

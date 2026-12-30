@@ -354,7 +354,7 @@ def _alerts_parser(sub: Any) -> None:
         type=alerts.interval_arg,
         default=alerts.default_interval(),
         metavar="DURATION",
-        help=f"how often the group evaluates, like 5m for a drill (default: {settings.ALERT_INTERVAL})",
+        help=f"how often the group evaluates, like 2m for a drill (default: {settings.ALERT_INTERVAL})",
     )
     execute = argparse.ArgumentParser(add_help=False)
     execute.add_argument(
@@ -369,7 +369,7 @@ def _alerts_parser(sub: Any) -> None:
         "plan",
         parents=[interval],
         allow_abbrev=False,
-        help="what apply would change, each owner's rise ratio now, and a plan hash",
+        help="what apply would change, each bucket's growth used now, and a plan hash",
     )
     ap.add_argument("owners", nargs="*", metavar="OWNER")
     ap.set_defaults(run=alerts.cmd_plan)

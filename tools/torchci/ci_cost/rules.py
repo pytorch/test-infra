@@ -23,30 +23,45 @@ from torchci.ci_cost import buckets, mirror, settings
 MAX_UID = 40
 # alerting-infra strips these from summaries and descriptions.
 STRIPPED = set("<>\"'&")
-# The query, its last value and the condition on it.
-QUERY, VALUE, CONDITION = "A", "B", "C"
+# The query, its last value, the condition on it, and the detail query.
+QUERY, VALUE, CONDITION, DETAIL = "A", "B", "C", "D"
 # Opens above, closes below (the condition's unloadEvaluator).
 OPEN_ABOVE, CLOSE_BELOW = 1, 0.8
 # What Grafana adds to every query model it stores.
 MODEL_DEFAULTS = {"intervalMs": 1000, "maxDataPoints": 43200}
+# The final SELECT's columns: the rule query's (A), and the detail query's (D).
+COLUMNS = "who AS owner, bucket, growth_used"
+DETAIL_COLUMNS = COLUMNS + ", detail, data"
+# data's version ("v").
+DATA_VERSION = 1
+# One bucket in data.
+STATS_TYPE = (
+    "Tuple(growth_pct Nullable(Float64), baseline Nullable(Float64),"
+    " allowance Nullable(Float64), floor Nullable(Bool),"
+    " open_above Nullable(Float64), close_below Nullable(Float64),"
+    " current Nullable(Float64), growth_used Float64)"
+)
 
-# One row at most: owner, rise_ratio. Rendered with str.format (the SQL has no
+# Two rows (owner, bucket, growth_used), one per elastic bucket, or none; the
+# detail query adds detail and data. Rendered with str.format (the SQL has no
 # braces of its own); its first line names it, as sources' queries are named.
-# Only {who} differs between owners.
+# Only {who} differs between owners, and {columns} between A and D.
 RULE_SQL = """-- ci_cost:growth_rule
--- A growth alert rule, written by python3 -m torchci.ci_cost alerts apply (test-infra tools/torchci/ci_cost/rules.py).
+-- A growth alert rule's queries, written by python3 -m torchci.ci_cost alerts apply (test-infra tools/torchci/ci_cost/rules.py).
 -- Any edit to this text resets the rule's state.
--- rise_ratio = the higher, over the alerted elastic buckets, of (current - baseline) / max(growth x baseline, floor);
---   current = push:main runner-hours per main push over the {days} whole days ending at the last whole day.
+-- Two rows, one per elastic bucket, or none. The rule query (A) returns owner, bucket (elastic_cpu or elastic_gpu) and
+--   growth_used = (current - baseline) / max(growth x baseline, floor), current being push:main runner-hours per main
+--   push over the {days} whole days ending at the last whole day. The detail query (D), the same text but for its final
+--   SELECT, adds detail (the bucket's numbers in words) and data (both buckets' as JSON).
 -- Every config value is data: baselines, growth, alerts.attribution and the runner-label buckets come from the
 --   latest sync in {db}.cost_config (python3 -m torchci.ci_cost sync), so a sync never changes this text.
--- No row (NoData: the alert keeps its state) unless that sync is whole and valid: exactly one {og} and one {rlb}
+-- No rows (NoData: the alerts keep their state) unless that sync is whole and valid: exactly one {og} and one {rlb}
 --   at the single latest synced_at, one git_sha, json hashing to its sha256, versions {og_version} and {rlb_version}, the repo, a
 --   known attribution, owners and labels, and nothing check refuses in what the rules read (owner names, growths,
---   elastic baselines, label entries, scale-config prefixes). An owner the sync lacks, or whose elastic growths are both
---   null, then returns 0, which closes its alert. Otherwise also no row unless the owner's entry names both elastic
+--   elastic baselines, label entries, scale-config prefixes). A bucket whose growth is null, or both of an owner the sync
+--   lacks, then return 0, which closes that alert. Otherwise also no rows unless the owner's entry names both elastic
 --   growths (whole JSON numbers or null) and a baseline (a JSON number) for each one not null, ci.test_cost is fresh
---   with {days} whole days, and main had pushes.
+--   with {days} whole days, and main had pushes. Never one row: the guards hold for both or neither.
 -- Runner labels go to buckets as capacity.ts reads them: the one label without self-hosted; an exact match; else,
 --   without its longest scale-config prefix, a scale_config label; else fixed.
 -- enable_analyzer: the old analyzer copies each WITH entry into every later subquery and takes far longer.
@@ -56,14 +71,16 @@ WITH
   {max_lag} AS max_lag,
   {cpu_floor} AS cpu_floor,
   {gpu_floor} AS gpu_floor,
-  -- The latest sync, read once: its two files counted and checked, and their bytes.
+  -- The latest sync, read once: its two files counted and checked, their bytes, and when (ISO 8601, UTC) and from which commit.
   (SELECT (
       countIf(file = '{og}'),
       countIf(file = '{rlb}'),
       uniqExact(git_sha),
       countIf(file IN ('{og}', '{rlb}') AND lower(hex(SHA256(json))) = sha256),
       anyIf(json, file = '{og}'),
-      anyIf(json, file = '{rlb}'))
+      anyIf(json, file = '{rlb}'),
+      formatDateTime(max(synced_at), '%Y-%m-%dT%H:%i:%S.%fZ', 'UTC'),
+      any(git_sha))
    FROM {db}.cost_config
    WHERE synced_at = (SELECT max(synced_at) FROM {db}.cost_config)) AS synced,
   tupleElement(synced, 5) AS og_json,
@@ -144,6 +161,12 @@ WITH
      WHERE repository.full_name = {repo} AND ref IN ('refs/heads/main', 'refs/heads/master') AND NOT deleted
      GROUP BY day)) AS pushes,
   whole_days = n AND pushes > 0 AND last_whole >= today() - max_lag AS data_ok,
+  -- The window, for detail and data.
+  assumeNotNull(last_whole) AS last_day,
+  last_day - n + 1 AS first_day,
+  concat(formatDateTime(first_day, '%b '), toString(toDayOfMonth(first_day)), '-',
+    if(toMonth(first_day) = toMonth(last_day), '', formatDateTime(last_day, '%b ')),
+    toString(toDayOfMonth(last_day))) AS span,
   files AS (SELECT file, length(owners) AS k FROM ci.owners FINAL WHERE repo = {repo} AND has(owners, who)),
   hours AS (
     SELECT c.bucket AS bucket, sum(c.ms / f.k) / 3600000 AS h
@@ -163,19 +186,49 @@ WITH
     INNER JOIN files AS f ON f.file = c.test_file
     GROUP BY bucket
   )
-SELECT who AS owner, toFloat64(if(alerted, ifNull(greatest(cpu_r, gpu_r), ifNull(cpu_r, gpu_r)), 0)) AS rise_ratio
+SELECT {columns}
 FROM (
-  SELECT
-    if(isNull(cpu_growth), NULL,
-       (cur.cpu - b.elastic_cpu) / greatest(cpu_growth / 100 * b.elastic_cpu, cpu_floor)) AS cpu_r,
-    if(isNull(gpu_growth), NULL,
-       (cur.gpu - b.elastic_gpu) / greatest(gpu_growth / 100 * b.elastic_gpu, gpu_floor)) AS gpu_r
+  -- data: both buckets as JSON, the same on each row.
+  SELECT *,
+    toJSONString(CAST(({data_version}, who, attr, [toString(first_day), toString(last_day)],
+        JSONExtract(ifNull(og_json, ''), 'owners', who, 'window', 'Array(String)'),
+        (tupleElement(synced, 7), tupleElement(synced, 8)),
+        anyIf(stats, bucket = 'elastic_cpu') OVER (), anyIf(stats, bucket = 'elastic_gpu') OVER ()),
+      'Tuple(v UInt8, owner String, attribution String, window Array(String), baseline_window Array(String),
+        sync Tuple(synced_at String, git_sha String), elastic_cpu {stats}, elastic_gpu {stats})')) AS data
   FROM (
-    SELECT sumIf(h, bucket = 'elastic_cpu') / pushes AS cpu, sumIf(h, bucket = 'elastic_gpu') / pushes AS gpu
-    FROM hours
-  ) AS cur
+    -- Each bucket: allowance = max(growth x baseline, floor), opening above baseline + {open_k} x allowance and
+    --   closing below baseline + {close_k} x allowance; growth_used is 0 when growth is null.
+    SELECT k.1 AS bucket, k.2 AS g, k.3 AS base, k.4 AS fl, k.5 AS cur,
+      if(isNull(g), NULL, greatest(g / 100 * base, fl)) AS allowance,
+      base + {open_k} * allowance AS open_above,
+      base + {close_k} * allowance AS close_below,
+      toFloat64(ifNull(if(isNull(g), 0, (cur - base) / allowance), 0)) AS growth_used,
+      CAST((g, round(base, 4), round(allowance, 4), g / 100 * base < fl, round(open_above, 4), round(close_below, 4),
+          if(isFinite(cur), round(cur, 4), NULL), round(growth_used, 4)), '{stats}') AS stats,
+      -- In words, ASCII without the characters alerting-infra strips from annotations.
+      concat(
+        if(isNull(g), if(present, 'not alerted (growth null); ', 'not alerted (owner not in the sync); '), ''),
+        if(isFinite(cur), toDecimalString(cur, 2), 'n/a'), ' h/commit over ', span,
+        if(isNull(g),
+          if(isNull(base), '', concat(', baseline ', toDecimalString(assumeNotNull(base), 2))),
+          concat(' vs open line ', toDecimalString(assumeNotNull(open_above), 2),
+            ' (baseline ', toDecimalString(assumeNotNull(base), 2), ' + ', toDecimalString(assumeNotNull(allowance), 2),
+            if(assumeNotNull(g / 100 * base < fl), ' floor', concat(' = ', toString(toUInt16(assumeNotNull(g))), '%')),
+            '), closes below ', toDecimalString(assumeNotNull(close_below), 2)))) AS detail
+    FROM (
+      SELECT arrayJoin([
+          ('elastic_cpu', cpu_growth, b.elastic_cpu, cpu_floor, ifNull(hp.cpu, nan)),
+          ('elastic_gpu', gpu_growth, b.elastic_gpu, gpu_floor, ifNull(hp.gpu, nan))]) AS k
+      FROM (
+        SELECT sumIf(h, bucket = 'elastic_cpu') / pushes AS cpu, sumIf(h, bucket = 'elastic_gpu') / pushes AS gpu
+        FROM hours
+      ) AS hp
+    )
+  )
 )
 WHERE config_ok AND (NOT present OR entry_ok) AND (NOT alerted OR data_ok)
+ORDER BY bucket
 SETTINGS enable_analyzer = 1, max_threads = 8, max_execution_time = 60, max_memory_usage = 2000000000
 """
 
@@ -203,8 +256,11 @@ def _list(values: Any) -> str:
     return ", ".join(literal(v) for v in values)
 
 
-def rule_sql(owner: str) -> str:
+def rule_sql(owner: str, detail: bool = False) -> str:
+    """The owner's rule query (A), or with detail its detail query (D): the
+    same text but for the final SELECT's columns."""
     return RULE_SQL.format(
+        columns=DETAIL_COLUMNS if detail else COLUMNS,
         who=literal(owner),
         db=settings.ALERT_DATABASE,
         og=mirror.OWNER_GROWTH,
@@ -224,58 +280,81 @@ def rule_sql(owner: str) -> str:
         repo=literal(settings.REPO),
         main=literal(settings.MAIN),
         filling=settings.FILLING_HOURS,
+        open_k=OPEN_ABOVE,
+        close_k=CLOSE_BELOW,
+        data_version=DATA_VERSION,
+        stats=STATS_TYPE,
     )
 
 
 def rule_annotations(owner: str) -> Dict[str, str]:
-    """Stable text only: no baseline, growth or attribution, which a sync
-    changes without touching the rule. The owner comes from its label."""
+    """Stable text and templates only: the numbers come from the queries at
+    each evaluation (the detail query's detail and data labels), as a sync
+    changes them without touching the rule. The owner comes from its label."""
+    b, d = f"$values.{VALUE}", f"$values.{DETAIL}"
     return {
         "Team": "pytorch-dev-infra",
         "Priority": "P3",
         "summary": (
-            "{{ $labels.owner }}: push:main elastic h/commit rise ratio"
-            f" {{{{ printf `%.2f` $values.{VALUE}.Value }}}}, the rise over the"
-            " baseline divided by the growth allowed. The alert opens above"
-            f" {OPEN_ABOVE} and closes below {CLOSE_BELOW}."
+            "{{ $labels.owner }} {{ if eq $labels.bucket `elastic_cpu` }}elastic CPU"
+            "{{ else if eq $labels.bucket `elastic_gpu` }}elastic GPU"
+            "{{ else }}{{ $labels.bucket }}{{ end }}: growth used"
+            f" {{{{ humanizePercentage {b}.Value }}}}; {{{{ with {d} }}}}"
+            # D read another sync or window than A: its words would not match.
+            f"{{{{ if eq (printf `%.4f` .Value) (printf `%.4f` {b}.Value) }}}}"
+            "{{ .Labels.detail }}{{ else }}details changed during evaluation{{ end }}"
+            "{{ else }}details unavailable{{ end }}"
         ),
         "description": (
-            "Rise ratio = (current - baseline) / max(growth x baseline, floor), the"
-            " higher of elastic CPU and GPU; current = push:main runner-hours per"
-            f" push to main over the last {settings.RECENT_DAYS} whole days. The"
-            " baselines, growth and attribution are the latest sync of"
-            f" ci_cost/owner-growth.json in {settings.ALERT_DATABASE}.cost_config;"
-            " to see them: python3 -m torchci.ci_cost show {{ $labels.owner }}, from"
-            " test-infra/tools. The runbook link opens the Growth tab."
+            "Growth used = (current - baseline) / max(growth x baseline, floor): the"
+            " rise over the baseline as a share of the rise allowed, current being"
+            " push:main runner-hours per push to main over the last"
+            f" {settings.RECENT_DAYS} whole days. There is one alert per owner and"
+            f" elastic bucket (CPU, GPU), opening above {OPEN_ABOVE:.0%} and closing"
+            f" below {CLOSE_BELOW:.0%} on its own; a bucket not alerted (growth null)"
+            " reads 0%. The baselines,"
+            " growth and attribution are the latest sync of ci_cost/owner-growth.json"
+            f" in {settings.ALERT_DATABASE}.cost_config; to see them: python3 -m"
+            " torchci.ci_cost show {{ $labels.owner }}, from test-infra/tools. The"
+            " runbook link opens the Growth tab."
         ),
         "runbook_url": f"{settings.HUD_GROWTH_URL}?{urlencode({'owner': owner})}",
+        # Both buckets as JSON (the detail query's data), for the Issue bot.
+        "ci_cost_data": f"{{{{ with {d} }}}}{{{{ .Labels.data }}}}{{{{ end }}}}",
+    }
+
+
+def _sql_query(ref_id: str, sql: str) -> Dict[str, Any]:
+    ds = settings.ALERT_DATASOURCE_UID
+    return {
+        "refId": ref_id,
+        "queryType": "table",
+        "relativeTimeRange": {"from": 600, "to": 0},
+        "datasourceUid": ds,
+        "model": {
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": ds},
+            "editorType": "sql",
+            "format": 1,
+            **MODEL_DEFAULTS,
+            "queryType": "table",
+            "rawSql": sql,
+            "refId": ref_id,
+        },
     }
 
 
 def rule(owner: str, paused: bool = False) -> Dict[str, Any]:
-    """The owner's rule as the provisioning API takes it."""
-    ds = settings.ALERT_DATASOURCE_UID
+    """The owner's rule as the provisioning API takes it: one instance per
+    elastic bucket (A's rows), each with its own hysteresis (B, C). D feeds
+    the annotations, matched to each instance by owner and bucket; an empty
+    or failed D makes the whole rule NoData (every alert keeps its state)."""
     expr = {"type": "__expr__", "uid": "__expr__"}
     return {
         "uid": uid(owner),
         "title": f"Growth: {owner} push:main h/commit above baseline",
         "condition": CONDITION,
         "data": [
-            {
-                "refId": QUERY,
-                "queryType": "table",
-                "relativeTimeRange": {"from": 600, "to": 0},
-                "datasourceUid": ds,
-                "model": {
-                    "datasource": {"type": "grafana-clickhouse-datasource", "uid": ds},
-                    "editorType": "sql",
-                    "format": 1,
-                    **MODEL_DEFAULTS,
-                    "queryType": "table",
-                    "rawSql": rule_sql(owner),
-                    "refId": QUERY,
-                },
-            },
+            _sql_query(QUERY, rule_sql(owner)),
             {
                 "refId": VALUE,
                 "queryType": "expression",
@@ -309,6 +388,7 @@ def rule(owner: str, paused: bool = False) -> Dict[str, Any]:
                     "type": "threshold",
                 },
             },
+            _sql_query(DETAIL, rule_sql(owner, detail=True)),
         ],
         "noDataState": "KeepLast",
         "execErrState": "KeepLast",
@@ -318,7 +398,9 @@ def rule(owner: str, paused: bool = False) -> Dict[str, Any]:
         "isPaused": paused,
         "notification_settings": {
             "receiver": settings.ALERT_RECEIVER,
-            "group_by": ["..."],
+            # One notification per owner, with each firing (or just resolved)
+            # bucket; each one's ci_cost_data has both buckets' numbers.
+            "group_by": ["grafana_folder", "alertname"],
             "repeat_interval": settings.ALERT_REPEAT_INTERVAL,
         },
     }

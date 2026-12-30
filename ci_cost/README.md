@@ -119,8 +119,8 @@ group `growth`, and notify the canary receiver only (`tools/torchci/ci_cost/sett
 `ALERT_*`; changing those is a reviewed PR).
 
 ```bash
-python3 -m torchci.ci_cost alerts plan [OWNER...]                     # what apply would change, each rule's rise ratio now, a plan hash
-python3 -m torchci.ci_cost alerts apply [OWNER...] [--interval 5m]    # the same, then the command that carries it out
+python3 -m torchci.ci_cost alerts plan [OWNER...]                     # what apply would change, each bucket's growth used now, a plan hash
+python3 -m torchci.ci_cost alerts apply [OWNER...] [--interval 2m]    # the same, then the command that carries it out
 python3 -m torchci.ci_cost alerts apply [OWNER...] --execute --expect-plan HASH
 python3 -m torchci.ci_cost alerts pause|resume OWNER... [--execute --expect-plan HASH]
 python3 -m torchci.ci_cost alerts teardown --all [--execute --expect-plan HASH]
@@ -131,16 +131,33 @@ python3 -m torchci.ci_cost alerts teardown --all [--execute --expect-plan HASH]
   sync (new baselines, growth, buckets or `alerts.attribution`) never changes a
   rule and never resets an alert. Only owners joining or leaving need
   `alerts apply`.
-- A rule returns `rise_ratio`, the higher over the alerted elastic buckets of
-  (current - baseline) / max(growth x baseline, floor), current being the
-  last 5 whole days' push:main h/commit. The alert opens above 1 and closes
-  below 0.8. An owner removed from the file, or set to `null` growth, returns 0
-  and closes.
-- A rule returns no row, so the alert keeps its state, unless the latest sync
-  is whole and valid (one row per file, one `git_sha`, `json` hashing to
-  `sha256`, known versions and attribution, owners and labels, and nothing
-  `check` refuses in what the rules read), the owner's entry is well formed,
-  and `ci.test_cost` is fresh.
+- A rule has two alert instances, one per elastic bucket (label `bucket`:
+  `elastic_cpu` or `elastic_gpu`); each opens, closes and keeps its history on
+  its own. Its query returns one row per bucket, `growth_used` = (current -
+  baseline) / max(growth x baseline, floor), current being the last 5 whole
+  days' push:main h/commit: the rise as a share of the rise allowed, at least
+  the floor (`ALERT_FLOORS`). A bucket opens above 100% and closes below 80%.
+  A bucket with `null` growth, or both buckets of an owner removed from the
+  file, read 0 and close.
+- The query returns both rows or none. None, so every instance keeps its
+  state, unless the latest sync is whole and valid (one row per file, one
+  `git_sha`, `json` hashing to `sha256`, known versions and attribution,
+  owners and labels, and nothing `check` refuses in what the rules read), the
+  owner's entry is well formed, and `ci.test_cost` is fresh.
+- A detail query (refId D) is the same SQL, guards included, with two more
+  columns: `detail`, the bucket's numbers in words for the summary, and
+  `data`, both buckets' as JSON (annotation `ci_cost_data`). Grafana reads an
+  empty or failed D as no data for the whole rule, holding every instance's
+  state until the next evaluation; `alerts plan` refuses a D that disagrees
+  with the query.
+- Notifications group by folder and rule: one per owner, carrying whichever
+  of its buckets fire (or just resolved); each one's `ci_cost_data` has both
+  buckets' numbers. Routing to alerting-infra needs its group-aware Issue
+  handling first (its Lambda reads `alerts[0]` only).
+- The group evaluates every 6h (`ALERT_INTERVAL`); `--interval 2m` speeds a
+  drill up. Don't switch a firing drill straight back to 6h: Alertmanager can
+  expire its alerts before the next evaluation. Restore 6h after the drill
+  resolves or is torn down.
 - Every command reads the latest sync, never the checkout's file, refuses an
   invalid or missing one, and covers it in the plan hash. `plan` flags when
   the synced files differ from HEAD's (lag); `apply` refuses that outside

@@ -6,10 +6,10 @@ elastic growth (not null): what the rules read, not the checkout's file. Each
 rule reads that sync at every evaluation, so a sync needs no Grafana write;
 an owner joining or leaving the alerted owners does.
 
-  plan [OWNER...]                         what apply would change, each owner's rise ratio now, and a plan hash
+  plan [OWNER...]                         what apply would change, each bucket's growth used now, and a plan hash
   apply [OWNER...] [--execute]            create and delete rules to match the sync; keeps every paused flag
   pause OWNER... [--execute]              pause rules: open alerts resolve, and nothing evaluates
-  resume OWNER... [--execute]             resume them: each starts fresh, and one still above 1 fires anew
+  resume OWNER... [--execute]             resume them: each starts fresh, and a bucket still above 100% fires anew
   teardown --all [--execute]              delete the whole group
 
 Without owners, plan and apply cover every rule, deletes included; with
@@ -29,6 +29,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -281,13 +282,134 @@ def _routing(payload: Dict[str, Any]) -> List[str]:
     ]
 
 
-def rise_ratio(client: sources.Client, owner: str) -> Optional[float]:
-    """The owner's rule SQL, run once: its rise ratio now, or None when it
-    returns no row (the alert keeps its state)."""
-    rows = client.query(rules.rule_sql(owner), {})
-    if len(rows) > 1:
-        raise ValueError(f"the rule returned {len(rows)} rows, not one")
-    return float(rows[0]["rise_ratio"]) if rows else None
+@dataclass
+class Reading:
+    """An owner's rule now: each elastic bucket's growth used (A), and the
+    detail query's (D) words for it and data (both buckets, parsed)."""
+
+    growth_used: Dict[str, float]
+    detail: Dict[str, str]
+    data: Dict[str, Any]
+
+
+# Each bucket's numbers in D's data.
+STATS = (
+    "growth_pct",
+    "baseline",
+    "allowance",
+    "floor",
+    "open_above",
+    "close_below",
+    "current",
+    "growth_used",
+)
+
+
+def _keys(rows: Sequence[Dict[str, Any]]) -> List[Tuple[Any, Any]]:
+    return sorted(((r.get("owner"), r.get("bucket")) for r in rows), key=str)
+
+
+def _shown(rows: Sequence[Dict[str, Any]]) -> str:
+    return ", ".join(f"{o}/{b}" for o, b in _keys(rows)) or "none"
+
+
+def _number(v: Any) -> Optional[float]:
+    """v as a finite float; None if it isn't one."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if math.isfinite(v) else None
+
+
+def _stats_problem(stats: Any) -> Optional[str]:
+    """Why a bucket in D's data isn't one: its numbers, null where unset."""
+    if not isinstance(stats, dict) or not set(STATS) <= set(stats):
+        return f"lacks {', '.join(STATS)}"
+    bad = [
+        k
+        for k in STATS
+        if stats[k] is not None
+        and (
+            not isinstance(stats[k], bool)
+            if k == "floor"
+            else _number(stats[k]) is None
+        )
+    ]
+    return f"has {', '.join(bad)} of the wrong type" if bad else None
+
+
+def reading_problem(
+    owner: str, rows: Sequence[Dict[str, Any]], details: Sequence[Dict[str, Any]]
+) -> Optional[str]:
+    """Why the rule query's (A) rows and the detail query's (D) don't make a
+    rule Grafana reads as meant; None when they do. A returns no rows, or one
+    per elastic bucket; D the same rows, the same growth used, words and data
+    for both buckets. A D without rows, or failing, holds every alert."""
+    want = sorted(((owner, b) for b in settings.ELASTIC), key=str)
+    if not rows:
+        if details:
+            return (
+                "the rule query (A) returned no rows, but the detail query (D)"
+                f" {_n(len(details), 'row')}"
+            )
+        return None
+    if _keys(rows) != want:
+        return (
+            f"the rule query (A) returned {_n(len(rows), 'row')} ({_shown(rows)}),"
+            " not one per elastic bucket"
+        )
+    if _keys(details) != want:
+        return (
+            f"the detail query (D) returned {_n(len(details), 'row')}"
+            f" ({_shown(details)}), not the rule query's (A) two"
+        )
+    used = {r["bucket"]: r.get("growth_used") for r in rows}
+    for r in details:
+        b = r["bucket"]
+        a, d = _number(used[b]), _number(r.get("growth_used"))
+        if a is None or d is None or abs(a - d) > 1e-9:
+            return (
+                f"{b}'s growth_used is {r.get('growth_used')!r} in the detail query"
+                f" (D), {used[b]!r} in the rule query (A)"
+            )
+        for col in ("detail", "data"):
+            if not isinstance(r.get(col), str) or not r[col]:
+                return f"the detail query (D) gave {b} an empty {col}"
+    texts = {r["data"] for r in details}
+    if len(texts) != 1:
+        return "the detail query (D) gave each bucket other data"
+    try:
+        data = json.loads(texts.pop())
+    except ValueError as e:
+        return f"the detail query's (D) data isn't JSON ({e})"
+    for b in settings.ELASTIC:
+        problem = _stats_problem(data.get(b) if isinstance(data, dict) else None)
+        if problem:
+            return f"the detail query's (D) data for {b} {problem}"
+    return None
+
+
+def growth_used(client: sources.Client, owner: str) -> Optional[Reading]:
+    """The owner's rule query (A) and detail query (D), run once each: what
+    each bucket's alert reads now, or None when they return no rows (the
+    alerts keep their state). A CliError when they don't agree."""
+    try:
+        rows = client.query(rules.rule_sql(owner), {})
+        details = client.query(rules.rule_sql(owner, detail=True), {})
+    except Exception as e:  # the rule's SQL fails: refuse to deploy it
+        raise CliError(f"{owner}: the rule's SQL failed ({e})") from None
+    problem = reading_problem(owner, rows, details)
+    if problem:
+        raise CliError(
+            f"{owner}: {problem}. Grafana would hold or misreport its alerts,"
+            " so nothing is planned."
+        )
+    if not rows:
+        return None
+    return Reading(
+        {r["bucket"]: float(r["growth_used"]) for r in rows},
+        {r["bucket"]: r["detail"] for r in details},
+        json.loads(details[0]["data"]),
+    )
 
 
 # ------------------------------------------------------------ planning
@@ -517,12 +639,34 @@ def _print_synced(ctx: Context, inputs: ApplyInputs) -> List[str]:
     return lagging
 
 
-def _ratio(ctx: Context, owner: str) -> str:
-    try:
-        v = rise_ratio(ctx.client, owner)
-    except Exception as e:  # the rule's SQL fails: refuse to deploy it
-        raise CliError(f"{owner}: the rule's SQL failed ({e})") from None
-    return "no row" if v is None else f"{v:.2f}"
+def _h(v: Any) -> str:
+    """h/commit as shown; - for none."""
+    return "-" if v is None else f"{v:.2f}"
+
+
+def _numbers(owner: str, r: Optional[Reading]) -> List[List[str]]:
+    """The owner's rows in the numbers table: one per elastic bucket, from
+    D's data (growth used from A)."""
+    if r is None:
+        return [[owner, "both", "no rows (keeps state)", "", "", "", "", ""]]
+    out = []
+    for b in settings.ELASTIC:
+        s = r.data[b]
+        row = [owner, b]
+        if s["growth_pct"] is None:
+            row += ["not alerted", _h(s["current"]), _h(s["baseline"]), "-", "-", "-"]
+        else:
+            why = "floor" if s["floor"] else f"{s['growth_pct']:.0f}%"
+            row += [
+                f"{r.growth_used[b] * 100:.1f}%",
+                _h(s["current"]),
+                _h(s["baseline"]),
+                f"{_h(s['allowance'])} ({why})",
+                _h(s["open_above"]),
+                _h(s["close_below"]),
+            ]
+        out.append(row)
+    return out
 
 
 def _print_apply(ctx: Context, p: Plan, inputs: ApplyInputs) -> List[str]:
@@ -543,22 +687,17 @@ def _print_apply(ctx: Context, p: Plan, inputs: ApplyInputs) -> List[str]:
         )
     if p.live is None:
         ctx.print(f"No {WHERE} yet.")
-    lines = []
-    for c in p.changes:
-        lines.append(
-            [
-                c.owner,
-                c.uid,
-                c.kind,
-                ", ".join(c.fields),
-                "yes" if c.paused else "no",
-                _ratio(ctx, c.owner) if c.owner in inputs.alerted else "-",
-            ]
-        )
+    readings = {
+        c.owner: growth_used(ctx.client, c.owner)
+        for c in p.changes
+        if c.owner in inputs.alerted
+    }
+    lines = [
+        [c.owner, c.uid, c.kind, ", ".join(c.fields), "yes" if c.paused else "no"]
+        for c in p.changes
+    ]
     ctx.print()
-    ctx.print(
-        _table(["owner", "rule", "change", "fields", "paused", "rise ratio"], lines)
-    )
+    ctx.print(_table(["owner", "rule", "change", "fields", "paused"], lines))
     if p.carried:
         ctx.print(f"Other owners' rules, sent back as read: {p.carried}.")
     old, new = p.interval
@@ -569,11 +708,41 @@ def _print_apply(ctx: Context, p: Plan, inputs: ApplyInputs) -> List[str]:
         ctx.print(f"Interval: {_duration(new)}.")
     else:
         ctx.print(f"Interval: {_duration(old)} -> {_duration(new)} (SAFE).")
-    ctx.print(
-        "Rise ratio: what each rule returns now; it opens above"
-        f" {rules.OPEN_ABOVE} and closes below {rules.CLOSE_BELOW}; no row keeps the"
-        " alert's state."
-    )
+        if new > old:
+            ctx.print(
+                "If a drill is firing, resolve or tear it down first: Alertmanager"
+                " can expire its alerts before the next evaluation."
+            )
+    if readings:
+        ctx.print()
+        ctx.print(
+            _table(
+                [
+                    "owner",
+                    "bucket",
+                    "growth used",
+                    "now",
+                    "baseline",
+                    "allowed rise",
+                    "opens above",
+                    "closes below",
+                ],
+                [row for o, r in readings.items() for row in _numbers(o, r)],
+            )
+        )
+        window = next((r.data.get("window") for r in readings.values() if r), None)
+        ctx.print(
+            "Growth used: what each bucket's alert reads now, (now - baseline) /"
+            f" allowed rise; it opens above {rules.OPEN_ABOVE:.0%} and closes below"
+            f" {rules.CLOSE_BELOW:.0%}, each bucket on its own. No rows keeps every"
+            f" alert's state. h/commit: push:main, over the last {settings.RECENT_DAYS}"
+            " whole days"
+            + (
+                f" ({window[0]}..{window[-1]})."
+                if isinstance(window, list) and window
+                else "."
+            )
+        )
     counts: Dict[str, int] = {}
     for c in p.changes:
         if c.kind != "unchanged":
@@ -695,7 +864,7 @@ def _set_paused(args: argparse.Namespace, ctx: Context, paused: bool) -> int:
         return 0
     ctx.print(
         "\nPausing resolves open alerts and stops evaluating (a reset); resuming"
-        f" starts fresh, so an owner still above {rules.OPEN_ABOVE} fires as a new"
+        f" starts fresh, so a bucket still above {rules.OPEN_ABOVE:.0%} fires as a new"
         " alert. A silence mutes without either."
     )
     if not args.execute:
