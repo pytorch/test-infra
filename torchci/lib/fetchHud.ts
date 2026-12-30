@@ -78,6 +78,45 @@ export default async function fetchHud(
     )
   );
 
+  // Check if any of the forced merges were later reverted. A ghfirst revert is
+  // an internal-first rollback, not a CI verdict, so the query leaves it out.
+  // The lookup is skipped when the page has no forced merge, which is the
+  // common case
+  const forcedMergeCommits = commits.filter((commit) =>
+    forcedMergeShas.has(commit.sha)
+  );
+  const revertedForcedMerges =
+    forcedMergeCommits.length === 0
+      ? []
+      : await queryClickhouseSaved("reverted_commits", {
+          repo: `${params.repoOwner}/${params.repoName}`,
+          shas: forcedMergeCommits.map((commit) => commit.sha),
+          // The PRs of the forced merges, as issue_comment names them. The query
+          // reads their revert commands to leave out the ghfirst reverts
+          issueUrls: _.uniq(
+            _.map(
+              filterForcedMergePr,
+              (r) =>
+                `https://api.github.com/repos/${params.repoOwner}/${params.repoName}/issues/${r.pr_num}`
+            )
+          ),
+          // A revert lands after the commit it reverts. Go back one more day so
+          // that a small clock difference between GitHub and the push records
+          // can't hide a revert. toISOString() is UTC, and the trailing Z is
+          // dropped because ClickHouse doesn't accept it for DateTime64
+          startTime: new Date(
+            Math.min(...forcedMergeCommits.map((c) => Date.parse(c.time))) -
+              24 * 60 * 60 * 1000
+          )
+            .toISOString()
+            .slice(0, -1),
+        });
+  const forcedMergeRevertedShas = new Set(
+    _.map(revertedForcedMerges, (r) => {
+      return r.reverted_sha;
+    })
+  );
+
   // Check if any of these commits were autoreverted
   const autorevertedCommits = await queryClickhouseSaved("autorevert_commits", {
     repo: `${params.repoOwner}/${params.repoName}`,
@@ -185,6 +224,7 @@ export default async function fetchHud(
       jobs: jobs,
       isForcedMerge: forcedMergeShas.has(commit.sha),
       isForcedMergeWithFailures: forcedMergeWithFailuresShas.has(commit.sha),
+      isForcedMergeReverted: forcedMergeRevertedShas.has(commit.sha),
       isAutoreverted: autorevertData !== undefined,
       autorevertWorkflows: autorevertData?.workflows,
       autorevertSignals: autorevertData?.signals,

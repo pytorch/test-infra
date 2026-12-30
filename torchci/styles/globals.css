@@ -20,6 +20,7 @@
   /* HUD specific colors */
   --forced-merge-bg: lightyellow;
   --forced-merge-failure-bg: #ffe0b3;
+  --forced-merge-reverted-bg: #ffc2c2;
   --autoreverted-bg: #e8e8e8;
   --autoreverted-signal-bg: #ffedcc;
   --autoreverted-signal-border: #ffc466;
@@ -87,6 +88,7 @@
   /* HUD specific colors - dark mode variants */
   --forced-merge-bg: #7e7000;
   --forced-merge-failure-bg: #a06200;
+  --forced-merge-reverted-bg: #8f2f2f;
   --autoreverted-bg: #3a3a3a;
   --autoreverted-signal-bg: #665a22;
   --autoreverted-signal-border: #aa8a44;
