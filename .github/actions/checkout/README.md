@@ -4,7 +4,7 @@
 
 This is a fork of the [`actions/checkout` action](https://github.com/actions/checkout).
 The main addition is the ability to apply filters to submodule handling and the ability to do single branch checkouts also for non-shallow checkouts.
-For this, it adds the `single-branch` and `submodules-filter` option as described in the [Usage](#usage) section.
+For this, it adds the `single-branch` and `submodules-filter` option as described in the [Usage](#usage) section. On OSDC runners it also fetches public Git objects from the cluster's cache when it can: see [OSDC-GIT-CACHE.md](OSDC-GIT-CACHE.md).
 
 ## Updating to a new version of Checkout
 
@@ -26,7 +26,7 @@ This commit adds the changes from the previous commits to the `dist/index.js` fi
 It should be created using the `npm run build` command in the checkout directory.
 
 ### Update README.md
-This commit updates the README.md file with the information specific to this fork.
+This commit updates the README.md file with the information specific to this fork. Changes that came after PR #7597, such as `additional-fetch-refs` and the OSDC Git cache client (`src/osdc-git-cache/`, `src/git-exec-helper.ts` and its calls in `src/git-source-provider.ts` and `src/git-command-manager.ts`), are in the history of this directory and need the same care.
 
 # Checkout v6
 

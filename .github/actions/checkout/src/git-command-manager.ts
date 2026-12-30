@@ -1,12 +1,13 @@
 import * as core from '@actions/core'
-import * as exec from '@actions/exec'
 import * as fs from 'fs'
 import * as fshelper from './fs-helper'
+import * as gitExecHelper from './git-exec-helper'
 import * as io from '@actions/io'
 import * as path from 'path'
 import * as refHelper from './ref-helper'
 import * as regexpHelper from './regexp-helper'
 import * as retryHelper from './retry-helper'
+import {GitExecutor, GitOutput} from './git-exec-helper'
 import {GitVersion} from './git-version'
 
 // Auth header not supported before 2.9
@@ -32,6 +33,12 @@ export interface IGitCommandManager {
     configFile?: string
   ): Promise<void>
   configExists(configKey: string, globalConfig?: boolean): Promise<boolean>
+  execGit(
+    args: string[],
+    allowAllExitCodes?: boolean,
+    silent?: boolean,
+    customListeners?: object
+  ): Promise<GitOutput>
   fetch(
     refSpec: string[],
     options: {
@@ -39,6 +46,7 @@ export interface IGitCommandManager {
       fetchDepth?: number
       fetchTags?: boolean
       showProgress?: boolean
+      singleAttempt?: boolean
     }
   ): Promise<void>
   getDefaultBranch(repositoryUrl: string): Promise<string>
@@ -85,6 +93,7 @@ export interface IGitCommandManager {
   ): Promise<string[]>
   tryReset(): Promise<boolean>
   version(): Promise<GitVersion>
+  withExecutor<T>(executor: GitExecutor, action: () => Promise<T>): Promise<T>
 }
 
 export async function createCommandManager(
@@ -105,6 +114,7 @@ class GitCommandManager {
     GCM_INTERACTIVE: 'Never' // Disable prompting for git credential manager
   }
   private gitPath = ''
+  private executor: GitExecutor = gitExecHelper.defaultExecutor
   private lfs = false
   private doSparseCheckout = false
   private workingDirectory = ''
@@ -286,6 +296,7 @@ class GitCommandManager {
       fetchDepth?: number
       fetchTags?: boolean
       showProgress?: boolean
+      singleAttempt?: boolean
     }
   ): Promise<void> {
     const args = ['-c', 'protocol.version=2', 'fetch']
@@ -315,6 +326,11 @@ class GitCommandManager {
     args.push('origin')
     for (const arg of refSpec) {
       args.push(arg)
+    }
+
+    if (options.singleAttempt) {
+      await this.execGit(args)
+      return
     }
 
     const that = this
@@ -609,6 +625,29 @@ class GitCommandManager {
     return this.gitVersion
   }
 
+  async withExecutor<T>(
+    executor: GitExecutor,
+    action: () => Promise<T>
+  ): Promise<T> {
+    const previous = this.executor
+    this.executor = executor
+    try {
+      return await action()
+    } finally {
+      this.executor = previous
+    }
+  }
+
+  async execGit(
+    ...args: Parameters<IGitCommandManager['execGit']>
+  ): Promise<GitOutput> {
+    const {gitPath, gitEnv, workingDirectory, executor} = this
+    return await gitExecHelper.execGit(
+      {gitPath, gitEnv, workingDirectory, executor},
+      ...args
+    )
+  }
+
   static async createCommandManager(
     workingDirectory: string,
     lfs: boolean,
@@ -620,50 +659,6 @@ class GitCommandManager {
       lfs,
       doSparseCheckout
     )
-    return result
-  }
-
-  private async execGit(
-    args: string[],
-    allowAllExitCodes = false,
-    silent = false,
-    customListeners = {}
-  ): Promise<GitOutput> {
-    fshelper.directoryExistsSync(this.workingDirectory, true)
-
-    const result = new GitOutput()
-
-    const env = {}
-    for (const key of Object.keys(process.env)) {
-      env[key] = process.env[key]
-    }
-    for (const key of Object.keys(this.gitEnv)) {
-      env[key] = this.gitEnv[key]
-    }
-
-    const defaultListener = {
-      stdout: (data: Buffer) => {
-        stdout.push(data.toString())
-      }
-    }
-
-    const mergedListeners = {...defaultListener, ...customListeners}
-
-    const stdout: string[] = []
-    const options = {
-      cwd: this.workingDirectory,
-      env,
-      silent,
-      ignoreReturnCode: allowAllExitCodes,
-      listeners: mergedListeners
-    }
-
-    result.exitCode = await exec.exec(`"${this.gitPath}"`, args, options)
-    result.stdout = stdout.join('')
-
-    core.debug(result.exitCode.toString())
-    core.debug(result.stdout)
-
     return result
   }
 
@@ -746,9 +741,4 @@ class GitCommandManager {
     core.debug(`Set git useragent to: ${gitHttpUserAgent}`)
     this.gitEnv['GIT_HTTP_USER_AGENT'] = gitHttpUserAgent
   }
-}
-
-class GitOutput {
-  stdout = ''
-  exitCode = 0
 }

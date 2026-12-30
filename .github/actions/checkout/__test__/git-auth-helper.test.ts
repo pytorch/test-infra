@@ -1038,6 +1038,7 @@ async function setup(testName: string): Promise<void> {
       }
     ),
     env: {},
+    execGit: jest.fn(),
     fetch: jest.fn(),
     getDefaultBranch: jest.fn(),
     getSubmoduleConfigPaths: jest.fn(async () => []),
@@ -1146,7 +1147,8 @@ async function setup(testName: string): Promise<void> {
       }
     ),
     tryReset: jest.fn(),
-    version: jest.fn()
+    version: jest.fn(),
+    withExecutor: jest.fn()
   }
 
   settings = {

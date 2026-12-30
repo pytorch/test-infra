@@ -648,9 +648,9 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.MinimumGitSparseCheckoutVersion = exports.MinimumGitVersion = void 0;
 exports.createCommandManager = createCommandManager;
 const core = __importStar(__nccwpck_require__(2186));
-const exec = __importStar(__nccwpck_require__(1514));
 const fs = __importStar(__nccwpck_require__(7147));
 const fshelper = __importStar(__nccwpck_require__(7219));
+const gitExecHelper = __importStar(__nccwpck_require__(7880));
 const io = __importStar(__nccwpck_require__(7436));
 const path = __importStar(__nccwpck_require__(1017));
 const refHelper = __importStar(__nccwpck_require__(8601));
@@ -675,6 +675,7 @@ class GitCommandManager {
             GCM_INTERACTIVE: 'Never' // Disable prompting for git credential manager
         };
         this.gitPath = '';
+        this.executor = gitExecHelper.defaultExecutor;
         this.lfs = false;
         this.doSparseCheckout = false;
         this.workingDirectory = '';
@@ -850,6 +851,10 @@ class GitCommandManager {
             args.push('origin');
             for (const arg of refSpec) {
                 args.push(arg);
+            }
+            if (options.singleAttempt) {
+                yield this.execGit(args);
+                return;
             }
             const that = this;
             yield retryHelper.execute(() => __awaiter(this, void 0, void 0, function* () {
@@ -1111,42 +1116,28 @@ class GitCommandManager {
             return this.gitVersion;
         });
     }
+    withExecutor(executor, action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const previous = this.executor;
+            this.executor = executor;
+            try {
+                return yield action();
+            }
+            finally {
+                this.executor = previous;
+            }
+        });
+    }
+    execGit(...args) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { gitPath, gitEnv, workingDirectory, executor } = this;
+            return yield gitExecHelper.execGit({ gitPath, gitEnv, workingDirectory, executor }, ...args);
+        });
+    }
     static createCommandManager(workingDirectory, lfs, doSparseCheckout) {
         return __awaiter(this, void 0, void 0, function* () {
             const result = new GitCommandManager();
             yield result.initializeCommandManager(workingDirectory, lfs, doSparseCheckout);
-            return result;
-        });
-    }
-    execGit(args_1) {
-        return __awaiter(this, arguments, void 0, function* (args, allowAllExitCodes = false, silent = false, customListeners = {}) {
-            fshelper.directoryExistsSync(this.workingDirectory, true);
-            const result = new GitOutput();
-            const env = {};
-            for (const key of Object.keys(process.env)) {
-                env[key] = process.env[key];
-            }
-            for (const key of Object.keys(this.gitEnv)) {
-                env[key] = this.gitEnv[key];
-            }
-            const defaultListener = {
-                stdout: (data) => {
-                    stdout.push(data.toString());
-                }
-            };
-            const mergedListeners = Object.assign(Object.assign({}, defaultListener), customListeners);
-            const stdout = [];
-            const options = {
-                cwd: this.workingDirectory,
-                env,
-                silent,
-                ignoreReturnCode: allowAllExitCodes,
-                listeners: mergedListeners
-            };
-            result.exitCode = yield exec.exec(`"${this.gitPath}"`, args, options);
-            result.stdout = stdout.join('');
-            core.debug(result.exitCode.toString());
-            core.debug(result.stdout);
             return result;
         });
     }
@@ -1213,12 +1204,6 @@ class GitCommandManager {
             core.debug(`Set git useragent to: ${gitHttpUserAgent}`);
             this.gitEnv['GIT_HTTP_USER_AGENT'] = gitHttpUserAgent;
         });
-    }
-}
-class GitOutput {
-    constructor() {
-        this.stdout = '';
-        this.exitCode = 0;
     }
 }
 
@@ -1371,6 +1356,94 @@ function prepareExistingDirectory(git, repositoryPath, repositoryUrl, clean, ref
 
 /***/ }),
 
+/***/ 7880:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.defaultExecutor = exports.GitOutput = void 0;
+exports.execGit = execGit;
+const core = __importStar(__nccwpck_require__(2186));
+const exec = __importStar(__nccwpck_require__(1514));
+const fshelper = __importStar(__nccwpck_require__(7219));
+class GitOutput {
+    constructor() {
+        this.stdout = '';
+        this.exitCode = 0;
+    }
+}
+exports.GitOutput = GitOutput;
+const defaultExecutor = (gitPath, args, options) => __awaiter(void 0, void 0, void 0, function* () { return yield exec.exec(`"${gitPath}"`, args, options); });
+exports.defaultExecutor = defaultExecutor;
+function execGit(context_1, args_1) {
+    return __awaiter(this, arguments, void 0, function* (context, args, allowAllExitCodes = false, silent = false, customListeners = {}) {
+        fshelper.directoryExistsSync(context.workingDirectory, true);
+        const result = new GitOutput();
+        const env = {};
+        for (const key of Object.keys(process.env)) {
+            env[key] = process.env[key];
+        }
+        for (const key of Object.keys(context.gitEnv)) {
+            env[key] = context.gitEnv[key];
+        }
+        const defaultListener = {
+            stdout: (data) => {
+                stdout.push(data.toString());
+            }
+        };
+        const mergedListeners = Object.assign(Object.assign({}, defaultListener), customListeners);
+        const stdout = [];
+        const options = {
+            cwd: context.workingDirectory,
+            env,
+            silent,
+            ignoreReturnCode: allowAllExitCodes,
+            listeners: mergedListeners
+        };
+        result.exitCode = yield context.executor(context.gitPath, args, options);
+        result.stdout = stdout.join('');
+        core.debug(result.exitCode.toString());
+        core.debug(result.stdout);
+        return result;
+    });
+}
+
+
+/***/ }),
+
 /***/ 9210:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -1422,6 +1495,7 @@ const path = __importStar(__nccwpck_require__(1017));
 const refHelper = __importStar(__nccwpck_require__(8601));
 const stateHelper = __importStar(__nccwpck_require__(4866));
 const urlHelper = __importStar(__nccwpck_require__(9437));
+const session_1 = __nccwpck_require__(5222);
 const git_command_manager_1 = __nccwpck_require__(738);
 function getSource(settings) {
     return __awaiter(this, void 0, void 0, function* () {
@@ -1443,6 +1517,7 @@ function getSource(settings) {
         const git = yield getGitCommandManager(settings);
         core.endGroup();
         let authHelper = null;
+        let cache;
         try {
             if (git) {
                 authHelper = gitAuthHelper.createAuthHelper(git, settings);
@@ -1514,6 +1589,8 @@ function getSource(settings) {
             if (settings.lfs) {
                 yield git.lfsInstall();
             }
+            cache = yield (0, session_1.openGitCache)(git, settings);
+            const source = cache !== null && cache !== void 0 ? cache : git;
             // Fetch
             core.startGroup('Fetching the repository');
             const fetchOptions = {};
@@ -1528,18 +1605,18 @@ function getSource(settings) {
                 let refSpec = settings.singleBranch
                     ? refHelper.getRefSpec(settings.ref, settings.commit, settings.additionalFetchRefs)
                     : refHelper.getRefSpecForAllHistory(settings.ref, settings.commit);
-                yield git.fetch(refSpec, fetchOptions);
+                yield source.fetch(refSpec, fetchOptions);
                 // When all history is fetched, the ref we're interested in may have moved to a different
                 // commit (push or force push). If so, fetch again with a targeted refspec.
                 if (!(yield refHelper.testRef(git, settings.ref, settings.commit))) {
                     refSpec = refHelper.getRefSpec(settings.ref, settings.commit, settings.additionalFetchRefs);
-                    yield git.fetch(refSpec, fetchOptions);
+                    yield source.fetch(refSpec, fetchOptions);
                 }
             }
             else {
                 fetchOptions.fetchDepth = settings.fetchDepth;
                 const refSpec = refHelper.getRefSpec(settings.ref, settings.commit, settings.additionalFetchRefs);
-                yield git.fetch(refSpec, fetchOptions);
+                yield source.fetch(refSpec, fetchOptions);
             }
             core.endGroup();
             // Checkout info
@@ -1560,13 +1637,13 @@ function getSource(settings) {
                 let gitVersion = yield git.version();
                 // no need to disable sparse-checkout if the installed git runtime doesn't even support it.
                 if (gitVersion.checkMinimum(git_command_manager_1.MinimumGitSparseCheckoutVersion)) {
-                    yield git.disableSparseCheckout();
+                    yield source.disableSparseCheckout();
                 }
             }
             else {
                 core.startGroup('Setting up sparse checkout');
                 if (settings.sparseCheckoutConeMode) {
-                    yield git.sparseCheckout(settings.sparseCheckout);
+                    yield source.sparseCheckout(settings.sparseCheckout);
                 }
                 else {
                     yield git.sparseCheckoutNonConeMode(settings.sparseCheckout);
@@ -1575,7 +1652,7 @@ function getSource(settings) {
             }
             // Checkout
             core.startGroup('Checking out the ref');
-            yield git.checkout(checkoutInfo.ref, checkoutInfo.startPoint);
+            yield source.checkout(checkoutInfo.ref, checkoutInfo.startPoint);
             core.endGroup();
             // Submodules
             if (settings.submodules) {
@@ -1586,7 +1663,7 @@ function getSource(settings) {
                 // Checkout submodules
                 core.startGroup('Fetching submodules');
                 yield git.submoduleSync(settings.nestedSubmodules);
-                yield git.submoduleUpdate(settings.fetchDepth, settings.nestedSubmodules, settings.submodulesFilter);
+                yield source.submoduleUpdate(settings.fetchDepth, settings.nestedSubmodules, settings.submodulesFilter);
                 yield git.submoduleForeach('git config --local gc.auto 0', settings.nestedSubmodules);
                 core.endGroup();
                 // Persist credentials
@@ -1601,10 +1678,12 @@ function getSource(settings) {
             // Log commit sha
             const commitSHA = yield git.log1('--format=%H');
             core.setOutput('commit', commitSHA.trim());
+            cache === null || cache === void 0 ? void 0 : cache.succeed();
             // Check for incorrect pull request merge commit
             yield refHelper.checkCommitInfo(settings.authToken, commitInfo, settings.repositoryOwner, settings.repositoryName, settings.ref, settings.commit, settings.githubServerUrl);
         }
         finally {
+            yield (cache === null || cache === void 0 ? void 0 : cache.close());
             // Remove auth
             if (authHelper) {
                 if (!settings.persistCredentials) {
@@ -2186,6 +2265,2560 @@ else {
 
 /***/ }),
 
+/***/ 8272:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.mountDirectory = mountDirectory;
+exports.loadConfig = loadConfig;
+exports.parseControl = parseControl;
+exports.parseRepositoryUrl = parseRepositoryUrl;
+exports.mirrorUrl = mirrorUrl;
+exports.mirrorOptions = mirrorOptions;
+exports.mirrorEnvironment = mirrorEnvironment;
+exports.createMirrorHome = createMirrorHome;
+exports.findConflictingConfig = findConflictingConfig;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const crypto = __importStar(__nccwpck_require__(6113));
+const fs = __importStar(__nccwpck_require__(7147));
+const path = __importStar(__nccwpck_require__(1017));
+const types_1 = __nccwpck_require__(982);
+const maxFileBytes = 1024 * 1024;
+const originPattern = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::([0-9]{1,5}))?$/;
+const certificatePattern = /^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?$/gm;
+const githubUrl = 'https://github.com/';
+/** Global and system settings that decide how files are checked out. */
+const homeSections = new Set([
+    'advice',
+    'checkout',
+    'core',
+    'filter',
+    'index',
+    'init',
+    'safe'
+]);
+/** Settings of those sections that git uses to reach another repository. */
+const transportKeys = new Set([
+    'core.alternaterefscommand',
+    'core.askpass',
+    'core.gitproxy',
+    'core.sshcommand'
+]);
+const keptGitVariables = new Set([
+    'GCM_INTERACTIVE',
+    'GIT_HTTP_USER_AGENT',
+    'GIT_INDEX_FILE',
+    'GIT_LFS_SKIP_SMUDGE',
+    'GIT_TERMINAL_PROMPT'
+]);
+const transportVariablePattern = /^(?:GIT_|SSL_CERT_|CURL_|SSH_.*ASKPASS|XDG_CONFIG_HOME$|NETRC$)|_proxy$/i;
+function mountDirectory() {
+    return '/etc/osdc-git-cache/v1';
+}
+/** The mounted configuration, or undefined when there is none to use. */
+function loadConfig(directory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        if (process.platform !== 'linux') {
+            return undefined;
+        }
+        const caPath = path.join(directory, 'ca.pem');
+        try {
+            const config = yield readFile(path.join(directory, 'config.json'));
+            const ca = yield readFile(caPath);
+            if (config === undefined && ca === undefined) {
+                return undefined;
+            }
+            if (config === undefined || ca === undefined) {
+                throw new Error('config.json or ca.pem is missing');
+            }
+            checkCertificates(ca);
+            return Object.assign(Object.assign({}, parseConfig(config)), { caPath, ca });
+        }
+        catch (error) {
+            core.info(`The Git object cache is not used, its configuration in ${directory} is invalid: ${error.message}`);
+            return undefined;
+        }
+    });
+}
+function parseControl(value) {
+    if (!value) {
+        return 'normal';
+    }
+    if (value !== 'direct' && value !== 'mixed') {
+        core.warning(`OSDC_GIT_CACHE_CONTROL must be 'direct' or 'mixed'; the Git object cache is not used`);
+        return 'direct';
+    }
+    return value;
+}
+/** The normalized `owner/repo` of a plain GitHub HTTPS URL. */
+function parseRepositoryUrl(url) {
+    var _a;
+    const name = (_a = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/?$/i.exec(url)) === null || _a === void 0 ? void 0 : _a[1];
+    if (!(0, types_1.isRepoName)(name)) {
+        return undefined;
+    }
+    const normalized = (0, types_1.normalizeName)(name);
+    return normalized.endsWith('.git') ? undefined : normalized;
+}
+function mirrorUrl(hit) {
+    return `${hit.replica}/v1/git/${hit.repoId}.git`;
+}
+/**
+ * The git options that send the requests of one command for these URLs to the
+ * mirror. git rewrites URLs by prefix, so the command must not reach for any
+ * other repository whose URL starts with one of them.
+ */
+function mirrorOptions(hit, urls, caPath, emptyDirectory) {
+    const mirror = mirrorUrl(hit);
+    // An `http.cookieFile`, even an empty one, would turn cookies on.
+    const http = [
+        'extraHeader=',
+        `extraHeader=${types_1.generationHeader}: ${hit.generation}`,
+        'sslVerify=true',
+        `sslCAInfo=${caPath}`,
+        // Without it libcurl trusts its built-in directory next to the bundle.
+        `sslCAPath=${emptyDirectory}`,
+        'proxy=',
+        'followRedirects=false',
+        'emptyAuth=false',
+        'lowSpeedLimit=1',
+        'lowSpeedTime=60'
+    ];
+    return [
+        ...urls.map(url => `url.${mirror}.insteadOf=${url}`),
+        ...http.map(setting => `http.${mirror}.${setting}`),
+        'credential.helper=',
+        'core.askPass=',
+        'protocol.version=2',
+        'fetch.recurseSubmodules=no',
+        'submodule.recurse=false',
+        'gc.auto=0',
+        'maintenance.auto=false'
+    ].flatMap(setting => ['-c', setting]);
+}
+/** The environment of a mirror command, from that of a direct one. */
+function mirrorEnvironment(env, home) {
+    const result = {};
+    for (const [name, value] of Object.entries(env)) {
+        if (value !== undefined &&
+            (keptGitVariables.has(name) || !transportVariablePattern.test(name))) {
+            result[name] = value;
+        }
+    }
+    return Object.assign(Object.assign({}, result), { HOME: home, GIT_CONFIG_NOSYSTEM: '1' });
+}
+/**
+ * Writes the `.gitconfig` of mirror commands. It is a file because older git
+ * reads `safe.directory` from no other place.
+ */
+function createMirrorHome(git, directory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        var _a, _b;
+        const settings = [
+            ...((_a = (yield readSettings(git, ['--system']))) !== null && _a !== void 0 ? _a : []),
+            ...((_b = (yield readSettings(git, ['--global']))) !== null && _b !== void 0 ? _b : [])
+        ].filter(({ key }) => homeSections.has(key.substring(0, key.indexOf('.'))) &&
+            !transportKeys.has(key));
+        yield fs.promises.writeFile(path.join(directory, '.gitconfig'), settings.map(formatSetting).join(''), 'latin1');
+    });
+}
+/**
+ * The first key of the repository's own configuration that could change where
+ * or how a mirror command connects.
+ */
+function findConflictingConfig(git, directory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        var _a, _b;
+        const repository = ['-C', directory];
+        const settings = yield readSettings(git, ['--local'], repository);
+        if (!settings) {
+            return '(unreadable)';
+        }
+        if (settings.some(({ key }) => key === 'extensions.worktreeconfig')) {
+            settings.push(...((_a = (yield readSettings(git, ['--worktree'], repository))) !== null && _a !== void 0 ? _a : []));
+        }
+        return (_b = settings.find(isConflicting)) === null || _b === void 0 ? void 0 : _b.key;
+    });
+}
+function readFile(file) {
+    return __awaiter(this, void 0, void 0, function* () {
+        let handle;
+        try {
+            handle = yield fs.promises.open(file, 'r');
+        }
+        catch (error) {
+            if (error.code === 'ENOENT') {
+                return undefined;
+            }
+            throw error;
+        }
+        try {
+            if ((yield handle.stat()).size > maxFileBytes) {
+                throw new Error(`${path.basename(file)} is over ${maxFileBytes} bytes`);
+            }
+            return yield handle.readFile('utf8');
+        }
+        finally {
+            yield handle.close();
+        }
+    });
+}
+function parseConfig(text) {
+    const config = JSON.parse(text);
+    if (!(0, types_1.hasExactKeys)(config, [
+        'version',
+        'replicas',
+        'roots',
+        'maxStaleMainSeconds'
+    ]) ||
+        config.version !== types_1.contractVersion) {
+        throw new Error(`config.json is no version ${types_1.contractVersion} document`);
+    }
+    if (!isReplicaList(config.replicas)) {
+        throw new Error('replicas must be distinct https origins');
+    }
+    if (!isRootList(config.roots)) {
+        throw new Error('roots must be repositories with distinct ids and names');
+    }
+    if (!(0, types_1.isInteger)(config.maxStaleMainSeconds, 0, types_1.maxStaleMainSeconds)) {
+        throw new Error(`maxStaleMainSeconds must be 0 to ${types_1.maxStaleMainSeconds}`);
+    }
+    return {
+        replicas: config.replicas,
+        roots: config.roots,
+        maxStaleMainSeconds: config.maxStaleMainSeconds
+    };
+}
+function isReplicaList(value) {
+    return (Array.isArray(value) &&
+        value.length > 0 &&
+        new Set(value).size === value.length &&
+        value.every(origin => {
+            var _a, _b;
+            const port = (0, types_1.matches)(origin, originPattern)
+                ? ((_b = (_a = originPattern.exec(origin)) === null || _a === void 0 ? void 0 : _a[1]) !== null && _b !== void 0 ? _b : '443')
+                : '';
+            return (0, types_1.isInteger)(Number(port), 1, 65535);
+        }));
+}
+function isRootList(value) {
+    return (Array.isArray(value) &&
+        value.length > 0 &&
+        value.every(entry => (0, types_1.isRepoEntry)(entry)) &&
+        new Set(value.map((entry) => entry.repoId)).size ===
+            value.length &&
+        (0, types_1.hasUniqueNames)(value));
+}
+function checkCertificates(bundle) {
+    var _a;
+    const blocks = (_a = bundle.match(certificatePattern)) !== null && _a !== void 0 ? _a : [];
+    const rest = bundle.replace(certificatePattern, '').split('\n');
+    if (blocks.length === 0 ||
+        rest.some(line => line.trim() && !line.startsWith('#'))) {
+        throw new Error('ca.pem is no list of PEM certificates');
+    }
+    for (const block of blocks) {
+        new crypto.X509Certificate(block);
+    }
+}
+/**
+ * Reads one configuration source of git with the files it includes, or
+ * undefined when git cannot. The values are bytes, one per character, and must
+ * not reach a log: they can be credentials.
+ */
+function readSettings(git_1, source_1) {
+    return __awaiter(this, arguments, void 0, function* (git, source, options = []) {
+        const output = [];
+        const { exitCode } = yield git.execGit([...options, 'config', ...source, '--includes', '--null', '--list'], true, true, { stdout: (data) => output.push(data) });
+        if (exitCode !== 0) {
+            return undefined;
+        }
+        return Buffer.concat(output)
+            .toString('latin1')
+            .split('\0')
+            .slice(0, -1)
+            .map(entry => {
+            const end = entry.indexOf('\n');
+            return end < 0
+                ? { key: entry, value: undefined }
+                : { key: entry.substring(0, end), value: entry.substring(end + 1) };
+        });
+    });
+}
+function formatSetting({ key, value }) {
+    const quote = (text) => `"${text.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\n')}"`;
+    const first = key.indexOf('.');
+    const last = key.lastIndexOf('.');
+    const section = first === last
+        ? key.substring(0, first)
+        : `${key.substring(0, first)} ${quote(key.substring(first + 1, last))}`;
+    const name = key.substring(last + 1);
+    return value === undefined
+        ? `[${section}]\n\t${name}\n`
+        : `[${section}]\n\t${name} = ${quote(value)}\n`;
+}
+function isConflicting({ key, value }) {
+    var _a;
+    const section = key.substring(0, key.indexOf('.'));
+    const name = key.substring(key.lastIndexOf('.') + 1);
+    const subsection = key.slice(section.length + 1, -name.length - 1);
+    switch (section) {
+        case 'http':
+        case 'https':
+            return key !== `http.${githubUrl}.extraheader`;
+        case 'url': {
+            const prefix = (_a = value === null || value === void 0 ? void 0 : value.toLowerCase()) !== null && _a !== void 0 ? _a : '';
+            return (subsection !== githubUrl ||
+                prefix.startsWith(githubUrl) ||
+                githubUrl.startsWith(prefix));
+        }
+        case 'remote':
+            return (['vcs', 'proxy', 'proxyauthmethod', 'uploadpack'].includes(name) ||
+                (['promisor', 'partialclonefilter'].includes(name) &&
+                    subsection !== 'origin'));
+        case 'protocol':
+            return key !== 'protocol.version';
+        default:
+            return (['core.gitproxy', 'fetch.bundleuri'].includes(key) ||
+                (key === 'extensions.partialclone' && value !== 'origin'));
+    }
+}
+
+
+/***/ }),
+
+/***/ 3221:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.GitTimeoutError = void 0;
+exports.runGit = runGit;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const child_process_1 = __nccwpck_require__(2081);
+const fs = __importStar(__nccwpck_require__(7147));
+const os = __importStar(__nccwpck_require__(2037));
+const string_decoder_1 = __nccwpck_require__(1576);
+const stopGraceMs = 2000;
+const stopPollMs = 50;
+const drainMs = 2000;
+/** They print headers to the log, or change what the counter reads. */
+const untracedVariables = [
+    'GIT_CURL_VERBOSE',
+    'GIT_TRACE_BARE',
+    'GIT_TRACE_CURL_COMPONENTS',
+    'GIT_TRACE_CURL_NO_DATA'
+];
+const signals = ['SIGINT', 'SIGTERM'];
+class GitTimeoutError extends Error {
+}
+exports.GitTimeoutError = GitTimeoutError;
+/**
+ * Runs git as exec.exec() does, in its own process group, with its HTTP traffic counted.
+ * Linux only.
+ */
+function runGit(gitPath_1, args_1, options_1) {
+    return __awaiter(this, arguments, void 0, function* (gitPath, args, options, shownArgs = args) {
+        var _a;
+        const { counter, cwd, limits, listeners, note, silent } = options;
+        if (!silent) {
+            const command = [gitPath, ...shownArgs, ...(note ? [`(${note})`] : [])];
+            process.stdout.write(`[command]${command.join(' ')}${os.EOL}`);
+        }
+        if (cwd && !fs.existsSync(cwd)) {
+            throw new Error(`The cwd: ${cwd} does not exist!`);
+        }
+        const child = (0, child_process_1.spawn)(gitPath, args, {
+            cwd,
+            env: tracedEnv((_a = options.env) !== null && _a !== void 0 ? _a : process.env),
+            detached: true,
+            stdio: ['ignore', 'pipe', 'pipe', 'pipe']
+        });
+        const exited = new Promise((resolve, reject) => {
+            child.on('error', error => reject(new Error(`There was an error when attempting to execute the process '${gitPath}'. This may indicate the process failed to start. Error: ${error.message}`)));
+            child.on('exit', (code, signal) => resolve(code !== null && code !== void 0 ? code : 128 + (signal ? os.constants.signals[signal] : 0)));
+        });
+        const [, stdout, stderr, trace] = child.stdio;
+        const closed = Promise.all([
+            forward(stdout, silent, listeners === null || listeners === void 0 ? void 0 : listeners.stdout, listeners === null || listeners === void 0 ? void 0 : listeners.stdline),
+            forward(stderr, silent, listeners === null || listeners === void 0 ? void 0 : listeners.stderr, listeners === null || listeners === void 0 ? void 0 : listeners.errline),
+            count(trace, counter)
+        ]);
+        let ending;
+        let timeout;
+        const end = (message) => {
+            if (!ending) {
+                timeout = new GitTimeoutError(message);
+                ending = endGroup(child.pid);
+            }
+        };
+        const stopListening = () => {
+            for (const signal of signals) {
+                process.removeListener(signal, onSignal);
+            }
+        };
+        const passOn = (signal, ended) => __awaiter(this, void 0, void 0, function* () {
+            yield ended;
+            stopListening();
+            process.kill(process.pid, signal);
+        });
+        const onSignal = (signal) => {
+            ending = passOn(signal, ending !== null && ending !== void 0 ? ending : endGroup(child.pid));
+        };
+        for (const signal of signals) {
+            process.on(signal, onSignal);
+        }
+        const stopLimits = limits && watch(trace, counter, limits, end);
+        try {
+            const code = yield exited.finally(stopLimits);
+            yield closedWithin(closed, drainMs);
+            yield ending;
+            if (timeout) {
+                throw timeout;
+            }
+            if (code !== 0 && !options.ignoreReturnCode) {
+                throw new Error(`The process '${gitPath}' failed with exit code ${code}`);
+            }
+            return code;
+        }
+        finally {
+            stopListening();
+            for (const pipe of [stdout, stderr, trace]) {
+                pipe === null || pipe === void 0 ? void 0 : pipe.destroy();
+            }
+        }
+    });
+}
+function tracedEnv(env) {
+    const traced = Object.assign(Object.assign({}, env), { GIT_TRACE_CURL: '3', GIT_TRACE_REDACT: '1' });
+    for (const name of untracedVariables) {
+        delete traced[name];
+    }
+    return traced;
+}
+/** Passes output on as exec.exec() does. Resolves when the pipe is closed. */
+function forward(pipe, silent, onData, onLine) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const decoder = new string_decoder_1.StringDecoder('utf8');
+        let rest = '';
+        pipe === null || pipe === void 0 ? void 0 : pipe.on('data', (data) => {
+            var _a;
+            onData === null || onData === void 0 ? void 0 : onData(data);
+            if (!silent) {
+                process.stdout.write(data);
+            }
+            if (onLine) {
+                const lines = (rest + decoder.write(data)).split(os.EOL);
+                rest = (_a = lines.pop()) !== null && _a !== void 0 ? _a : '';
+                for (const line of lines) {
+                    try {
+                        onLine(line);
+                    }
+                    catch (error) {
+                        core.debug(`A listener failed: ${error === null || error === void 0 ? void 0 : error.stack}`);
+                    }
+                }
+            }
+        });
+        return closing(pipe, error => core.debug(`Output of git was lost: ${error.stack}`));
+    });
+}
+function count(pipe, counter) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const fail = (error) => {
+            counter.fail();
+            core.debug(`Traffic was not counted: ${error === null || error === void 0 ? void 0 : error.stack}`);
+        };
+        pipe === null || pipe === void 0 ? void 0 : pipe.on('data', (data) => {
+            try {
+                counter.push(data);
+            }
+            catch (error) {
+                fail(error);
+            }
+        });
+        return closing(pipe, fail);
+    });
+}
+function closing(pipe, onError) {
+    return __awaiter(this, void 0, void 0, function* () {
+        return new Promise(resolve => {
+            if (!pipe) {
+                resolve();
+                return;
+            }
+            pipe.on('error', onError);
+            pipe.on('close', resolve);
+        });
+    });
+}
+/** Calls `end` when a limit is reached. Returns what stops that. */
+function watch(trace, counter, { connectMs, totalMs }, end) {
+    let requests = 0;
+    let connecting;
+    const total = setTimeout(() => end(`git did not finish within ${totalMs} ms`), totalMs);
+    const check = () => {
+        const isAnother = counter.traffic.requests !== requests;
+        requests = counter.traffic.requests;
+        if (isAnother || !counter.connecting) {
+            clearTimeout(connecting);
+            connecting = undefined;
+        }
+        if (counter.connecting && !connecting) {
+            connecting = setTimeout(() => end(`git did not connect within ${connectMs} ms`), connectMs);
+        }
+    };
+    trace === null || trace === void 0 ? void 0 : trace.on('data', check);
+    return () => {
+        trace === null || trace === void 0 ? void 0 : trace.removeListener('data', check);
+        clearTimeout(total);
+        clearTimeout(connecting);
+    };
+}
+/** A process that git left behind may hold the pipes open for longer. */
+function closedWithin(closed, ms) {
+    return __awaiter(this, void 0, void 0, function* () {
+        let timer;
+        const late = new Promise(resolve => {
+            timer = setTimeout(resolve, ms);
+        });
+        yield Promise.race([closed, late]);
+        clearTimeout(timer);
+    });
+}
+function sleep(ms) {
+    return __awaiter(this, void 0, void 0, function* () {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    });
+}
+function endGroup(pid) {
+    return __awaiter(this, void 0, void 0, function* () {
+        if (!pid || !signalGroup(pid, 'SIGTERM')) {
+            return;
+        }
+        for (let ms = 0; ms < stopGraceMs && signalGroup(pid, 0); ms += stopPollMs) {
+            yield sleep(stopPollMs);
+        }
+        signalGroup(pid, 'SIGKILL');
+    });
+}
+/** Whether the process group still exists. Signal 0 only asks. */
+function signalGroup(pid, signal) {
+    try {
+        return process.kill(-pid, signal);
+    }
+    catch (error) {
+        if (error.code !== 'ESRCH') {
+            core.debug(`git was not signalled: ${error === null || error === void 0 ? void 0 : error.stack}`);
+        }
+        return false;
+    }
+}
+
+
+/***/ }),
+
+/***/ 9545:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.planRootFetch = planRootFetch;
+exports.checkMain = checkMain;
+exports.allowsStaleMain = allowsStaleMain;
+const ref_helper_1 = __nccwpck_require__(8601);
+const types_1 = __nccwpck_require__(982);
+const mainRef = 'refs/remotes/origin/main';
+const mainRefSpec = `+refs/heads/main:${mainRef}`;
+const workflowRefPattern = /^([^/@]+\/[^/@]+)\/\.github\/workflows\/([^/@]+)@(.+)$/;
+const events = new Set([
+    'pull_request',
+    'push',
+    'schedule',
+    'workflow_dispatch'
+]);
+/** Branches whose jobs release, or decide what lands or is released. */
+const strictBranchPattern = /^(?:(?:.+\/)?release\/|nightly(?:$|[-/])|viable\/|landchecks?\/|gh-readonly-queue\/)/i;
+/**
+ * Workflows of pytorch/pytorch whose Linux `test` jobs are ordinary CI. Each
+ * one starts the `build` and `test` jobs of the reusable Linux workflows, and
+ * no job of the same id with another purpose.
+ */
+const pytorchTests = [
+    'attention_op_microbenchmark.yml',
+    'b200-cuspy.yml',
+    'b200-distributed.yml',
+    'b200-symm-mem.yml',
+    'better-benchmark-b200.yml',
+    'cpp-faketensor-weekly.yml',
+    'distributed-rdma.yml',
+    'dtensor.yml',
+    'dynamo-unittest.yml',
+    'h100-cutlass-backend.yml',
+    'h100-distributed.yml',
+    'h100-symm-mem.yml',
+    'inductor-micro-benchmark-x86.yml',
+    'inductor-micro-benchmark.yml',
+    'inductor-nightly.yml',
+    'inductor-pallas.yml',
+    'inductor-perf-compare.yml',
+    'inductor-perf-test-b200.yml',
+    'inductor-perf-test-nightly-aarch64.yml',
+    'inductor-perf-test-nightly-h100.yml',
+    'inductor-perf-test-nightly-rocm-mi300.yml',
+    'inductor-perf-test-nightly-rocm-mi350.yml',
+    'inductor-perf-test-nightly-x86-zen.yml',
+    'inductor-perf-test-nightly-x86.yml',
+    'inductor-perf-test-nightly-xpu.yml',
+    'inductor-perf-test-nightly.yml',
+    'inductor-periodic.yml',
+    'inductor-rocm-mi200.yml',
+    'inductor-rocm-mi300.yml',
+    'inductor-rocm-mi350.yml',
+    'inductor-unittest.yml',
+    'inductor.yml',
+    'native-aot.yml',
+    'operator_benchmark.yml',
+    'operator_microbenchmark.yml',
+    'operator_microbenchmark_compare.yml',
+    'periodic-rocm-mi200.yml',
+    'periodic-rocm-mi300.yml',
+    'periodic-rocm-mi350.yml',
+    'periodic-strict.yml',
+    'periodic.yml',
+    'pull.yml',
+    'rocm-mi200.yml',
+    'rocm-mi300.yml',
+    'rocm-mi350.yml',
+    'rocm-preview.yml',
+    'rocm-rx7900.yml',
+    's390x-periodic.yml',
+    'scheduled-rocm-mi200.yml',
+    'scheduled-rocm-mi300.yml',
+    'slow-rocm-mi200.yml',
+    'slow.yml',
+    'td-holdout-unstable.yml',
+    'test-b200.yml',
+    'test-gb300.yml',
+    'test-h100.yml',
+    'torchtitan.yml',
+    'trunk-rocm-sandbox.yml',
+    'trunk.yml',
+    'tsan.yml',
+    'unstable.yml',
+    'xpu.yml'
+];
+/** Workflows of pytorch/executorch whose `linux_job` calls are ordinary CI. */
+const executorchJobs = [
+    'arm.yml',
+    'build-cadence-runner.yml',
+    'build-presets.yml',
+    'cuda.yml',
+    'cuda-windows.yml',
+    'nxp-weekly.yml',
+    'periodic.yml',
+    'pull.yml',
+    'riscv64.yml',
+    'rocm.yml',
+    'test-backend-arm.yml',
+    'test-backend-cadence.yml',
+    'test-backend-cortex-m.yml',
+    'test-backend-cpu.yml',
+    'test-backend-nxp.yml',
+    'test-backend-openvino.yml',
+    'test-backend-qnn.yml',
+    'test-backend-vulkan.yml',
+    'test-backend-webgpu.yml',
+    'test-backend-xnnpack.yml',
+    'test-espressif.yml',
+    'test-native-gpu.yml',
+    'test-pico2-build.yml',
+    'test-webgpu-native.yml',
+    'trunk.yml',
+    'vulkan.yml'
+];
+/** `<repository> <job id>`: the files of the workflows that may start the job. */
+const ordinaryJobs = new Map([
+    [
+        'pytorch/pytorch build',
+        new Set([...pytorchTests, 'riscv64.yml', 's390.yml'])
+    ],
+    ['pytorch/pytorch lint', new Set(['lint.yml'])],
+    ['pytorch/pytorch test', new Set(pytorchTests)],
+    ['pytorch/executorch job', new Set(executorchJobs)]
+]);
+/** How the cache can serve a root fetch, or undefined when it cannot. */
+function planRootFetch(refSpecs, fetchTags, commit) {
+    const [primary, ...others] = refSpecs;
+    const destination = (0, ref_helper_1.getRefSpecDestination)(primary !== null && primary !== void 0 ? primary : '');
+    const wantsMain = others.length === 1 && others[0] === mainRefSpec;
+    if (!types_1.oidPattern.test(commit) ||
+        (primary !== commit &&
+            (!destination || primary !== `+${commit}:${destination}`)) ||
+        (others.length > 0 && !wantsMain) ||
+        (wantsMain && destination === mainRef)) {
+        return undefined;
+    }
+    return {
+        profile: fetchTags ? 'pin-main-tags' : wantsMain ? 'pin-main' : 'pin',
+        refSpecs: main => {
+            if (!wantsMain) {
+                return [primary];
+            }
+            if (!main) {
+                throw new Error('The Git object cache reported no main');
+            }
+            return [primary, `+${main.oid}:${mainRef}`];
+        }
+    };
+}
+/** Whether a hit's `main` may be used, or undefined when it may not. */
+function checkMain(main, profile, staleAllowed, maxStaleSeconds, nowSeconds) {
+    if (profile === 'pin') {
+        return 'fresh';
+    }
+    if (!main || main.observedAt > nowSeconds + types_1.maxClockSkewSeconds) {
+        return undefined;
+    }
+    if (main.refresh === 'fresh') {
+        return 'fresh';
+    }
+    return profile === 'pin-main' &&
+        staleAllowed &&
+        maxStaleSeconds > 0 &&
+        nowSeconds - main.observedAt <=
+            Math.min(maxStaleSeconds, types_1.maxStaleMainSeconds)
+        ? 'stale'
+        : undefined;
+}
+/**
+ * Whether this job is one that may compare with an older `main`: a listed job
+ * of ordinary CI, on an ordinary branch or pull request, that checks out the
+ * repository its workflow comes from.
+ */
+function allowsStaleMain(env, targetRepository) {
+    var _a, _b, _c, _d, _e, _f, _g, _h;
+    const [, workflowRepository, workflow, workflowRef] = (_b = workflowRefPattern.exec((_a = env['GITHUB_WORKFLOW_REF']) !== null && _a !== void 0 ? _a : '')) !== null && _b !== void 0 ? _b : [];
+    const repository = (0, types_1.normalizeName)(targetRepository);
+    const ref = (_c = env['GITHUB_REF']) !== null && _c !== void 0 ? _c : '';
+    const branch = (_d = /^refs\/heads\/(.+)$/.exec(ref)) === null || _d === void 0 ? void 0 : _d[1];
+    return ((0, types_1.normalizeName)((_e = env['GITHUB_REPOSITORY']) !== null && _e !== void 0 ? _e : '') === repository &&
+        (0, types_1.normalizeName)(workflowRepository !== null && workflowRepository !== void 0 ? workflowRepository : '') === repository &&
+        workflowRef === ref &&
+        (0, types_1.matches)(env['GITHUB_SHA'], types_1.oidPattern) &&
+        env['GITHUB_WORKFLOW_SHA'] === env['GITHUB_SHA'] &&
+        events.has((_f = env['GITHUB_EVENT_NAME']) !== null && _f !== void 0 ? _f : '') &&
+        env['GITHUB_REF_TYPE'] !== 'tag' &&
+        (branch !== undefined || /^refs\/pull\/\d+\/merge$/.test(ref)) &&
+        !strictBranchPattern.test(branch !== null && branch !== void 0 ? branch : '') &&
+        !strictBranchPattern.test((_g = env['GITHUB_BASE_REF']) !== null && _g !== void 0 ? _g : '') &&
+        !!((_h = ordinaryJobs.get(`${repository} ${env['GITHUB_JOB']}`)) === null || _h === void 0 ? void 0 : _h.has(workflow)));
+}
+
+
+/***/ }),
+
+/***/ 9639:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.LookupClient = void 0;
+exports.ledgerPath = ledgerPath;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const crypto_1 = __nccwpck_require__(6113);
+const fs = __importStar(__nccwpck_require__(7147));
+const https = __importStar(__nccwpck_require__(5687));
+const os = __importStar(__nccwpck_require__(2037));
+const path = __importStar(__nccwpck_require__(1017));
+const perf_hooks_1 = __nccwpck_require__(4074);
+const types_1 = __nccwpck_require__(982);
+const lookupTimeoutMs = 2500;
+const maxReplyBytes = 4 * 1024 * 1024;
+const pendingBudgetMs = 15000;
+const failedBudgetMs = 5000;
+const replyKeys = [
+    ...['version', 'repoId', 'oid', 'profile', 'status', 'generation', 'main'],
+    ...['tagsComplete', 'dependencies', 'retryAfterMs']
+];
+/** What stood in the way of a hit, the most telling first. */
+const reasons = ['pending_budget', 'stale_main', 'busy', 'miss'];
+const realClock = {
+    now: () => perf_hooks_1.performance.now(),
+    sleep: (ms) => __awaiter(void 0, void 0, void 0, function* () { return new Promise(resolve => setTimeout(resolve, ms)); }),
+    random: () => Math.random()
+};
+function ledgerPath(env, repositoryPath, commit) {
+    const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_TEMP } = env;
+    const job = [GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB];
+    const digest = (0, crypto_1.createHash)('sha256')
+        .update([...job, repositoryPath, commit].join('\0'))
+        .digest('hex');
+    return path.join(RUNNER_TEMP || os.tmpdir(), `osdc-git-cache-${digest}.json`);
+}
+class LookupClient {
+    constructor(config, ledgerFile, clock = realClock) {
+        this.config = config;
+        this.ledgerFile = ledgerFile;
+        this.clock = clock;
+        this.dependencies = new Map();
+        this.totals = {
+            hit: 0,
+            pending: 0,
+            busy: 0,
+            miss: 0,
+            failed: 0,
+            responseBytes: 0,
+            askingMs: 0,
+            waitingMs: 0
+        };
+        this.agent = new https.Agent({
+            keepAlive: true,
+            ca: this.config.ca,
+            rejectUnauthorized: true
+        });
+        this.ledger = readLedger(this.ledgerFile);
+    }
+    find(request) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            const savedLedger = JSON.stringify(this.ledger);
+            let pendingSince;
+            try {
+                const seen = new Set();
+                let replicas = this.inOrder(request);
+                for (;;) {
+                    const pending = [];
+                    let retryAfterMs = Infinity;
+                    for (const replica of this.failedLast(replicas)) {
+                        const reply = yield this.ask(replica, request);
+                        if (!reply) {
+                            continue;
+                        }
+                        if (reply.status === 'hit') {
+                            const hit = toHit(replica, reply);
+                            if (!request.accept || request.accept(hit)) {
+                                return { hit };
+                            }
+                            seen.add('stale_main');
+                        }
+                        else if (reply.status === 'pending') {
+                            seen.add('pending_budget');
+                            pendingSince = pendingSince !== null && pendingSince !== void 0 ? pendingSince : this.clock.now();
+                            pending.push(replica);
+                            retryAfterMs = Math.min(retryAfterMs, Number(reply.retryAfterMs));
+                        }
+                        else {
+                            seen.add(reply.status);
+                        }
+                    }
+                    if (!request.wait || pendingSince === undefined || !pending.length) {
+                        break;
+                    }
+                    const spentMs = this.ledger.pendingMs + this.clock.now() - pendingSince;
+                    if (spentMs >= pendingBudgetMs) {
+                        break;
+                    }
+                    const jitteredMs = retryAfterMs * (0.85 + 0.3 * this.clock.random());
+                    const waitMs = Math.min(Math.max(jitteredMs, 100), 3000, pendingBudgetMs - spentMs);
+                    this.totals.waitingMs += waitMs;
+                    yield this.clock.sleep(waitMs);
+                    replicas = pending;
+                }
+                return { reason: (_a = reasons.find(reason => seen.has(reason))) !== null && _a !== void 0 ? _a : 'unreachable' };
+            }
+            finally {
+                if (pendingSince !== undefined) {
+                    const spentMs = this.ledger.pendingMs + this.clock.now() - pendingSince;
+                    this.ledger.pendingMs = Math.min(Math.ceil(spentMs), pendingBudgetMs);
+                }
+                if (JSON.stringify(this.ledger) !== savedLedger) {
+                    this.saveLedger();
+                }
+            }
+        });
+    }
+    close() {
+        this.agent.destroy();
+    }
+    /** The jobs of one commit begin at the same replica, those of others elsewhere. */
+    inOrder({ repoId, oid, avoid }) {
+        const { replicas } = this.config;
+        const first = (0, crypto_1.createHash)('sha256').update(`${repoId}\0${oid}`).digest().readUInt32BE() %
+            replicas.length;
+        return [...replicas.slice(first), ...replicas.slice(0, first)].filter(replica => !(avoid === null || avoid === void 0 ? void 0 : avoid.has(replica)));
+    }
+    failedLast(replicas) {
+        const { failed } = this.ledger;
+        const rank = (replica) => failed.indexOf(replica);
+        return [...replicas].sort((a, b) => rank(a) - rank(b));
+    }
+    /** The replica's reply, or undefined when it gave no valid one or was not asked. */
+    ask(replica, request) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { ledger, totals } = this;
+            let timeoutMs = lookupTimeoutMs;
+            if (ledger.failed.includes(replica)) {
+                timeoutMs = Math.min(timeoutMs, failedBudgetMs - ledger.failedMs);
+                if (timeoutMs <= 0) {
+                    return undefined;
+                }
+            }
+            const others = ledger.failed.filter(name => name !== replica);
+            const started = this.clock.now();
+            try {
+                const body = yield this.get(replica, request, timeoutMs);
+                const reply = parseReply(body, request);
+                ledger.failed = others;
+                totals[reply.status]++;
+                for (const dependency of reply.dependencies) {
+                    this.dependencies.set(dependency.repoId, dependency);
+                }
+                core.debug(`Git cache ${replica} answered a lookup: ${reply.status}`);
+                return reply;
+            }
+            catch (error) {
+                const failedMs = ledger.failedMs + this.clock.now() - started;
+                ledger.failed = [...others, replica];
+                ledger.failedMs = Math.min(Math.ceil(failedMs), failedBudgetMs);
+                totals.failed++;
+                core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`);
+                return undefined;
+            }
+            finally {
+                totals.askingMs += this.clock.now() - started;
+            }
+        });
+    }
+    get(replica_1, _a, timeoutMs_1) {
+        return __awaiter(this, arguments, void 0, function* (replica, { repoId, oid, profile }, timeoutMs) {
+            const url = `${replica}/v1/lookup/${repoId}/${oid}?profile=${profile}`;
+            return new Promise((resolve, reject) => {
+                const request = https.get(url, {
+                    agent: this.agent,
+                    headers: { Accept: 'application/json' }
+                });
+                const fail = (message) => {
+                    reject(new Error(message));
+                    request.destroy();
+                };
+                const timer = setTimeout(() => fail(`no complete answer in ${timeoutMs} ms`), timeoutMs);
+                request.on('error', reject);
+                request.on('close', () => {
+                    clearTimeout(timer);
+                    reject(new Error('the connection ended early'));
+                });
+                request.on('response', response => {
+                    const chunks = [];
+                    let size = 0;
+                    response.on('error', reject);
+                    response.on('data', (chunk) => {
+                        size += chunk.length;
+                        this.totals.responseBytes += chunk.length;
+                        chunks.push(chunk);
+                        if (size > maxReplyBytes) {
+                            fail('the reply is too large');
+                        }
+                    });
+                    response.on('end', () => {
+                        clearTimeout(timer);
+                        resolve(Buffer.concat(chunks).toString());
+                    });
+                    if (response.statusCode !== 200) {
+                        fail(`HTTP status ${response.statusCode}`);
+                    }
+                });
+            });
+        });
+    }
+    saveLedger() {
+        try {
+            fs.writeFileSync(this.ledgerFile, JSON.stringify(this.ledger));
+        }
+        catch (error) {
+            core.debug(`What lookups spent was not saved: ${messageOf(error)}`);
+        }
+    }
+}
+exports.LookupClient = LookupClient;
+function messageOf(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+function readLedger(file) {
+    try {
+        const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (isLedger(value)) {
+            return value;
+        }
+        core.debug('What lookups spent was not read: the file is malformed');
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT') {
+            core.debug(`What lookups spent was not read: ${messageOf(error)}`);
+        }
+    }
+    return { pendingMs: 0, failedMs: 0, failed: [] };
+}
+function isLedger(value) {
+    return ((0, types_1.hasExactKeys)(value, ['pendingMs', 'failedMs', 'failed']) &&
+        (0, types_1.isInteger)(value.pendingMs, 0, pendingBudgetMs) &&
+        (0, types_1.isInteger)(value.failedMs, 0, failedBudgetMs) &&
+        Array.isArray(value.failed) &&
+        value.failed.every(replica => typeof replica === 'string'));
+}
+function toHit(replica, reply) {
+    const { repoId, oid, main } = reply;
+    return { replica, repoId, oid, generation: String(reply.generation), main };
+}
+function parseReply(body, request) {
+    let value;
+    try {
+        value = JSON.parse(body);
+    }
+    catch (_a) {
+        // The parser's message quotes the body.
+        throw new Error('the reply is not JSON');
+    }
+    if (!isReply(value, request)) {
+        throw new Error('the reply is malformed or answers another question');
+    }
+    return value;
+}
+function isReply(value, { repoId, oid, profile }) {
+    if (!(0, types_1.hasExactKeys)(value, replyKeys)) {
+        return false;
+    }
+    const { status, generation, main, tagsComplete, retryAfterMs } = value;
+    const isHit = status === 'hit';
+    const hasTags = profile === 'pin-main-tags';
+    return (value.version === types_1.contractVersion &&
+        value.repoId === repoId &&
+        value.oid === oid &&
+        value.profile === profile &&
+        includes(['hit', 'pending', 'busy', 'miss'], status) &&
+        (isHit ? (0, types_1.matches)(generation, types_1.handlePattern) : generation === null) &&
+        (isHit && profile !== 'pin'
+            ? isMain(main) && (!hasTags || main.refresh === 'fresh')
+            : main === null) &&
+        (isHit && !hasTags
+            ? typeof tagsComplete === 'boolean'
+            : tagsComplete === isHit) &&
+        (status === 'pending'
+            ? (0, types_1.isInteger)(retryAfterMs, 1)
+            : retryAfterMs === null) &&
+        areDependencies(value.dependencies));
+}
+function includes(allowed, value) {
+    return allowed.includes(value);
+}
+function isMain(value) {
+    return ((0, types_1.hasExactKeys)(value, ['oid', 'observedAt', 'refresh']) &&
+        (0, types_1.matches)(value.oid, types_1.oidPattern) &&
+        (0, types_1.isInteger)(value.observedAt, 1) &&
+        includes(['fresh', 'transient', 'backoff'], value.refresh));
+}
+function isDependency(value) {
+    const pins = value === null || value === void 0 ? void 0 : value.pins;
+    return ((0, types_1.isRepoEntry)(value, ['pins']) &&
+        Array.isArray(pins) &&
+        pins.every(pin => (0, types_1.matches)(pin, types_1.oidPattern)) &&
+        new Set(pins).size === pins.length);
+}
+function areDependencies(value) {
+    return (Array.isArray(value) && value.every(isDependency) && (0, types_1.hasUniqueNames)(value));
+}
+
+
+/***/ }),
+
+/***/ 5222:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.GitCacheSession = void 0;
+exports.openGitCache = openGitCache;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const fs = __importStar(__nccwpck_require__(7147));
+const io = __importStar(__nccwpck_require__(7436));
+const os = __importStar(__nccwpck_require__(2037));
+const path = __importStar(__nccwpck_require__(1017));
+const perf_hooks_1 = __nccwpck_require__(4074);
+const urlHelper = __importStar(__nccwpck_require__(9437));
+const config_1 = __nccwpck_require__(8272);
+const job_classifier_1 = __nccwpck_require__(9545);
+const lookup_client_1 = __nccwpck_require__(9639);
+const snapshot_1 = __nccwpck_require__(4437);
+const sources_1 = __nccwpck_require__(1955);
+const submodules_1 = __nccwpck_require__(3274);
+const telemetry_1 = __nccwpck_require__(1793);
+const types_1 = __nccwpck_require__(982);
+/**
+ * The steps of a checkout that can reach the network. Each does what the
+ * command manager's method of the same name does, from the cache or directly.
+ */
+class GitCacheSession {
+    constructor(sources, settings, control, root) {
+        this.sources = sources;
+        this.settings = settings;
+        this.control = control;
+        this.root = root;
+        this.git = this.sources.git;
+        this.directory = this.settings.repositoryPath;
+        this.gitDirectory = path.join(this.directory, '.git');
+        this.hasSucceeded = false;
+        this.isRootDirect = false;
+        this.isRootLookedUp = false;
+    }
+    fetch(refSpecs, options) {
+        return __awaiter(this, void 0, void 0, function* () {
+            yield this.timed('fetch', () => __awaiter(this, void 0, void 0, function* () {
+                if (this.isRootDirect || !(yield this.fetchCached(refSpecs, options))) {
+                    this.isRootDirect = true;
+                    yield this.orUnchanged(() => __awaiter(this, void 0, void 0, function* () {
+                        return this.sources.direct('root', () => __awaiter(this, void 0, void 0, function* () { return this.git.fetch(refSpecs, options); }));
+                    }));
+                }
+            }));
+        });
+    }
+    disableSparseCheckout() {
+        return __awaiter(this, void 0, void 0, function* () {
+            yield this.writeFiles(() => __awaiter(this, void 0, void 0, function* () { return this.git.disableSparseCheckout(); }));
+        });
+    }
+    sparseCheckout(sparseCheckout) {
+        return __awaiter(this, void 0, void 0, function* () {
+            yield this.writeFiles(() => __awaiter(this, void 0, void 0, function* () { return this.git.sparseCheckout(sparseCheckout); }));
+        });
+    }
+    checkout(ref, startPoint) {
+        return __awaiter(this, void 0, void 0, function* () {
+            yield this.writeFiles((hit) => __awaiter(this, void 0, void 0, function* () {
+                yield this.git.checkout(ref, startPoint);
+                if (hit) {
+                    yield this.expect('HEAD', hit.oid);
+                }
+                if (hit && this.settings.submodules) {
+                    // git submodule reads it even when a sparse checkout leaves it out.
+                    const modules = ['cat-file', '-s', 'HEAD:.gitmodules'];
+                    yield this.git.execGit(modules, true, true);
+                }
+            }));
+        });
+    }
+    submoduleUpdate(depth, recursive, filter) {
+        return __awaiter(this, void 0, void 0, function* () {
+            yield this.timed('submodules', () => __awaiter(this, void 0, void 0, function* () {
+                const { clean } = this.settings;
+                const options = { clean, depth, recursive, filter };
+                const walk = new submodules_1.SubmoduleWalk(this.sources, options);
+                if (!(yield this.canWalk()) || !(yield walk.run(this.directory))) {
+                    yield this.sources.direct('dependency', () => __awaiter(this, void 0, void 0, function* () { return this.git.submoduleUpdate(depth, recursive, filter); }));
+                }
+            }));
+        });
+    }
+    succeed() {
+        this.hasSucceeded = true;
+    }
+    /** Never fails. */
+    close() {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { lookups, telemetry } = this.sources;
+            telemetry.emit(this.hasSucceeded ? 'success' : 'failure', lookups.totals);
+            try {
+                yield this.sources.close();
+            }
+            catch (error) {
+                core.info(`Closing the Git object cache: ${error.stack}`);
+            }
+        });
+    }
+    /** Whether the cache served the fetch. Never fails. */
+    fetchCached(refSpecs, options) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            const { git, gitDirectory, root, settings, sources } = this;
+            try {
+                const plan = (0, job_classifier_1.planRootFetch)(refSpecs, !!options.fetchTags, settings.commit);
+                if (this.control !== 'normal') {
+                    sources.fallBack(root, 'control');
+                    return false;
+                }
+                if (!plan) {
+                    sources.fallBack(root, 'unsupported');
+                    return false;
+                }
+                const key = yield (0, config_1.findConflictingConfig)(git, this.directory);
+                if (key) {
+                    core.info(`The repository has a setting of its own for ${key}`);
+                    sources.fallBack(root, 'conflicting_config');
+                    return false;
+                }
+                const { profile } = plan;
+                const staleAllowed = (0, job_classifier_1.allowsStaleMain)(process.env, root.name);
+                const { maxStaleMainSeconds: maxAge } = sources.config;
+                const judge = ({ main }) => (0, job_classifier_1.checkMain)(main, profile, staleAllowed, maxAge, Date.now() / 1000);
+                let before;
+                const work = (hit) => __awaiter(this, void 0, void 0, function* () {
+                    var _a;
+                    before = before !== null && before !== void 0 ? before : (yield snapshot_1.RepositorySnapshot.take(git, gitDirectory));
+                    if (!settings.clean && (yield (0, snapshot_1.headOf)(git, this.directory))) {
+                        this.before = (_a = this.before) !== null && _a !== void 0 ? _a : before;
+                    }
+                    const wanted = plan.refSpecs(hit.main);
+                    yield git.fetch(wanted, Object.assign(Object.assign({}, options), { singleAttempt: true }));
+                    for (const refSpec of wanted) {
+                        const [oid, ref] = refSpec.replace(/^\+/, '').split(':');
+                        yield this.expect(`${ref || oid}^{commit}`, oid);
+                    }
+                    yield (0, snapshot_1.hideMirror)(gitDirectory, hit, root.url);
+                });
+                this.isRootLookedUp = true;
+                const isDone = yield sources.throughCache(root, work, () => __awaiter(this, void 0, void 0, function* () { return before === null || before === void 0 ? void 0 : before.restore(); }), { profile, accept: hit => judge(hit) !== undefined });
+                if (((_a = root.hit) === null || _a === void 0 ? void 0 : _a.main) && judge(root.hit) !== 'fresh') {
+                    this.warnOfStaleMain(root.hit.main);
+                }
+                return isDone;
+            }
+            catch (error) {
+                core.info(`The Git object cache failed: ${error.stack}`);
+                return false;
+            }
+        });
+    }
+    /** Runs a step that writes files, with the objects of the root's origin. */
+    writeFiles(action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            yield this.timed('checkout', () => __awaiter(this, void 0, void 0, function* () {
+                if (this.before) {
+                    yield this.orUnchanged(() => __awaiter(this, void 0, void 0, function* () {
+                        return this.read(() => __awaiter(this, void 0, void 0, function* () { return this.sources.completeCommit(this.directory, this.root.oid); }));
+                    }));
+                    this.before = undefined;
+                }
+                yield this.read(action);
+            }));
+        });
+    }
+    /** Runs commands that can read missing objects from the root's origin. */
+    read(action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { gitDirectory, root, sources } = this;
+            const undo = () => __awaiter(this, void 0, void 0, function* () { return (0, snapshot_1.removeLeftovers)(gitDirectory); });
+            if (!root.hit || !(yield sources.throughCache(root, action, undo))) {
+                yield sources.direct('root', () => __awaiter(this, void 0, void 0, function* () { return action(); }));
+            }
+        });
+    }
+    orUnchanged(action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            try {
+                yield action();
+            }
+            catch (error) {
+                try {
+                    yield ((_a = this.before) === null || _a === void 0 ? void 0 : _a.restore());
+                }
+                catch (another) {
+                    core.info(`Undoing the fetch failed: ${another.stack}`);
+                }
+                throw error;
+            }
+        });
+    }
+    /** Whether submodules can come from the cache one by one. Never fails. */
+    canWalk() {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { control, directory, git, root, sources } = this;
+            const { lookups } = sources;
+            const isActive = ['config', '--get-all', 'submodule.active'];
+            let reason = 'miss';
+            try {
+                if (control === 'direct') {
+                    reason = 'control';
+                }
+                else if (yield (0, snapshot_1.local)(git, isActive, { optional: true })) {
+                    reason = 'unsupported';
+                }
+                else {
+                    if (!this.isRootLookedUp) {
+                        const oid = yield (0, snapshot_1.headOf)(git, directory);
+                        const { repoId } = root;
+                        yield lookups.find({ repoId, oid, profile: 'pin', wait: false });
+                    }
+                    if (lookups.dependencies.size > 0) {
+                        return true;
+                    }
+                }
+            }
+            catch (error) {
+                core.info(`The Git object cache failed: ${error.stack}`);
+            }
+            const name = 'the submodules';
+            sources.fallBack(Object.assign(Object.assign({}, root), { scope: 'dependency', name }), reason);
+            return false;
+        });
+    }
+    expect(revision, oid) {
+        return __awaiter(this, void 0, void 0, function* () {
+            if ((yield (0, snapshot_1.resolve)(this.git, this.directory, revision)) !== oid) {
+                throw new sources_1.WrongOutputError(`${revision} is not ${oid}`);
+            }
+        });
+    }
+    timed(phase, action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const started = perf_hooks_1.performance.now();
+            try {
+                yield action();
+            }
+            finally {
+                this.sources.telemetry.time(phase, perf_hooks_1.performance.now() - started);
+            }
+        });
+    }
+    warnOfStaleMain({ oid, observedAt }) {
+        const seconds = Math.max(0, Math.round(Date.now() / 1000 - observedAt));
+        const minutes = Math.round(seconds / 60);
+        core.warning(`GitHub does not answer: origin/main is ${oid}, as last seen ${minutes} minutes ago. Comparing with it can give another result than with the live main.`);
+        this.sources.telemetry.staleMain(seconds);
+    }
+}
+exports.GitCacheSession = GitCacheSession;
+/** A session, or undefined when the checkout has nothing to do with the cache. */
+function openGitCache(git, settings) {
+    return __awaiter(this, void 0, void 0, function* () {
+        if (settings.sshKey || settings.lfs) {
+            return undefined;
+        }
+        let directory;
+        try {
+            const config = yield (0, config_1.loadConfig)((0, config_1.mountDirectory)());
+            const url = urlHelper.getFetchUrl(settings);
+            const name = (0, config_1.parseRepositoryUrl)(url);
+            const entry = config && name && (0, types_1.findRepository)(config.roots, name);
+            if (!config || !name || !entry) {
+                return undefined;
+            }
+            const { commit, repositoryPath } = settings;
+            const control = (0, config_1.parseControl)(process.env['OSDC_GIT_CACHE_CONTROL']);
+            directory = yield fs.promises.mkdtemp(path.join(process.env['RUNNER_TEMP'] || os.tmpdir(), 'osdc-git-cache-'));
+            yield fs.promises.mkdir(path.join(directory, 'empty'));
+            yield fs.promises.mkdir(path.join(directory, 'home'));
+            yield (0, config_1.createMirrorHome)(git, path.join(directory, 'home'));
+            const ledger = (0, lookup_client_1.ledgerPath)(process.env, repositoryPath, commit);
+            const sources = new sources_1.Sources(git, config, new lookup_client_1.LookupClient(config, ledger), new telemetry_1.Telemetry({ repository: name, commit, control }), directory);
+            const { repoId } = entry;
+            const root = { scope: 'root', name, repoId, oid: commit, url };
+            return new GitCacheSession(sources, settings, control, root);
+        }
+        catch (error) {
+            core.info(`The Git object cache is not used: ${error.stack}`);
+            if (directory) {
+                yield io.rmRF(directory);
+            }
+            return undefined;
+        }
+    });
+}
+
+
+/***/ }),
+
+/***/ 4437:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.RepositorySnapshot = void 0;
+exports.local = local;
+exports.resolve = resolve;
+exports.headOf = headOf;
+exports.gitDirectoryOf = gitDirectoryOf;
+exports.removeLeftovers = removeLeftovers;
+exports.hideMirror = hideMirror;
+const fs = __importStar(__nccwpck_require__(7147));
+const path = __importStar(__nccwpck_require__(1017));
+const git_exec_helper_1 = __nccwpck_require__(7880);
+const config_1 = __nccwpck_require__(8272);
+const linkPrefix = 'ref: ';
+/** What git changes besides refs, logs, objects and the index. */
+const changedFiles = [
+    'HEAD',
+    'FETCH_HEAD',
+    'shallow',
+    'config',
+    'config.worktree',
+    'info/sparse-checkout'
+];
+/**
+ * Runs a git command of the client's own: not logged, not measured, and
+ * without a way to a server. Resolves with its output, or with '' when it is
+ * optional and fails.
+ */
+function local(git_1, args_1) {
+    return __awaiter(this, arguments, void 0, function* (git, args, { input, optional } = {}) {
+        const output = [];
+        const { exitCode } = yield git.withExecutor((gitPath, allArgs, options) => __awaiter(this, void 0, void 0, function* () {
+            return (0, git_exec_helper_1.defaultExecutor)(gitPath, allArgs, Object.assign(Object.assign({}, options), { env: Object.assign(Object.assign({}, options.env), { GIT_NO_LAZY_FETCH: '1' }), input: input === undefined ? undefined : Buffer.from(input) }));
+        }), () => __awaiter(this, void 0, void 0, function* () {
+            return git.execGit(args, optional, true, {
+                stdout: (data) => output.push(data)
+            });
+        }));
+        return exitCode === 0 ? Buffer.concat(output).toString() : '';
+    });
+}
+/**
+ * The object id of a revision in the repository at `directory`, or ''. Never
+ * one of a repository around it.
+ */
+function resolve(git, directory, revision) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const args = ['rev-parse', '--verify', '--quiet', revision];
+        return yield ownOutput(git, directory, args);
+    });
+}
+function headOf(git, directory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        return yield resolve(git, directory, 'HEAD');
+    });
+}
+function gitDirectoryOf(git, directory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        return yield ownOutput(git, directory, ['rev-parse', '--absolute-git-dir']);
+    });
+}
+function ownOutput(git, directory, args) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const own = ['-C', directory, '--git-dir=.git', ...args];
+        return (yield local(git, own, { optional: true })).replace(/\n$/, '');
+    });
+}
+/** The files in a directory; none when there is no such directory. */
+function filesIn(directory_1) {
+    return __awaiter(this, arguments, void 0, function* (directory, recursive = false) {
+        try {
+            const options = { recursive, withFileTypes: true };
+            const entries = yield fs.promises.readdir(directory, options);
+            return entries
+                .filter(entry => !entry.isDirectory())
+                .map(entry => path.join(entry.parentPath, entry.name));
+        }
+        catch (error) {
+            if (error.code === 'ENOENT') {
+                return [];
+            }
+            throw error;
+        }
+    });
+}
+/** Removes the locks and the unfinished packs that a failed git left. */
+function removeLeftovers(gitDirectory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const files = [
+            ...(yield filesIn(gitDirectory)),
+            ...(yield filesIn(path.join(gitDirectory, 'info'))),
+            ...(yield filesIn(path.join(gitDirectory, 'objects', 'pack'))),
+            ...(yield filesIn(path.join(gitDirectory, 'refs'), true))
+        ];
+        for (const file of files) {
+            if (/\.lock$|\/pack\/tmp_[^/]*$/.test(file)) {
+                yield fs.promises.unlink(file);
+            }
+        }
+    });
+}
+/** Puts a repository's own URL in FETCH_HEAD, where git writes the one it used. */
+function hideMirror(gitDirectory, hit, url) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const shown = (name) => name.replace(/(?:\.git)?\/*$/, '');
+        const file = path.join(gitDirectory, 'FETCH_HEAD');
+        const content = yield readOptional(file);
+        if (content) {
+            const text = content.toString().split(shown((0, config_1.mirrorUrl)(hit)));
+            yield fs.promises.writeFile(file, text.join(shown(url)));
+        }
+    });
+}
+function readOptional(file) {
+    return __awaiter(this, void 0, void 0, function* () {
+        try {
+            return yield fs.promises.readFile(file);
+        }
+        catch (error) {
+            if (error.code === 'ENOENT') {
+                return undefined;
+            }
+            throw error;
+        }
+    });
+}
+/** How a repository was, to put it back after a failed fetch or checkout. */
+class RepositorySnapshot {
+    constructor(git, gitDirectory, 
+    /** By name: an object id, or `ref: ` and the target of a symbolic ref. */
+    refs, files, 
+    /** Sizes, for git only ever appends to a log. */
+    logs, packs) {
+        this.git = git;
+        this.gitDirectory = gitDirectory;
+        this.refs = refs;
+        this.files = files;
+        this.logs = logs;
+        this.packs = packs;
+    }
+    static take(git, gitDirectory) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const files = new Map();
+            for (const name of changedFiles) {
+                const file = path.join(gitDirectory, name);
+                files.set(file, yield readOptional(file));
+            }
+            const logs = new Map();
+            for (const log of yield filesIn(path.join(gitDirectory, 'logs'), true)) {
+                logs.set(log, (yield fs.promises.stat(log)).size);
+            }
+            return new RepositorySnapshot(git, gitDirectory, yield listRefs(git, gitDirectory), files, logs, new Set(yield filesIn(path.join(gitDirectory, 'objects', 'pack'))));
+        });
+    }
+    restore() {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { gitDirectory } = this;
+            yield removeLeftovers(gitDirectory);
+            yield this.restoreRefs();
+            for (const [file, content] of this.files) {
+                if (content) {
+                    yield fs.promises.writeFile(file, content);
+                }
+                else {
+                    yield fs.promises.rm(file, { force: true });
+                }
+            }
+            for (const log of yield filesIn(path.join(gitDirectory, 'logs'), true)) {
+                const size = this.logs.get(log);
+                if (size === undefined) {
+                    yield fs.promises.unlink(log);
+                }
+                else if ((yield fs.promises.stat(log)).size > size) {
+                    yield fs.promises.truncate(log, size);
+                }
+            }
+            for (const file of yield filesIn(path.join(gitDirectory, 'objects', 'pack'))) {
+                if (!this.packs.has(file)) {
+                    yield fs.promises.unlink(file);
+                }
+            }
+        });
+    }
+    restoreRefs() {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { git, gitDirectory, refs } = this;
+            const now = yield listRefs(git, gitDirectory);
+            const added = [...now.keys()].filter(name => !refs.has(name));
+            const lost = [...refs].filter(([name, target]) => now.get(name) !== target);
+            const isLink = ([, target]) => target.startsWith(linkPrefix);
+            // A ref can only come back once none is left whose name contains its own.
+            for (const commands of [
+                added.map(name => `delete ${name}\n`),
+                lost
+                    .filter(ref => !isLink(ref))
+                    .map(([name, oid]) => `update ${name} ${oid}\n`)
+            ]) {
+                const args = ['--git-dir', gitDirectory, 'update-ref', '--no-deref'];
+                yield local(git, [...args, '--stdin'], { input: commands.join('') });
+            }
+            for (const [name, target] of lost.filter(isLink)) {
+                const args = ['symbolic-ref', name, target.slice(linkPrefix.length)];
+                yield local(git, ['--git-dir', gitDirectory, ...args]);
+            }
+        });
+    }
+}
+exports.RepositorySnapshot = RepositorySnapshot;
+function listRefs(git, gitDirectory) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const format = '--format=%(refname) %(objectname) %(symref)';
+        const args = ['--git-dir', gitDirectory, 'for-each-ref', format];
+        const lines = (yield local(git, args)).split('\n').slice(0, -1);
+        return new Map(lines.map((line) => {
+            const [name, oid, target] = line.split(' ');
+            return [name, target ? `${linkPrefix}${target}` : oid];
+        }));
+    });
+}
+
+
+/***/ }),
+
+/***/ 1955:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.Sources = exports.WrongOutputError = void 0;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const fs = __importStar(__nccwpck_require__(7147));
+const io = __importStar(__nccwpck_require__(7436));
+const path = __importStar(__nccwpck_require__(1017));
+const perf_hooks_1 = __nccwpck_require__(4074);
+const config_1 = __nccwpck_require__(8272);
+const git_runner_1 = __nccwpck_require__(3221);
+const telemetry_1 = __nccwpck_require__(1793);
+const limits = { connectMs: 10000, totalMs: 600000 };
+/** A replica that takes this long to fail is not used again. */
+const slowFailureMs = 10000;
+/** git did as told, but the result is not what the cache promised. */
+class WrongOutputError extends Error {
+}
+exports.WrongOutputError = WrongOutputError;
+/** Runs git commands directly, or with a view of the cache in GitHub's place. */
+class Sources {
+    constructor(git, config, lookups, telemetry, 
+    /** Holds `home` and `empty`. */
+    directory) {
+        this.git = git;
+        this.config = config;
+        this.lookups = lookups;
+        this.telemetry = telemetry;
+        this.directory = directory;
+        this.hasWaited = false;
+        this.slow = new Set();
+        this.statuses = new Map();
+    }
+    direct(scope, action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const executor = (gitPath, args, options) => __awaiter(this, void 0, void 0, function* () {
+                return this.measure(scope, 'direct', options, (measured) => __awaiter(this, void 0, void 0, function* () { return (0, git_runner_1.runGit)(gitPath, args, measured); }));
+            });
+            yield this.git.withExecutor(executor, action);
+        });
+    }
+    /**
+     * Does work with one view of the cache: the one that served the origin
+     * before, else what lookups find. undo() must leave nothing of a failed try.
+     * Resolves with whether a view could do it.
+     */
+    throughCache(origin_1, work_1, undo_1) {
+        return __awaiter(this, arguments, void 0, function* (origin, work, undo, request = { profile: 'pin' }) {
+            const { name, oid, repoId } = origin;
+            const avoid = new Set(this.slow);
+            const expired = new Set();
+            let hit = origin.hit;
+            let reason;
+            origin.hit = undefined;
+            for (let tries = 0; tries <= this.config.replicas.length; tries++) {
+                if (!hit) {
+                    const wanted = Object.assign(Object.assign({}, request), { repoId, oid, avoid, wait: true });
+                    const found = yield this.lookups.find(wanted);
+                    if (!found.hit) {
+                        reason = reason !== null && reason !== void 0 ? reason : found.reason;
+                        break;
+                    }
+                    hit = found.hit;
+                }
+                const { replica } = hit;
+                const started = perf_hooks_1.performance.now();
+                try {
+                    yield this.withHit(origin, hit, work);
+                    origin.hit = hit;
+                    return true;
+                }
+                catch (error) {
+                    reason = this.reasonOf(error);
+                    const { message } = error;
+                    core.info(`${replica} did not serve ${name}: ${reason}, ${message}`);
+                    // An expired view is no fault of the replica: it can hand out another.
+                    if (reason !== 'gone' || expired.has(replica)) {
+                        avoid.add(replica);
+                    }
+                    expired.add(replica);
+                    if (perf_hooks_1.performance.now() - started >= slowFailureMs) {
+                        this.slow.add(replica);
+                    }
+                    hit = undefined;
+                }
+                try {
+                    yield undo();
+                }
+                catch (error) {
+                    core.info(`Undoing that failed: ${error.stack}`);
+                    break;
+                }
+            }
+            this.fallBack(origin, reason !== null && reason !== void 0 ? reason : 'git_error');
+            if (reason !== 'unreachable' && !this.hasWaited) {
+                // Jobs that lose the cache together must not reach GitHub together.
+                this.hasWaited = true;
+                const ms = 200 + 1000 * Math.random();
+                yield new Promise(resolve => setTimeout(resolve, ms));
+            }
+            return false;
+        });
+    }
+    fallBack({ scope, name }, reason) {
+        this.telemetry.fallback(scope, reason);
+        core.info(`GitHub serves ${name}, not the Git object cache: ${reason}`);
+    }
+    /**
+     * Writes the files of a commit elsewhere for a moment: when that works, all
+     * its objects are here, and a checkout cannot fail for want of one.
+     */
+    completeCommit(directory, oid) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const temporary = yield fs.promises.mkdtemp(path.join(this.directory, 'tree-'));
+            const index = path.join(temporary, 'index');
+            const tree = path.join(temporary, 'tree');
+            yield fs.promises.mkdir(tree);
+            this.git.setEnvironmentVariable('GIT_INDEX_FILE', index);
+            try {
+                yield this.git.execGit([
+                    ...['-C', directory, `--work-tree=${tree}`, 'read-tree'],
+                    ...['--reset', '-u', '--no-sparse-checkout', oid]
+                ]);
+            }
+            finally {
+                this.git.removeEnvironmentVariable('GIT_INDEX_FILE');
+                yield io.rmRF(temporary);
+            }
+        });
+    }
+    close() {
+        return __awaiter(this, void 0, void 0, function* () {
+            this.lookups.close();
+            yield io.rmRF(this.directory);
+        });
+    }
+    withHit(_a, hit_1, work_1) {
+        return __awaiter(this, arguments, void 0, function* ({ scope, url }, hit, work) {
+            const { config, directory } = this;
+            const home = path.join(directory, 'home');
+            const empty = path.join(directory, 'empty');
+            const routing = (0, config_1.mirrorOptions)(hit, [url], config.caPath, empty);
+            const note = 'through the Git object cache';
+            this.statuses = new Map();
+            const executor = (gitPath, args, options) => __awaiter(this, void 0, void 0, function* () {
+                return this.measure(scope, 'cache', options, (measured) => __awaiter(this, void 0, void 0, function* () {
+                    var _a;
+                    this.statuses = measured.counter.statuses;
+                    const env = (0, config_1.mirrorEnvironment)((_a = options.env) !== null && _a !== void 0 ? _a : {}, home);
+                    const routed = Object.assign(Object.assign({}, measured), { env, note, limits });
+                    return yield (0, git_runner_1.runGit)(gitPath, [...routing, ...args], routed, args);
+                }));
+            });
+            yield this.git.withExecutor(executor, () => __awaiter(this, void 0, void 0, function* () { return work(hit); }));
+        });
+    }
+    measure(scope, source, options, command) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const counter = new telemetry_1.TrafficCounter();
+            let isOk = false;
+            try {
+                const exitCode = yield command(Object.assign(Object.assign({}, options), { counter }));
+                isOk = exitCode === 0 || !!options.ignoreReturnCode;
+                return exitCode;
+            }
+            finally {
+                this.telemetry.command(scope, source, counter, isOk);
+            }
+        });
+    }
+    reasonOf(error) {
+        if (this.statuses.has(410)) {
+            return 'gone';
+        }
+        if (this.statuses.has(403)) {
+            return 'withdrawn';
+        }
+        if (error instanceof git_runner_1.GitTimeoutError) {
+            return 'timeout';
+        }
+        return error instanceof WrongOutputError ? 'wrong_output' : 'git_error';
+    }
+}
+exports.Sources = Sources;
+
+
+/***/ }),
+
+/***/ 3274:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.SubmoduleWalk = void 0;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const fs = __importStar(__nccwpck_require__(7147));
+const io = __importStar(__nccwpck_require__(7436));
+const path = __importStar(__nccwpck_require__(1017));
+const config_1 = __nccwpck_require__(8272);
+const snapshot_1 = __nccwpck_require__(4437);
+const sources_1 = __nccwpck_require__(1955);
+const types_1 = __nccwpck_require__(982);
+const maxModulesBytes = 1024 * 1024;
+/**
+ * Updates submodules one by one, each by a `git submodule update` of its own,
+ * from the cache or from GitHub. What is more than the checkout of a recorded
+ * commit is left: the caller then runs that command for all of them, which
+ * finds the finished ones in place.
+ */
+class SubmoduleWalk {
+    constructor(sources, options) {
+        this.sources = sources;
+        this.options = options;
+        this.git = this.sources.git;
+    }
+    /** Whether nothing below this repository is left. Never fails. */
+    run(directory) {
+        return __awaiter(this, void 0, void 0, function* () {
+            try {
+                return yield this.walk(directory);
+            }
+            catch (error) {
+                return left(error);
+            }
+        });
+    }
+    walk(directory) {
+        return __awaiter(this, void 0, void 0, function* () {
+            let submodules;
+            try {
+                submodules = yield this.list(directory);
+            }
+            catch (error) {
+                return left(error);
+            }
+            let isComplete = submodules.every(submodule => submodule);
+            for (const submodule of submodules) {
+                if (submodule && !(yield this.update(submodule))) {
+                    isComplete = false;
+                }
+            }
+            return isComplete;
+        });
+    }
+    /** The submodules of a repository; undefined for one that is left. */
+    list(parent) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            const read = (args_1, ...args_2) => __awaiter(this, [args_1, ...args_2], void 0, function* (args, optional = false) { return (0, snapshot_1.local)(this.git, ['-C', parent, ...args], { optional }); });
+            const listed = yield read(['ls-files', '-s', '-z', '--', '.gitmodules']);
+            if (!listed) {
+                const hasLinks = /^160000 /m.test(yield read(['ls-files', '-s']));
+                return hasLinks ? [undefined] : [];
+            }
+            const [, blob] = (_a = /^100\d+ ([0-9a-f]{40}) 0\t/.exec(listed)) !== null && _a !== void 0 ? _a : [];
+            if (Number(yield read(['cat-file', '-s', blob])) > maxModulesBytes) {
+                throw new Error('.gitmodules is too large');
+            }
+            // Fails for a submodule that .gitmodules does not list.
+            yield read(['submodule', 'init']);
+            const text = yield read([
+                ...['config', '--no-includes', '-z', '--list', '--blob', blob]
+            ]);
+            if (text.includes('\ufffd')) {
+                throw new Error('.gitmodules is not UTF-8');
+            }
+            const names = parseModules(text);
+            const pattern = String.raw `^submodule\..*\.(url|update)$`;
+            const settings = new Map(readEntries(yield read(['config', '-z', '--get-regexp', pattern], true)));
+            const modules = path.join(yield (0, snapshot_1.gitDirectoryOf)(this.git, parent), 'modules');
+            const links = yield read([
+                ...['--literal-pathspecs', 'ls-files', '-s', '-z', '--'],
+                ...names.keys()
+            ]);
+            return [
+                ...links.matchAll(/(?<=^|\0)160000 ([0-9a-f]{40}) 0\t([^\0]*)\0/g)
+            ].map(([, pin, name]) => {
+                const section = names.get(name);
+                const url = settings.get(`submodule.${section}.url`);
+                const strategy = settings.get(`submodule.${section}.update`);
+                return section && url && (strategy !== null && strategy !== void 0 ? strategy : 'checkout') === 'checkout'
+                    ? Object.assign({ parent, path: name, pin, url }, { directory: path.join(parent, name), gitDirectory: path.join(modules, section) }) : undefined;
+            });
+        });
+    }
+    update(submodule) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { parent, path: relative, directory, pin } = submodule;
+            yield fs.promises.mkdir(directory, { recursive: true });
+            const real = yield fs.promises.realpath(directory);
+            if (real !== path.join(yield fs.promises.realpath(parent), relative)) {
+                return false;
+            }
+            // One at its commit is left too: its files can have changed.
+            const isCurrent = (yield (0, snapshot_1.headOf)(this.git, directory)) === pin;
+            if (!isCurrent && !(yield this.checkOut(submodule))) {
+                return false;
+            }
+            const isComplete = !this.options.recursive || (yield this.walk(directory));
+            return isComplete && !isCurrent;
+        });
+    }
+    /** Whether the submodule is at its pin now. Fails when GitHub does. */
+    checkOut(submodule) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const { directory, gitDirectory } = submodule;
+            const content = yield fs.promises.readdir(directory);
+            const isNew = !content.length && !fs.existsSync(gitDirectory);
+            if (!isNew && !content.includes('.git')) {
+                return false;
+            }
+            if (!(yield this.fetchCached(submodule, isNew))) {
+                yield this.sources.direct('dependency', () => __awaiter(this, void 0, void 0, function* () { return this.updateOne(submodule); }));
+            }
+            return true;
+        });
+    }
+    updateOne(_a) {
+        return __awaiter(this, arguments, void 0, function* ({ parent, path: relative }, options = []) {
+            const { depth, filter } = this.options;
+            yield this.git.execGit([
+                ...['-C', parent, '--literal-pathspecs', '-c', 'protocol.version=2'],
+                ...['-c', 'fetch.recurseSubmodules=no', '-c', 'submodule.recurse=false'],
+                ...['submodule', 'update', '--init', '--force'],
+                ...(depth > 0 ? [`--depth=${depth}`] : []),
+                ...options,
+                ...(filter ? [`--filter=${filter}`] : []),
+                ...['--', relative]
+            ]);
+        });
+    }
+    fetchCached(submodule, isNew) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a, _b;
+            const { git, options, sources } = this;
+            const { directory, gitDirectory, pin, url } = submodule;
+            const known = [
+                ...sources.lookups.dependencies.values(),
+                ...sources.config.roots
+            ];
+            const entry = (0, types_1.findRepository)(known, (_a = (0, config_1.parseRepositoryUrl)(url)) !== null && _a !== void 0 ? _a : '');
+            const repoId = (_b = entry === null || entry === void 0 ? void 0 : entry.repoId) !== null && _b !== void 0 ? _b : '';
+            const origin = Object.assign({ scope: 'dependency' }, { name: submodule.path, repoId, oid: pin, url });
+            if (!entry) {
+                sources.fallBack(origin, 'unsupported');
+                return false;
+            }
+            if (!isNew && (yield this.hasConflict(directory, url))) {
+                sources.fallBack(origin, 'conflicting_config');
+                return false;
+            }
+            const depth = options.depth > 0 ? [`--depth=${options.depth}`] : [];
+            // A depth implies a single branch, but views of submodules have none.
+            const branches = depth.length ? ['--no-single-branch'] : [];
+            let before;
+            const work = (hit) => __awaiter(this, void 0, void 0, function* () {
+                if (!isNew) {
+                    const itsGitDirectory = yield (0, snapshot_1.gitDirectoryOf)(git, directory);
+                    before = before !== null && before !== void 0 ? before : (yield snapshot_1.RepositorySnapshot.take(git, itsGitDirectory));
+                    if (!options.clean) {
+                        yield git.execGit([
+                            ...['-C', directory, 'fetch', '--no-tags'],
+                            ...['--no-recurse-submodules', ...depth, 'origin', pin]
+                        ]);
+                        yield sources.completeCommit(directory, pin);
+                    }
+                }
+                yield this.updateOne(submodule, branches);
+                if ((yield (0, snapshot_1.headOf)(git, directory)) !== pin) {
+                    throw new sources_1.WrongOutputError(`${directory} is not at ${pin}`);
+                }
+                yield (0, snapshot_1.hideMirror)(yield (0, snapshot_1.gitDirectoryOf)(git, directory), hit, url);
+            });
+            const undo = () => __awaiter(this, void 0, void 0, function* () {
+                yield (before === null || before === void 0 ? void 0 : before.restore());
+                if (isNew) {
+                    for (const name of yield fs.promises.readdir(directory)) {
+                        yield io.rmRF(path.join(directory, name));
+                    }
+                    yield io.rmRF(gitDirectory);
+                }
+            });
+            return yield sources.throughCache(origin, work, undo);
+        });
+    }
+    hasConflict(directory, url) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const remote = yield (0, snapshot_1.local)(this.git, ['-C', directory, 'config', '--get', 'remote.origin.url'], { optional: true });
+            return (remote.trim() !== url ||
+                (yield (0, config_1.findConflictingConfig)(this.git, directory)) !== undefined);
+        });
+    }
+}
+exports.SubmoduleWalk = SubmoduleWalk;
+function left(error) {
+    core.info(`Left to git submodule update: ${error.message}`);
+    core.debug(`${error.stack}`);
+    return false;
+}
+/** The keys and values that `git config -z` prints. */
+function readEntries(output) {
+    return output
+        .split('\0')
+        .slice(0, -1)
+        .map(entry => {
+        const [key, ...value] = entry.split('\n');
+        return [key, value.join('\n')];
+    });
+}
+/**
+ * The names of submodules by their paths, from the text of `.gitmodules`. ''
+ * when the name is not safe to use as a path, when a path or a URL is given
+ * twice, or when the submodule is to be shallow whatever the depth.
+ */
+function parseModules(output) {
+    var _a;
+    const names = new Map();
+    const seen = new Set();
+    const odd = new Set();
+    for (const [key, value] of readEntries(output)) {
+        const [, name, variable] = (_a = /^submodule\.([^]+)\.(\w+)$/.exec(key)) !== null && _a !== void 0 ? _a : [];
+        if (!name) {
+            continue;
+        }
+        if ((seen.has(key) && ['path', 'url'].includes(variable)) ||
+            variable === 'shallow' ||
+            name.split('/').includes('..') ||
+            path.isAbsolute(name)) {
+            odd.add(name);
+        }
+        seen.add(key);
+        if (variable === 'path') {
+            names.set(value, names.has(value) ? '' : name);
+        }
+    }
+    return new Map([...names].map(([key, name]) => [key, odd.has(name) ? '' : name]));
+}
+
+
+/***/ }),
+
+/***/ 1793:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.Telemetry = exports.TrafficCounter = void 0;
+/* eslint-disable i18n-text/no-en */
+const core = __importStar(__nccwpck_require__(2186));
+const perf_hooks_1 = __nccwpck_require__(4074);
+const linePrefix = String.raw `^\d\d:\d\d:\d\d\.\d{6} \S*http\.c:\d+ *`;
+const traceLine = new RegExp(`${linePrefix}(?:=>|<=|==) `, 'm');
+/**
+ * The rows of content that follow a count start with the same prefix, so whatever a server sends
+ * can only appear after `data: ` or `header: ` and never matches.
+ */
+const countedLines = new RegExp(`${linePrefix}(?:${[
+    String.raw `(?:=> Send|<= Recv) (header|data), (\d{10,15}) bytes`,
+    '=> Send header: (GET|POST|HEAD) ',
+    String.raw `<= Recv header: HTTP/[\d.]+ (\d{3})\b`,
+    '== Info: +(Trying) '
+].join('|')})`, 'gm');
+/** Everything that is matched lies at the start of a line, well within this. */
+const maxKeptLine = 4096;
+/** Counts HTTP traffic from the output of git's GIT_TRACE_CURL, keeping none of it. */
+class TrafficCounter {
+    constructor() {
+        this.statuses = new Map();
+        this.requests = 0;
+        this.headerBytes = 0;
+        this.bodyBytes = 0;
+        this.isConnecting = false;
+        this.rest = '';
+        this.hasInput = false;
+        this.hasTrace = false;
+        this.hasFailed = false;
+    }
+    push(chunk) {
+        if (this.hasFailed || chunk.length === 0) {
+            return;
+        }
+        this.hasInput = true;
+        const text = this.rest + chunk.toString('latin1');
+        const end = text.lastIndexOf('\n') + 1;
+        this.rest = text.slice(end, end + maxKeptLine);
+        if (end > 0) {
+            this.count(text.slice(0, end));
+        }
+    }
+    /** What was counted cannot be trusted. */
+    fail() {
+        this.hasFailed = true;
+    }
+    get traffic() {
+        if (this.hasFailed || (this.hasInput && !this.hasTrace)) {
+            return { requests: null, headerBytes: null, bodyBytes: null };
+        }
+        return {
+            requests: this.requests,
+            headerBytes: this.headerBytes,
+            bodyBytes: this.bodyBytes
+        };
+    }
+    /** Whether git is trying to connect and has not sent a request since. */
+    get connecting() {
+        return this.isConnecting && !this.hasFailed;
+    }
+    count(lines) {
+        var _a;
+        this.hasTrace = this.hasTrace || traceLine.test(lines);
+        for (const [, kind, bytes, method, status, trying] of lines.matchAll(countedLines)) {
+            if (kind === 'data') {
+                this.bodyBytes += Number(bytes);
+            }
+            else if (kind === 'header') {
+                this.headerBytes += Number(bytes);
+                this.isConnecting = false;
+            }
+            else if (method) {
+                this.requests++;
+            }
+            else if (status) {
+                const code = Number(status);
+                this.statuses.set(code, ((_a = this.statuses.get(code)) !== null && _a !== void 0 ? _a : 0) + 1);
+            }
+            else if (trying) {
+                this.isConnecting = true;
+            }
+        }
+    }
+}
+exports.TrafficCounter = TrafficCounter;
+function newTotals() {
+    return {
+        commands: 0,
+        failed: 0,
+        requests: 0,
+        headerBytes: 0,
+        bodyBytes: 0,
+        statuses: {}
+    };
+}
+function add(total, value) {
+    return total === null || value === null ? null : total + value;
+}
+/** What one checkout did, for one log line. Holds only counts and codes. */
+class Telemetry {
+    constructor(checkout) {
+        this.checkout = checkout;
+        this.started = perf_hooks_1.performance.now();
+        this.git = {
+            root: { cache: newTotals(), direct: newTotals() },
+            dependency: { cache: newTotals(), direct: newTotals() }
+        };
+        this.fallbacks = { root: {}, dependency: {} };
+        this.durationsMs = {};
+        this.staleMainAgeSeconds = null;
+    }
+    command(scope, source, counter, ok) {
+        var _a;
+        const totals = this.git[scope][source];
+        const { requests, headerBytes, bodyBytes } = counter.traffic;
+        totals.commands++;
+        totals.failed += ok ? 0 : 1;
+        totals.requests = add(totals.requests, requests);
+        totals.headerBytes = add(totals.headerBytes, headerBytes);
+        totals.bodyBytes = add(totals.bodyBytes, bodyBytes);
+        for (const [status, count] of counter.statuses) {
+            if (status >= 400) {
+                totals.statuses[status] = ((_a = totals.statuses[status]) !== null && _a !== void 0 ? _a : 0) + count;
+            }
+        }
+    }
+    fallback(scope, reason) {
+        var _a;
+        this.fallbacks[scope][reason] = ((_a = this.fallbacks[scope][reason]) !== null && _a !== void 0 ? _a : 0) + 1;
+    }
+    staleMain(ageSeconds) {
+        this.staleMainAgeSeconds = ageSeconds;
+    }
+    time(phase, ms) {
+        var _a;
+        this.durationsMs[phase] = ((_a = this.durationsMs[phase]) !== null && _a !== void 0 ? _a : 0) + ms;
+    }
+    emit(outcome, lookups) {
+        try {
+            const { repository, commit, control } = this.checkout;
+            const totals = {
+                version: 1,
+                repository,
+                commit,
+                control,
+                outcome,
+                path: {
+                    root: this.path('root'),
+                    dependency: this.path('dependency')
+                },
+                git: this.git,
+                lookups: lookups !== null && lookups !== void 0 ? lookups : null,
+                fallbacks: this.fallbacks,
+                staleMainAgeSeconds: this.staleMainAgeSeconds,
+                durationsMs: this.durationsMs,
+                totalMs: perf_hooks_1.performance.now() - this.started
+            };
+            const line = JSON.stringify(totals, (_key, value) => typeof value === 'number' ? Math.round(value) : value);
+            core.info(`OSDC_GIT_CACHE_TELEMETRY_V1 ${line}`);
+        }
+        catch (error) {
+            core.debug(`Telemetry was not written: ${error === null || error === void 0 ? void 0 : error.stack}`);
+        }
+    }
+    path(scope) {
+        const { cache, direct } = this.git[scope];
+        const fromCache = cache.commands > cache.failed;
+        const fromDirect = direct.commands > direct.failed;
+        if (fromCache && fromDirect) {
+            return 'mixed';
+        }
+        return fromCache ? 'cache' : fromDirect ? 'direct' : 'none';
+    }
+}
+exports.Telemetry = Telemetry;
+
+
+/***/ }),
+
+/***/ 982:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+/**
+ * The v1 contract of the OSDC Git object cache, and the types its client modules share.
+ * The service defines the contract: osdc/modules/git-object-cache/fixtures/v1 in pytorch/ci-infra.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.maxClockSkewSeconds = exports.maxStaleMainSeconds = exports.handlePattern = exports.oidPattern = exports.generationHeader = exports.contractVersion = void 0;
+exports.normalizeName = normalizeName;
+exports.hasExactKeys = hasExactKeys;
+exports.matches = matches;
+exports.isRepoName = isRepoName;
+exports.isInteger = isInteger;
+exports.isRepoEntry = isRepoEntry;
+exports.hasUniqueNames = hasUniqueNames;
+exports.findRepository = findRepository;
+exports.contractVersion = 1;
+exports.generationHeader = 'X-OSDC-Git-Generation';
+exports.oidPattern = /^[0-9a-f]{40}$/;
+exports.handlePattern = /^[A-Za-z0-9_-]+$/;
+/** Oldest auxiliary main the contract ever allows, whatever the configuration says. */
+exports.maxStaleMainSeconds = 43200;
+/** How far in the client's future an observation may lie. */
+exports.maxClockSkewSeconds = 30;
+const repoNamePattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{0,2}(?:\.git)?$)[A-Za-z0-9._-]{1,100}(?:\.git)?$/i;
+/** `owner/repo` as names are compared: without case and an optional final `.git`. */
+function normalizeName(name) {
+    return name.toLowerCase().replace(/\.git$/, '');
+}
+/** Whether a value is an object with exactly these keys: the contract is closed. */
+function hasExactKeys(value, keys) {
+    return (typeof value === 'object' &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.keys(value).length === keys.length &&
+        keys.every(key => Object.prototype.hasOwnProperty.call(value, key)));
+}
+function matches(value, pattern) {
+    return typeof value === 'string' && pattern.test(value);
+}
+function isRepoName(value) {
+    return matches(value, repoNamePattern);
+}
+function isInteger(value, minimum, maximum = Number.MAX_SAFE_INTEGER) {
+    return (typeof value === 'number' &&
+        Number.isSafeInteger(value) &&
+        value >= minimum &&
+        value <= maximum);
+}
+function isRepoEntry(value, otherKeys = []) {
+    return (hasExactKeys(value, ['repoId', 'name', 'aliases', ...otherKeys]) &&
+        matches(value.repoId, exports.handlePattern) &&
+        isRepoName(value.name) &&
+        Array.isArray(value.aliases) &&
+        value.aliases.every(isRepoName));
+}
+/** Whether no name or alias of the entries is taken twice. */
+function hasUniqueNames(entries) {
+    const names = entries
+        .flatMap(entry => [entry.name, ...entry.aliases])
+        .map(normalizeName);
+    return new Set(names).size === names.length;
+}
+function findRepository(entries, name) {
+    const wanted = normalizeName(name);
+    return Array.from(entries).find(entry => [entry.name, ...entry.aliases].some(known => normalizeName(known) === wanted));
+}
+
+
+/***/ }),
+
 /***/ 8601:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -2228,6 +4861,7 @@ exports.tagsRefSpec = void 0;
 exports.getCheckoutInfo = getCheckoutInfo;
 exports.getRefSpecForAllHistory = getRefSpecForAllHistory;
 exports.getSingleRefSpec = getSingleRefSpec;
+exports.getRefSpecDestination = getRefSpecDestination;
 exports.getRefSpec = getRefSpec;
 exports.testRef = testRef;
 exports.checkCommitInfo = checkCommitInfo;
