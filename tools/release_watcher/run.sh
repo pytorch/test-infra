@@ -1,5 +1,5 @@
 #!/bin/bash
-# One watch cycle: post the daily digest when it is due, then report new alarms.
+# One watch cycle: post the daily digest when it is due, prepare the artifacts of ready steps once the branch is cut, then report new alarms.
 # `run.sh digest` posts the digest now; `run.sh act [<release>:<step> ...]` prepares the artifacts of the ready steps now.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -36,10 +36,9 @@ if [[ "$mode" == digest || ( "$(date -u +%H%M)" -ge "${DIGEST_AFTER_UTC:-1415}" 
     log "digest failed"
   fi
   [[ "$mode" == digest ]] && exit 0
-  run_act=1
 fi
 
-if [[ "$mode" == act || ( "${run_act:-0}" == 1 && "${AUTO_ACT:-1}" == 1 ) ]]; then
+if [[ "$mode" == act || ( "$mode" != digest && "${AUTO_ACT:-1}" == 1 ) ]]; then
   if python3 "$HERE/act.py" "$@" > act.md 2>>watcher.log; then
     [[ -s act.md ]] && { notify "$PWD/act.md" || log "act notify failed"; }
     log "act done"

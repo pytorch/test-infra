@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Prepare, and with AUTO_PUBLISH=1 open, the artifacts of the release steps that are ready.
 
+This starts with the branch cut: a minor release is acted on once its release branch
+exists in pytorch/pytorch (step 1.8 then counts as done, before the portal sees it).
+
 For each ready step (see digest.py) that has an artifact here and was not handled yet, the
 GitHub and dev-discuss context its skill needs is fetched into $RELWATCH_HOME/act/<release>-<step>/,
 and `claude -p` with the release-artifacts agent drafts it from there: the agent reads and
@@ -16,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,6 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("RELWATCH_HOME", Path.home() / ".release-watcher"))
 DEV_DISCUSS = "https://dev-discuss.pytorch.org"
 ANNOUNCEMENTS = f"{DEV_DISCUSS}/c/release-announcements/27"
+RETRY = dt.timedelta(hours=20)
 ISSUE_TITLES = {"1.6": "Release Tracker", "2.7": "validation"}
 ACTIONS = {
     "1.6": "issue",
@@ -141,6 +146,19 @@ def draft(version: str, step: dict, workdir: Path, files: list[str]) -> dict:
         return {"action": "skip", "reason": "the agent wrote no result"}
 
 
+def branch_exists(branch: str) -> bool:
+    try:
+        get_json(
+            f"https://api.github.com/repos/pytorch/pytorch/branches/{urllib.parse.quote(branch, safe='')}",
+            github=True,
+        )
+        return True
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return False
+        raise
+
+
 def issue_exists(repo: str, title: str) -> str | None:
     q = urllib.parse.quote(f'repo:{repo} is:issue in:title "{title}"')
     found = get_json(f"https://api.github.com/search/issues?q={q}", github=True)
@@ -185,12 +203,25 @@ def main() -> int:
     messages = []
     for version in [r["version"] for r in digest.get("/api/authed/releases")["active"]]:
         release = digest.get(f"/api/authed/releases/{version}")
-        steps = digest.ready_steps(release, live.get("releases", {}).get(version, {}))
-        for step in steps:
+        if release["type"] != "minor" or not branch_exists(release["branch"]):
+            continue
+        observed = dict(live.get("releases", {}).get(version, {}))
+        observed["1.8"] = {
+            "status": "done",
+            "evidence": f"branch {release['branch']} exists in pytorch/pytorch",
+        }
+        for step in digest.ready_steps(release, observed):
             key = f"{version}:{step['id']}"
             if step["id"] not in ACTIONS or (only and key not in only):
                 continue
-            if state.get(key, {}).get("status") in ("published", "drafted"):
+            seen = state.get(key, {})
+            if seen.get("status") in ("published", "drafted"):
+                continue
+            if (
+                not only
+                and seen.get("status") == "skipped"
+                and now - dt.datetime.fromisoformat(seen["date"]) < RETRY
+            ):
                 continue
             workdir = HOME / "act" / f"{version}-{step['id']}"
             workdir.mkdir(parents=True, exist_ok=True)
