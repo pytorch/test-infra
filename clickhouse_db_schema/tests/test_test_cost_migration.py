@@ -343,11 +343,12 @@ class TestCostMigration(E2ECase):
 
     def test_000009_counts_declared_test_jobs(self):
         files = ci_migrations(self.database, self.sources)
-        self.assertEqual(files[-1].name, "000009-test-cost-job-kind.sql")
+        (job_kind,) = [m for m in files if m.version == 9]
+        self.assertEqual(job_kind.name, "000009-test-cost-job-kind.sql")
         apply(self.db, files)
         # migrate.py re-executes a failed file from its first statement.
-        for sql in files[-1].statements:
-            migrate.run_statement(self.db, files[-1], sql)
+        for sql in job_kind.statements:
+            migrate.run_statement(self.db, job_kind, sql)
 
         # Jobs without reports, an hour each: named like a test job, declared
         # one with job-kind: test, declared a build.

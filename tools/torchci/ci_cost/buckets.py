@@ -509,12 +509,13 @@ def schema_problems(data: Any) -> List[str]:
         isinstance(pre, dict)
         and set(pre) == {"osdc", "scale_config"}
         and all(
-            isinstance(v, list) and all(isinstance(p, str) for p in v)
+            isinstance(v, list) and all(isinstance(p, str) and p for p in v)
             for v in pre.values()
         )
     ):
         found.append(
-            f"prefixes must be lists of strings under osdc and scale_config, not {pre!r}"
+            "prefixes must be lists of non-empty strings under osdc and scale_config,"
+            f" not {pre!r}"
         )
     labels = data["labels"]
     if not isinstance(labels, dict) or not labels:

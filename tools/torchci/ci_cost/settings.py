@@ -52,3 +52,36 @@ FILLING_HOURS = 27
 
 # The Growth tab, for links (pages/tests/[organization]/[repo]/cost/growth).
 HUD_GROWTH_URL = "https://hud.pytorch.org/tests/pytorch/pytorch/cost/growth"
+
+# The growth alerts (alerts commands): one Grafana rule per alerted owner, all
+# in one group, each reading the latest sync of ALERT_DATABASE.cost_config at
+# every evaluation (rules.py). Settings, not flags: the rule SQL, title,
+# labels and receiver are hashed into each rule's state, so changing one of
+# them resets every rule. Moving to ci is a reviewed PR.
+ALERT_DATABASE = "fortesting"
+# GRAFANA_URL overrides it; GRAFANA_TOKEN is a service account token, needed
+# by the alerts commands only.
+GRAFANA_URL = "https://pytorchci.grafana.net"
+GRAFANA_TIMEOUT_S = 30
+# The ClickHouse data source the rules query.
+ALERT_DATASOURCE_UID = "ceczcsck1b20wb"
+ALERT_FOLDER_UID = "ftpx6r"
+ALERT_GROUP = "growth"
+# How often the group evaluates (alerts apply --interval overrides it, for
+# drills).
+ALERT_INTERVAL = "1h"
+# Rule UIDs: the prefix and a slug of the owner's name, 40 characters at most.
+ALERT_UID_PREFIX = "growth-"
+# The only receiver and labels (besides owner) a rule may have, checked before
+# and after every write: canary only for now.
+ALERT_RECEIVER = "growth-canary-george"
+ALERT_LABELS = {"family": "ci-growth", "type": "test"}
+ALERT_REPEAT_INTERVAL = "24h"
+# The least rise over the baseline that opens, in h/commit (growth.ts
+# OPEN_FLOORS; change both together).
+ALERT_FLOORS = {"elastic_cpu": 0.5, "elastic_gpu": 0.25}
+# Rules return no row (the alert keeps its state) when ci.test_cost's last
+# whole day is older than this many days.
+ALERT_MAX_LAG_DAYS = 3
+# Rules alerts apply deletes without --allow-delete.
+ALERT_MAX_DELETES = 1
