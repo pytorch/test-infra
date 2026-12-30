@@ -20,7 +20,6 @@ from greenlight import github_client, repo_config_yaml
 from greenlight.constants import (
     DEFAULT_FULL_TICK_MINUTES,
     DRCI_STATUS_COMMENT_REPOS,
-    GATE_ACTIVE_REPOS,
     MAX_FULL_TICK_MINUTES,
     MIN_FULL_TICK_MINUTES,
     PYTORCHBOT_GUARDED_REPOS,
@@ -173,8 +172,6 @@ def _cross_field_problems(repo: str, raw: Mapping[object, object]) -> list[str]:
         problems.append(f"safety: pytorchbot is only for {sorted(PYTORCHBOT_GUARDED_REPOS)}")
     if raw["status_comment"] == "drci" and normalize_repo(repo) not in DRCI_STATUS_COMMENT_REPOS:
         problems.append(f"status_comment: drci is only for {sorted(DRCI_STATUS_COMMENT_REPOS)}")
-    if raw["safety"] == "gate" and raw["mode"] == "active" and normalize_repo(repo) not in GATE_ACTIVE_REPOS:
-        problems.append(f"safety: gate with mode: active is only for {sorted(GATE_ACTIVE_REPOS)}")
     if "minimum_role" in raw and raw["eligibility"] != "write_permission":
         problems.append("minimum_role is only for eligibility: write_permission")
     return problems

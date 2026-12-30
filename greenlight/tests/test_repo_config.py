@@ -14,7 +14,7 @@ import pytest
 from github import GithubException, RateLimitExceededException, UnknownObjectException
 
 from greenlight import github_client, repo_config, repo_config_yaml
-from greenlight.constants import CONFIG_MAX_BYTES, GATE_ACTIVE_REPOS, REPO_CONFIG_PATH, TARGET_REPO
+from greenlight.constants import CONFIG_MAX_BYTES, REPO_CONFIG_PATH, TARGET_REPO
 from greenlight.guards import IterationTimeout
 from greenlight.repo_config import BUILTIN_PYTORCH, RepoEntry, Settings
 
@@ -78,9 +78,8 @@ def test_bare_off_is_the_mode_off_not_a_boolean():
         pytest.param(_file(safety="none"), "safety 'none' is not one of", id="bad-value"),
         pytest.param(_file(safety="pytorchbot"), "safety: pytorchbot is only for", id="pytorchbot"),
         pytest.param(_file(status_comment="drci"), "status_comment: drci is only for", id="drci"),
-        pytest.param(_file(mode="active"), "safety: gate with mode: active is only for []", id="active-gate"),
         pytest.param(
-            _file(mode="active", extra="1"), "safety: gate with mode: active is only for", id="unknown-key-no-rescue"
+            _file(safety="pytorchbot", extra="1"), "safety: pytorchbot is only for", id="unknown-key-no-rescue"
         ),
         pytest.param(
             _file(minimum_role="maintain"),
@@ -142,47 +141,16 @@ def test_a_non_primary_file_with_an_unknown_key_is_safety_only(caplog):
     assert settings.problem in caplog.text
 
 
-def _gate_active_allowed(monkeypatch: pytest.MonkeyPatch, *repos: str) -> None:
-    monkeypatch.setattr(repo_config, "GATE_ACTIVE_REPOS", frozenset(repos))
+@pytest.mark.parametrize("mode", ["active", "shadow", "off"])
+def test_any_gate_repo_is_served_in_every_mode(mode):
+    settings = repo_config.parse_settings(_VISION, _file(mode=mode))
 
-
-def test_no_repo_may_be_an_active_gate_repo_out_of_the_box():
-    assert not GATE_ACTIVE_REPOS
-
-
-def test_an_active_gate_repo_in_the_allowlist_is_served(monkeypatch):
-    _gate_active_allowed(monkeypatch, _VISION)
-
-    settings = repo_config.parse_settings(_VISION, _file(mode="active"))
-
-    entry = RepoEntry(_VISION, "greenlight", "gate", "merge_rules", "active")
+    entry = RepoEntry(_VISION, "greenlight", "gate", "merge_rules", mode)
     assert settings == Settings(_VISION, "valid", entry, served=True)
     assert entry.strict_base is True
 
 
-def test_the_gate_active_allowlist_matches_the_repo_case_insensitively(monkeypatch):
-    _gate_active_allowed(monkeypatch, _VISION)
-
-    assert repo_config.parse_settings("PyTorch/Vision", _file(mode="active")).served is True
-
-
-def test_an_active_gate_repo_outside_the_allowlist_is_refused(monkeypatch):
-    _gate_active_allowed(monkeypatch, "pytorch/test-infra")
-
-    settings = repo_config.parse_settings(_VISION, _file(mode="active"))
-
-    problem = "invalid config, refused: safety: gate with mode: active is only for ['pytorch/test-infra']"
-    assert settings == Settings(_VISION, "invalid", None, served=False, problem=problem)
-
-
-@pytest.mark.parametrize("mode", ["shadow", "off"])
-def test_a_gate_repo_outside_the_allowlist_may_be_shadow_or_off(mode):
-    assert repo_config.parse_settings(_VISION, _file(mode=mode)).served is True
-
-
-def test_the_allowlist_never_lets_a_pytorchbot_safety_through(monkeypatch):
-    _gate_active_allowed(monkeypatch, _VISION)
-
+def test_an_active_non_primary_repo_never_takes_a_pytorchbot_safety():
     assert repo_config.parse_settings(_VISION, _file(safety="pytorchbot", mode="active")).kind == "invalid"
 
 
@@ -684,14 +652,7 @@ def _record_entry_reading(monkeypatch: pytest.MonkeyPatch, text: str) -> tuple[R
     return repo_config.record_entry("tok", _VISION)
 
 
-def test_record_entry_refuses_an_active_gate_file_outside_the_allowlist(monkeypatch):
-    with pytest.raises(ValueError, match="safety: gate with mode: active is only for"):
-        _record_entry_reading(monkeypatch, _file(mode="active"))
-
-
-def test_record_entry_serves_an_active_gate_file_in_the_allowlist(monkeypatch):
-    _gate_active_allowed(monkeypatch, _VISION)
-
+def test_record_entry_serves_an_active_gate_file(monkeypatch):
     entry, served = _record_entry_reading(monkeypatch, _file(mode="active"))
 
     assert (entry, served) == (RepoEntry(_VISION, "greenlight", "gate", "merge_rules", "active"), True)

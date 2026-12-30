@@ -15,7 +15,7 @@ import pytest
 from github import GithubException, RateLimitExceededException, UnknownObjectException
 from github.Requester import Requester
 
-from greenlight import drain, github_client, merge_authz, repo_config, repo_scan, writers
+from greenlight import drain, github_client, merge_authz, repo_scan, writers
 from greenlight.approval_backing import BackingReport
 from greenlight.constants import REPO_CONFIG_PATH, TARGET_REPO
 from greenlight.gate_rules import GateRules
@@ -850,8 +850,7 @@ def test_a_seed_builds_the_resolver_of_its_fields(monkeypatch):
 _ACTIVE_GATE = dataclasses.replace(_VISION, mode="active")
 
 
-def _active_gate_scan(monkeypatch: pytest.MonkeyPatch, report: Any) -> _Scan:
-    monkeypatch.setattr(repo_config, "GATE_ACTIVE_REPOS", frozenset({"pytorch/vision"}))
+def _active_gate_scan(report: Any) -> _Scan:
     scan = _Scan(_file(mode="active"))
     if isinstance(report, BaseException):
         scan.backing.side_effect = report
@@ -946,10 +945,8 @@ def test_the_backing_reports_errors_fail_the_scan_after_the_review(make_config):
         pytest.param(RuntimeError("listing down"), "GreenLight's gate rules could not be read", id="check-raised"),
     ],
 )
-def test_an_active_gate_repo_whose_gate_is_not_known_enforced_runs_only_its_safety_work(
-    make_config, monkeypatch, report, refusal
-):
-    scan = _active_gate_scan(monkeypatch, report)
+def test_an_active_gate_repo_whose_gate_is_not_known_enforced_runs_only_its_safety_work(make_config, report, refusal):
+    scan = _active_gate_scan(report)
 
     with pytest.raises(RuntimeError, match=f"only the safety work runs this scan: {re.escape(refusal)}"):
         scan.run(make_config, "pytorch/vision")
@@ -958,8 +955,8 @@ def test_an_active_gate_repo_whose_gate_is_not_known_enforced_runs_only_its_safe
     assert scan.review.call_args.kwargs["optional"] is False
 
 
-def test_an_active_gate_repo_whose_gate_is_enforced_is_reviewed_whole(make_config, monkeypatch):
-    scan = _active_gate_scan(monkeypatch, _backing_report())
+def test_an_active_gate_repo_whose_gate_is_enforced_is_reviewed_whole(make_config):
+    scan = _active_gate_scan(_backing_report())
 
     scan.run(make_config, "pytorch/vision")
 

@@ -111,9 +111,7 @@ Every problem is logged and reported by the scan.
   `check-config` rejects any symlink), a non-base64 encoding, or any tag written in the file (`!!str`, `!!merge`, a `%TAG` handle,
   a verbatim `!<...>` tag): no valid config needs one. A bare `<<` is a plain, unknown key. For any repo but
   `pytorch/pytorch` also: a field missing or outside its values; `pytorchbot` outside
-  `constants.PYTORCHBOT_GUARDED_REPOS`; `drci` outside `constants.DRCI_STATUS_COMMENT_REPOS`;
-  `safety: gate` with `mode: active` outside `constants.GATE_ACTIVE_REPOS` (a test-infra change under
-  GreenLight's code owners: [GATE.md](GATE.md)); `minimum_role` with
+  `constants.PYTORCHBOT_GUARDED_REPOS`; `drci` outside `constants.DRCI_STATUS_COMMENT_REPOS`; `minimum_role` with
   any `eligibility` but `write_permission`; `change_source` outside its values; `full_tick_minutes`
   not an integer from 60 to 1440, or with any `change_source` but `clickhouse`. Only
   `minimum_role`, `change_source` and `full_tick_minutes` may be absent.
