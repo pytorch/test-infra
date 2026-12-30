@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest import main, mock, skipUnless, TestCase
 
-from torchci.capacity_map import DEFAULT_OUT, parse_map, read_map, UNMAPPED
 from torchci.ci_cost import compute, config, settings, sources
-from torchci.ci_cost.cli import main as cli
+from torchci.ci_cost.buckets import parse_map, read_map, UNMAPPED
+from torchci.ci_cost.cli import main as cli, parser
 from torchci.ci_cost.config import (
     ConfigError,
     OwnerEntry,
@@ -181,7 +181,7 @@ class Run(TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
-        self.map_path = self.dir / "capacityMap.json"
+        self.map_path = self.dir / "runner-label-buckets.json"
         self.map_path.write_text(json.dumps(REAL["capacity_map"]))
         self.file = self.dir / "owner-growth.json"
         self.write(OwnerGrowth("test_ratio"))
@@ -202,7 +202,7 @@ class Run(TestCase):
     ):
         extra = ["--file", str(self.file)]
         if args and args[0] in ("propose", "check"):
-            extra += ["--capacity-map", str(self.map_path)]
+            extra += ["--buckets-file", str(self.map_path)]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stderr(err):
             try:
@@ -259,14 +259,12 @@ class TestCapacityMapReader(TestCase):
             parse_map({**READER_CASES["map"], "version": 3})
 
     def test_records_which_map_was_read(self):
-        cmap = read_map(DEFAULT_OUT)
+        path = settings.RUNNER_LABEL_BUCKETS
+        cmap = read_map(path)
         self.assertEqual(
-            cmap.ci_infra_sha,
-            json.loads(DEFAULT_OUT.read_text())["source"]["ci_infra_sha"],
+            cmap.ci_infra_sha, json.loads(path.read_text())["source"]["ci_infra_sha"]
         )
-        self.assertEqual(
-            cmap.sha256, hashlib.sha256(DEFAULT_OUT.read_bytes()).hexdigest()
-        )
+        self.assertEqual(cmap.sha256, hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 class TestConfig(TestCase):
@@ -585,7 +583,7 @@ class TestRealData(Run):
         self.map_path.write_text(json.dumps(data))
         text = self.ok("propose", "dataloader", "optimizer", *WINDOW)
         self.assert_expected(self.cfg())
-        self.assertIn("Labels the runner-label map lacks", text)
+        self.assertIn(f"Labels {self.map_path} lacks, counted as fixed", text)
         self.assertIn("macos-m1-stable", text)
         self.assertEqual(
             {e.runner_label_buckets for e in self.cfg().owners.values()}, {self.map_sha}
@@ -652,6 +650,8 @@ class TestCommands(Run):
         with mock.patch.object(settings, "REPO_ROOT", self.dir.resolve()):
             text = self.ok("propose", "optimizer", *WINDOW)
         self.assertIn("--- a/owner-growth.json\n+++ b/owner-growth.json\n", text)
+        # The header names the runner-label buckets the same way.
+        self.assertIn(f"sha256 {self.map_sha} (runner-label-buckets.json).", text)
 
     def test_propose_needs_credentials(self):
         with mock.patch.dict(os.environ):
@@ -666,7 +666,7 @@ class TestCommands(Run):
                         *WINDOW,
                         "--file",
                         str(self.file),
-                        "--capacity-map",
+                        "--buckets-file",
                         str(self.map_path),
                     ],
                     now=NOW,
@@ -689,7 +689,7 @@ class TestCommands(Run):
         ), contextlib.redirect_stderr(err):
             code = cli(
                 ["propose", "optimizer", *WINDOW, "--file", str(self.file)]
-                + ["--capacity-map", str(self.map_path)],
+                + ["--buckets-file", str(self.map_path)],
                 client=sources.ClickHouse(),
                 now=NOW,
                 out=io.StringIO(),
@@ -815,6 +815,14 @@ class TestCommands(Run):
         self.assertIn("unchanged", text)
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_a_mutation_rewrites_crlf(self):
+        self.ok("propose", "optimizer", *WINDOW)
+        text = self.file.read_text()
+        self.file.write_bytes(text.replace("\n", "\r\n").encode())
+        self.fails("check", want="canonical form")
+        self.ok("set", "optimizer", "--growth", "25")
+        self.assertEqual(self.file.read_bytes(), text.encode())
+
     def test_set(self):
         self.ok("propose", "dataloader", "optimizer", *WINDOW)
         before = self.cfg()
@@ -899,7 +907,7 @@ class TestCommands(Run):
         self.assertEqual(os.stat(self.file).st_mode & 0o777, 0o640)
         self.assertEqual(
             sorted(p.name for p in self.dir.iterdir()),
-            ["capacityMap.json", "owner-growth.json"],
+            ["owner-growth.json", "runner-label-buckets.json"],
         )
 
     def test_show(self):
@@ -1064,6 +1072,18 @@ class TestCommands(Run):
                 self.fails(
                     "propose", "--top", n, *WINDOW, want="whole number >= 1", code=2
                 )
+
+    def test_the_buckets_file_flag(self):
+        # propose and check take the runner-label buckets as --buckets-file.
+        for args in (("propose", "o", *WINDOW), ("check",)):
+            with self.subTest(command=args[0]):
+                ns = parser().parse_args(list(args))
+                self.assertEqual(ns.buckets_file, settings.RUNNER_LABEL_BUCKETS)
+                ns = parser().parse_args([*args, "--buckets-file", "x.json"])
+                self.assertEqual(ns.buckets_file, Path("x.json"))
+        code, _, err = self.run_cli("check", "--capacity-map", "x.json")
+        self.assertEqual(code, 2)
+        self.assertIn("unrecognized arguments: --capacity-map", err)
 
     def test_flags_are_never_abbreviated(self):
         self.ok("propose", "optimizer", *WINDOW)

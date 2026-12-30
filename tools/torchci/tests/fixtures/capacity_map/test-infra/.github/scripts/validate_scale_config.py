@@ -1,4 +1,4 @@
-# The constants capacity_map.py reads from test-infra's
+# The constants tools/torchci/ci_cost/buckets.py reads from test-infra's
 # .github/scripts/validate_scale_config.py: each scale config and its prefix.
 META_SCALE_CONFIG_PATH = ".github/scale-config.yml"
 META_CANARY_SCALE_CONFIG_PATH = ".github/canary-scale-config.yml"

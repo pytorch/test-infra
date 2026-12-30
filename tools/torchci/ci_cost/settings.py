@@ -11,6 +11,9 @@ REPO = "pytorch/pytorch"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 OWNER_GROWTH = REPO_ROOT / "ci_cost" / "owner-growth.json"
 OWNER_GROWTH_VERSION = 1
+# Runner label -> capacity bucket. The CLI writes it (buckets.py renders it);
+# the cost page imports it (capacity.ts).
+RUNNER_LABEL_BUCKETS = REPO_ROOT / "ci_cost" / "runner-label-buckets.json"
 
 # test_cost's two splits of a job's runner time among its test files. The
 # file keeps both; its alerts.attribution is the one alerts compare, and the

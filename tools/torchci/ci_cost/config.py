@@ -61,7 +61,7 @@ class OwnerEntry:
     days: int
     excluded_days: List[str]
     main_pushes: int
-    # sha256 of the runner-label map file the baselines were computed under.
+    # sha256 of the runner-label buckets file the baselines were computed under.
     runner_label_buckets: str
     growth_pct: Growth
     baseline: Values
@@ -416,28 +416,29 @@ def unified_diff(old: str, new: str, old_name: str, new_name: str) -> List[str]:
 
 
 def read(path: Path) -> Tuple[str, OwnerGrowth]:
-    """The file's text and its parse."""
-    text = path.read_text(encoding="utf-8")
+    """The file's text, untranslated (so a rewrite drops CRLF), and its parse."""
+    text = path.read_bytes().decode("utf-8")
     try:
         return text, parse(text)
     except ConfigError as e:
         raise ConfigError([f"{path}: {p}" for p in e.problems]) from None
 
 
-def rev_path(path: Path) -> str:
+def rev_path(path: Path, default: Optional[Path] = None) -> str:
     """The file's path in the checkout, which revisions are read from: its own
-    when inside the checkout, else ci_cost/owner-growth.json (so a copy kept
-    elsewhere compares against the real file)."""
+    when inside the checkout, else default's (ci_cost/owner-growth.json unless
+    given), so a copy kept elsewhere compares against the real file."""
     root = settings.REPO_ROOT.resolve()
     try:
         return path.resolve().relative_to(root).as_posix()
     except ValueError:
-        return settings.OWNER_GROWTH.resolve().relative_to(root).as_posix()
+        real = default or settings.OWNER_GROWTH
+        return real.resolve().relative_to(root).as_posix()
 
 
-def at_rev(path: Path, rev: str) -> Optional[bytes]:
-    """The bytes at rev_path(path) in a revision of the checkout; None when
-    the revision lacks the file."""
+def at_rev(path: Path, rev: str, default: Optional[Path] = None) -> Optional[bytes]:
+    """The bytes at rev_path(path, default) in a revision of the checkout;
+    None when the revision lacks the file."""
 
     def git(*args: str) -> "subprocess.CompletedProcess[bytes]":
         return subprocess.run(
@@ -447,7 +448,7 @@ def at_rev(path: Path, rev: str) -> Optional[bytes]:
     found = git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
     if found.returncode:
         raise ConfigError([f"{rev!r} is not a commit in {settings.REPO_ROOT}"])
-    shown = git("show", f"{found.stdout.decode().strip()}:{rev_path(path)}")
+    shown = git("show", f"{found.stdout.decode().strip()}:{rev_path(path, default)}")
     return shown.stdout if shown.returncode == 0 else None
 
 

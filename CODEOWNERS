@@ -219,6 +219,7 @@
 /ci_cost/                                                        @georgehong @huydhn @jathu
 /tools/torchci/ci_cost/                                          @georgehong @huydhn @jathu
 /tools/torchci/tests/test_ci_cost.py                             @georgehong @huydhn @jathu
+/tools/torchci/tests/test_ci_cost_buckets.py                     @georgehong @huydhn @jathu
 
 # EC2 runners (ALI), shared by Linux and Windows
 /terraform-aws-github-runner/                                    @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
