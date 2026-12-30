@@ -9,6 +9,7 @@ import * as path from 'path'
 import * as refHelper from './ref-helper'
 import * as stateHelper from './state-helper'
 import * as urlHelper from './url-helper'
+import {GitCacheSession, openGitCache} from './osdc-git-cache/session'
 import {
   MinimumGitSparseCheckoutVersion,
   IGitCommandManager
@@ -40,6 +41,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
   core.endGroup()
 
   let authHelper: gitAuthHelper.IGitAuthHelper | null = null
+  let cache: GitCacheSession | undefined
   try {
     if (git) {
       authHelper = gitAuthHelper.createAuthHelper(git, settings)
@@ -154,6 +156,9 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
       await git.lfsInstall()
     }
 
+    cache = await openGitCache(git, settings)
+    const source = cache ?? git
+
     // Fetch
     core.startGroup('Fetching the repository')
     const fetchOptions: {
@@ -179,7 +184,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
             settings.additionalFetchRefs
           )
         : refHelper.getRefSpecForAllHistory(settings.ref, settings.commit)
-      await git.fetch(refSpec, fetchOptions)
+      await source.fetch(refSpec, fetchOptions)
 
       // When all history is fetched, the ref we're interested in may have moved to a different
       // commit (push or force push). If so, fetch again with a targeted refspec.
@@ -189,7 +194,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
           settings.commit,
           settings.additionalFetchRefs
         )
-        await git.fetch(refSpec, fetchOptions)
+        await source.fetch(refSpec, fetchOptions)
       }
     } else {
       fetchOptions.fetchDepth = settings.fetchDepth
@@ -198,7 +203,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
         settings.commit,
         settings.additionalFetchRefs
       )
-      await git.fetch(refSpec, fetchOptions)
+      await source.fetch(refSpec, fetchOptions)
     }
     core.endGroup()
 
@@ -226,12 +231,12 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
       let gitVersion = await git.version()
       // no need to disable sparse-checkout if the installed git runtime doesn't even support it.
       if (gitVersion.checkMinimum(MinimumGitSparseCheckoutVersion)) {
-        await git.disableSparseCheckout()
+        await source.disableSparseCheckout()
       }
     } else {
       core.startGroup('Setting up sparse checkout')
       if (settings.sparseCheckoutConeMode) {
-        await git.sparseCheckout(settings.sparseCheckout)
+        await source.sparseCheckout(settings.sparseCheckout)
       } else {
         await git.sparseCheckoutNonConeMode(settings.sparseCheckout)
       }
@@ -240,7 +245,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
 
     // Checkout
     core.startGroup('Checking out the ref')
-    await git.checkout(checkoutInfo.ref, checkoutInfo.startPoint)
+    await source.checkout(checkoutInfo.ref, checkoutInfo.startPoint)
     core.endGroup()
 
     // Submodules
@@ -253,7 +258,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
       // Checkout submodules
       core.startGroup('Fetching submodules')
       await git.submoduleSync(settings.nestedSubmodules)
-      await git.submoduleUpdate(
+      await source.submoduleUpdate(
         settings.fetchDepth,
         settings.nestedSubmodules,
         settings.submodulesFilter
@@ -278,6 +283,7 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
     // Log commit sha
     const commitSHA = await git.log1('--format=%H')
     core.setOutput('commit', commitSHA.trim())
+    cache?.succeed()
 
     // Check for incorrect pull request merge commit
     await refHelper.checkCommitInfo(
@@ -290,6 +296,8 @@ export async function getSource(settings: IGitSourceSettings): Promise<void> {
       settings.githubServerUrl
     )
   } finally {
+    await cache?.close()
+
     // Remove auth
     if (authHelper) {
       if (!settings.persistCredentials) {

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "repoId": "pt",
+  "oid": "676ce37b43b870616f429fa51961dc1957d452b0",
+  "profile": "pin-main",
+  "status": "miss",
+  "generation": null,
+  "main": null,
+  "tagsComplete": false,
+  "dependencies": [
+    {
+      "repoId": "dep-fmtlib-fmt-c7e52d732168",
+      "name": "fmtlib/fmt",
+      "aliases": [],
+      "pins": [
+        "c0330b746600bfd91dbacb88837da5a16f947ba5"
+      ]
+    },
+    {
+      "repoId": "dep-google-xnnpack-127e60de1de2",
+      "name": "google/XNNPACK",
+      "aliases": [],
+      "pins": [
+        "51a0103656eff6fc9bfd39a4597923c4b542c883"
+      ]
+    },
+    {
+      "repoId": "dep-pybind-pybind11-6e158865c5ee",
+      "name": "pybind/pybind11",
+      "aliases": [],
+      "pins": [
+        "97bf890db679505a14dfe547a5e77bb2bd05dc90",
+        "d03662f0984f652b60e7ddce53d3868002275197"
+      ]
+    }
+  ],
+  "retryAfterMs": null
+}

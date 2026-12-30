@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "repoId": "not-registered",
+  "oid": "676ce37b43b870616f429fa51961dc1957d452b0",
+  "profile": "pin",
+  "status": "miss",
+  "generation": null,
+  "main": null,
+  "tagsComplete": false,
+  "dependencies": [],
+  "retryAfterMs": null
+}

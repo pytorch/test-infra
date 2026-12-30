@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "repoId": "dep-pybind-pybind11-6e158865c5ee",
+  "oid": "97bf890db679505a14dfe547a5e77bb2bd05dc90",
+  "profile": "pin",
+  "status": "hit",
+  "generation": "g5b0d5f2c9a7e4c1f8d36b1e07a92c4d8",
+  "main": null,
+  "tagsComplete": false,
+  "dependencies": [],
+  "retryAfterMs": null
+}

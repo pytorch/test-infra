@@ -131,7 +131,7 @@ export function getSingleRefSpec(ref: string, commit: string): string[] {
  * Returns the destination of a refspec, or an empty string when the refspec has
  * no destination (a bare commit)
  */
-function getRefSpecDestination(refSpec: string): string {
+export function getRefSpecDestination(refSpec: string): string {
   const separator = refSpec.indexOf(':')
   return separator < 0 ? '' : refSpec.substring(separator + 1)
 }

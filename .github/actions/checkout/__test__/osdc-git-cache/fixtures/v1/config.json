@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "replicas": [
+    "https://git-a.git-object-cache.svc",
+    "https://git-b.git-object-cache.svc"
+  ],
+  "roots": [
+    {
+      "repoId": "pt",
+      "name": "pytorch/pytorch",
+      "aliases": []
+    },
+    {
+      "repoId": "et",
+      "name": "pytorch/executorch",
+      "aliases": []
+    }
+  ],
+  "maxStaleMainSeconds": 43200
+}
