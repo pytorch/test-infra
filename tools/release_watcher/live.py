@@ -71,14 +71,17 @@ def update_pytorch() -> None:
 def main() -> int:
     update_pytorch()
     releases: dict[str, dict[str, dict[str, str]]] = {}
-    errors = {}
+    errors: dict[str, list[str]] = {}
     with ThreadPoolExecutor(len(SCANS)) as pool:
         for name, out, err in pool.map(run, SCANS):
-            if err:
-                errors[name] = err
+            if err and "::error::" not in out:
+                errors.setdefault("*", []).append(f"{name}: {err}")
             version = None
             for raw in out.splitlines():
-                if raw.startswith("::group::"):
+                if raw.startswith("::error::"):
+                    failed = raw[len("::error::") :].split(":")[0].strip()
+                    errors.setdefault(failed, []).append(f"{name}: {raw[9:]}")
+                elif raw.startswith("::group::"):
                     version = raw[len("::group::") :].split(":")[0].strip()
                 elif raw.startswith("::endgroup::"):
                     version = None
@@ -96,8 +99,9 @@ def main() -> int:
     tmp = HOME / "live.json.tmp"
     tmp.write_text(json.dumps(result, indent=1))
     tmp.replace(HOME / "live.json")
-    for name, err in errors.items():
-        print(f"{name}: {err}", file=sys.stderr)
+    for msgs in errors.values():
+        for msg in msgs:
+            print(msg, file=sys.stderr)
     return 0
 
 

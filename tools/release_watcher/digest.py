@@ -147,8 +147,13 @@ def main() -> int:
     if live:
         title += f" · live check {live['checked_at'][11:16]} UTC"
     lines = [title]
-    if live.get("errors"):
-        lines.append(f"_Live check failed for: {', '.join(sorted(live['errors']))}_")
+    errors = live.get("errors", {})
+    failed = [v for v in ["*", *active] if v in errors]
+    if failed:
+        lines.append(
+            f"_The live check had errors ({', '.join(sorted({m.split(':')[0] for v in failed for m in errors[v]}))});"
+            " the portal's state is shown where it has no result._"
+        )
     if not active:
         lines.append("No active releases.")
     for v in active:
