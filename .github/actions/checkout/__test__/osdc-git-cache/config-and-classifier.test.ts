@@ -38,7 +38,6 @@ const readFixture = (name: string): Json =>
 let root: string
 let tls: ITls
 let info: jest.SpyInstance
-let warning: jest.SpyInstance
 let count = 0
 
 const newDirectory = (): string => {
@@ -54,7 +53,6 @@ beforeAll(async () => {
 
 beforeEach(() => {
   info = jest.spyOn(core, 'info').mockImplementation(() => undefined)
-  warning = jest.spyOn(core, 'warning').mockImplementation(() => undefined)
   jest.spyOn(core, 'debug').mockImplementation(() => undefined)
 })
 
@@ -177,18 +175,6 @@ it.each(fs.readdirSync(fixtures).filter(name => name.startsWith('lookup_')))(
     expect(hasUniqueNames(dependencies as IRepoEntry[])).toBe(true)
   }
 )
-
-it.each([
-  [undefined, 'normal', 0],
-  ['', 'normal', 0],
-  ['direct', 'direct', 0],
-  ['mixed', 'mixed', 0],
-  ['Mixed', 'direct', 1],
-  ['off', 'direct', 1]
-])('parseControl(%j) is %s', (value, expected, warnings) => {
-  expect(cache.parseControl(value)).toBe(expected)
-  expect(warning).toHaveBeenCalledTimes(warnings)
-})
 
 it.each([
   ['https://github.com/pytorch/pytorch', 'pytorch/pytorch'],
@@ -375,6 +361,21 @@ describe('allowsStaleMain', () => {
     ).toBe(expected)
   })
 
+  it.each([
+    ['pull_request', 'refs/pull/12/merge', '', false],
+    ['pull_request', 'refs/pull/12/head', 'main', false],
+    ['pull_request', 'refs/heads/main', 'main', false],
+    ['push', 'refs/pull/12/merge', '', false],
+    ['schedule', 'refs/pull/12/merge', '', false],
+    ['schedule', 'refs/heads/main', '', true],
+    ['workflow_dispatch', 'refs/pull/12/merge', '', false],
+    ['workflow_dispatch', 'refs/heads/main', '', true]
+  ])('%s of %s with base %j: %s', (event, ref, base, expected) => {
+    const identity = {GITHUB_EVENT_NAME: event, GITHUB_BASE_REF: base}
+    const env = job('test', 'pull.yml', undefined, ref)
+    expect(allows({...env, ...identity})).toBe(expected)
+  })
+
   it.each<[string, string | undefined]>([
     ['GITHUB_REPOSITORY', 'someone/pytorch'],
     ['GITHUB_EVENT_NAME', 'pull_request_target'],
@@ -384,7 +385,7 @@ describe('allowsStaleMain', () => {
     ['GITHUB_WORKFLOW_SHA', mainSha],
     ['GITHUB_SHA', 'main'],
     ...Object.keys(job('', ''))
-      .filter(name => !['GITHUB_REF_TYPE', 'GITHUB_BASE_REF'].includes(name))
+      .filter(name => name !== 'GITHUB_REF_TYPE')
       .map((name): [string, undefined] => [name, undefined])
   ])('refuses with %s=%s', (name, value) => {
     const env = {...job('test', 'pull.yml'), [name]: value}

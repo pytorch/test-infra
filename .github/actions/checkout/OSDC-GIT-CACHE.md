@@ -23,10 +23,10 @@ Two files switch it on: `config.json` and `ca.pem` in `/etc/osdc-git-cache/v1/`,
 |---|---|---|
 | Repository | the roots in `config.json` (PyTorch and ExecuTorch), and the public submodules the service lists for them | all others |
 | Root | a pinned commit, with `refs/heads/main` and tags when asked for | all branches (`fetch-depth: 0` without `single-branch`), a ref without a commit, other refs in `additional-fetch-refs` |
-| Submodules | `https://github.com/<owner>/<repo>`, any pin, also when the root itself came from GitHub | other URLs, `submodule.active` set, an update strategy other than `checkout`, `shallow = true`, a `.gitmodules` over 1 MiB |
+| Submodules | `https://github.com/<owner>/<repo>`, any pin, also when the root itself came from GitHub | other URLs, `submodule.active` set, an update strategy other than `checkout`, a `.gitmodules` over 1 MiB |
 | Modes | any depth, filter and sparse checkout | `ssh-key`, `lfs`, the REST API fallback |
 
-Only this action's own commands use the cache: the fetch, the objects a filtered checkout reads later, and the submodules. A `git fetch`, `git push` or lazy read in a later step goes to GitHub, because the remotes keep their GitHub URLs. A submodule from the cache has its commit and history, but no remote branches or tags until something fetches them. With a `fetch-depth`, a later `git fetch` in it gets all branches, where one cloned from GitHub follows only the default branch.
+Only this action's own commands use the cache: the fetch, the objects a filtered checkout reads later, and the submodules. A `git fetch`, `git push` or lazy read in a later step goes to GitHub, because the remotes keep their GitHub URLs. A submodule from the cache has its commit and history, but no remote branches or tags until something fetches them. With a `fetch-depth` or `shallow = true`, a later `git fetch` in it gets all branches, where one cloned from GitHub follows only the default branch.
 
 ## What it does
 
@@ -38,7 +38,7 @@ If the service is still fetching a commit, the action waits up to 15 seconds per
 
 ## When something fails
 
-A failed command is undone (refs, shallow boundary, configuration, packs), then the other replica is tried, then GitHub with the action's usual command and retries. What ends in the workspace is what GitHub alone would have given. The commit, the requested refs and every submodule's `HEAD` are checked, not only git's exit code.
+A failed command is undone (refs, index, shallow boundary, configuration, packs), then the other replica is tried, then GitHub with the action's usual command and retries. What ends in the workspace is what GitHub alone would have given. The commit, the requested refs and every submodule's `HEAD` are checked, not only git's exit code.
 
 | Limit | |
 |---|---|
@@ -48,13 +48,15 @@ A failed command is undone (refs, shallow boundary, configuration, packs), then 
 | One git command from the cache | 600 s; a replica that takes 10 s or more to fail is not used again in that checkout |
 | Wait before the first fetch from GitHub after a miss or failure | 0.2 to 1.2 s, once per checkout, so that a burst of jobs does not hit GitHub at once |
 
-With `clean: false` on an existing repository, everything the new commit needs is fetched before the working tree is touched.
+If a failed command cannot be undone, the checkout ends with an error instead of going on from GitHub over a half-restored repository.
+
+With `clean: false` on an existing repository, and no sparse checkout, everything the new commit needs is fetched before the working tree is touched.
 
 ## An older `origin/main`
 
 While GitHub cannot be asked, the service still knows the last `main` it saw. Ordinary CI jobs of PyTorch and ExecuTorch take it for `origin/main`, up to 12 hours old (`maxStaleMainSeconds` in `config.json`; 0 forbids it), and say so in a warning with the commit and its age. Comparisons with it can differ from the live `main`: a build may pick another wheel to reuse.
 
-`src/osdc-git-cache/job-classifier.ts` lists which jobs may, by repository, job id and the workflow file that started the run. Every other job, such as target determination, a release, a tag or a workflow nobody listed, needs a `main` that is confirmed now, and goes to GitHub without one. To add a workflow, add its file name there after checking that none of its jobs with that id needs the live `main`.
+`src/osdc-git-cache/job-classifier.ts` lists which jobs may, by repository, job id and the workflow file that started the run. Every other job, such as target determination, a release, a tag, a pull request without a known base branch or a workflow nobody listed, needs a `main` that is confirmed now, and goes to GitHub without one. To add a workflow, add its file name there after checking that none of its jobs with that id needs the live `main`.
 
 The commit to check out, submodule pins, tags and the ref being checked out are never older than asked for.
 
@@ -81,8 +83,8 @@ Every mounted checkout of a root repository ends with one log line, `OSDC_GIT_CA
 
 | Key | |
 |---|---|
-| `repository`, `commit`, `control`, `outcome` | `control` is `normal`, `direct` or `mixed`; `outcome` is `success` or `failure` |
-| `path.root`, `path.dependency` | where the objects came from: `cache`, `direct`, `mixed` or `none` |
+| `repository`, `commit`, `control`, `outcome` | `control` is `normal`, `direct` or `mixed`; `outcome` is `success` or `failure`; `commit` is `null` for a ref without a pinned commit |
+| `path.root`, `path.dependency` | where git got objects from: `cache`, `direct`, `mixed`, or `none` when nothing had to be transferred |
 | `git.<root or dependency>.<cache or direct>` | `commands`, `failed`, `requests`, `headerBytes`, `bodyBytes`, `statuses` (HTTP 400 and up). Failed attempts, retries and later reads of a filtered checkout are included |
 | `lookups` | answers by status, `failed`, `responseBytes`, `askingMs`, and `waitingMs` for commits still being fetched |
 | `fallbacks.<root or dependency>` | how often something went to GitHub, by reason: `control`, `unsupported`, `conflicting_config`, `miss`, `busy`, `pending_budget`, `stale_main`, `unreachable`, `gone`, `withdrawn`, `timeout`, `git_error`, `wrong_output` |

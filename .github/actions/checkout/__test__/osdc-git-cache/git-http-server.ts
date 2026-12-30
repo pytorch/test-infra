@@ -40,7 +40,7 @@ export interface IFault {
   /** Matching requests that then get the fault; all when absent. */
   times?: number
   /** Called when the fault takes effect: at the cut or stall, else before the answer. */
-  run?: () => void
+  run?: () => unknown
   status?: number
   headers?: http.OutgoingHttpHeaders
   body?: string
@@ -191,7 +191,7 @@ export abstract class FixtureServer {
     const breaksOff =
       fault && (fault.cutAt !== undefined || fault.stallAt !== undefined)
     if (fault && !breaksOff) {
-      fault.run?.()
+      await fault.run?.()
     }
     const served =
       fault?.status || fault?.body !== undefined
@@ -249,7 +249,7 @@ async function send(
 ): Promise<void> {
   const limit = fault?.cutAt ?? fault?.stallAt ?? Infinity
   const breakOff = async (): Promise<void> => {
-    fault?.run?.()
+    await fault?.run?.()
     if (fault?.cutAt === undefined) {
       await gone
     }

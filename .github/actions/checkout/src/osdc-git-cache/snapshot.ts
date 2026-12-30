@@ -6,10 +6,11 @@ import {mirrorUrl} from './config'
 import {IHit} from './types'
 
 const linkPrefix = 'ref: '
-/** What git changes besides refs, logs, objects and the index. */
+/** What git changes besides refs, logs and objects. */
 const changedFiles = [
   'HEAD',
   'FETCH_HEAD',
+  'index',
   'shallow',
   'config',
   'config.worktree',
@@ -179,10 +180,11 @@ export class RepositorySnapshot {
     await removeLeftovers(gitDirectory)
     await this.restoreRefs()
     for (const [file, content] of this.files) {
-      if (content) {
-        await fs.promises.writeFile(file, content)
-      } else {
+      if (!content) {
         await fs.promises.rm(file, {force: true})
+      } else if (!(await readOptional(file))?.equals(content)) {
+        // git trusts an index by its date, so one that is right keeps it.
+        await fs.promises.writeFile(file, content)
       }
     }
     for (const log of await filesIn(path.join(gitDirectory, 'logs'), true)) {

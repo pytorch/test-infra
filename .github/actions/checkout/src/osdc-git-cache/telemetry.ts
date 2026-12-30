@@ -121,6 +121,11 @@ export class Telemetry {
     root: {cache: newTotals(), direct: newTotals()},
     dependency: {cache: newTotals(), direct: newTotals()}
   }
+  /** The sources of successful commands that had traffic, or may have had. */
+  private readonly used: Record<Scope, Set<Source>> = {
+    root: new Set(),
+    dependency: new Set()
+  }
   private readonly fallbacks: Record<
     Scope,
     Partial<Record<FallbackReason, number>>
@@ -149,6 +154,9 @@ export class Telemetry {
     totals.requests = add(totals.requests, requests)
     totals.headerBytes = add(totals.headerBytes, headerBytes)
     totals.bodyBytes = add(totals.bodyBytes, bodyBytes)
+    if (ok && requests !== 0) {
+      this.used[scope].add(source)
+    }
     for (const [status, count] of counter.statuses) {
       if (status >= 400) {
         totals.statuses[status] = (totals.statuses[status] ?? 0) + count
@@ -174,7 +182,7 @@ export class Telemetry {
       const totals = {
         version: 1,
         repository,
-        commit,
+        commit: commit || null,
         control,
         outcome,
         path: {
@@ -198,12 +206,7 @@ export class Telemetry {
   }
 
   private path(scope: Scope): Source | 'mixed' | 'none' {
-    const {cache, direct} = this.git[scope]
-    const fromCache = cache.commands > cache.failed
-    const fromDirect = direct.commands > direct.failed
-    if (fromCache && fromDirect) {
-      return 'mixed'
-    }
-    return fromCache ? 'cache' : fromDirect ? 'direct' : 'none'
+    const [source, another] = this.used[scope]
+    return another ? 'mixed' : (source ?? 'none')
   }
 }

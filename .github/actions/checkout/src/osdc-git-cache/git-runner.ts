@@ -112,6 +112,10 @@ export async function runGit(
   try {
     const code = await exited.finally(stopLimits)
     await closedWithin(closed, drainMs)
+    if (trace && !trace.closed) {
+      counter.fail()
+      core.debug('Traffic was not counted: the trace of git is still open')
+    }
     await ending
     if (timeout) {
       throw timeout

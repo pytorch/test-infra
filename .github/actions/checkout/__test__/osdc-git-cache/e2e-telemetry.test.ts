@@ -1,4 +1,5 @@
 import * as lookupClient from '../../lib/osdc-git-cache/lookup-client'
+import * as snapshot from '../../lib/osdc-git-cache/snapshot'
 import {checkoutState} from './checkout-state'
 import {IProject} from './fixture-repositories'
 import {IRequest} from './git-http-server'
@@ -123,6 +124,33 @@ describeOnLinux('telemetry', () => {
   })
 })
 
+describeOnLinux('submodules without a list of dependencies', () => {
+  const mixed = {OSDC_GIT_CACHE_CONTROL: 'mixed'}
+
+  it.each<[string, Overrides['env'], Record<string, number>]>([
+    ['unset', {}, {unreachable: 1}],
+    ['mixed', mixed, {control: 1}]
+  ])('for want of an answer, control %s', async (_, env, root) => {
+    for (const replica of world.replicas) {
+      replica.fail({operation: 'lookup', status: 503})
+    }
+    await world.checkout({commit: project.commit, env})
+    expect(telemetry(world)).toMatchObject({
+      path: {root: 'direct', dependency: 'direct'},
+      fallbacks: {root, dependency: {unreachable: 1}},
+      lookups: {failed: 2}
+    })
+  })
+
+  it('for want of a commit', async () => {
+    const spy = jest.spyOn(snapshot, 'headOf').mockResolvedValue('')
+    await world.checkout({commit: project.commit, env: mixed})
+    spy.mockRestore()
+    expect(askedReplicas(world)).toEqual([])
+    expect(telemetry(world).fallbacks.dependency).toEqual({miss: 1})
+  })
+})
+
 const pending = (usual: ILookupReply): ILookupReply => ({
   ...usual,
   ...{status: 'pending', generation: null, main: null},
@@ -181,7 +209,7 @@ describeOnLinux('waiting for a cold cache', () => {
     world.github.goOffline()
     await expect(world.checkout({commit})).rejects.toThrow('exit code 128')
     const total = waits.reduce((sum, ms) => sum + ms, 0)
-    expect(total).toBeGreaterThan(14000)
+    expect(total).toBeGreaterThan(13000)
     expect(total).toBeLessThanOrEqual(15000)
     expect(telemetry(world).fallbacks.root).toEqual({pending_budget: 1})
 

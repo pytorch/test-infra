@@ -1,4 +1,3 @@
-/* eslint-disable i18n-text/no-en */
 import * as core from '@actions/core'
 import * as fs from 'fs'
 import * as io from '@actions/io'
@@ -19,6 +18,12 @@ const slowFailureMs = 10000
 /** git did as told, but the result is not what the cache promised. */
 export class WrongOutputError extends Error {}
 
+/**
+ * A repository is neither as it was nor as it should be. Nothing may go on
+ * with it, not even from GitHub.
+ */
+export class UndoError extends Error {}
+
 /** A repository at one commit, and where its objects come from. */
 export interface IOrigin {
   scope: Scope
@@ -30,6 +35,8 @@ export interface IOrigin {
   url: string
   /** The view that served it last. undefined: GitHub, or nothing yet. */
   hit?: IHit
+  /** Why GitHub had to serve it. */
+  reason?: FallbackReason
 }
 
 /** Runs git commands directly, or with a view of the cache in GitHub's place. */
@@ -105,8 +112,10 @@ export class Sources {
       try {
         await undo()
       } catch (error) {
-        core.info(`Undoing that failed: ${(error as Error).stack}`)
-        break
+        core.debug(`${(error as Error).stack}`)
+        throw new UndoError(
+          `Undoing a failed attempt to get ${name} from the Git object cache failed, so its repository cannot be used: ${(error as Error).message}`
+        )
       }
     }
     this.fallBack(origin, reason ?? 'git_error')
@@ -119,7 +128,9 @@ export class Sources {
     return false
   }
 
-  fallBack({scope, name}: IOrigin, reason: FallbackReason): void {
+  fallBack(origin: IOrigin, reason: FallbackReason): void {
+    const {scope, name} = origin
+    origin.reason = reason
     this.telemetry.fallback(scope, reason)
     core.info(`GitHub serves ${name}, not the Git object cache: ${reason}`)
   }
@@ -160,7 +171,7 @@ export class Sources {
     const {config, directory} = this
     const home = path.join(directory, 'home')
     const empty = path.join(directory, 'empty')
-    const routing = mirrorOptions(hit, [url], config.caPath, empty)
+    const routing = mirrorOptions(hit, url, config.caPath, empty)
     const note = 'through the Git object cache'
     this.statuses = new Map()
     const executor: GitExecutor = async (gitPath, args, options) =>

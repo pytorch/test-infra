@@ -2399,11 +2399,11 @@ function mirrorUrl(hit) {
     return `${hit.replica}/v1/git/${hit.repoId}.git`;
 }
 /**
- * The git options that send the requests of one command for these URLs to the
+ * The git options that send the requests of one command for this URL to the
  * mirror. git rewrites URLs by prefix, so the command must not reach for any
- * other repository whose URL starts with one of them.
+ * other repository whose URL starts with it.
  */
-function mirrorOptions(hit, urls, caPath, emptyDirectory) {
+function mirrorOptions(hit, url, caPath, emptyDirectory) {
     const mirror = mirrorUrl(hit);
     // An `http.cookieFile`, even an empty one, would turn cookies on.
     const http = [
@@ -2420,7 +2420,7 @@ function mirrorOptions(hit, urls, caPath, emptyDirectory) {
         'lowSpeedTime=60'
     ];
     return [
-        ...urls.map(url => `url.${mirror}.insteadOf=${url}`),
+        `url.${mirror}.insteadOf=${url}`,
         ...http.map(setting => `http.${mirror}.${setting}`),
         'credential.helper=',
         'core.askPass=',
@@ -2458,10 +2458,11 @@ function createMirrorHome(git, directory) {
     });
 }
 /**
- * The first key of the repository's own configuration that could change where
- * or how a mirror command connects.
+ * The first setting of the repository's own configuration that could change
+ * where or how a mirror command connects to fetch `url`. Without its
+ * subsection, which can be a URL that holds a credential.
  */
-function findConflictingConfig(git, directory) {
+function findConflictingConfig(git, directory, url) {
     return __awaiter(this, void 0, void 0, function* () {
         var _a, _b;
         const repository = ['-C', directory];
@@ -2472,7 +2473,11 @@ function findConflictingConfig(git, directory) {
         if (settings.some(({ key }) => key === 'extensions.worktreeconfig')) {
             settings.push(...((_a = (yield readSettings(git, ['--worktree'], repository))) !== null && _a !== void 0 ? _a : []));
         }
-        return (_b = settings.find(isConflicting)) === null || _b === void 0 ? void 0 : _b.key;
+        // git fetches from the first of several URLs.
+        const urls = settings.filter(({ key }) => key === 'remote.origin.url');
+        const conflict = (_b = settings.find(isConflicting)) !== null && _b !== void 0 ? _b : urls.find(({ value }, index) => index > 0 || value !== url);
+        const names = conflict === null || conflict === void 0 ? void 0 : conflict.key.split('.');
+        return names && `${names[0]}.${names[names.length - 1]}`;
     });
 }
 function readFile(file) {
@@ -2741,6 +2746,10 @@ function runGit(gitPath_1, args_1, options_1) {
         try {
             const code = yield exited.finally(stopLimits);
             yield closedWithin(closed, drainMs);
+            if (trace && !trace.closed) {
+                counter.fail();
+                core.debug('Traffic was not counted: the trace of git is still open');
+            }
             yield ending;
             if (timeout) {
                 throw timeout;
@@ -3071,16 +3080,19 @@ function allowsStaleMain(env, targetRepository) {
     const [, workflowRepository, workflow, workflowRef] = (_b = workflowRefPattern.exec((_a = env['GITHUB_WORKFLOW_REF']) !== null && _a !== void 0 ? _a : '')) !== null && _b !== void 0 ? _b : [];
     const repository = (0, types_1.normalizeName)(targetRepository);
     const ref = (_c = env['GITHUB_REF']) !== null && _c !== void 0 ? _c : '';
-    const branch = (_d = /^refs\/heads\/(.+)$/.exec(ref)) === null || _d === void 0 ? void 0 : _d[1];
-    return ((0, types_1.normalizeName)((_e = env['GITHUB_REPOSITORY']) !== null && _e !== void 0 ? _e : '') === repository &&
+    const event = (_d = env['GITHUB_EVENT_NAME']) !== null && _d !== void 0 ? _d : '';
+    const branch = event === 'pull_request'
+        ? /^refs\/pull\/\d+\/merge$/.test(ref) && env['GITHUB_BASE_REF']
+        : (_e = /^refs\/heads\/(.+)$/.exec(ref)) === null || _e === void 0 ? void 0 : _e[1];
+    return ((0, types_1.normalizeName)((_f = env['GITHUB_REPOSITORY']) !== null && _f !== void 0 ? _f : '') === repository &&
         (0, types_1.normalizeName)(workflowRepository !== null && workflowRepository !== void 0 ? workflowRepository : '') === repository &&
         workflowRef === ref &&
         (0, types_1.matches)(env['GITHUB_SHA'], types_1.oidPattern) &&
         env['GITHUB_WORKFLOW_SHA'] === env['GITHUB_SHA'] &&
-        events.has((_f = env['GITHUB_EVENT_NAME']) !== null && _f !== void 0 ? _f : '') &&
+        events.has(event) &&
         env['GITHUB_REF_TYPE'] !== 'tag' &&
-        (branch !== undefined || /^refs\/pull\/\d+\/merge$/.test(ref)) &&
-        !strictBranchPattern.test(branch !== null && branch !== void 0 ? branch : '') &&
+        !!branch &&
+        !strictBranchPattern.test(branch) &&
         !strictBranchPattern.test((_g = env['GITHUB_BASE_REF']) !== null && _g !== void 0 ? _g : '') &&
         !!((_h = ordinaryJobs.get(`${repository} ${env['GITHUB_JOB']}`)) === null || _h === void 0 ? void 0 : _h.has(workflow)));
 }
@@ -3186,57 +3198,55 @@ class LookupClient {
     find(request) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a;
-            const savedLedger = JSON.stringify(this.ledger);
-            let pendingSince;
+            const { clock, ledger } = this;
+            const savedLedger = JSON.stringify(ledger);
+            const budgetMs = pendingBudgetMs - ledger.pendingMs;
+            let pendingSince = Infinity;
+            // Without a budget to begin with, there is one round and it is not cut.
+            const leftMs = () => budgetMs ? pendingSince + budgetMs - clock.now() : Infinity;
             try {
-                const seen = new Set();
                 let replicas = this.inOrder(request);
                 for (;;) {
+                    const seen = new Set();
                     const pending = [];
                     let retryAfterMs = Infinity;
                     for (const replica of this.failedLast(replicas)) {
-                        const reply = yield this.ask(replica, request);
-                        if (!reply) {
-                            continue;
-                        }
-                        if (reply.status === 'hit') {
+                        const reply = yield this.ask(replica, request, leftMs());
+                        if ((reply === null || reply === void 0 ? void 0 : reply.status) === 'hit') {
                             const hit = toHit(replica, reply);
                             if (!request.accept || request.accept(hit)) {
                                 return { hit };
                             }
                             seen.add('stale_main');
                         }
-                        else if (reply.status === 'pending') {
+                        else if ((reply === null || reply === void 0 ? void 0 : reply.status) === 'pending') {
                             seen.add('pending_budget');
-                            pendingSince = pendingSince !== null && pendingSince !== void 0 ? pendingSince : this.clock.now();
+                            pendingSince = Math.min(pendingSince, clock.now());
                             pending.push(replica);
                             retryAfterMs = Math.min(retryAfterMs, Number(reply.retryAfterMs));
                         }
-                        else {
+                        else if (reply) {
                             seen.add(reply.status);
                         }
                     }
-                    if (!request.wait || pendingSince === undefined || !pending.length) {
-                        break;
+                    const jitteredMs = retryAfterMs * (0.85 + 0.3 * clock.random());
+                    const waitMs = Math.min(Math.max(jitteredMs, 100), 3000);
+                    const mayWait = request.wait && budgetMs && pending.length;
+                    if (!mayWait || waitMs >= leftMs()) {
+                        if (leftMs() < 1) {
+                            seen.add('pending_budget');
+                        }
+                        return { reason: (_a = reasons.find(name => seen.has(name))) !== null && _a !== void 0 ? _a : 'unreachable' };
                     }
-                    const spentMs = this.ledger.pendingMs + this.clock.now() - pendingSince;
-                    if (spentMs >= pendingBudgetMs) {
-                        break;
-                    }
-                    const jitteredMs = retryAfterMs * (0.85 + 0.3 * this.clock.random());
-                    const waitMs = Math.min(Math.max(jitteredMs, 100), 3000, pendingBudgetMs - spentMs);
                     this.totals.waitingMs += waitMs;
-                    yield this.clock.sleep(waitMs);
+                    yield clock.sleep(waitMs);
                     replicas = pending;
                 }
-                return { reason: (_a = reasons.find(reason => seen.has(reason))) !== null && _a !== void 0 ? _a : 'unreachable' };
             }
             finally {
-                if (pendingSince !== undefined) {
-                    const spentMs = this.ledger.pendingMs + this.clock.now() - pendingSince;
-                    this.ledger.pendingMs = Math.min(Math.ceil(spentMs), pendingBudgetMs);
-                }
-                if (JSON.stringify(this.ledger) !== savedLedger) {
+                const spentMs = Math.max(0, clock.now() - pendingSince);
+                ledger.pendingMs += Math.min(Math.ceil(spentMs), budgetMs);
+                if (JSON.stringify(ledger) !== savedLedger) {
                     this.saveLedger();
                 }
             }
@@ -3258,15 +3268,14 @@ class LookupClient {
         return [...replicas].sort((a, b) => rank(a) - rank(b));
     }
     /** The replica's reply, or undefined when it gave no valid one or was not asked. */
-    ask(replica, request) {
+    ask(replica, request, leftMs) {
         return __awaiter(this, void 0, void 0, function* () {
             const { ledger, totals } = this;
-            let timeoutMs = lookupTimeoutMs;
-            if (ledger.failed.includes(replica)) {
-                timeoutMs = Math.min(timeoutMs, failedBudgetMs - ledger.failedMs);
-                if (timeoutMs <= 0) {
-                    return undefined;
-                }
+            const answered = ledger.answered.includes(replica);
+            const failedLeftMs = answered ? Infinity : failedBudgetMs - ledger.failedMs;
+            const timeoutMs = Math.ceil(Math.min(lookupTimeoutMs, leftMs, failedLeftMs));
+            if (timeoutMs <= 0) {
+                return undefined;
             }
             const others = ledger.failed.filter(name => name !== replica);
             const started = this.clock.now();
@@ -3274,6 +3283,7 @@ class LookupClient {
                 const body = yield this.get(replica, request, timeoutMs);
                 const reply = parseReply(body, request);
                 ledger.failed = others;
+                ledger.answered = [...new Set([...ledger.answered, replica])];
                 totals[reply.status]++;
                 for (const dependency of reply.dependencies) {
                     this.dependencies.set(dependency.repoId, dependency);
@@ -3284,6 +3294,7 @@ class LookupClient {
             catch (error) {
                 const failedMs = ledger.failedMs + this.clock.now() - started;
                 ledger.failed = [...others, replica];
+                ledger.answered = ledger.answered.filter(name => name !== replica);
                 ledger.failedMs = Math.min(Math.ceil(failedMs), failedBudgetMs);
                 totals.failed++;
                 core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`);
@@ -3361,14 +3372,17 @@ function readLedger(file) {
             core.debug(`What lookups spent was not read: ${messageOf(error)}`);
         }
     }
-    return { pendingMs: 0, failedMs: 0, failed: [] };
+    return { pendingMs: 0, failedMs: 0, failed: [], answered: [] };
 }
 function isLedger(value) {
-    return ((0, types_1.hasExactKeys)(value, ['pendingMs', 'failedMs', 'failed']) &&
+    return ((0, types_1.hasExactKeys)(value, ['pendingMs', 'failedMs', 'failed', 'answered']) &&
         (0, types_1.isInteger)(value.pendingMs, 0, pendingBudgetMs) &&
         (0, types_1.isInteger)(value.failedMs, 0, failedBudgetMs) &&
-        Array.isArray(value.failed) &&
-        value.failed.every(replica => typeof replica === 'string'));
+        areNames(value.failed) &&
+        areNames(value.answered));
+}
+function areNames(value) {
+    return Array.isArray(value) && value.every(name => typeof name === 'string');
 }
 function toHit(replica, reply) {
     const { repoId, oid, main } = reply;
@@ -3534,13 +3548,11 @@ class GitCacheSession {
         return __awaiter(this, void 0, void 0, function* () {
             yield this.writeFiles((hit) => __awaiter(this, void 0, void 0, function* () {
                 yield this.git.checkout(ref, startPoint);
-                if (hit) {
-                    yield this.expect('HEAD', hit.oid);
+                if (!this.isRootDirect) {
+                    yield this.expect('HEAD', this.root.oid);
                 }
                 if (hit && this.settings.submodules) {
-                    // git submodule reads it even when a sparse checkout leaves it out.
-                    const modules = ['cat-file', '-s', 'HEAD:.gitmodules'];
-                    yield this.git.execGit(modules, true, true);
+                    yield this.readModules();
                 }
             }));
         });
@@ -3573,7 +3585,7 @@ class GitCacheSession {
             }
         });
     }
-    /** Whether the cache served the fetch. Never fails. */
+    /** Whether the cache served the fetch. Fails only with an UndoError. */
     fetchCached(refSpecs, options) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a;
@@ -3588,7 +3600,7 @@ class GitCacheSession {
                     sources.fallBack(root, 'unsupported');
                     return false;
                 }
-                const key = yield (0, config_1.findConflictingConfig)(git, this.directory);
+                const key = yield (0, config_1.findConflictingConfig)(git, this.directory, root.url);
                 if (key) {
                     core.info(`The repository has a setting of its own for ${key}`);
                     sources.fallBack(root, 'conflicting_config');
@@ -3621,6 +3633,9 @@ class GitCacheSession {
                 return isDone;
             }
             catch (error) {
+                if (error instanceof sources_1.UndoError) {
+                    throw error;
+                }
                 core.info(`The Git object cache failed: ${error.stack}`);
                 return false;
             }
@@ -3630,14 +3645,27 @@ class GitCacheSession {
     writeFiles(action) {
         return __awaiter(this, void 0, void 0, function* () {
             yield this.timed('checkout', () => __awaiter(this, void 0, void 0, function* () {
-                if (this.before) {
+                // A sparse checkout must not read the files that it leaves out.
+                if (this.before && !this.settings.sparseCheckout) {
                     yield this.orUnchanged(() => __awaiter(this, void 0, void 0, function* () {
                         return this.read(() => __awaiter(this, void 0, void 0, function* () { return this.sources.completeCommit(this.directory, this.root.oid); }));
                     }));
-                    this.before = undefined;
                 }
+                this.before = undefined;
                 yield this.read(action);
             }));
+        });
+    }
+    /** git submodule reads .gitmodules even when a sparse checkout leaves it out. */
+    readModules() {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            const list = ['ls-tree', 'HEAD', '--', '.gitmodules'];
+            const entry = yield (0, snapshot_1.local)(this.git, list);
+            const [, oid] = (_a = / blob ([0-9a-f]{40})\t/.exec(entry)) !== null && _a !== void 0 ? _a : [];
+            if (oid) {
+                yield this.git.execGit(['cat-file', '-s', oid], false, true);
+            }
         });
     }
     /** Runs commands that can read missing objects from the root's origin. */
@@ -3670,10 +3698,11 @@ class GitCacheSession {
     /** Whether submodules can come from the cache one by one. Never fails. */
     canWalk() {
         return __awaiter(this, void 0, void 0, function* () {
+            var _a;
             const { control, directory, git, root, sources } = this;
             const { lookups } = sources;
             const isActive = ['config', '--get-all', 'submodule.active'];
-            let reason = 'miss';
+            let reason = (_a = root.reason) !== null && _a !== void 0 ? _a : 'miss';
             try {
                 if (control === 'direct') {
                     reason = 'control';
@@ -3685,7 +3714,9 @@ class GitCacheSession {
                     if (!this.isRootLookedUp) {
                         const oid = yield (0, snapshot_1.headOf)(git, directory);
                         const { repoId } = root;
-                        yield lookups.find({ repoId, oid, profile: 'pin', wait: false });
+                        const request = { repoId, oid, profile: 'pin', wait: false };
+                        const found = oid ? yield lookups.find(request) : undefined;
+                        reason = found && !found.hit ? found.reason : 'miss';
                     }
                     if (lookups.dependencies.size > 0) {
                         return true;
@@ -3816,10 +3847,11 @@ const path = __importStar(__nccwpck_require__(1017));
 const git_exec_helper_1 = __nccwpck_require__(7880);
 const config_1 = __nccwpck_require__(8272);
 const linkPrefix = 'ref: ';
-/** What git changes besides refs, logs, objects and the index. */
+/** What git changes besides refs, logs and objects. */
 const changedFiles = [
     'HEAD',
     'FETCH_HEAD',
+    'index',
     'shallow',
     'config',
     'config.worktree',
@@ -3958,15 +3990,17 @@ class RepositorySnapshot {
     }
     restore() {
         return __awaiter(this, void 0, void 0, function* () {
+            var _a;
             const { gitDirectory } = this;
             yield removeLeftovers(gitDirectory);
             yield this.restoreRefs();
             for (const [file, content] of this.files) {
-                if (content) {
-                    yield fs.promises.writeFile(file, content);
-                }
-                else {
+                if (!content) {
                     yield fs.promises.rm(file, { force: true });
+                }
+                else if (!((_a = (yield readOptional(file))) === null || _a === void 0 ? void 0 : _a.equals(content))) {
+                    // git trusts an index by its date, so one that is right keeps it.
+                    yield fs.promises.writeFile(file, content);
                 }
             }
             for (const log of yield filesIn(path.join(gitDirectory, 'logs'), true)) {
@@ -4063,8 +4097,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.Sources = exports.WrongOutputError = void 0;
-/* eslint-disable i18n-text/no-en */
+exports.Sources = exports.UndoError = exports.WrongOutputError = void 0;
 const core = __importStar(__nccwpck_require__(2186));
 const fs = __importStar(__nccwpck_require__(7147));
 const io = __importStar(__nccwpck_require__(7436));
@@ -4080,6 +4113,13 @@ const slowFailureMs = 10000;
 class WrongOutputError extends Error {
 }
 exports.WrongOutputError = WrongOutputError;
+/**
+ * A repository is neither as it was nor as it should be. Nothing may go on
+ * with it, not even from GitHub.
+ */
+class UndoError extends Error {
+}
+exports.UndoError = UndoError;
 /** Runs git commands directly, or with a view of the cache in GitHub's place. */
 class Sources {
     constructor(git, config, lookups, telemetry, 
@@ -4150,8 +4190,8 @@ class Sources {
                     yield undo();
                 }
                 catch (error) {
-                    core.info(`Undoing that failed: ${error.stack}`);
-                    break;
+                    core.debug(`${error.stack}`);
+                    throw new UndoError(`Undoing a failed attempt to get ${name} from the Git object cache failed, so its repository cannot be used: ${error.message}`);
                 }
             }
             this.fallBack(origin, reason !== null && reason !== void 0 ? reason : 'git_error');
@@ -4164,7 +4204,9 @@ class Sources {
             return false;
         });
     }
-    fallBack({ scope, name }, reason) {
+    fallBack(origin, reason) {
+        const { scope, name } = origin;
+        origin.reason = reason;
         this.telemetry.fallback(scope, reason);
         core.info(`GitHub serves ${name}, not the Git object cache: ${reason}`);
     }
@@ -4202,7 +4244,7 @@ class Sources {
             const { config, directory } = this;
             const home = path.join(directory, 'home');
             const empty = path.join(directory, 'empty');
-            const routing = (0, config_1.mirrorOptions)(hit, [url], config.caPath, empty);
+            const routing = (0, config_1.mirrorOptions)(hit, url, config.caPath, empty);
             const note = 'through the Git object cache';
             this.statuses = new Map();
             const executor = (gitPath, args, options) => __awaiter(this, void 0, void 0, function* () {
@@ -4298,11 +4340,14 @@ const snapshot_1 = __nccwpck_require__(4437);
 const sources_1 = __nccwpck_require__(1955);
 const types_1 = __nccwpck_require__(982);
 const maxModulesBytes = 1024 * 1024;
+/** What git reads as a boolean, but for its rarer spellings. */
+const truePattern = /^(?:true|yes|on|-?[1-9]\d{0,8})$/i;
+const falsePattern = /^(?:false|no|off|0)$/i;
 /**
- * Updates submodules one by one, each by a `git submodule update` of its own,
- * from the cache or from GitHub. What is more than the checkout of a recorded
- * commit is left: the caller then runs that command for all of them, which
- * finds the finished ones in place.
+ * Updates submodules one by one: locally when all of it is there, else each by
+ * a `git submodule update` of its own, from the cache or from GitHub. What is
+ * more than the checkout of a recorded commit is left: the caller then runs
+ * that command for all of them, which finds the finished ones in place.
  */
 class SubmoduleWalk {
     constructor(sources, options) {
@@ -4310,13 +4355,19 @@ class SubmoduleWalk {
         this.options = options;
         this.git = this.sources.git;
     }
-    /** Whether nothing below this repository is left. Never fails. */
+    /**
+     * Whether nothing below this repository is left. Fails only with an
+     * UndoError.
+     */
     run(directory) {
         return __awaiter(this, void 0, void 0, function* () {
             try {
                 return yield this.walk(directory);
             }
             catch (error) {
+                if (error instanceof sources_1.UndoError) {
+                    throw error;
+                }
                 return left(error);
             }
         });
@@ -4361,40 +4412,58 @@ class SubmoduleWalk {
             if (text.includes('\ufffd')) {
                 throw new Error('.gitmodules is not UTF-8');
             }
-            const names = parseModules(text);
+            const modules = parseModules(text);
+            if (!modules.size) {
+                return [];
+            }
             const pattern = String.raw `^submodule\..*\.(url|update)$`;
             const settings = new Map(readEntries(yield read(['config', '-z', '--get-regexp', pattern], true)));
-            const modules = path.join(yield (0, snapshot_1.gitDirectoryOf)(this.git, parent), 'modules');
+            const clones = path.join(yield (0, snapshot_1.gitDirectoryOf)(this.git, parent), 'modules');
             const links = yield read([
                 ...['--literal-pathspecs', 'ls-files', '-s', '-z', '--'],
-                ...names.keys()
+                ...modules.keys()
             ]);
             return [
                 ...links.matchAll(/(?<=^|\0)160000 ([0-9a-f]{40}) 0\t([^\0]*)\0/g)
             ].map(([, pin, name]) => {
-                const section = names.get(name);
+                var _a;
+                const { section, isShallow = false } = (_a = modules.get(name)) !== null && _a !== void 0 ? _a : {};
                 const url = settings.get(`submodule.${section}.url`);
                 const strategy = settings.get(`submodule.${section}.update`);
                 return section && url && (strategy !== null && strategy !== void 0 ? strategy : 'checkout') === 'checkout'
-                    ? Object.assign({ parent, path: name, pin, url }, { directory: path.join(parent, name), gitDirectory: path.join(modules, section) }) : undefined;
+                    ? Object.assign({ parent, path: name, pin, url, isShallow }, { directory: path.join(parent, name), gitDirectory: path.join(clones, section) }) : undefined;
             });
         });
     }
     update(submodule) {
         return __awaiter(this, void 0, void 0, function* () {
-            const { parent, path: relative, directory, pin } = submodule;
-            yield fs.promises.mkdir(directory, { recursive: true });
-            const real = yield fs.promises.realpath(directory);
-            if (real !== path.join(yield fs.promises.realpath(parent), relative)) {
+            if (!(yield makeDirectories(submodule.parent, submodule.path))) {
                 return false;
             }
-            // One at its commit is left too: its files can have changed.
-            const isCurrent = (yield (0, snapshot_1.headOf)(this.git, directory)) === pin;
-            if (!isCurrent && !(yield this.checkOut(submodule))) {
+            if (!(yield this.reset(submodule)) && !(yield this.checkOut(submodule))) {
                 return false;
             }
-            const isComplete = !this.options.recursive || (yield this.walk(directory));
-            return isComplete && !isCurrent;
+            return !this.options.recursive || (yield this.walk(submodule.directory));
+        });
+    }
+    /**
+     * Whether the submodule was at its pin, and has its index and files as there
+     * now, with nothing but what is here.
+     */
+    reset(_a) {
+        return __awaiter(this, arguments, void 0, function* ({ directory, path: name, pin }) {
+            if ((yield (0, snapshot_1.headOf)(this.git, directory)) !== pin) {
+                return false;
+            }
+            try {
+                const checkout = ['checkout', '--quiet', '--force', pin];
+                yield (0, snapshot_1.local)(this.git, ['-C', directory, ...checkout]);
+                return true;
+            }
+            catch (error) {
+                core.info(`${name} is not all here: ${error.message}`);
+                return false;
+            }
         });
     }
     /** Whether the submodule is at its pin now. Fails when GitHub does. */
@@ -4407,19 +4476,18 @@ class SubmoduleWalk {
                 return false;
             }
             if (!(yield this.fetchCached(submodule, isNew))) {
-                yield this.sources.direct('dependency', () => __awaiter(this, void 0, void 0, function* () { return this.updateOne(submodule); }));
+                yield this.sources.direct('dependency', () => __awaiter(this, void 0, void 0, function* () { return this.updateOne(submodule, depthOptions(this.options.depth)); }));
             }
             return true;
         });
     }
-    updateOne(_a) {
-        return __awaiter(this, arguments, void 0, function* ({ parent, path: relative }, options = []) {
-            const { depth, filter } = this.options;
+    updateOne(_a, options_1) {
+        return __awaiter(this, arguments, void 0, function* ({ parent, path: relative }, options) {
+            const { filter } = this.options;
             yield this.git.execGit([
                 ...['-C', parent, '--literal-pathspecs', '-c', 'protocol.version=2'],
                 ...['-c', 'fetch.recurseSubmodules=no', '-c', 'submodule.recurse=false'],
                 ...['submodule', 'update', '--init', '--force'],
-                ...(depth > 0 ? [`--depth=${depth}`] : []),
                 ...options,
                 ...(filter ? [`--filter=${filter}`] : []),
                 ...['--', relative]
@@ -4442,11 +4510,12 @@ class SubmoduleWalk {
                 sources.fallBack(origin, 'unsupported');
                 return false;
             }
-            if (!isNew && (yield this.hasConflict(directory, url))) {
+            if (!isNew && (yield (0, config_1.findConflictingConfig)(git, directory, url))) {
                 sources.fallBack(origin, 'conflicting_config');
                 return false;
             }
-            const depth = options.depth > 0 ? [`--depth=${options.depth}`] : [];
+            const isShallow = isNew && submodule.isShallow;
+            const depth = depthOptions(options.depth || (isShallow ? 1 : 0));
             // A depth implies a single branch, but views of submodules have none.
             const branches = depth.length ? ['--no-single-branch'] : [];
             let before;
@@ -4462,7 +4531,7 @@ class SubmoduleWalk {
                         yield sources.completeCommit(directory, pin);
                     }
                 }
-                yield this.updateOne(submodule, branches);
+                yield this.updateOne(submodule, [...depth, ...branches]);
                 if ((yield (0, snapshot_1.headOf)(git, directory)) !== pin) {
                     throw new sources_1.WrongOutputError(`${directory} is not at ${pin}`);
                 }
@@ -4480,13 +4549,6 @@ class SubmoduleWalk {
             return yield sources.throughCache(origin, work, undo);
         });
     }
-    hasConflict(directory, url) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const remote = yield (0, snapshot_1.local)(this.git, ['-C', directory, 'config', '--get', 'remote.origin.url'], { optional: true });
-            return (remote.trim() !== url ||
-                (yield (0, config_1.findConflictingConfig)(this.git, directory)) !== undefined);
-        });
-    }
 }
 exports.SubmoduleWalk = SubmoduleWalk;
 function left(error) {
@@ -4494,33 +4556,60 @@ function left(error) {
     core.debug(`${error.stack}`);
     return false;
 }
-/** The keys and values that `git config -z` prints. */
+function depthOptions(depth) {
+    return depth > 0 ? [`--depth=${depth}`] : [];
+}
+/**
+ * Whether the path below the parent is a directory now. One behind a symbolic
+ * link is not, and nothing is made there.
+ */
+function makeDirectories(parent, relative) {
+    return __awaiter(this, void 0, void 0, function* () {
+        let directory = parent;
+        for (const segment of relative.split('/')) {
+            directory = path.join(directory, segment);
+            try {
+                yield fs.promises.mkdir(directory);
+            }
+            catch (error) {
+                if (error.code !== 'EEXIST') {
+                    throw error;
+                }
+                if (!(yield fs.promises.lstat(directory)).isDirectory()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
+}
+/** The keys and values that `git config -z` prints. A key alone is true. */
 function readEntries(output) {
     return output
         .split('\0')
         .slice(0, -1)
         .map(entry => {
         const [key, ...value] = entry.split('\n');
-        return [key, value.join('\n')];
+        return [key, value.length ? value.join('\n') : 'true'];
     });
 }
 /**
- * The names of submodules by their paths, from the text of `.gitmodules`. ''
- * when the name is not safe to use as a path, when a path or a URL is given
- * twice, or when the submodule is to be shallow whatever the depth.
+ * The submodules by their paths, from the text of `.gitmodules`. git has to
+ * deal with one whose name is not safe to use as a path, that has two paths or
+ * URLs, or that is shallow in a way not understood here.
  */
 function parseModules(output) {
     var _a;
     const names = new Map();
     const seen = new Set();
     const odd = new Set();
+    const shallow = new Set();
     for (const [key, value] of readEntries(output)) {
         const [, name, variable] = (_a = /^submodule\.([^]+)\.(\w+)$/.exec(key)) !== null && _a !== void 0 ? _a : [];
         if (!name) {
             continue;
         }
-        if ((seen.has(key) && ['path', 'url'].includes(variable)) ||
-            variable === 'shallow' ||
+        if ((seen.has(key) && ['path', 'url', 'shallow'].includes(variable)) ||
             name.split('/').includes('..') ||
             path.isAbsolute(name)) {
             odd.add(name);
@@ -4529,8 +4618,17 @@ function parseModules(output) {
         if (variable === 'path') {
             names.set(value, names.has(value) ? '' : name);
         }
+        else if (variable === 'shallow' && truePattern.test(value)) {
+            shallow.add(name);
+        }
+        else if (variable === 'shallow' && !falsePattern.test(value)) {
+            odd.add(name);
+        }
     }
-    return new Map([...names].map(([key, name]) => [key, odd.has(name) ? '' : name]));
+    return new Map([...names].map(([key, name]) => [
+        key,
+        { section: odd.has(name) ? '' : name, isShallow: shallow.has(name) }
+    ]));
 }
 
 
@@ -4673,6 +4771,11 @@ class Telemetry {
             root: { cache: newTotals(), direct: newTotals() },
             dependency: { cache: newTotals(), direct: newTotals() }
         };
+        /** The sources of successful commands that had traffic, or may have had. */
+        this.used = {
+            root: new Set(),
+            dependency: new Set()
+        };
         this.fallbacks = { root: {}, dependency: {} };
         this.durationsMs = {};
         this.staleMainAgeSeconds = null;
@@ -4686,6 +4789,9 @@ class Telemetry {
         totals.requests = add(totals.requests, requests);
         totals.headerBytes = add(totals.headerBytes, headerBytes);
         totals.bodyBytes = add(totals.bodyBytes, bodyBytes);
+        if (ok && requests !== 0) {
+            this.used[scope].add(source);
+        }
         for (const [status, count] of counter.statuses) {
             if (status >= 400) {
                 totals.statuses[status] = ((_a = totals.statuses[status]) !== null && _a !== void 0 ? _a : 0) + count;
@@ -4709,7 +4815,7 @@ class Telemetry {
             const totals = {
                 version: 1,
                 repository,
-                commit,
+                commit: commit || null,
                 control,
                 outcome,
                 path: {
@@ -4731,13 +4837,8 @@ class Telemetry {
         }
     }
     path(scope) {
-        const { cache, direct } = this.git[scope];
-        const fromCache = cache.commands > cache.failed;
-        const fromDirect = direct.commands > direct.failed;
-        if (fromCache && fromDirect) {
-            return 'mixed';
-        }
-        return fromCache ? 'cache' : fromDirect ? 'direct' : 'none';
+        const [source, another] = this.used[scope];
+        return another ? 'mixed' : (source !== null && source !== void 0 ? source : 'none');
     }
 }
 exports.Telemetry = Telemetry;

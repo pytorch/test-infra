@@ -80,6 +80,12 @@ describeOnLinux('a checkout that the cache can serve', () => {
     await world.checkout({commit})
     expect(await checkoutState(world.workspace)).toEqual(state)
     expect(world.github.connections).toEqual([])
+    expect(world.log).not.toContain('submodule update')
+    expect(telemetry(world)).toMatchObject({
+      path: {root: 'none', dependency: 'none'},
+      fallbacks: {root: {}, dependency: {}},
+      lookups: {hit: 1}
+    })
     expectIsolated(world)
   })
 

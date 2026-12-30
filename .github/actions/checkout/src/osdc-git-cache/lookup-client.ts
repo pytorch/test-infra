@@ -76,8 +76,9 @@ const realClock: IClock = {
 interface ILedger {
   pendingMs: number
   failedMs: number
-  /** Replicas whose last lookup failed. */
+  /** Replicas by how their last lookup ended. */
   failed: string[]
+  answered: string[]
 }
 
 export function ledgerPath(
@@ -119,58 +120,53 @@ export class LookupClient {
   ) {}
 
   async find(request: ILookupRequest): Promise<LookupResult> {
-    const savedLedger = JSON.stringify(this.ledger)
-    let pendingSince: number | undefined
+    const {clock, ledger} = this
+    const savedLedger = JSON.stringify(ledger)
+    const budgetMs = pendingBudgetMs - ledger.pendingMs
+    let pendingSince = Infinity
+    // Without a budget to begin with, there is one round and it is not cut.
+    const leftMs = (): number =>
+      budgetMs ? pendingSince + budgetMs - clock.now() : Infinity
     try {
-      const seen = new Set<FallbackReason>()
       let replicas = this.inOrder(request)
       for (;;) {
+        const seen = new Set<FallbackReason>()
         const pending: string[] = []
         let retryAfterMs = Infinity
         for (const replica of this.failedLast(replicas)) {
-          const reply = await this.ask(replica, request)
-          if (!reply) {
-            continue
-          }
-          if (reply.status === 'hit') {
+          const reply = await this.ask(replica, request, leftMs())
+          if (reply?.status === 'hit') {
             const hit = toHit(replica, reply)
             if (!request.accept || request.accept(hit)) {
               return {hit}
             }
             seen.add('stale_main')
-          } else if (reply.status === 'pending') {
+          } else if (reply?.status === 'pending') {
             seen.add('pending_budget')
-            pendingSince = pendingSince ?? this.clock.now()
+            pendingSince = Math.min(pendingSince, clock.now())
             pending.push(replica)
             retryAfterMs = Math.min(retryAfterMs, Number(reply.retryAfterMs))
-          } else {
+          } else if (reply) {
             seen.add(reply.status)
           }
         }
-        if (!request.wait || pendingSince === undefined || !pending.length) {
-          break
+        const jitteredMs = retryAfterMs * (0.85 + 0.3 * clock.random())
+        const waitMs = Math.min(Math.max(jitteredMs, 100), 3000)
+        const mayWait = request.wait && budgetMs && pending.length
+        if (!mayWait || waitMs >= leftMs()) {
+          if (leftMs() < 1) {
+            seen.add('pending_budget')
+          }
+          return {reason: reasons.find(name => seen.has(name)) ?? 'unreachable'}
         }
-        const spentMs = this.ledger.pendingMs + this.clock.now() - pendingSince
-        if (spentMs >= pendingBudgetMs) {
-          break
-        }
-        const jitteredMs = retryAfterMs * (0.85 + 0.3 * this.clock.random())
-        const waitMs = Math.min(
-          Math.max(jitteredMs, 100),
-          3000,
-          pendingBudgetMs - spentMs
-        )
         this.totals.waitingMs += waitMs
-        await this.clock.sleep(waitMs)
+        await clock.sleep(waitMs)
         replicas = pending
       }
-      return {reason: reasons.find(reason => seen.has(reason)) ?? 'unreachable'}
     } finally {
-      if (pendingSince !== undefined) {
-        const spentMs = this.ledger.pendingMs + this.clock.now() - pendingSince
-        this.ledger.pendingMs = Math.min(Math.ceil(spentMs), pendingBudgetMs)
-      }
-      if (JSON.stringify(this.ledger) !== savedLedger) {
+      const spentMs = Math.max(0, clock.now() - pendingSince)
+      ledger.pendingMs += Math.min(Math.ceil(spentMs), budgetMs)
+      if (JSON.stringify(ledger) !== savedLedger) {
         this.saveLedger()
       }
     }
@@ -200,15 +196,15 @@ export class LookupClient {
   /** The replica's reply, or undefined when it gave no valid one or was not asked. */
   private async ask(
     replica: string,
-    request: ILookupRequest
+    request: ILookupRequest,
+    leftMs: number
   ): Promise<ILookupReply | undefined> {
     const {ledger, totals} = this
-    let timeoutMs = lookupTimeoutMs
-    if (ledger.failed.includes(replica)) {
-      timeoutMs = Math.min(timeoutMs, failedBudgetMs - ledger.failedMs)
-      if (timeoutMs <= 0) {
-        return undefined
-      }
+    const answered = ledger.answered.includes(replica)
+    const failedLeftMs = answered ? Infinity : failedBudgetMs - ledger.failedMs
+    const timeoutMs = Math.ceil(Math.min(lookupTimeoutMs, leftMs, failedLeftMs))
+    if (timeoutMs <= 0) {
+      return undefined
     }
     const others = ledger.failed.filter(name => name !== replica)
     const started = this.clock.now()
@@ -216,6 +212,7 @@ export class LookupClient {
       const body = await this.get(replica, request, timeoutMs)
       const reply = parseReply(body, request)
       ledger.failed = others
+      ledger.answered = [...new Set([...ledger.answered, replica])]
       totals[reply.status]++
       for (const dependency of reply.dependencies) {
         this.dependencies.set(dependency.repoId, dependency)
@@ -225,6 +222,7 @@ export class LookupClient {
     } catch (error) {
       const failedMs = ledger.failedMs + this.clock.now() - started
       ledger.failed = [...others, replica]
+      ledger.answered = ledger.answered.filter(name => name !== replica)
       ledger.failedMs = Math.min(Math.ceil(failedMs), failedBudgetMs)
       totals.failed++
       core.debug(`Git cache ${replica} failed a lookup: ${messageOf(error)}`)
@@ -306,17 +304,21 @@ function readLedger(file: string): ILedger {
       core.debug(`What lookups spent was not read: ${messageOf(error)}`)
     }
   }
-  return {pendingMs: 0, failedMs: 0, failed: []}
+  return {pendingMs: 0, failedMs: 0, failed: [], answered: []}
 }
 
 function isLedger(value: unknown): value is ILedger {
   return (
-    hasExactKeys(value, ['pendingMs', 'failedMs', 'failed']) &&
+    hasExactKeys(value, ['pendingMs', 'failedMs', 'failed', 'answered']) &&
     isInteger(value.pendingMs, 0, pendingBudgetMs) &&
     isInteger(value.failedMs, 0, failedBudgetMs) &&
-    Array.isArray(value.failed) &&
-    value.failed.every(replica => typeof replica === 'string')
+    areNames(value.failed) &&
+    areNames(value.answered)
   )
+}
+
+function areNames(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(name => typeof name === 'string')
 }
 
 function toHit(replica: string, reply: ILookupReply): IHit {

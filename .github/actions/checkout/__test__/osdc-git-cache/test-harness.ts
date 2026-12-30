@@ -288,6 +288,7 @@ function jobEnvironment(root: string, proxy: string): Environment {
     GITHUB_ACTIONS: 'true',
     GITHUB_ACTOR: 'octocat',
     GITHUB_API_URL: 'https://api.github.com',
+    GITHUB_BASE_REF: 'main',
     GITHUB_EVENT_NAME: 'pull_request',
     GITHUB_JOB: 'build',
     GITHUB_OUTPUT: path.join(root, 'output'),

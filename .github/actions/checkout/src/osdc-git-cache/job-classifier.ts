@@ -212,7 +212,11 @@ export function allowsStaleMain(
     workflowRefPattern.exec(env['GITHUB_WORKFLOW_REF'] ?? '') ?? []
   const repository = normalizeName(targetRepository)
   const ref = env['GITHUB_REF'] ?? ''
-  const branch = /^refs\/heads\/(.+)$/.exec(ref)?.[1]
+  const event = env['GITHUB_EVENT_NAME'] ?? ''
+  const branch =
+    event === 'pull_request'
+      ? /^refs\/pull\/\d+\/merge$/.test(ref) && env['GITHUB_BASE_REF']
+      : /^refs\/heads\/(.+)$/.exec(ref)?.[1]
 
   return (
     normalizeName(env['GITHUB_REPOSITORY'] ?? '') === repository &&
@@ -220,10 +224,10 @@ export function allowsStaleMain(
     workflowRef === ref &&
     matches(env['GITHUB_SHA'], oidPattern) &&
     env['GITHUB_WORKFLOW_SHA'] === env['GITHUB_SHA'] &&
-    events.has(env['GITHUB_EVENT_NAME'] ?? '') &&
+    events.has(event) &&
     env['GITHUB_REF_TYPE'] !== 'tag' &&
-    (branch !== undefined || /^refs\/pull\/\d+\/merge$/.test(ref)) &&
-    !strictBranchPattern.test(branch ?? '') &&
+    !!branch &&
+    !strictBranchPattern.test(branch) &&
     !strictBranchPattern.test(env['GITHUB_BASE_REF'] ?? '') &&
     !!ordinaryJobs.get(`${repository} ${env['GITHUB_JOB']}`)?.has(workflow)
   )

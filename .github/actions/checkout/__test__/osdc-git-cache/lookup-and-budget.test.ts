@@ -15,6 +15,8 @@ import {
   stale
 } from './lookup-fixture'
 
+const spentLedger = '{"pendingMs":15000,"failedMs":0,"failed":[],"answered":[]}'
+
 describe('order, waits and budgets of lookups', () => {
   let tls: ITls
   let lookups: LookupFixture
@@ -114,6 +116,18 @@ describe('order, waits and budgets of lookups', () => {
       const request = {...question, wait: false, accept}
       expect(await lookups.newClient().find(request)).toEqual({reason})
     })
+
+    it.each<[string, Handler]>([
+      ['miss', answer(miss)],
+      ['busy', answer(busy)],
+      ['stale_main', answer(stale)],
+      ['unreachable', reset]
+    ])('gives the reason %s after a wait', async (reason, last) => {
+      await lookups.start([answer(pending), last], [answer(miss)])
+      const request = {...question, accept: () => false}
+      expect(await lookups.newClient().find(request)).toEqual({reason})
+      expect(lookups.clock.sleeps).toHaveLength(1)
+    })
   })
 
   describe('waiting', () => {
@@ -180,18 +194,40 @@ describe('order, waits and budgets of lookups', () => {
       expect(JSON.parse(fs.readFileSync(lookups.ledger, 'utf8'))).toEqual({
         pendingMs: spent,
         failedMs: 0,
-        failed: []
+        failed: [],
+        answered: [replica.url]
       })
 
       const again = lookups.clock.time
       expect(await lookups.newClient().find(question)).toEqual({
         reason: 'pending_budget'
       })
-      // One lookup before anything is pending, and one when nothing is left.
-      expect(lookups.clock.time - again).toBeLessThanOrEqual(
-        15000 - spent + 400
+      // The 600 ms that are left are too few for another wait.
+      expect(lookups.clock.time - again).toBe(200 + 15000 - spent - 600)
+    })
+
+    it.each([2, 5])('ends in time with %i slow replicas', async count => {
+      const after = lookups.slowReplies()
+      const slow = after(2400, answer({...pending, retryAfterMs: 500}))
+      await lookups.start(...Array(count).fill([slow]))
+      const firstPending = lookups.clock.time + 2400
+      expect(await lookups.newClient().find(question)).toEqual({
+        reason: 'pending_budget'
+      })
+      expect(lookups.clock.time - firstPending).toBe(15000)
+      const {pendingMs} = JSON.parse(fs.readFileSync(lookups.ledger, 'utf8'))
+      expect(pendingMs).toBe(15000)
+    })
+
+    it('gives a lookup the usual time when nothing is left', async () => {
+      const after = lookups.slowReplies()
+      const [, second] = await lookups.start(
+        [after(2400, answer(pending))],
+        [after(2400, answer(hit))]
       )
-      expect(lookups.clock.time - again).toBeGreaterThanOrEqual(15000 - spent)
+      fs.writeFileSync(lookups.ledger, spentLedger)
+      const {hit: found} = await lookups.newClient().find(question)
+      expect(found?.replica).toBe(second.url)
     })
 
     it('runs one round when nothing is left', async () => {
@@ -199,10 +235,7 @@ describe('order, waits and budgets of lookups', () => {
         [answer(pending)],
         [answer(miss)]
       )
-      fs.writeFileSync(
-        lookups.ledger,
-        JSON.stringify({pendingMs: 15000, failedMs: 0, failed: []})
-      )
+      fs.writeFileSync(lookups.ledger, spentLedger)
       expect(await lookups.newClient().find(question)).toEqual({
         reason: 'pending_budget'
       })
@@ -218,8 +251,8 @@ describe('order, waits and budgets of lookups', () => {
       request.socket.destroy()
     }
 
-    it('lets dead replicas cost 5 s, however many calls there are', async () => {
-      const dead = await lookups.start([late], [late])
+    it.each([2, 3, 5])('lets %i dead replicas cost 5 s', async count => {
+      const dead = await lookups.start(...Array(count).fill([late]))
       const started = lookups.clock.time
       const client = lookups.newClient()
       for (let i = 0; i < 40; i++) {
@@ -227,7 +260,39 @@ describe('order, waits and budgets of lookups', () => {
         expect(await asking.find(question)).toEqual({reason: 'unreachable'})
       }
       expect(lookups.clock.time - started).toBe(5000)
-      expect(dead.map(({requests}) => requests.length)).toEqual([1, 1])
+      expect(lookups.asked).toEqual([dead[0].url, dead[1].url])
+    })
+
+    it('finds a slow replica behind a dead one', async () => {
+      const after = lookups.slowReplies()
+      const [, alive] = await lookups.start(
+        [after(Infinity, reset)],
+        [after(2400, answer(hit))]
+      )
+      const {hit: found} = await lookups.newClient().find(question)
+      expect(found?.replica).toBe(alive.url)
+    })
+
+    it('binds no replica that answered, until it fails', async () => {
+      const after = lookups.slowReplies()
+      const never = after(Infinity, reset)
+      const [alive] = await lookups.start(
+        [answer(miss), after(2400, answer(hit)), reset, answer(hit)],
+        [never],
+        [never]
+      )
+      const started = lookups.clock.time
+      expect(await lookups.newClient().find(question)).toEqual({reason: 'miss'})
+      expect(lookups.clock.time - started).toBe(5000)
+      expect((await lookups.newClient().find(question)).hit?.replica).toBe(
+        alive.url
+      )
+      for (let i = 0; i < 2; i++) {
+        expect(await lookups.newClient().find(question)).toEqual({
+          reason: 'unreachable'
+        })
+      }
+      expect(alive.requests).toHaveLength(3)
     })
 
     it('still asks a replica that answers', async () => {
@@ -243,14 +308,15 @@ describe('order, waits and budgets of lookups', () => {
     it.each([
       ['no JSON', '{"pendingMs":'],
       ['another shape', '[]'],
-      ['a negative number', '{"pendingMs":-1,"failedMs":0,"failed":[]}'],
-      ['a huge number', '{"pendingMs":1e9,"failedMs":0,"failed":[]}'],
-      ['wrong names', '{"pendingMs":0,"failedMs":0,"failed":[1]}']
+      ['a negative number', spentLedger.replace('15000', '-1')],
+      ['a huge number', spentLedger.replace('15000', '1e9')],
+      ['wrong failed names', spentLedger.replace('"failed":[', '$&1')],
+      ['wrong answered names', spentLedger.replace('"answered":[', '$&1')]
     ])('counts as nothing in a ledger with %s', async (_, content) => {
       await lookups.start([answer({...pending, retryAfterMs: 3000})])
       fs.writeFileSync(lookups.ledger, content)
       await lookups.newClient().find(question)
-      expect(lookups.clock.sleeps).toEqual([3000, 3000, 3000, 3000, 3000])
+      expect(lookups.clock.sleeps).toEqual([3000, 3000, 3000, 3000])
       expect(lookups.debug).toHaveBeenCalledWith(
         expect.stringContaining('not read')
       )
@@ -267,9 +333,12 @@ describe('order, waits and budgets of lookups', () => {
       )
     })
 
-    it('is not written when nothing was', async () => {
+    it('is not written again when nothing changed', async () => {
       await lookups.start([answer(hit)])
-      await lookups.newClient().find(question)
+      const client = lookups.newClient()
+      await client.find(question)
+      fs.rmSync(lookups.ledger)
+      await client.find(question)
       expect(fs.existsSync(lookups.ledger)).toBe(false)
     })
 

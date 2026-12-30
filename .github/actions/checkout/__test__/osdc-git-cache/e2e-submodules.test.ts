@@ -1,5 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
+import * as gitExecHelper from '../../lib/git-exec-helper'
 import {checkoutState, fsck, hashFiles} from './checkout-state'
 import {IProject, Repository} from './fixture-repositories'
 import {run} from './fixture-tools'
@@ -166,6 +167,54 @@ describeOnLinux('submodules', () => {
     expect(files).not.toHaveProperty(['none/source.c'])
   })
 
+  it('shallow in .gitmodules, true and false', async () => {
+    const counts = {
+      'shallow = true': 1,
+      'shallow = Yes': 1,
+      'shallow = 2': 1,
+      shallow: 1,
+      'shallow = false': 2,
+      'shallow = OFF': 2,
+      'shallow = 0': 2
+    }
+    const settings = Object.keys(counts)
+    const modules = settings.map((more, i) =>
+      gitmodules([`m${i}`], {more: `\t${more}\n`})
+    )
+    const commit = await pull(
+      {'.gitmodules': modules.join('')},
+      Object.fromEntries(
+        settings.map((_, i) => [`m${i}`, {url: url(lib), oid: libPin}])
+      )
+    )
+    world.github.goOffline()
+    await expectSameAsDirect(world, {commit})
+    expect(telemetry(world)).toMatchObject({
+      path: {root: 'cache', dependency: 'cache'},
+      fallbacks: {dependency: {}}
+    })
+    const found: Record<string, number> = {}
+    for (const [i, setting] of settings.entries()) {
+      const count = ['rev-list', '--count', 'HEAD']
+      found[setting] = Number(await world.git(count, directory(`cached/m${i}`)))
+    }
+    expect(found).toEqual(counts)
+  })
+
+  it('a .gitmodules without a submodule', async () => {
+    const commit = await pull({'.gitmodules': '# None yet.\n'})
+    const spy = jest.spyOn(gitExecHelper, 'defaultExecutor')
+    await world.checkout({commit})
+    const listings = spy.mock.calls
+      .map(([, args]) => args)
+      .filter(args => args.includes('ls-files'))
+    spy.mockRestore()
+    expect(listings.map(args => args.slice(-2))).toEqual([
+      ['--', '.gitmodules']
+    ])
+    expect(telemetry(world).path).toEqual({root: 'cache', dependency: 'none'})
+  })
+
   it('a .gitmodules of more than 1 MiB', async () => {
     const padding = `# ${'x'.repeat(98)}\n`.repeat(11000)
     const commit = await pull(
@@ -273,6 +322,29 @@ describeOnLinux('submodules', () => {
     expect(only.files).toHaveProperty(['nest/a.txt'])
     expect(only.files).not.toHaveProperty(['nest/middle/a.txt'])
     expect(telemetry(world).lookups).toMatchObject({hit: 2, miss: 0})
+  })
+
+  it('one repository at two pins, below two parents', async () => {
+    const pins = await twoCommits('two/child')
+    const parents = ['left', 'right']
+    const submodules: Links = {}
+    for (const [i, name] of parents.entries()) {
+      const child = {url: url('two/child'), oid: pins[i]}
+      const [oid] = await twoCommits(`two/${name}`, [{child}, {}])
+      submodules[name] = {url: url(`two/${name}`), oid}
+      await world.publish([{repository: `two/${name}`, oid}])
+    }
+    await world.publish([{repository: 'two/child', oid: pins[0]}])
+    const commit = await pull({}, submodules)
+    const {repositories} = await expectSameAsDirect(world, {commit})
+    expect(parents.map(name => repositories[`${name}/child`].head)).toEqual(
+      pins
+    )
+    expect(telemetry(world)).toMatchObject({
+      path: {root: 'cache', dependency: 'mixed'},
+      fallbacks: {root: {}, dependency: {miss: 1}},
+      lookups: {hit: 4, miss: 2}
+    })
   })
 
   it('a populated workspace whose pins move at every level', async () => {

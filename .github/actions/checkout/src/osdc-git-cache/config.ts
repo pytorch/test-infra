@@ -123,13 +123,13 @@ export function mirrorUrl(hit: IHit): string {
 }
 
 /**
- * The git options that send the requests of one command for these URLs to the
+ * The git options that send the requests of one command for this URL to the
  * mirror. git rewrites URLs by prefix, so the command must not reach for any
- * other repository whose URL starts with one of them.
+ * other repository whose URL starts with it.
  */
 export function mirrorOptions(
   hit: IHit,
-  urls: string[],
+  url: string,
   caPath: string,
   emptyDirectory: string
 ): string[] {
@@ -149,7 +149,7 @@ export function mirrorOptions(
     'lowSpeedTime=60'
   ]
   return [
-    ...urls.map(url => `url.${mirror}.insteadOf=${url}`),
+    `url.${mirror}.insteadOf=${url}`,
     ...http.map(setting => `http.${mirror}.${setting}`),
     'credential.helper=',
     'core.askPass=',
@@ -202,12 +202,14 @@ export async function createMirrorHome(
 }
 
 /**
- * The first key of the repository's own configuration that could change where
- * or how a mirror command connects.
+ * The first setting of the repository's own configuration that could change
+ * where or how a mirror command connects to fetch `url`. Without its
+ * subsection, which can be a URL that holds a credential.
  */
 export async function findConflictingConfig(
   git: IGitCommandManager,
-  directory: string
+  directory: string,
+  url: string
 ): Promise<string | undefined> {
   const repository = ['-C', directory]
   const settings = await readSettings(git, ['--local'], repository)
@@ -219,7 +221,13 @@ export async function findConflictingConfig(
       ...((await readSettings(git, ['--worktree'], repository)) ?? [])
     )
   }
-  return settings.find(isConflicting)?.key
+  // git fetches from the first of several URLs.
+  const urls = settings.filter(({key}) => key === 'remote.origin.url')
+  const conflict =
+    settings.find(isConflicting) ??
+    urls.find(({value}, index) => index > 0 || value !== url)
+  const names = conflict?.key.split('.')
+  return names && `${names[0]}.${names[names.length - 1]}`
 }
 
 async function readFile(file: string): Promise<string | undefined> {

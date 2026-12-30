@@ -4,6 +4,7 @@ import {checkoutState, fsck} from './checkout-state'
 import {IProject} from './fixture-repositories'
 import {World} from './test-harness'
 import {
+  afterCheckout,
   askedReplicas,
   comparable,
   describeOnLinux,
@@ -92,6 +93,72 @@ describeOnLinux('recovery', () => {
       'refs/tags/v1.0',
       'refs/tags/x/1'
     ])
+  })
+
+  it('keeps to the tags of its view when they change upstream', async () => {
+    const root = await world.repository(pytorch)
+    const pins = [{repository: pytorch, oid: commit}]
+    await root.setRef('refs/tags/x/goes', project.commit)
+    await root.setRef('refs/tags/x/moves', project.commit)
+    await world.publish(pins)
+    const run = async (): Promise<void> => {
+      await root.deleteRef('refs/tags/x/goes')
+      await root.setRef('refs/tags/x/moves', commit)
+      await world.publish(pins)
+    }
+    for (const replica of world.replicas) {
+      replica.fail({operation: 'discovery', times: 1, run})
+    }
+    await world.checkout({commit, fetchTags: true, submodules: false})
+    expect(telemetry(world).path.root).toBe('cache')
+    expect((await root.refs()).get('refs/tags/x/moves')).toBe(commit)
+    const {repositories} = await expectClean(world, world.workspace)
+    const refs = repositories['.'].refs.filter(ref => ref.includes('/tags/x/'))
+    expect(refs).toEqual([
+      `refs/tags/x/goes ${project.commit}`,
+      `refs/tags/x/moves ${project.commit}`
+    ])
+  })
+
+  it('goes on at a peer when a view ends at the read of .gitmodules', async () => {
+    const overrides = {
+      ...{commit, filter: undefined, sparseCheckoutConeMode: false},
+      sparseCheckout: ['/torch/deep/']
+    }
+    const [first, second] = await replicasFor(world, {
+      repository: pytorch,
+      oid: commit
+    })
+    first.fail({
+      ...{operation: 'fetch', repository: pytorch, after: 2},
+      status: 410
+    })
+    world.github.goOffline()
+    await world.checkout({...overrides, repositoryPath: directory('cached')})
+    const state = await expectClean(world, directory('cached'))
+    expect(state.files).not.toHaveProperty(['.gitmodules'])
+    expect(second.seen('fetch', pytorch)).toHaveLength(1)
+    expect(telemetry(world)).toMatchObject({
+      path: {root: 'cache', dependency: 'cache'},
+      fallbacks: {root: {}, dependency: {}}
+    })
+    expect(state).toEqual(comparable(await directState(world, overrides)))
+  })
+
+  it('fails when the checkout ends at another commit', async () => {
+    const {commit: other} = project
+    await world.checkout({commit: other, submodules: false})
+    afterCheckout(
+      path.join(world.workspace, '.git'),
+      `git update-ref --no-deref HEAD ${other}`
+    )
+    await expect(world.checkout({commit, submodules: false})).rejects.toThrow(
+      `HEAD is not ${commit}`
+    )
+    expect(telemetry(world)).toMatchObject({
+      outcome: 'failure',
+      fallbacks: {root: {wrong_output: 1}}
+    })
   })
 
   it('leaves nothing of failed attempts, and what is not its own', async () => {

@@ -105,7 +105,9 @@ export function comparable(
         ),
         shallow: repository.shallow.length ? ['(some)'] : [],
         config: repository.config.filter(
-          line => !(fetchDepth > 0 && line.startsWith('remote.origin.fetch='))
+          line =>
+            !line.startsWith('remote.origin.fetch=') ||
+            (fetchDepth === 0 && !repository.shallow.length)
         )
       }
     }
@@ -160,6 +162,14 @@ export async function expectSameAsDirect(
   const direct = await directState(world, overrides)
   expect(comparable(state, overrides)).toEqual(comparable(direct, overrides))
   return state
+}
+
+/** Lets git run a script at the end of every checkout in a repository. */
+export function afterCheckout(gitDirectory: string, script: string): void {
+  const hooks = path.join(gitDirectory, 'hooks')
+  fs.mkdirSync(hooks, {recursive: true})
+  const file = path.join(hooks, 'post-checkout')
+  fs.writeFileSync(file, `#!/bin/sh\n${script}\n`, {mode: 0o755})
 }
 
 export function filesUnder(directory: string): string[] {

@@ -101,7 +101,9 @@ describeOnLinux('isolation', () => {
       reset(world)
       await world.git(['config', key, value])
       await world.checkout({commit: i % 2 ? commit : main, submodules: false})
-      expect(world.log).toContain(key)
+      const [section] = key.split('.')
+      const [variable] = key.split('.').slice(-1)
+      expect(world.log).toContain(`of its own for ${section}.${variable}\n`)
       expect(telemetry(world)).toMatchObject({
         path: {root: 'direct'},
         fallbacks: {root: {conflicting_config: 1}}
@@ -113,7 +115,10 @@ describeOnLinux('isolation', () => {
     }
     reset(world)
     await world.checkout({commit, submodules: false})
-    expect(telemetry(world).path.root).toBe('cache')
+    expect(telemetry(world)).toMatchObject({
+      path: {root: 'none'},
+      fallbacks: {root: {}}
+    })
     expectIsolated(world, secrets)
     expect(fs.existsSync(inWorld('helper-was-asked'))).toBe(false)
   })

@@ -133,7 +133,31 @@ export class LookupFixture {
       replica.requests.length = 0
     }
     this.asked = []
+    fs.rmSync(this.ledger, {force: true})
     return byTurn
+  }
+
+  /**
+   * Puts the client's timeouts on the fake clock. What it returns makes a
+   * handler answer after so many milliseconds, unless the client gave up.
+   */
+  slowReplies(): (ms: number, handler: Handler) => Handler {
+    let due = Infinity
+    let giveUp = (): void => undefined
+    const setTimer = (callback: () => void, ms = 0): NodeJS.Timeout => {
+      due = this.clock.time + ms
+      giveUp = callback
+      return undefined as unknown as NodeJS.Timeout
+    }
+    jest
+      .spyOn(global, 'setTimeout')
+      .mockImplementation(setTimer as typeof setTimeout)
+    return (ms, handler) =>
+      (...exchange) => {
+        const answered = this.clock.time + ms < due
+        this.clock.time = answered ? this.clock.time + ms : due
+        answered ? handler(...exchange) : giveUp()
+      }
   }
 
   newClient(of = this.configured, ca = this.tls.ca): LookupClient {

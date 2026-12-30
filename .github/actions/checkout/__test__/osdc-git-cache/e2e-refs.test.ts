@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import {checkoutState} from './checkout-state'
 import {IProject} from './fixture-repositories'
+import {lines} from './fixture-tools'
 import {World} from './test-harness'
 import {
   describeOnLinux,
@@ -170,6 +171,34 @@ describeOnLinux('refs and modes', () => {
 const hour = 3600
 const now = (): number => Math.floor(Date.now() / 1000)
 
+const pull = 'refs/pull/1/merge'
+
+/** Makes replicas answer with a `main` seen `age` seconds ago. */
+function observe(age: number, refresh = 'transient'): void {
+  for (const replica of world.replicas) {
+    replica.fail({
+      operation: 'lookup',
+      reply: usual => ({
+        ...usual,
+        main: usual.main && {...usual.main, observedAt: now() - age, refresh}
+      })
+    })
+  }
+}
+
+function job(id: string, workflow: string, ref: string): Overrides['env'] {
+  const repository = id === 'job' ? executorch : pytorch
+  const isPull = ref.startsWith('refs/pull/')
+  return {
+    GITHUB_BASE_REF: isPull ? 'main' : '',
+    GITHUB_JOB: id,
+    GITHUB_REF: ref,
+    GITHUB_REPOSITORY: repository,
+    GITHUB_EVENT_NAME: isPull ? 'pull_request' : 'push',
+    GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/${workflow}@${ref}`
+  }
+}
+
 describeOnLinux('freshness of main', () => {
   let live: string
 
@@ -183,32 +212,6 @@ describeOnLinux('freshness of main', () => {
     fs.mkdirSync(world.workspace)
   })
   afterAll(async () => world.close())
-
-  /** Makes replicas answer with a `main` seen `age` seconds ago. */
-  function observe(age: number, refresh = 'transient'): void {
-    for (const replica of world.replicas) {
-      replica.fail({
-        operation: 'lookup',
-        reply: usual => ({
-          ...usual,
-          main: usual.main && {...usual.main, observedAt: now() - age, refresh}
-        })
-      })
-    }
-  }
-
-  function job(id: string, workflow: string, ref: string): Overrides['env'] {
-    const repository = id === 'job' ? executorch : pytorch
-    return {
-      GITHUB_JOB: id,
-      GITHUB_REF: ref,
-      GITHUB_REPOSITORY: repository,
-      GITHUB_EVENT_NAME: ref.startsWith('refs/pull/') ? 'pull_request' : 'push',
-      GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/${workflow}@${ref}`
-    }
-  }
-
-  const pull = 'refs/pull/1/merge'
 
   it.each([
     ['build', 'pull.yml', pull],
@@ -304,4 +307,45 @@ describeOnLinux('freshness of main', () => {
       askedReplicas(world).map(() => 'lookup')
     )
   }
+})
+
+describeOnLinux('comparisons with main', () => {
+  beforeEach(newWorld)
+  afterEach(async () => world.close())
+
+  it('have another merge base when main is older', async () => {
+    const root = await world.repository(pytorch)
+    const older = project.main
+    const live = await root.commit(
+      {'torch/merged.py': ''},
+      {parent: older, ref: 'refs/heads/next'}
+    )
+    const commit = await root.commit(
+      {'docs/a.md': ''},
+      {parent: live, ref: 'refs/pull/9/merge'}
+    )
+    /** What reuse-old-whl looks at. */
+    const compare = async (): Promise<string[]> => {
+      fs.rmSync(world.workspace, {recursive: true})
+      fs.mkdirSync(world.workspace)
+      await world.publish([{repository: pytorch, oid: commit}])
+      await world.checkout({
+        ...{commit, filter: undefined, submodules: false},
+        env: job('build', 'pull.yml', pull)
+      })
+      expect(telemetry(world).path.root).toBe('cache')
+      const base = await world.git(['merge-base', 'HEAD', 'origin/main'])
+      const range = [base.trim(), 'HEAD']
+      const files = await world.git(['diff', '--name-only', ...range])
+      return [base.trim(), ...lines(files)]
+    }
+    observe(hour)
+    expect(await compare()).toEqual([older, 'docs/a.md', 'torch/merged.py'])
+    expect(world.log).toContain('::warning::')
+
+    reset(world)
+    await root.setRef('refs/heads/main', live)
+    expect(await compare()).toEqual([live, 'docs/a.md'])
+    expect(world.log).not.toContain('::warning::')
+  })
 })

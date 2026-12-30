@@ -47,6 +47,19 @@ afterEach(() => jest.restoreAllMocks())
 
 afterAll(async () => fs.promises.rm(root, {recursive: true}))
 
+it.each([
+  [undefined, 'normal', 0],
+  ['', 'normal', 0],
+  ['direct', 'direct', 0],
+  ['mixed', 'mixed', 0],
+  ['Mixed', 'direct', 1],
+  ['off', 'direct', 1]
+])('parseControl(%j) is %s', (value, expected, warnings) => {
+  const warning = jest.spyOn(core, 'warning').mockImplementation()
+  expect(cache.parseControl(value)).toBe(expected)
+  expect(warning).toHaveBeenCalledTimes(warnings)
+})
+
 it('mirrorEnvironment keeps what is not about transport', () => {
   const kept = {
     PATH: '/bin',
@@ -142,12 +155,14 @@ describe('with real git', () => {
 
   it('findConflictingConfig leaves out the global configuration', async () => {
     await config('--file', global, 'http.proxy', 'x')
-    expect(await cache.findConflictingConfig(git, repository)).toBeUndefined()
+    expect(
+      await cache.findConflictingConfig(git, repository, url)
+    ).toBeUndefined()
   })
 
   it('findConflictingConfig refuses what git cannot read', async () => {
     fs.appendFileSync(path.join(repository, '.git', 'config'), '[broken')
-    expect(await cache.findConflictingConfig(git, repository)).toBe(
+    expect(await cache.findConflictingConfig(git, repository, url)).toBe(
       '(unreadable)'
     )
   })
@@ -167,6 +182,8 @@ describe('with real git', () => {
     [`url.${github}.insteadOf`, 'https://github.com/pytorch/', true],
     [`url.${github}.pushInsteadOf`, 'HTTPS://GITHUB.COM/a', true],
     ['url.https://proxy/.insteadOf', 'git@github.com:', true],
+    ['url.https://user:token@a.b/.insteadOf', 'git@github.com:', true],
+    ['http.https://user:token@a.b/.proxy', 'x', true],
     ['url.git@github.com:.pushInsteadOf', github, true],
     ['remote.origin.url', url, false],
     ['remote.origin.promisor', 'true', false],
@@ -195,23 +212,44 @@ describe('with real git', () => {
       `includeIf.gitdir:${repository}/.git.path`,
       included
     )
-    const listed = await config('--file', included, '--name-only', '--list')
-    expect(await cache.findConflictingConfig(git, repository)).toBe(
-      conflict ? listed.trim() : undefined
+    const name = key.replace(/\..*\./, '.').toLowerCase()
+    expect(await cache.findConflictingConfig(git, repository, url)).toBe(
+      conflict ? name : undefined
     )
+  })
+
+  const other = 'https://user:token@github.com/pytorch/pytorch'
+  it.each<[string, string[], string | undefined]>([
+    ['no URL', [], undefined],
+    ['the URL', [url], undefined],
+    ['another URL', [other], 'remote.url'],
+    ['another URL first', [other, url], 'remote.url'],
+    ['another URL last', [url, other], 'remote.url'],
+    ['the URL twice', [url, url], 'remote.url']
+  ])('findConflictingConfig with %s in origin', async (_, urls, expected) => {
+    const file = path.join(repository, '.git', 'config')
+    for (const value of urls) {
+      await config('--file', file, '--add', 'remote.origin.url', value)
+    }
+    const key = await cache.findConflictingConfig(git, repository, url)
+    expect(key).toBe(expected)
   })
 
   it('findConflictingConfig reads the worktree configuration', async () => {
     const inRepository = async (...args: string[]): Promise<string> =>
       config('--file', path.join(repository, '.git', args[0]), ...args.slice(1))
     await inRepository('config.worktree', 'http.proxy', 'x')
-    expect(await cache.findConflictingConfig(git, repository)).toBeUndefined()
+    expect(
+      await cache.findConflictingConfig(git, repository, url)
+    ).toBeUndefined()
     await inRepository('config', 'extensions.worktreeConfig', 'true')
-    expect(await cache.findConflictingConfig(git, repository)).toBe(
+    expect(await cache.findConflictingConfig(git, repository, url)).toBe(
       'http.proxy'
     )
     fs.unlinkSync(path.join(repository, '.git', 'config.worktree'))
-    expect(await cache.findConflictingConfig(git, repository)).toBeUndefined()
+    expect(
+      await cache.findConflictingConfig(git, repository, url)
+    ).toBeUndefined()
   })
 
   describe('a mirror command', () => {
@@ -257,7 +295,7 @@ describe('with real git', () => {
       }
       caPath = path.join(newDirectory(), 'ca.pem')
       fs.writeFileSync(caPath, tls.ca)
-      options = cache.mirrorOptions(hit, [url], caPath, newDirectory())
+      options = cache.mirrorOptions(hit, url, caPath, newDirectory())
     })
 
     afterEach(async () => new Promise(resolve => server.close(resolve)))
@@ -334,7 +372,7 @@ describe('with real git', () => {
       await config('--file', local, 'core.askPass', 'echo')
       await expect(
         mirrorGit([
-          ...cache.mirrorOptions(refused, [url], caPath, newDirectory()),
+          ...cache.mirrorOptions(refused, url, caPath, newDirectory()),
           'ls-remote',
           url
         ])

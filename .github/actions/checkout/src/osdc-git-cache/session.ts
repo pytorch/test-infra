@@ -26,16 +26,10 @@ import {
   removeLeftovers,
   resolve
 } from './snapshot'
-import {IOrigin, Sources, WrongOutputError} from './sources'
+import {IOrigin, Sources, UndoError, WrongOutputError} from './sources'
 import {SubmoduleWalk} from './submodules'
 import {Telemetry} from './telemetry'
-import {
-  Control,
-  FallbackReason,
-  IHit,
-  IMainObservation,
-  findRepository
-} from './types'
+import {Control, IHit, IMainObservation, findRepository} from './types'
 
 type FetchOptions = Parameters<IGitCommandManager['fetch']>[1]
 
@@ -97,13 +91,11 @@ export class GitCacheSession
   async checkout(ref: string, startPoint: string): Promise<void> {
     await this.writeFiles(async hit => {
       await this.git.checkout(ref, startPoint)
-      if (hit) {
-        await this.expect('HEAD', hit.oid)
+      if (!this.isRootDirect) {
+        await this.expect('HEAD', this.root.oid)
       }
       if (hit && this.settings.submodules) {
-        // git submodule reads it even when a sparse checkout leaves it out.
-        const modules = ['cat-file', '-s', 'HEAD:.gitmodules']
-        await this.git.execGit(modules, true, true)
+        await this.readModules()
       }
     })
   }
@@ -140,7 +132,7 @@ export class GitCacheSession
     }
   }
 
-  /** Whether the cache served the fetch. Never fails. */
+  /** Whether the cache served the fetch. Fails only with an UndoError. */
   private async fetchCached(
     refSpecs: string[],
     options: FetchOptions
@@ -156,7 +148,7 @@ export class GitCacheSession
         sources.fallBack(root, 'unsupported')
         return false
       }
-      const key = await findConflictingConfig(git, this.directory)
+      const key = await findConflictingConfig(git, this.directory, root.url)
       if (key) {
         core.info(`The repository has a setting of its own for ${key}`)
         sources.fallBack(root, 'conflicting_config')
@@ -194,6 +186,9 @@ export class GitCacheSession
       }
       return isDone
     } catch (error) {
+      if (error instanceof UndoError) {
+        throw error
+      }
       core.info(`The Git object cache failed: ${(error as Error).stack}`)
       return false
     }
@@ -204,16 +199,27 @@ export class GitCacheSession
     action: (hit?: IHit) => Promise<void>
   ): Promise<void> {
     await this.timed('checkout', async () => {
-      if (this.before) {
+      // A sparse checkout must not read the files that it leaves out.
+      if (this.before && !this.settings.sparseCheckout) {
         await this.orUnchanged(async () =>
           this.read(async () =>
             this.sources.completeCommit(this.directory, this.root.oid)
           )
         )
-        this.before = undefined
       }
+      this.before = undefined
       await this.read(action)
     })
+  }
+
+  /** git submodule reads .gitmodules even when a sparse checkout leaves it out. */
+  private async readModules(): Promise<void> {
+    const list = ['ls-tree', 'HEAD', '--', '.gitmodules']
+    const entry = await local(this.git, list)
+    const [, oid] = / blob ([0-9a-f]{40})\t/.exec(entry) ?? []
+    if (oid) {
+      await this.git.execGit(['cat-file', '-s', oid], false, true)
+    }
   }
 
   /** Runs commands that can read missing objects from the root's origin. */
@@ -243,7 +249,7 @@ export class GitCacheSession
     const {control, directory, git, root, sources} = this
     const {lookups} = sources
     const isActive = ['config', '--get-all', 'submodule.active']
-    let reason: FallbackReason = 'miss'
+    let reason = root.reason ?? 'miss'
     try {
       if (control === 'direct') {
         reason = 'control'
@@ -253,7 +259,9 @@ export class GitCacheSession
         if (!this.isRootLookedUp) {
           const oid = await headOf(git, directory)
           const {repoId} = root
-          await lookups.find({repoId, oid, profile: 'pin', wait: false})
+          const request = {repoId, oid, profile: 'pin', wait: false} as const
+          const found = oid ? await lookups.find(request) : undefined
+          reason = found && !found.hit ? found.reason : 'miss'
         }
         if (lookups.dependencies.size > 0) {
           return true
