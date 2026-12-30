@@ -28,13 +28,6 @@
       "rocm"
     ]
   ],
-  "test_aot_compile_with_user_stream (__main__.TestAOTCompile)": [
-    "208991",
-    "https://github.com/pytorch/pytorch/issues/208991",
-    [
-      "rocm"
-    ]
-  ],
   "test_aoti_debug_printer_codegen_cuda (__main__.AOTInductorTestDualWrapper)": [
     "189322",
     "https://github.com/pytorch/pytorch/issues/189322",
