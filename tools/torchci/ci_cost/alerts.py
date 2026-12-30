@@ -337,6 +337,44 @@ def _stats_problem(stats: Any) -> Optional[str]:
     return f"has {', '.join(bad)} of the wrong type" if bad else None
 
 
+def _bucket_problem(used: float, stats: Dict[str, Any]) -> Optional[str]:
+    """Why a bucket's numbers in D's data aren't the ones behind the rule
+    query's (A) growth used: an alerted bucket (a growth) has every number and
+    its lines; one not alerted reads 0 and has no lines."""
+    num = {k: _number(stats[k]) for k in STATS if k != "floor"}
+    g = num["growth_used"]
+    # D rounds to 4 decimals; A keeps full precision.
+    if g is None or abs(g - used) > 5e-5 + 1e-9:
+        return f"has growth_used {stats['growth_used']!r}, the rule query (A) {used!r}"
+    if stats["growth_pct"] is None:
+        if used != 0:
+            return f"reads not alerted, but the rule query (A) has {used!r}"
+        set_ = [
+            k
+            for k in ("allowance", "floor", "open_above", "close_below")
+            if stats[k] is not None
+        ]
+        return f"reads not alerted, but has {', '.join(set_)}" if set_ else None
+    lacking = [k for k in STATS if stats[k] is None]
+    if lacking:
+        return f"is alerted, but lacks {', '.join(lacking)}"
+    base, allowance, cur = num["baseline"], num["allowance"], num["current"]
+    assert base is not None and allowance is not None and cur is not None
+    if allowance <= 0:
+        return f"has allowance {stats['allowance']!r}"
+    lines = (
+        ("open_above", base + rules.OPEN_ABOVE * allowance),
+        ("close_below", base + rules.CLOSE_BELOW * allowance),
+        ("growth_used", (cur - base) / allowance),
+    )
+    for k, want in lines:
+        got = num[k]
+        # Each number is rounded to 4 decimals: allow for that, and no more.
+        if got is None or abs(got - want) > 1e-3 * (1 + abs(want)):
+            return f"has {k} {stats[k]!r}, not {want:.4f} from its other numbers"
+    return None
+
+
 def reading_problem(
     owner: str, rows: Sequence[Dict[str, Any]], details: Sequence[Dict[str, Any]]
 ) -> Optional[str]:
@@ -382,7 +420,10 @@ def reading_problem(
     except ValueError as e:
         return f"the detail query's (D) data isn't JSON ({e})"
     for b in settings.ELASTIC:
-        problem = _stats_problem(data.get(b) if isinstance(data, dict) else None)
+        stats = data.get(b) if isinstance(data, dict) else None
+        a = _number(used[b])
+        assert a is not None  # checked against D above
+        problem = _stats_problem(stats) or _bucket_problem(a, stats)
         if problem:
             return f"the detail query's (D) data for {b} {problem}"
     return None

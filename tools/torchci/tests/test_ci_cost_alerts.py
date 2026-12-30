@@ -1850,6 +1850,66 @@ class TestReader(Run):
                 "the detail query's (D) data for elastic_cpu has current of the wrong"
                 " type",
             ),
+            "data reading not alerted while A alerts": (
+                {
+                    "D": with_data(
+                        elastic_cpu={
+                            **data["elastic_cpu"],
+                            **dict.fromkeys(
+                                (
+                                    "growth_pct",
+                                    "allowance",
+                                    "floor",
+                                    "open_above",
+                                    "close_below",
+                                )
+                            ),
+                        }
+                    )
+                },
+                "the detail query's (D) data for elastic_cpu reads not alerted, but"
+                " the rule query (A) has 0.5",
+            ),
+            "an alerted bucket without a line": (
+                {
+                    "D": with_data(
+                        elastic_gpu={**data["elastic_gpu"], "open_above": None}
+                    )
+                },
+                "the detail query's (D) data for elastic_gpu is alerted, but lacks"
+                " open_above",
+            ),
+            "data's growth used not A's": (
+                {
+                    "D": with_data(
+                        elastic_cpu={**data["elastic_cpu"], "growth_used": 0.6}
+                    )
+                },
+                "the detail query's (D) data for elastic_cpu has growth_used 0.6, the"
+                " rule query (A) 0.5",
+            ),
+            "a line not from the baseline and allowance": (
+                {
+                    "D": with_data(
+                        elastic_cpu={
+                            **data["elastic_cpu"],
+                            "open_above": data["elastic_cpu"]["open_above"] + 1,
+                        }
+                    )
+                },
+                "the detail query's (D) data for elastic_cpu has open_above",
+            ),
+            "current not behind the growth used": (
+                {
+                    "D": with_data(
+                        elastic_cpu={
+                            **data["elastic_cpu"],
+                            "current": data["elastic_cpu"]["current"] + 1,
+                        }
+                    )
+                },
+                "the detail query's (D) data for elastic_cpu has growth_used 0.5, not",
+            ),
         }
         for name, (answers, want) in cases.items():
             with self.subTest(name):
@@ -1859,6 +1919,17 @@ class TestReader(Run):
                     self.assertTrue(err.startswith("error: inductor: "), err)
                     self.assertIn("so nothing is planned", err)
         self.assertEqual(self.writes(), [])
+        # A bucket not alerted that still has lines is refused.
+        a, d = self.answers((0.5, None))
+        text = json.loads(d[0]["data"])
+        text["elastic_gpu"]["allowance"] = 1.0
+        self.assertEqual(
+            alerts.reading_problem(
+                "inductor", a, [{**r, "data": json.dumps(text)} for r in d]
+            ),
+            "the detail query's (D) data for elastic_gpu reads not alerted, but has"
+            " allowance",
+        )
         # D failing alone is refused too.
         self.ch.answers = {}
         self.ch.query = self.fail_detail(self.ch.query)  # type: ignore[method-assign]
