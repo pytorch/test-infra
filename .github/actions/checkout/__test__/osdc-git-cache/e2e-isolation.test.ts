@@ -188,6 +188,26 @@ describeOnLinux('isolation', () => {
     expect(askedReplicas(world)).toEqual([])
   })
 
+  it.each(['first', 'last'])(
+    'trusts replicas while their CA is the %s of two',
+    async place => {
+      const file = path.join(world.mount, 'ca.pem')
+      const both = [
+        fs.readFileSync(file, 'utf8'),
+        fs.readFileSync(inWorld('github-ca.pem'), 'utf8')
+      ]
+      const order = place === 'first' ? both : both.reverse()
+      fs.writeFileSync(file, order.join('\n'))
+      world.github.goOffline()
+      await world.checkout({commit: project.commit})
+      expect(telemetry(world)).toMatchObject({
+        path: {root: 'cache', dependency: 'cache'},
+        lookups: {failed: 0}
+      })
+      expect(world.github.connections).toEqual([])
+    }
+  )
+
   it('goes to GitHub with a warning for an unknown control', async () => {
     await world.checkout({
       ...{commit: project.commit, submodules: false},
