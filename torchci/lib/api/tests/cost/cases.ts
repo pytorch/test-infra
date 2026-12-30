@@ -87,7 +87,7 @@ function bounds(side: CasesSide, today: Day): [Day, Day] {
 // The machine's environments (or the one asked for, if it is the
 // machine's) that ran the file on the covered days, by test_cost, largest
 // first, with the file's distinct tests in the catalog: the gate's signal,
-// two small reads.
+// two small reads. ms only orders the lanes: occupancy, whatever the split.
 export function casesGateQuery(): string {
   const days = `(day >= {a_from: Date} AND day < {a_end: Date}
       OR day >= {b_from: Date} AND day < {b_end: Date})`;

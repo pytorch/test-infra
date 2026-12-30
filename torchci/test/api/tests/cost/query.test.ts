@@ -172,7 +172,7 @@ describe("each day as last computed", () => {
       "max(computed_at) OVER (PARTITION BY day)"
     );
     for (const sql of [
-      ...TREND_ROLLUPS.map(trendQuery),
+      ...TREND_ROLLUPS.map((r) => trendQuery(r)),
       trendDailyQuery(),
       scopeQuery("sides", [], "o"),
       scopeQuery("days", decodeTrail("m:NVIDIA%20L4"), "o"),
@@ -238,7 +238,7 @@ describe("the triggers", () => {
     // The part of pushes to main, beside the whole, for cost per commit.
     const part =
       "sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms";
-    for (const sql of TREND_ROLLUPS.map(trendQuery)) {
+    for (const sql of TREND_ROLLUPS.map((r) => trendQuery(r))) {
       expect(sql).toContain("sum(occupancy_runner_milliseconds) AS ms");
       expect(sql).toContain(part);
       expect(sql).toContain("AS main_runner_hours");
@@ -250,7 +250,7 @@ describe("the triggers", () => {
     const prPart =
       "sumIf(occupancy_runner_milliseconds, trigger IN ('pull_request', 'ciflow')) AS pr_ms";
     for (const sql of [
-      ...TREND_ROLLUPS.map(trendQuery),
+      ...TREND_ROLLUPS.map((r) => trendQuery(r)),
       READERS["scope root"],
       READERS["series lanes"],
     ]) {

@@ -394,7 +394,7 @@ the rollup holds 90+ days.
 ## Active PRs and PR-triggered hours
 
 Cost per active PR divides the runner-hours of triggers `pull_request` and `ciflow`
-(`PR_MS`, `PR_TRIGGERS`) by each day's active pull requests (`activePrsQuery` in `activePrs.ts`), read from
+(`prMs`, `PR_TRIGGERS`) by each day's active pull requests (`activePrsQuery` in `activePrs.ts`), read from
 `default.workflow_run` as its own query beside the others of `/trend`, `/scope` and
 `/series`, so an answer waits for the slowest query, not their sum. Measured 2026-12-08
 on production ClickHouse 26.6.1 through the read-only database user (the old analyzer),
@@ -475,3 +475,28 @@ missing value is false without error, inside `IN` too (`trigger IN ('pull_reques
 'ciflow')` returns 0 rows, checked on the 2-value `Enum8('push:main' = 1, 'other' = 2)`
 and on a 3-value one without `'ciflow'`): before the table holds them, the PR hours read
 0 and every day is in `pr_unclassified`, as it should be until the days are recomputed.
+
+## Attribution (occupancy or test ratio)
+
+`attribution=test_ratio` swaps `occupancy_runner_milliseconds` for
+`test_ratio_runner_milliseconds` (`ATTRIBUTION_MS` in `query.ts`) wherever a job's time
+is split among its files; both columns sum to the job's wall time (000004). Measured
+2026-12-28 on production ClickHouse through the read-only user, pytorch/pytorch, each
+day's latest computation, the 28 days before 2026-12-28 (2.02 M rows) unless named:
+
+| Check                                                                                           | Result                                                                        |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Sums by (day, labels, workflow, trigger): occupancy against test ratio                          | 0 of 5,726 groups off by more than a ms a row (max 68 ms); 974,889.257 h both |
+| Rows without reports (`test_file = ''`): the two columns                                        | equal on all 3,401 rows                                                       |
+| Sums by (day, labels, workflow, trigger, environment)                                           | 20 of 9,617 groups off, 0.03 h in all                                         |
+| Week label machines (`argMax` by each column), 63 days                                          | 0 of 399 week-labels pick another machine                                     |
+| Rows below their held time: occupancy / test ratio                                              | 0 / 440,226 of 2.02 M                                                         |
+| `setup_idle`: per row from occupancy / whole-job test ratio less held / per row from test ratio | 266,818.19 / 266,818.19 / 276,648.33 h                                        |
+| Per file, the hours the split moves                                                             | 38,133 of 869,330 h (4.4%), 1,435 files                                       |
+
+So whole-job sums (the trend's daily totals, the banner's segments) read occupancy
+whatever is asked, and so do the label machines, a pick the split moved on no
+week-label; the banner's `setup_idle` must, since only occupancy keeps every row at or
+above its held time. Machine-level sums follow the attribution (the 20 groups above). The swap reads one UInt64 column for another: EXPLAIN ESTIMATE of
+the trend's cells over 2026 gives 9 parts, 5.32 M rows, 652 marks for both; four
+alternating runs took 0.22–0.34 s (occupancy) and 0.22–0.44 s (test ratio), noise.

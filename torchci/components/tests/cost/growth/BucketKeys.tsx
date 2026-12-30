@@ -274,7 +274,10 @@ function MarksKey({ window }: { window: number }) {
       />,
       "open line",
     ],
-    [<circle key="a" cx={11} cy={6} r={4.5} fill={red} />, "above open line"],
+    [
+      <circle key="a" cx={11} cy={6} r={4.5} fill={red} />,
+      "exceeds projected growth",
+    ],
   ];
   return (
     <Box

@@ -416,6 +416,7 @@ describe("getCostScope", () => {
       by: "m" as const,
       workflow: ["pull", "trunk"],
       piece: "week" as const,
+      attribution: "occupancy" as const,
     };
     const answer = await getCostScope(params);
     expect(query.mock.calls.map((c) => c[2])).toEqual([
@@ -519,6 +520,7 @@ describe("getCostScope", () => {
       trail: [],
       by: "o",
       piece: "week",
+      attribution: "occupancy",
     });
     await Promise.resolve();
     // by=o asks no children's details: the cells, the days, the active PRs.
@@ -558,6 +560,7 @@ describe("getCostScope", () => {
       by: "o" as const,
       workflow: [],
       piece: "day" as const,
+      attribution: "occupancy" as const,
     };
     const answer = await getCostScope(params);
     expect(query.mock.calls[0][0]).toBe(scopeQuery("sides", [], "o", "day"));

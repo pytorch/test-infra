@@ -116,8 +116,9 @@ interface Drag {
 // its open line dashed in the bucket's color and red markers where the
 // value is above it. Direct labels name the lines at their ends, and with
 // one bucket drawn its open line and baseline too. Days before the owner's
-// first day with data are hatched. Under the plot the "would have opened"
-// strip, one row per bucket, an alert history sharing the plot's days.
+// first day with data are hatched. Under the plot the "exceeds projected
+// growth" strip, one row per bucket, an alert history sharing the plot's
+// days.
 //
 // The baseline range is a band as the Trends chart draws its A and B
 // (TrendBars): tinted behind the lines, its tab in a lane above the plot,
@@ -918,27 +919,17 @@ export default function GrowthChart({
     );
   }
 
-  // The strip: one row per bucket drawn, a cell per day shown.
+  // The strip: one row per bucket drawn, a cell per day shown. Its title
+  // and subtitle are one line of text, so the subtitle follows the title
+  // wherever the font ends it.
   o.push(
-    <text
-      key="stitle"
-      x={M.l}
-      y={stripTop - 9}
-      fontSize={11}
-      fontWeight={600}
-      letterSpacing="0.06em"
-      fill={ink.text2}
-    >
-      WOULD HAVE OPENED
-    </text>,
-    <text
-      key="ssub"
-      x={M.l + 136}
-      y={stripTop - 9}
-      fontSize={11}
-      fill={ink.text3}
-    >
-      {window}d value above its open line · shown range
+    <text key="stitle" x={M.l} y={stripTop - 9} fontSize={11}>
+      <tspan fontWeight={600} letterSpacing="0.06em" fill={ink.text2}>
+        EXCEEDS PROJECTED GROWTH
+      </tspan>
+      <tspan dx={12} fill={ink.text3}>
+        {window}d value above its open line · shown range
+      </tspan>
     </text>
   );
   const gap = step >= 6 ? 2 : step >= 3 ? 1 : 0.4;

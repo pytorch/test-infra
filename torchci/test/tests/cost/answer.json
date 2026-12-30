@@ -1,6 +1,7 @@
 {
   "repo": "pytorch/pytorch",
   "window": "7d",
+  "attribution": "occupancy",
   "days": 7,
   "start": "2026-10-29T00:00:00.000Z",
   "end": "2026-11-05T00:00:00.000Z",

@@ -40,6 +40,7 @@ describe("cost page URL", () => {
       organization: "pytorch",
       repo: "pytorch",
     });
+    expect(query.attribution).toBe("occupancy");
     expect(query.trends).toEqual({
       rollup: "day",
       show: null,
@@ -191,8 +192,17 @@ describe("cost page URL", () => {
     expect(written(resolveCostQuery({ per: "day" }))).toEqual({});
   });
 
+  test("the attribution round-trips, left off at occupancy", () => {
+    const ratio = resolveCostQuery({ attribution: "test_ratio" });
+    expect(ratio.attribution).toBe("test_ratio");
+    expect(written(ratio)).toEqual({ attribution: "test_ratio" });
+    expect(roundTrip(ratio)).toEqual(ratio);
+    expect(written(resolveCostQuery({ attribution: "occupancy" }))).toEqual({});
+  });
+
   test("bad values fall back to the defaults", () => {
     const query = resolveCostQuery({
+      attribution: "ratio",
       rollup: "year",
       show: "500",
       cmp: "yoy",
@@ -356,6 +366,29 @@ describe("useCostUrl", () => {
       trail: "o:inductor",
       cmp: "7v7",
       sort: "b",
+    });
+  });
+
+  test("an attribution pushes a history entry, and back to occupancy leaves the URL", async () => {
+    const { router } = stubRouter({ cmp: "7v7" });
+    router.push.mockResolvedValue(true);
+    const write = costUrlWriter(router as unknown as CostRouter);
+    write({ attribution: "test_ratio" }, "push");
+    await tick();
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(lastQuery(router.push)).toEqual({
+      organization: "pytorch",
+      repo: "pytorch",
+      cmp: "7v7",
+      attribution: "test_ratio",
+    });
+    router.query = lastQuery(router.push) as typeof router.query;
+    write({ attribution: "occupancy" }, "push");
+    await tick();
+    expect(lastQuery(router.push)).toEqual({
+      organization: "pytorch",
+      repo: "pytorch",
+      cmp: "7v7",
     });
   });
 

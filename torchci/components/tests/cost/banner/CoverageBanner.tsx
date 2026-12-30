@@ -10,6 +10,8 @@ import {
 import { alpha } from "@mui/material/styles";
 import LoadError from "components/tests/LoadError";
 import {
+  answerAttribution,
+  type Attribution,
   type CostCoverage,
   type CostCoverageJobs,
   costCoverageJobsUrl,
@@ -94,15 +96,23 @@ function measuredWidth(text: string, fontFamily: string): number {
   return Math.ceil(measureCtx.measureText(text).width) + 1;
 }
 
-// The answer this banner can slice B from: the right repository and scope,
-// covering every day it needs; a kept answer still serves while it covers.
+// The answer this banner can slice B from: the right repository, scope and
+// attribution, covering every day it needs; a kept answer still serves while
+// it covers.
 function covering(
   data: CostCoverage | undefined,
   repo: string | undefined,
   workflows: readonly string[],
+  attribution: Attribution,
   range: DayRange | null
 ): CostCoverage | undefined {
-  if (data === undefined || range === null || data.repo !== repo) return;
+  if (
+    data === undefined ||
+    range === null ||
+    data.repo !== repo ||
+    answerAttribution(data) !== attribution
+  )
+    return;
   const asked = [...workflows].sort().join(",");
   if ([...data.workflows].sort().join(",") !== asked) return;
   return within(range, { from: data.from, to: data.to }) ? data : undefined;
@@ -133,6 +143,7 @@ interface BannerData {
 export function useCoverageBanner({
   repo,
   workflows,
+  attribution,
   b,
   shown,
   end,
@@ -143,7 +154,7 @@ export function useCoverageBanner({
   const hull = range === null ? null : coverageHull(shown, range);
   const coverageUrl = useSettled(
     repo !== undefined && hull !== null
-      ? costCoverageUrl(repo, workflows, hull)
+      ? costCoverageUrl(repo, workflows, hull, attribution)
       : null,
     400,
     String
@@ -159,7 +170,13 @@ export function useCoverageBanner({
     keepPreviousData: true,
   });
   const settledRange = useSettled(range, 800);
-  const settledTests = covering(tests.data, repo, workflows, settledRange);
+  const settledTests = covering(
+    tests.data,
+    repo,
+    workflows,
+    attribution,
+    settledRange
+  );
   const settledNeed =
     settledTests && settledRange ? testDays(settledTests, settledRange) : null;
   const exactUrl =
@@ -173,7 +190,7 @@ export function useCoverageBanner({
     keepPreviousData: true,
   });
 
-  const data = covering(tests.data, repo, workflows, range);
+  const data = covering(tests.data, repo, workflows, attribution, range);
   const need = data && range ? testDays(data, range) : null;
   const source = need !== null && end !== null ? jobsSource(need, end) : null;
   const res = source === "exact" ? exactJobs : windowJobs;
@@ -585,12 +602,21 @@ export function CoverageStripView({
 // In $ with rates-file totals the strip's whole is the AWS bill.
 export default function CoverageBanner(props: CoverageBannerProps) {
   const data = useCoverageBanner(props);
-  // The last strip drawn, kept while a new B's test answer loads, and the
-  // grey share the job hours took in it, kept while they load.
-  const last = useRef<CoverageStrip | null>(null);
+  // The last strip drawn, kept while a new B's test answer loads (never
+  // across a split change), and the grey share the job hours took in it,
+  // kept while they load.
+  const last = useRef<{
+    strip: CoverageStrip;
+    attribution: Attribution;
+  } | null>(null);
   const grey = useRef<number | null>(null);
-  if (data.strip !== null) last.current = data.strip;
-  const strip = data.strip ?? last.current;
+  if (data.strip !== null)
+    last.current = { strip: data.strip, attribution: props.attribution };
+  const strip =
+    data.strip ??
+    (last.current?.attribution === props.attribution
+      ? last.current.strip
+      : null);
   const lastGrey = data.strip === null ? null : greyShare(data.strip);
   if (lastGrey !== null) grey.current = lastGrey;
   const warning = data.strip === null ? null : clampWarning(data.strip);

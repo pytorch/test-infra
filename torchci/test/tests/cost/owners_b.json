@@ -1,6 +1,7 @@
 {
  "repo": "pytorch/pytorch",
  "workflows": [],
+ "attribution": "occupancy",
  "from": "2026-11-11",
  "to": "2026-11-17",
  "piece": "day",

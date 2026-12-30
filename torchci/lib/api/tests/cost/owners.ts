@@ -1,7 +1,13 @@
 import { queryClickhouse } from "lib/api/tests/clickhouse";
-import type { CostOwners, Day } from "lib/api/tests/cost/contracts";
+import {
+  type Attribution,
+  type CostOwners,
+  type Day,
+  DEFAULT_ATTRIBUTION,
+} from "lib/api/tests/cost/contracts";
 import type { CostOwnersParams } from "lib/api/tests/cost/parameters";
 import {
+  ATTRIBUTION_MS,
   ENV_MACHINES,
   FILLING_HOURS,
   IN_SCOPE,
@@ -29,7 +35,10 @@ import { CI_DATABASE } from "lib/api/tests/database";
 // scopeQuery sums, so the joins read a row per group; with byDay, one row per
 // day too (day_utc), for prices that change on any day. Not rounded: the
 // answer rounds its cells only.
-export function ownersQuery(byDay: boolean): string {
+export function ownersQuery(
+  byDay: boolean,
+  attribution: Attribution = DEFAULT_ATTRIBUTION
+): string {
   const day = byDay ? "day AS day_date, " : "";
   const dayKey = byDay ? "day_date, " : "";
   const dayOf = (alias: string) =>
@@ -41,7 +50,7 @@ WITH
   cells AS (
     SELECT ${day}toMonday(day) AS week, test_file, environments_id,
       arrayStringConcat(runner_labels, ',') AS label, ${WORKFLOW} AS workflow,
-      sum(occupancy_runner_milliseconds) AS ms
+      sum(${ATTRIBUTION_MS[attribution]}) AS ms
     FROM ${TEST_COST}
     WHERE repo = {repo: String}
       AND ${DAYS.days}
@@ -162,7 +171,7 @@ export async function getCostOwners(
     MachineRow[]
   ] = await Promise.all([
     queryClickhouse(
-      ownersQuery(byDay),
+      ownersQuery(byDay, params.attribution),
       { ...bound, workflows },
       "tests_cost_owners"
     ),
@@ -174,6 +183,7 @@ export async function getCostOwners(
   return {
     repo: params.repo,
     workflows,
+    attribution: params.attribution,
     from: params.from,
     to: params.to,
     piece: params.piece ?? null,
@@ -183,7 +193,7 @@ export async function getCostOwners(
     machines: costMachines(withFile, machines),
     unprobed_labels: unprobedLabels(withFile),
     cells: compact.cells,
-    method: METHOD,
+    method: METHOD[params.attribution],
     query_duration_ms: Math.round(performance.now() - started),
   };
 }

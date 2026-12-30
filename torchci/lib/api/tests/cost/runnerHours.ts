@@ -1,4 +1,5 @@
 import { queryClickhouse } from "lib/api/tests/clickhouse";
+import type { Attribution } from "lib/api/tests/cost/contracts";
 import {
   type CostParams,
   SIGNALS,
@@ -21,8 +22,13 @@ import { COST_WINDOW_DAYS } from "lib/api/tests/cost/windows";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export const METHOD =
-  "Test-job wall time, split among test files by occupancy, then evenly among each file's owners. Builds and other jobs are excluded. Machines come from test reports, or are estimated from runner labels for jobs without them.";
+// How the runner-hours were split, in words, by attribution.
+export const METHOD: Record<Attribution, string> = {
+  occupancy:
+    "Test-job wall time, split among test files by occupancy, then evenly among each file's owners. Builds and other jobs are excluded. Machines come from test reports, or are estimated from runner labels for jobs without them.",
+  test_ratio:
+    "Test-job wall time, split among test files by their share of its test time (executed and skipped), then evenly among each file's owners. Builds and other jobs are excluded. Machines come from test reports, or are estimated from runner labels for jobs without them.",
+};
 
 export interface RunnerHoursQueryRow {
   owner: string;
@@ -296,7 +302,11 @@ export async function getRunnerHours(
     SignalRow[],
     CoverageRow[]
   ] = await Promise.all([
-    queryClickhouse(runnerHoursQuery(), queryParams, "tests_cost_runner_hours"),
+    queryClickhouse(
+      runnerHoursQuery(params.attribution),
+      queryParams,
+      "tests_cost_runner_hours"
+    ),
     queryClickhouse(machinesQuery(), {}, "tests_cost_machines"),
     queryClickhouse(
       timeToSignalQuery(),
@@ -309,6 +319,7 @@ export async function getRunnerHours(
   return {
     repo: params.repo,
     window: params.window,
+    attribution: params.attribution,
     days: covered.days,
     start: covered.start,
     end: bounds.end,
@@ -321,7 +332,7 @@ export async function getRunnerHours(
       ...p,
       workflows: [...p.workflows],
     })),
-    method: METHOD,
+    method: METHOD[params.attribution],
     query_duration_ms: Math.round(performance.now() - started),
   };
 }

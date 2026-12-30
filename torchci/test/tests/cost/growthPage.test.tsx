@@ -1,13 +1,23 @@
 // The Growth tab's page (pages/tests/[organization]/[repo]/cost/growth.tsx)
 // with a stub router and trend hook on growth_trend.json, today 2026-12-22:
 // only an answer for the request made now is drawn with the URL's choices;
-// a kept one stays drawn with its own, through a failure too, and takes no
-// input; and the editor's Year to date stretches the request to January 1.
+// a kept one of the same split stays drawn with its own, through a failure
+// too, and takes no input; the editor's Year to date stretches the request
+// to January 1; and the row's Split by asks the trend in its attribution,
+// test ratio unless the URL says occupancy, never drawing the last split's
+// answer, and closes an open editor.
 
+import { TextField } from "@mui/material";
+import AttributionSelect from "components/tests/cost/AttributionSelect";
 import BaselineEditor from "components/tests/cost/growth/BaselineEditor";
+import BucketKeys from "components/tests/cost/growth/BucketKeys";
 import GrowthPanel from "components/tests/cost/growth/GrowthPanel";
 import GrowthReadout from "components/tests/cost/growth/GrowthReadout";
-import { addDays, type Day } from "lib/api/tests/cost/contracts";
+import {
+  addDays,
+  type Attribution,
+  type Day,
+} from "lib/api/tests/cost/contracts";
 import { type CostTrend, CostTrendSchema } from "lib/api/tests/cost/types";
 import Page from "pages/tests/[organization]/[repo]/cost/growth";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -65,7 +75,8 @@ jest.mock("components/tests/cost/CostTabs", () => mockStub("CostTabs"));
 jest.mock("components/tests/LoadError", () => mockStub("LoadError"));
 jest.mock("components/tests/HubTabs", () => mockFrame());
 jest.mock("components/tests/PageColumn", () => mockFrame());
-// As growthPanel.test.tsx: MUI's Slider, Popover and Select stubbed.
+// As growthPanel.test.tsx: MUI's Slider, Popover and Select stubbed; and
+// the Split by menu, whose popover wants a window.
 jest.mock("@mui/material", () => {
   const actual = jest.requireActual("@mui/material");
   const Slider = () => null;
@@ -77,7 +88,8 @@ jest.mock("@mui/material", () => {
     open: boolean;
     children: React.ReactNode;
   }) => (open ? <div data-popover>{children}</div> : null);
-  return { ...actual, Slider, Popover };
+  const Menu = Popover;
+  return { ...actual, Slider, Popover, Menu };
 });
 jest.mock("@mui/material/Select", () => {
   const Select = () => null;
@@ -88,10 +100,11 @@ jest.mock("@mui/material/Select", () => {
 const TREND = CostTrendSchema.parse(TREND_JSON);
 const PATH = { organization: "pytorch", repo: "pytorch" };
 
-// The answer as asked for n days ending yesterday: periods cut, or empty
-// ones put before it.
-function asked(n: number): CostTrend {
+// The answer as asked for n days ending yesterday, in an attribution (the
+// tab's test ratio unless given): periods cut, or empty ones put before it.
+function asked(n: number, attribution: Attribution = "test_ratio"): CostTrend {
   const t: CostTrend = JSON.parse(JSON.stringify(TREND));
+  t.attribution = attribution;
   const shift = n - t.periods.length;
   const periods: Day[] = Array.from({ length: n }, (_, i) =>
     addDays(t.end, i - n)
@@ -123,12 +136,24 @@ const NODE = {
 };
 
 let renderer: ReactTestRenderer | null = null;
+// The select's key is handed a ref Emotion drops here, with no document;
+// every other error still shows.
+const report = console.error;
+beforeEach(() => {
+  jest.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+    if (!String(args[0]).includes("Function components cannot be given refs"))
+      report(...args);
+  });
+});
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = null;
   mockTrend.trend = undefined;
   mockTrend.error = undefined;
   mockTrend.urls = [];
+  mockRouter.push.mockClear();
+  mockRouter.replace.mockClear();
+  jest.restoreAllMocks();
 });
 
 function show(query: Record<string, string>) {
@@ -198,7 +223,7 @@ describe("the answer drawn", () => {
           .props.inert
       ).toBe("");
       // The dimmed CPU baseline cell opens no editor.
-      const cell = r.root.findAll(
+      const cell = readout.findAll(
         (n) => n.type === "button" && n.props["aria-haspopup"]
       )[0];
       act(() => cell.props.onClick({ currentTarget: NODE }));
@@ -226,6 +251,7 @@ describe("Year to date", () => {
     const r = show({});
     expect(periods()).toBe(94);
     const cell = r.root
+      .findByType(GrowthReadout)
       .findAll((n) => n.type === "button" && n.props["aria-haspopup"])
       .at(0);
     act(() => cell?.props.onClick({ currentTarget: NODE }));
@@ -245,5 +271,129 @@ describe("Year to date", () => {
       kind: "ytd",
       complete: true,
     });
+  });
+});
+
+describe("Split by", () => {
+  const attributionAsked = () =>
+    new URL(mockTrend.urls.at(-1) ?? "", "http://x").searchParams.get(
+      "attribution"
+    );
+
+  test("the row's one choice, test ratio unless the URL says occupancy, and the trend asks for it", () => {
+    mockTrend.trend = asked(94);
+    let r = show({});
+    expect(r.root.findByType(AttributionSelect).props).toMatchObject({
+      view: "growth",
+      value: "test_ratio",
+    });
+    expect(attributionAsked()).toBe("test_ratio");
+    expect(r.root.findByType(GrowthPanel).props.answerQuery).toBeUndefined();
+    // The read-only push:main key is gone; the band says the scope.
+    expect(
+      r.root.findAll(
+        (n) =>
+          typeof n.props.title === "string" &&
+          /^Runner-hours of jobs triggered by pushes to main/.test(
+            n.props.title
+          )
+      )
+    ).toHaveLength(0);
+    // Occupancy is the API's default: the request leaves it off.
+    mockTrend.trend = asked(94, "occupancy");
+    r = show({ attribution: "occupancy" });
+    expect(r.root.findByType(AttributionSelect).props.value).toBe("occupancy");
+    expect(attributionAsked()).toBeNull();
+    expect(r.root.findByType(GrowthPanel).props.answerQuery).toBeUndefined();
+  });
+
+  test("a new split is a new history entry; the last split's answer is never drawn: the panel loads, or says it failed, until its own arrives", async () => {
+    mockTrend.trend = asked(94);
+    let r = show({ owner: "inductor" });
+    expect(r.root.findByType(BucketKeys).props.hours).not.toBeNull();
+    act(() => r.root.findByType(AttributionSelect).props.onChange("occupancy"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).toHaveBeenCalledTimes(1);
+    const [target] = mockRouter.push.mock.calls[0] as [{ query: object }];
+    expect(target.query).toEqual({
+      ...PATH,
+      owner: "inductor",
+      attribution: "occupancy",
+    });
+
+    // The URL now asks occupancy; SWR still holds test ratio's answer,
+    // pending and then failed: nothing of it drawn, the bucket keys' hours
+    // (their tooltips' shares) included.
+    for (const error of [undefined, new Error("trend failed")]) {
+      mockTrend.error = error;
+      r = show({ owner: "inductor", attribution: "occupancy" });
+      expect(attributionAsked()).toBeNull();
+      const panel = r.root.findByType(GrowthPanel);
+      expect(panel.props).toMatchObject({
+        answer: undefined,
+        answerQuery: undefined,
+        loading: error === undefined,
+      });
+      expect(r.root.findAllByType(GrowthReadout)).toHaveLength(0);
+      expect(r.root.findByType(BucketKeys).props.hours).toBeNull();
+      expect(r.root.findAll((n) => n.props.what === "the trend")).toHaveLength(
+        error === undefined ? 0 : 1
+      );
+    }
+    mockTrend.error = undefined;
+
+    // Occupancy's answer: drawn as the URL's.
+    mockTrend.trend = asked(94, "occupancy");
+    r = show({ owner: "inductor", attribution: "occupancy" });
+    expect(r.root.findByType(GrowthPanel).props.answerQuery).toBeUndefined();
+  });
+
+  test("Back to the other split's cached answer, or to another owner, closes an open baseline editor; its draft is never written", async () => {
+    // Occupancy's CPU editor open, 123.45 typed, its Year to date in.
+    mockTrend.trend = asked(94, "occupancy");
+    let r = show({ owner: "inductor", attribution: "occupancy" });
+    const open = () => {
+      const cell = r.root
+        .findByType(GrowthReadout)
+        .findAll((n) => n.type === "button" && n.props["aria-haspopup"])[0];
+      act(() => cell.props.onClick({ currentTarget: NODE }));
+      mockTrend.trend = asked(periods(), mockTrend.trend!.attribution);
+      r = show(mockRouter.query as Record<string, string>);
+      act(() =>
+        r.root
+          .findByType(BaselineEditor)
+          .findByType(TextField)
+          .props.onChange({ target: { value: "123.45" } })
+      );
+    };
+    // Enter in any editor still open, then whatever it wrote.
+    const enter = async () => {
+      for (const editor of r.root.findAllByType(BaselineEditor)) {
+        act(() =>
+          editor
+            .findByType(TextField)
+            .props.onKeyDown({ key: "Enter", preventDefault: () => {} })
+        );
+      }
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      return [...mockRouter.push.mock.calls, ...mockRouter.replace.mock.calls];
+    };
+    open();
+    // Back: test ratio, its answer cached, so current at once.
+    mockTrend.trend = asked(periods(), "test_ratio");
+    r = show({ owner: "inductor" });
+    expect(r.root.findByType(GrowthPanel).props.answerQuery).toBeUndefined();
+    expect(r.root.findAllByType(BaselineEditor)).toHaveLength(0);
+    expect(await enter()).toEqual([]);
+
+    // The same with the owner: the answer holds every owner's hours.
+    open();
+    r = show({ owner: "core_tests" });
+    expect(r.root.findByType(GrowthReadout).props.hours.owner).toBe(
+      "core_tests"
+    );
+    expect(r.root.findAllByType(BaselineEditor)).toHaveLength(0);
+    expect(await enter()).toEqual([]);
   });
 });

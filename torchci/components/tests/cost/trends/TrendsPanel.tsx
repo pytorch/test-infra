@@ -8,6 +8,8 @@ import TrendBars, {
   type BandTab,
 } from "components/tests/cost/trends/TrendBars";
 import {
+  answerAttribution,
+  type Attribution,
   type BarsScope,
   costUnit,
   type DayRange,
@@ -247,7 +249,8 @@ export default function TrendsPanel(props: TrendsPanelProps) {
   const shown = ctx === null ? null : shownRange(rollup, show, ctx.end);
 
   // ── the bars' day cells: /trend at the owner root, else /series; while a
-  // scope's series loads, the last bars drawn stay, dimmed ──
+  // scope's series loads, the last bars drawn stay, dimmed, if of the
+  // trend's split ──
   const trendCells = useMemo(
     () => (answer?.rollup === "day" ? trendDayCells(answer) : null),
     [answer]
@@ -256,7 +259,12 @@ export default function TrendsPanel(props: TrendsPanelProps) {
     () => (series === undefined ? null : seriesDayCells(series)),
     [series]
   );
-  const kept = useRef<{ cells: DayCells; scope: BarsScope } | null>(null);
+  const kept = useRef<{
+    cells: DayCells;
+    scope: BarsScope;
+    attribution: Attribution;
+  } | null>(null);
+  const split = answer === undefined ? null : answerAttribution(answer);
   let cells: DayCells | null;
   let barsScope: BarsScope = scope;
   let stale = loading;
@@ -264,7 +272,7 @@ export default function TrendsPanel(props: TrendsPanelProps) {
   else if (seriesCells !== null && !seriesLoading) cells = seriesCells;
   else {
     stale = true;
-    if (kept.current !== null) {
+    if (kept.current !== null && kept.current.attribution === split) {
       cells = kept.current.cells;
       barsScope = kept.current.scope;
     } else {
@@ -279,7 +287,8 @@ export default function TrendsPanel(props: TrendsPanelProps) {
     }
   }
   useEffect(() => {
-    if (!stale && cells !== null) kept.current = { cells, scope: barsScope };
+    if (!stale && cells !== null && split !== null)
+      kept.current = { cells, scope: barsScope, attribution: split };
   });
   const colored = useMemo(
     () =>

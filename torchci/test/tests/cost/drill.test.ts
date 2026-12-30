@@ -568,6 +568,7 @@ describe("$ (stub Pricer)", () => {
   const tiny: CostScope = {
     repo: "pytorch/pytorch",
     workflows: [],
+    attribution: "occupancy",
     trail: [],
     by: "o",
     a: { from: "2026-11-05", to: "2026-11-11" },
@@ -869,6 +870,7 @@ describe("totals with the FAKE weekly rates", () => {
     const straddle: CostScope = {
       repo: "pytorch/pytorch",
       workflows: [],
+      attribution: "occupancy",
       trail: [],
       by: "o",
       a: { from: "2026-11-02", to: "2026-11-07" },
@@ -984,6 +986,7 @@ describe("totals with the FAKE weekly rates", () => {
       return {
         repo: "pytorch/pytorch",
         workflows: [],
+        attribution: "occupancy",
         trail: [],
         by: "o",
         a: { from: aDays[0], to: aDays[6] },
@@ -1076,6 +1079,7 @@ describe("per bar of the rollup (Total)", () => {
   const flat = (a: Day[], b: Day[], h: number): CostScope => ({
     repo: "pytorch/pytorch",
     workflows: [],
+    attribution: "occupancy",
     trail: [],
     by: "o",
     a: { from: a[0], to: a[a.length - 1] },
@@ -1550,6 +1554,7 @@ describe("page facts: the headline numbers", () => {
       repo: "pytorch/pytorch",
       rollup: "day",
       workflows: [],
+      attribution: "occupancy",
       start: DAYS[0],
       end: "2026-11-20",
       periods: DAYS,
@@ -1727,6 +1732,7 @@ describe("page facts: the headline numbers", () => {
       repo: "pytorch/pytorch",
       rollup: "day",
       workflows: [],
+      attribution: "occupancy",
       start: "2026-11-10",
       end: "2026-11-19",
       periods,
@@ -1766,6 +1772,7 @@ describe("per active PR", () => {
   const prTiny: CostScope = {
     repo: "pytorch/pytorch",
     workflows: [],
+    attribution: "occupancy",
     trail: [],
     by: "o",
     a: { from: "2026-11-05", to: "2026-11-07" },

@@ -18,6 +18,7 @@ import PageFacts from "components/tests/cost/PageFacts";
 import TrendsPanel from "components/tests/cost/trends/TrendsPanel";
 import {
   addDays,
+  type Attribution,
   type BarsScope,
   costCasesUrl,
   type CostCoverage,
@@ -625,6 +626,7 @@ function fallback(asked: string[], echoed: string[] = asked) {
 
 function Inner(props: {
   workflows: string[];
+  attribution?: Attribution;
   query: DrillQuery;
   unit: Unit;
   pricer: Pricer | null;
@@ -633,6 +635,7 @@ function Inner(props: {
   const drill = useDrill({
     repo: REPO,
     workflows: props.workflows,
+    attribution: props.attribution ?? "occupancy",
     compare: { rollup: "day", a: A, b: B, preset: null },
     query: props.query,
     onQueryChange: () => {},
@@ -648,13 +651,15 @@ function drillOf(
   workflows: string[],
   answers: Record<string, unknown>,
   patch: Partial<DrillQuery> = {},
-  pricing: { unit?: Unit; pricer?: Pricer | null } = {}
+  pricing: { unit?: Unit; pricer?: Pricer | null } = {},
+  attribution?: Attribution
 ): { model: DrillModel; html: string } {
   let model: DrillModel | null = null;
   const html = renderToStaticMarkup(
     <SWRConfig value={{ provider: () => new Map(), fallback: answers }}>
       <Inner
         workflows={workflows}
+        attribution={attribution}
         query={{ ...DRILL, ...patch }}
         unit={pricing.unit ?? "hours"}
         pricer={pricing.pricer ?? null}
@@ -734,6 +739,130 @@ describe("the drill with a scope", () => {
     expect(html).toContain("opacity");
   });
 
+  test("in test ratio, every /scope it asks carries it, not /cases (the split doesn't move them), and only answers echoing it are current", () => {
+    const trail = [IND, AVX, FLEX];
+    // The scope's answers under test ratio's URLs, echoing one attribution.
+    const answers = (echoed: Attribution) =>
+      Object.fromEntries(
+        Object.entries(fallback(SORTED)).map(([url, answer]) => [
+          url.replace(/&workflow=/, "&attribution=test_ratio&workflow="),
+          { ...answer, attribution: echoed },
+        ])
+      );
+    const ratio = drillOf(
+      PR,
+      answers("test_ratio"),
+      { trail, tests: true },
+      {},
+      "test_ratio"
+    ).model;
+    for (const level of [ratio.canvas, ...ratio.levels]) {
+      expect(level.url).toContain("&attribution=test_ratio&workflow=");
+      expect(level.current).toBeDefined();
+    }
+    // A new split keeps the cases' answer: its URL is occupancy's.
+    expect(ratio.cases.url).toBe(
+      costCasesUrl(REPO, FLEX.value, AVX.value, A, B)
+    );
+    // Occupancy's answers kept under test ratio's URLs: never drawn, not
+    // even dimmed; the levels load.
+    const kept = drillOf(
+      PR,
+      answers("occupancy"),
+      { trail },
+      {},
+      "test_ratio"
+    ).model;
+    for (const level of [kept.canvas, ...kept.levels]) {
+      expect(level.current).toBeUndefined();
+      expect(level.view).toBeNull();
+      expect(level.stale).toBe(false);
+      expect(level.loading).toBe(true);
+    }
+    // One cached before the API echoed attribution is occupancy's.
+    const legacy = Object.fromEntries(
+      Object.entries(fallback(SORTED)).map(([url, answer]) => {
+        const old: Partial<CostScope> = { ...(answer as CostScope) };
+        delete old.attribution;
+        return [url, old];
+      })
+    );
+    const occupancy = drillOf(PR, legacy, { trail }).model;
+    for (const level of [occupancy.canvas, ...occupancy.levels]) {
+      expect(level.current).toBeDefined();
+    }
+  });
+
+  test("a previewed sibling's row waits for its own URL: a split change mid-preview never shows the last split's figures", () => {
+    jest.useFakeTimers();
+    try {
+      const CORE: Pill = { dim: "o", value: "core_tests" };
+      const trail = [IND, AVX];
+      // Both splits' answers cached, each echoing its own split.
+      const answers: Record<string, unknown> = {};
+      for (const attribution of ["occupancy", "test_ratio"] as const) {
+        for (const [t, by, answer] of [
+          [[], "o", ROOT_SCOPE],
+          [[IND], "m", OWNER],
+          [trail, "f", PAIR],
+          [[CORE], "m", OWNER],
+        ] as const) {
+          answers[
+            costScopeUrl(REPO, [], A, B, [...t], by, undefined, attribution)
+          ] = { ...echo(answer, []), trail: t, attribution };
+        }
+      }
+      let model: DrillModel | null = null;
+      const Probe = (props: { attribution: Attribution }) => {
+        model = useDrill(
+          {
+            repo: REPO,
+            workflows: [],
+            attribution: props.attribution,
+            compare: { rollup: "day", a: A, b: B, preset: null },
+            query: { ...DRILL, trail },
+            onQueryChange: () => {},
+            per: "day",
+            rollup: "day",
+            unit: "hours",
+            pricer: null,
+            runnerHours: undefined,
+          },
+          { fetcher: () => new Promise(() => {}) }
+        );
+        return null;
+      };
+      // In the cache itself: with keepPreviousData, SWR skips a fallback for
+      // a key first asked after mount, as the preview's is.
+      const cache = new Map(
+        Object.entries(answers).map(([url, data]) => [url, { data }])
+      );
+      const page = (attribution: Attribution) => (
+        <SWRConfig value={{ provider: () => cache }}>
+          <Probe attribution={attribution} />
+        </SWRConfig>
+      );
+      const drill = () => model as unknown as DrillModel;
+      let renderer: ReturnType<typeof create> | null = null;
+      act(() => {
+        renderer = create(page("occupancy"));
+      });
+      // Preview another owner's machines: its row is drawn at once.
+      act(() => drill().setPreview({ k: 0, value: CORE.value }));
+      expect(drill().head.scope).not.toBeNull();
+      // Back to test ratio mid-preview: the settled URL is still
+      // occupancy's for 300 ms, and its row is never drawn meanwhile.
+      act(() => renderer!.update(page("test_ratio")));
+      expect(drill().head.scope).toBeNull();
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(drill().head.scope).not.toBeNull();
+      act(() => renderer!.unmount());
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   test("the cases are every workflow's: one /cases URL with or without a scope", () => {
     const want = costCasesUrl(REPO, FLEX.value, AVX.value, A, B);
     for (const [w, echoed] of [
@@ -762,6 +891,7 @@ describe("the headline facts with a scope", () => {
     repo: REPO,
     rollup: "day",
     workflows,
+    attribution: "occupancy",
     start: DAYS[0],
     end: "2026-11-19",
     periods: DAYS,
@@ -841,6 +971,7 @@ describe("the coverage banner with a scope", () => {
       <CoverageBanner
         repo={REPO}
         workflows={PR}
+        attribution="occupancy"
         b={B}
         shown={shown}
         end={END}

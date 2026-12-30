@@ -44,6 +44,18 @@ const INERT = { inert: "" } as const;
 const DESCRIPTION =
   "Hours per main-push commit by capacity bucket, averaged over the window, against a baseline. A bucket would open an Issue above its open line.";
 
+// The panel's scope, on the band as Trends' "· all workflows" is, the
+// trigger a step heavier.
+const NOTE = (
+  <>
+    ·{" "}
+    <Box component="span" sx={{ fontWeight: 500, color: "text.primary" }}>
+      push:main
+    </Box>{" "}
+    runner-hours per commit
+  </>
+);
+
 export interface GrowthPanelProps {
   // The trend (rollup=day, every workflow) the results are drawn from;
   // undefined until one arrives.
@@ -64,10 +76,10 @@ export interface GrowthPanelProps {
   onEditing?: (_open: boolean) => void;
 }
 
-// The Growth tab's one panel, from one trend answer and the URL's choices:
-// the controls, the legend (the bucket chips
-// and the marks' key), the chart with its "would have opened" strip over
-// the days shown, the readout with its typed baselines and the daily
+// The Growth tab's one panel, its scope on the band (NOTE), from one trend
+// answer and the URL's choices: the controls, the legend (the bucket chips
+// and the marks' key), the chart with its "exceeds projected growth" strip
+// over the days shown, the readout with its typed baselines and the daily
 // table. growth.ts does the math; the owner and the baseline default from
 // the answer and the days shown. A drag of the baseline on the chart and
 // the X slider are shown as they move and written to the URL when let go,
@@ -276,7 +288,12 @@ export default function GrowthPanel({
     };
 
   return (
-    <CostFrame title="Growth" description={DESCRIPTION} loading={loading}>
+    <CostFrame
+      title="Growth"
+      description={DESCRIPTION}
+      note={NOTE}
+      loading={loading}
+    >
       <Stack spacing={1.75}>
         <GrowthControls
           owners={choices}
@@ -341,6 +358,9 @@ export default function GrowthPanel({
               onWiden={current((range: GrowthRange) => write({ range }))}
             />
             <GrowthReadout
+              // An open editor closes, its draft dropped, with a new owner
+              // or split, though Back or Forward finds its answer cached.
+              key={`${hours.owner}:${query.attribution}`}
               days={calendar.days}
               growth={growth}
               buckets={drawnWith.buckets}

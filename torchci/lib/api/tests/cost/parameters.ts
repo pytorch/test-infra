@@ -6,8 +6,10 @@ import {
   RawQuery,
 } from "lib/api/parameters";
 import {
+  ATTRIBUTIONS,
   daysIn,
   decodeTrail,
+  DEFAULT_ATTRIBUTION,
   encodeTrail,
   MAX_JOB_COVERAGE_DAYS,
   type Pill,
@@ -25,9 +27,23 @@ import {
 } from "lib/api/tests/parameters";
 import { z } from "zod/v4";
 
-// The endpoint takes the repository and the window: its answer holds every
-// owner, workflow and machine of the window's days, so whatever a reader
-// scopes or highlights is summed from the one answer.
+// How each test job's runner time is split among its test files, on every
+// endpoint whose figures that split moves (all but /coverage/jobs and /cases).
+const ATTRIBUTION = {
+  encoding: "single",
+  schema: z
+    .enum(ATTRIBUTIONS, {
+      error: `attribution must be one of: ${ATTRIBUTIONS.join(", ")}`,
+    })
+    .default(DEFAULT_ATTRIBUTION)
+    .describe(
+      "How each test job's runner time is split among its test files: occupancy, among the files running at each moment (files side by side share it, setup and idle time split the same way); test_ratio, by each file's share of the job's test time, executed and skipped. Both divide the same job hours, so only per-file and per-owner figures differ."
+    ),
+} as const;
+
+// The endpoint takes the repository, the window and the attribution: its
+// answer holds every owner, workflow and machine of the window's days, so
+// whatever a reader scopes or highlights is summed from the one answer.
 export const COST_PARAMETER_DEFINITIONS = {
   repo: TEST_PARAMETERS.repo,
   window: {
@@ -41,6 +57,7 @@ export const COST_PARAMETER_DEFINITIONS = {
         "The last whole UTC days the runner-hours cover, ending at the start of today."
       ),
   },
+  attribution: ATTRIBUTION,
 } as const satisfies Record<string, ParameterDefinition>;
 
 export const CostParamsSchema = parameterSchema(COST_PARAMETER_DEFINITIONS);
@@ -95,6 +112,7 @@ export const COST_TREND_PARAMETER_DEFINITIONS = {
         "How many periods, the last running through yesterday: 42 days, 26 weeks or 13 months when absent; at most 400 (weeks stop at 60, months at 14)."
       ),
   },
+  attribution: ATTRIBUTION,
 } as const satisfies Record<string, ParameterDefinition>;
 
 export const CostTrendParamsSchema = parameterSchema(
@@ -297,6 +315,7 @@ export const COST_SCOPE_PARAMETER_DEFINITIONS = {
         "What a piece of the cells is: week, one side's days inside one ISO week and one calendar month; day, one day, for prices that change on any day."
       ),
   },
+  attribution: ATTRIBUTION,
 } as const satisfies Record<string, ParameterDefinition>;
 
 export const CostScopeParamsSchema = parameterSchema(
@@ -329,6 +348,7 @@ export const COST_SERIES_PARAMETER_DEFINITIONS = {
     `The last day, YYYY-MM-DD, included; at most ${MAX_CHANGE_DAYS} days after from's.`
   ),
   workflow: COST_TREND_PARAMETER_DEFINITIONS.workflow,
+  attribution: ATTRIBUTION,
 } as const satisfies Record<string, ParameterDefinition>;
 
 export const CostSeriesParamsSchema = parameterSchema(
@@ -356,6 +376,7 @@ export const COST_COVERAGE_PARAMETER_DEFINITIONS = {
   from: COST_SERIES_PARAMETER_DEFINITIONS.from,
   to: COST_SERIES_PARAMETER_DEFINITIONS.to,
   workflow: COST_TREND_PARAMETER_DEFINITIONS.workflow,
+  attribution: ATTRIBUTION,
 } as const satisfies Record<string, ParameterDefinition>;
 
 export const CostCoverageParamsSchema = parameterSchema(
@@ -394,6 +415,7 @@ export const COST_OWNERS_PARAMETER_DEFINITIONS = {
         "day splits each row's runner-hours by day (cells), for prices that change on any day; one total per row when absent."
       ),
   },
+  attribution: ATTRIBUTION,
 } as const satisfies Record<string, ParameterDefinition>;
 
 export const CostOwnersParamsSchema = parameterSchema(

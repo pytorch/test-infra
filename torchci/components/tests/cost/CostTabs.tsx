@@ -19,9 +19,9 @@ const VIEWS: readonly {
 // The cost page's sub-tabs under the hub's row (HubTabs): Overview, the
 // runner-hours page, and Growth, an owner's push:main hours per commit
 // against a baseline. Links, as the hub's tabs are, each to its view
-// without parameters, quieter than the row's: smaller words and a thin rule
-// in the accent under the view's own. Until the repository is known they
-// hold their places and lead nowhere.
+// without parameters (so on its own default split), quieter than the row's:
+// smaller words and a thin rule in the accent under the view's own. Until
+// the repository is known they hold their places and lead nowhere.
 export default function CostTabs({
   repo,
   current,

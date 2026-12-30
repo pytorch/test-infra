@@ -4,7 +4,7 @@ import type { CapacityBucket } from "lib/tests/cost/capacity";
 // The Growth tab's colors, every one by the theme's mode. The three buckets
 // take Okabe-Ito hues, apart under color-vision deficiency, in a light and
 // a dark step: elastic CPU blue, elastic GPU orange, fixed grey (it opens
-// no alerts). Red is kept for the days a bucket would have opened. The
+// no alerts). Red is kept for the days a bucket exceeds projected growth. The
 // chart's greys are the theme's text color, faded, so they sit on either
 // background; the baseline band takes the Trends chart's grey for its A
 // band (TrendBars' sideColor).

@@ -1,3 +1,7 @@
+import {
+  type Attribution,
+  DEFAULT_ATTRIBUTION,
+} from "lib/api/tests/cost/contracts";
 import type { TrendRollup } from "lib/api/tests/cost/windows";
 import { CI_DATABASE } from "lib/api/tests/database";
 import { catalogLabelSql } from "lib/api/tests/options/options";
@@ -10,6 +14,13 @@ import { catalogLabelSql } from "lib/api/tests/options/options";
 // together, pushes to main and PR-triggered jobs also apart where it counts
 // them.
 export const TEST_COST = `${CI_DATABASE}.test_cost`;
+
+// Each attribution's column: a job's wall time split among its test files
+// by occupancy or by test time (000004). Both sum to the job's wall time.
+export const ATTRIBUTION_MS: Record<Attribution, string> = {
+  occupancy: "occupancy_runner_milliseconds",
+  test_ratio: "test_ratio_runner_milliseconds",
+};
 
 // A test environment's machine, named as the tests page names its device:
 // the device the test process probed, or for a CPU-only environment, which
@@ -37,7 +48,8 @@ const LATEST = `latest AS (
 // most of their hours, summed by machine (a machine spans many environments:
 // python, compiler and accelerator versions). It names the machine of test
 // jobs without reports, an estimate; a label no reporting test job ran on has
-// none.
+// none. By occupancy under either attribution: a pick, not a share (the
+// split moved none, query-validation.md).
 const LABEL_MACHINES = `label_machines AS (
     SELECT label, argMax(machine, ms) AS machine
     FROM (
@@ -52,14 +64,17 @@ const LABEL_MACHINES = `label_machines AS (
 
 // The runner-hours of the window's test jobs by owner (or bucket), workflow,
 // machine and runner label, from test_cost: each file's share of its jobs'
-// wall time by occupancy, split evenly among the file's owners (ci.owners,
-// read now), or the bucket of hours no owner is given, by why. Build and
-// other jobs are not test cost and are left out. A workflow is named by its
-// file (.github/workflows/pull.yml is pull), as the presets name them. Each
-// row says where its machine came from: the jobs' test reports
-// (environment), their runner label (runner_label, an estimate), or nowhere
-// (none). Rows of files without owners keep the file, for the page to list.
-export function runnerHoursQuery(): string {
+// wall time by the attribution, split evenly among the file's owners
+// (ci.owners, read now), or the bucket of hours no owner is given, by why.
+// Build and other jobs are not test cost and are left out. A workflow is
+// named by its file (.github/workflows/pull.yml is pull), as the presets
+// name them. Each row says where its machine came from: the jobs' test
+// reports (environment), their runner label (runner_label, an estimate), or
+// nowhere (none). Rows of files without owners keep the file, for the page
+// to list.
+export function runnerHoursQuery(
+  attribution: Attribution = DEFAULT_ATTRIBUTION
+): string {
   return `
 WITH
   ${LATEST},
@@ -78,7 +93,7 @@ WITH
         lm.machine != '', 'runner_label', 'none') AS machine_source,
       arrayStringConcat(t.runner_labels, ',') AS label,
       if(bucket = 'unattributed:no_owner', t.test_file, '') AS file,
-      t.occupancy_runner_milliseconds / 1000 AS seconds
+      t.${ATTRIBUTION_MS[attribution]} / 1000 AS seconds
     FROM latest AS t
     LEFT JOIN (
       SELECT file, owners FROM ${CI_DATABASE}.owners FINAL WHERE repo = {repo: String}
@@ -109,7 +124,8 @@ export const ENV_MACHINES = `env_machines AS (
 // (each day as last computed). It names the machine of test jobs without
 // reports, an estimate, and does not depend on the days a query asks for,
 // only on their weeks, so two windows over one week agree. Needs
-// env_machines (ENV_MACHINES); ties go to the greater machine name.
+// env_machines (ENV_MACHINES); ties go to the greater machine name. By
+// occupancy under either attribution, as label_machines.
 export function weekLabelMachines(days: string): string {
   return `week_label_machines AS (
     SELECT week, label, argMax(machine, (ms, machine)) AS machine
@@ -213,7 +229,8 @@ export const FILLING_HOURS = 27;
 
 // The runner time of pushes to main among a group's rows: what cost per
 // commit divides by the pushes.
-export const MAIN_MS = `sumIf(occupancy_runner_milliseconds, trigger = 'push:main') AS main_ms`;
+export const mainMs = (attribution: Attribution = DEFAULT_ATTRIBUTION) =>
+  `sumIf(${ATTRIBUTION_MS[attribution]}, trigger = 'push:main') AS main_ms`;
 
 // The rows of PR-triggered jobs: pull_request for a pull request's own runs
 // (pull_request and pull_request_review events), ciflow for pushes of its
@@ -223,7 +240,8 @@ export const PR_TRIGGERS = "trigger IN ('pull_request', 'ciflow')";
 
 // The runner time of PR-triggered jobs among a group's rows: what cost per
 // active PR divides by the active PRs.
-export const PR_MS = `sumIf(occupancy_runner_milliseconds, ${PR_TRIGGERS}) AS pr_ms`;
+export const prMs = (attribution: Attribution = DEFAULT_ATTRIBUTION) =>
+  `sumIf(${ATTRIBUTION_MS[attribution]}, ${PR_TRIGGERS}) AS pr_ms`;
 
 // Rows of a day's latest computation that split PR-triggered jobs out
 // (pr_rows) and those that leave them in other (other_rows): a day with
@@ -271,15 +289,18 @@ const PERIOD_START: Record<TrendRollup, string> = {
 // each file's owners (ci.owners, read now) as the runner-hours are, or the
 // bucket of hours no owner is given. Rounded to 0.0001 h, a third of a
 // second.
-export function trendQuery(rollup: TrendRollup): string {
+export function trendQuery(
+  rollup: TrendRollup,
+  attribution: Attribution = DEFAULT_ATTRIBUTION
+): string {
   return `
 WITH
   cells AS (
     SELECT toString(${PERIOD_START[rollup]}) AS period, test_file,
       arrayStringConcat(runner_labels, ',') AS label,
-      sum(occupancy_runner_milliseconds) AS ms,
-      ${MAIN_MS},
-      ${PR_MS}
+      sum(${ATTRIBUTION_MS[attribution]}) AS ms,
+      ${mainMs(attribution)},
+      ${prMs(attribution)}
     FROM ${TEST_COST}
     WHERE repo = {repo: String}
       AND ${IN_WINDOW}
@@ -309,7 +330,8 @@ SETTINGS join_use_nulls = 0`;
 // are still finishing. pr_rows and other_rows count the group's rows of
 // every workflow (PR_SPLIT_ROWS); a day's groups together count all of its
 // rows. The day is spelled day_utc: an alias named day would stand for the
-// column in WHERE.
+// column in WHERE. Occupancy under either attribution: a day's label sums
+// whole jobs, the same under either split (query-validation.md).
 export function trendDailyQuery(): string {
   return `
 SELECT toString(day) AS day_utc,

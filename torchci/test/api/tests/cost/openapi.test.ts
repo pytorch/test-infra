@@ -15,6 +15,7 @@ describe("cost OpenAPI", () => {
     expect(operation.parameters.map((p: any) => p.name)).toEqual([
       "repo",
       "window",
+      "attribution",
     ]);
     expect(parameter("repo")).toMatchObject({ in: "query", required: true });
     expect(parameter("window")).toMatchObject({
@@ -79,21 +80,21 @@ describe("drill, bars, banner and cases OpenAPI", () => {
     [
       "/api/tests/cost/scope",
       "getTestsCostScope",
-      ["repo", "a", "b", "trail", "by", "workflow", "piece"],
+      ["repo", "a", "b", "trail", "by", "workflow", "piece", "attribution"],
       "CostScope",
       false,
     ],
     [
       "/api/tests/cost/series",
       "getTestsCostSeries",
-      ["repo", "trail", "by", "from", "to", "workflow"],
+      ["repo", "trail", "by", "from", "to", "workflow", "attribution"],
       "CostSeries",
       false,
     ],
     [
       "/api/tests/cost/owners",
       "getTestsCostOwners",
-      ["repo", "from", "to", "workflow", "piece"],
+      ["repo", "from", "to", "workflow", "piece", "attribution"],
       "CostOwners",
       false,
     ],
@@ -107,7 +108,7 @@ describe("drill, bars, banner and cases OpenAPI", () => {
     [
       "/api/tests/cost/coverage",
       "getTestsCostCoverage",
-      ["repo", "from", "to", "workflow"],
+      ["repo", "from", "to", "workflow", "attribution"],
       "CostCoverage",
       false,
     ],
