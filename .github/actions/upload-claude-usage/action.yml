@@ -66,10 +66,13 @@ runs:
         # showing up under the maintainer who last edited it). Record the
         # workflow name instead so these rows are clearly automated and remain
         # distinguishable per-workflow. github.event_name is still stored, so
-        # the original signal isn't lost.
+        # the original signal isn't lost. The author of a pull request did not ask
+        # for its pull_request_target runs either.
         ACTOR="$GH_ACTOR"
         if [ "$GH_EVENT_NAME" = "schedule" ]; then
           ACTOR="$GH_WORKFLOW (scheduled)"
+        elif [ "$GH_EVENT_NAME" = "pull_request_target" ]; then
+          ACTOR="$GH_WORKFLOW (automatic)"
         fi
 
         # Merge GitHub context with the extracted metrics. Context ids arrive as
