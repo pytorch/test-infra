@@ -69,3 +69,7 @@ if (-not (Get-NetFirewallRule -Name sshd -ErrorAction SilentlyContinue)) {
       -Action Allow `
       -LocalPort 22
 }
+
+# The vulnerability scanner flags runners by OpenSSH version; log it so each
+# AMI build records what it shipped.
+Write-Output "sshd version: $((Get-Item $sshd).VersionInfo.ProductVersion)"
