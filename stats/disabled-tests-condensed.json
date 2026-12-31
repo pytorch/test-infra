@@ -893,6 +893,13 @@
       "linux"
     ]
   ],
+  "test_lazy_init_with_view (__main__.LazyFuncionalizationTest)": [
+    "179874",
+    "https://github.com/pytorch/pytorch/issues/179874",
+    [
+      "dynamo"
+    ]
+  ],
   "test_load_from_branch (__main__.TestHub)": [
     "201497",
     "https://github.com/pytorch/pytorch/issues/201497",
