@@ -672,6 +672,15 @@
       "xpu"
     ]
   ],
+  "test_equivalent_template_code (__main__.BenchmarkMultiTemplateFusionGpuTest)": [
+    "166601",
+    "https://github.com/pytorch/pytorch/issues/166601",
+    [
+      "linux",
+      "rocm",
+      "slow"
+    ]
+  ],
   "test_event_record_after_input_mutation_non_escaping_no_error_via_stream_record_event_True_cuda (__main__.TestStreamsCUDA)": [
     "204333",
     "https://github.com/pytorch/pytorch/issues/204333",
@@ -882,13 +891,6 @@
     "https://github.com/pytorch/pytorch/issues/188896",
     [
       "linux"
-    ]
-  ],
-  "test_lazy_init_with_view (__main__.LazyFuncionalizationTest)": [
-    "179874",
-    "https://github.com/pytorch/pytorch/issues/179874",
-    [
-      "dynamo"
     ]
   ],
   "test_load_from_branch (__main__.TestHub)": [
@@ -1398,6 +1400,13 @@
     "https://github.com/pytorch/pytorch/issues/187000",
     [
       "inductor"
+    ]
+  ],
+  "test_with_comms_rank0_failure_fails_fast (__main__.DTensorTestBaseWithCommsTest)": [
+    "212060",
+    "https://github.com/pytorch/pytorch/issues/212060",
+    [
+      "linux"
     ]
   ]
 }
