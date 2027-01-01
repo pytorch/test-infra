@@ -1188,6 +1188,13 @@
       "xpu"
     ]
   ],
+  "test_remainder_sym_scalar_rounds_to_tensor_dtype_float16_xpu_float16 (__main__.TestInductorDynamicXPU)": [
+    "212296",
+    "https://github.com/pytorch/pytorch/issues/212296",
+    [
+      "xpu"
+    ]
+  ],
   "test_remove_inductor_deps_templates (__main__.TestKernelBenchmark)": [
     "205205",
     "https://github.com/pytorch/pytorch/issues/205205",
