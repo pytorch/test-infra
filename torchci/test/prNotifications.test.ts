@@ -86,13 +86,14 @@ describe("buildPrNotificationsManifest", () => {
     }
   );
 
-  test("lists requested reviewers of PRs in final review and expands teams", async () => {
+  test("lists individual reviewers without expanding teams", async () => {
     const scope = [
       // PR 6 is skipped without any lookups.
       mockSearch('label:"ready for review"', [
         searchItem(1, ["ready for review", "open source"]),
         searchItem(2, ["ready for review"]),
         searchItem(3, ["ready for review"]),
+        searchItem(4, ["ready for review"]),
         searchItem(6, ["ready for review", "missing actionable issue"]),
       ]),
 
@@ -122,10 +123,12 @@ describe("buildPrNotificationsManifest", () => {
         },
       ]),
 
-      // The author is left out of the team
-      nock("https://api.github.com")
-        .get("/orgs/pytorch/teams/infra/members?per_page=100")
-        .reply(200, [{ login: "carol" }, { login: "dave" }, { login: AUTHOR }]),
+      // PR 4 requests only a team. No membership or label history lookup.
+      mockReviews(4, []),
+      utils.mockGetPR("pytorch/pytorch", 4, {
+        requested_reviewers: [],
+        requested_teams: [{ slug: "infra" }],
+      }),
     ];
 
     const manifest = await buildPrNotificationsManifest(
@@ -159,10 +162,7 @@ describe("buildPrNotificationsManifest", () => {
       reviewers: {
         // Lowercase, whatever GitHub returned
         bob: { final_review: [{ pr: 1 }] },
-        carol: {
-          final_review: [{ pr: 2, via: "pytorch/infra" }],
-        },
-        // Asked directly, so the team doesn't show
+        // Keep the individual request even when a team is also requested.
         dave: { final_review: [{ pr: 2 }] },
       },
       failed_prs: [],

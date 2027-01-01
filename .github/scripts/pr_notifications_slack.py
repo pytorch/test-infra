@@ -42,7 +42,7 @@ MAX_MANIFEST_AGE = timedelta(hours=6)
 NEW_YORK = ZoneInfo("America/New_York")
 FINAL_REVIEW_QUEUE_URL = (
     "https://github.com/pytorch/pytorch/pulls?q=is%3Apr%20is%3Aopen"
-    "%20review-requested%3A%40me%20label%3A%22ready%20for%20review%22"
+    "%20user-review-requested%3A%40me%20label%3A%22ready%20for%20review%22"
     "%20-label%3A%22missing%20actionable%20issue%22"
 )
 MAX_RATE_LIMIT_ATTEMPTS = 3
