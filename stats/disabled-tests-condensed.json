@@ -952,6 +952,11 @@
     "https://github.com/pytorch/pytorch/issues/188707",
     []
   ],
+  "test_main_loop_scaling_shape0_use_fast_accum_False_scaling_block_sizes2_cuda (__main__.TestFP8LoweringCUDA)": [
+    "188708",
+    "https://github.com/pytorch/pytorch/issues/188708",
+    []
+  ],
   "test_main_loop_scaling_shape0_use_fast_accum_True_scaling_block_sizes0_cuda (__main__.TestFP8LoweringCUDA)": [
     "188709",
     "https://github.com/pytorch/pytorch/issues/188709",
