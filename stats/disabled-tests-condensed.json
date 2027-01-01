@@ -804,6 +804,13 @@
       "xpu"
     ]
   ],
+  "test_grid_sample_2d_backward_rocm_routes_channel_lane_off_cuda (__main__.TestNNDeviceTypeCUDA)": [
+    "212221",
+    "https://github.com/pytorch/pytorch/issues/212221",
+    [
+      "rocm"
+    ]
+  ],
   "test_group_norm_backward_large_input_bfloat16_trigger_32bit_overflow_True_mps_bfloat16 (__main__.TestConsistencyMPS)": [
     "186866",
     "https://github.com/pytorch/pytorch/issues/186866",
