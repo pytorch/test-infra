@@ -40,6 +40,7 @@ const PAGE_ROUTES = [
   "/api/tests/commit/{sha}/jobs",
   "/api/tests/commit/{sha}/summary",
   "/api/tests/cost",
+  "/api/tests/cost/backends",
   "/api/tests/cost/cases",
   "/api/tests/cost/coverage",
   "/api/tests/cost/coverage/jobs",

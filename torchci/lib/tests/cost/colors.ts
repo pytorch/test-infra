@@ -51,6 +51,12 @@ export function hatch(color: string): string {
   return `repeating-linear-gradient(45deg, ${color} 0 2px, transparent 2px 4px)`;
 }
 
+// Six solid hues for the weekly leaders, plus one for an explicitly focused backend.
+export function costBackendFill(theme: Theme, position: number): string {
+  const hues = MACHINE_HUES[theme.palette.mode];
+  return hues[[0, 1, 2, 4, 6, 3, 5][position]];
+}
+
 // A machine's hue where it has one.
 export function machineHue(
   theme: Theme,

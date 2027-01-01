@@ -270,6 +270,27 @@ argMax per id instead of `ORDER BY _inserted_at DESC LIMIT 1 BY id` (4.34 / 4.07
 extracted once per job (4.61 / 6.55 / 4.75 s vs 4.80 / 4.87 / 4.94 s). Neither beats
 run-to-run noise, so the form that mirrors test_cost_mv stays.
 
+### ExecuTorch backend trend
+
+The seven-day backend query applies the coverage job eligibility rules and
+aggregates all eligible jobs by UTC day, backend, and job name. Node folds
+those rows into job families and variants. Jobs with GitHub conclusion
+`timed_out` contribute to both the overall total and the timeout subtotal.
+Unfiltered views skip workflow metadata; filtered views use the latest
+retained path for candidate run IDs.
+
+A local ClickHouse fixture with 120,000 rows, including 7,000 recurring job
+names, compared the chart totals and counts with the former longest-job
+query. Every UTC day and backend matched, including 59,105 eligible jobs
+unfiltered and 29,553 with `workflow=pull`. The variant and family totals,
+including both timeout fields, reconcile to the raw aggregates. Six
+alternating uncached trials with `EXPLAIN indexes = 1` compared ordering the
+job-name groups in SQL against sorting the folded families in Node. Both
+returned identical rows; local timing was within run-to-run variation
+(~249 ms unfiltered and ~225 ms scoped), so the unnecessary SQL sort was
+omitted. Production timing, cache behavior, and coverage parity remain
+unverified.
+
 ### The cases gate
 
 `ci.runs` is sorted by `(tests_id, environments_id, …)` and partitioned by day. A file's

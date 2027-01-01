@@ -3,7 +3,69 @@ import {
   EnvironmentRecordSchema,
   EnvVarsRecordSchema,
 } from "lib/api/tests/types";
+import { BACKEND_NAMES } from "lib/tests/cost/backend";
 import { z } from "zod/v4";
+
+const BackendVariantSchema = z.object({
+  name: z
+    .string()
+    .describe("The job variant; empty for a job without matrix arguments."),
+  runner_ms: z
+    .number()
+    .positive()
+    .describe("Total runner milliseconds, including timeouts."),
+  count: z.number().int().positive().describe("Number of completed jobs."),
+  timeout_count: z
+    .number()
+    .int()
+    .nonnegative()
+    .describe("Jobs GitHub marked timed_out."),
+  timeout_ms: z
+    .number()
+    .nonnegative()
+    .describe(
+      "Runner milliseconds from those jobs; already included in runner_ms."
+    ),
+});
+
+export const CostBackendsSchema = z
+  .object({
+    days: z
+      .array(z.iso.date())
+      .describe("All UTC days requested, including days without job data."),
+    groups: z
+      .array(
+        z.object({
+          day: z.iso.date(),
+          backend: z.enum(BACKEND_NAMES),
+          runner_ms: z
+            .number()
+            .positive()
+            .describe("All runner milliseconds in the group."),
+          count: z
+            .number()
+            .int()
+            .positive()
+            .describe("Number of distinct completed jobs in the group."),
+          families: z
+            .array(
+              BackendVariantSchema.extend({
+                name: z.string().describe("Job family name."),
+                variants: z
+                  .array(BackendVariantSchema)
+                  .describe("Complete variant totals within the family."),
+              })
+            )
+            .describe("Complete job family totals ranked by runner time."),
+        })
+      )
+      .describe(
+        "Backend runner time by UTC day, backend, job family and variant."
+      ),
+  })
+  .describe(
+    "ExecuTorch's completed CI runner time, attributed to backends using job names."
+  );
 
 // Where a row's machine came from: its jobs' test reports, their runner
 // label (an estimate, for test jobs without reports), or nowhere.

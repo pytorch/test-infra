@@ -9,6 +9,7 @@ export const RIGHT = 8;
 // No bar's slot is thinner than this (a 7 px bar and a 3 px gap): past it,
 // the plot scrolls rather than squeezing the bars.
 export const MIN_SLOT = 10;
+export const MAX_BAR_WIDTH = 24;
 // A moved edge nearer a view edge than this is brought EDGE_M in (the keys).
 export const NEAR = 20;
 export const HOT = 32; // a drag this near a view edge scrolls the view
@@ -35,7 +36,7 @@ export function layoutFor(
   const plotW = Math.max(40, width - GUTTER - RIGHT);
   const overflow = n > 0 && n * minSlot > plotW;
   const slot = overflow ? minSlot : n > 0 ? plotW / n : plotW;
-  const barW = Math.max(1, Math.min(24, 0.7 * slot));
+  const barW = Math.max(1, Math.min(MAX_BAR_WIDTH, 0.7 * slot));
   const contentW = overflow ? n * slot : plotW;
   return {
     plotW,
