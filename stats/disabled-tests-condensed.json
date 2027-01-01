@@ -1335,6 +1335,13 @@
       "slow"
     ]
   ],
+  "test_sym_scalar_div_rounding_mode_int32_rounding_mode_trunc_scalar_symfloat_xpu_int32 (__main__.TestInductorDynamicXPU)": [
+    "212216",
+    "https://github.com/pytorch/pytorch/issues/212216",
+    [
+      "xpu"
+    ]
+  ],
   "test_tensor_multiprocess (__main__.TestXPUMultiprocessing)": [
     "211121",
     "https://github.com/pytorch/pytorch/issues/211121",
