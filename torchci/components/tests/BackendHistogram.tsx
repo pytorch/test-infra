@@ -14,6 +14,7 @@ import { costBackendFill, otherMachinesColor } from "lib/tests/cost/colors";
 import { fineAmountLabel, hoursLabel, shareLabel } from "lib/tests/cost/query";
 import { dayLabel } from "lib/tests/cost/select";
 import { niceTicks } from "lib/tests/cost/ticks";
+import { MAX_BAR_WIDTH } from "lib/tests/cost/trendLayout";
 import { useState } from "react";
 
 const HOUR = 3_600_000;
@@ -118,12 +119,13 @@ export default function BackendHistogram({
                   height: PLOT_HEIGHT,
                   display: "flex",
                   alignItems: "flex-end",
-                  mx: "13%",
+                  justifyContent: "center",
                 }}
               >
                 <Box
                   sx={{
-                    width: "100%",
+                    width: "70%",
+                    maxWidth: MAX_BAR_WIDTH,
                     display: "flex",
                     flexDirection: "column-reverse",
                     height: `${(ms / scale) * 100}%`,

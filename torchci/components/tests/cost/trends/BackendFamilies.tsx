@@ -1,5 +1,6 @@
 import { Box, ButtonBase, Typography, useTheme } from "@mui/material";
 import type { BackendGroup, BackendTotals } from "lib/tests/cost/backend";
+import { NESTED_TOP } from "lib/tests/cost/drill";
 import { fineAmountLabel } from "lib/tests/cost/query";
 import { headerBandColor } from "lib/tests/headerColors";
 import { useState } from "react";
@@ -32,6 +33,11 @@ export default function BackendFamilies({
         family.variants.some((variant) => variant.name)
       )?.name
   );
+  const [showMore, setShowMore] = useState(false);
+  const cut =
+    group.families.length > NESTED_TOP + 1 ? NESTED_TOP : group.families.length;
+  const hidden = group.families.length - cut;
+  const families = showMore ? group.families : group.families.slice(0, cut);
   const total: BackendTotals = {
     runner_ms: group.runner_ms,
     count: group.count,
@@ -94,6 +100,11 @@ export default function BackendFamilies({
             },
             "& th:first-of-type, & td:first-of-type": { textAlign: "left" },
             "& thead, & tfoot": { bgcolor: headerBandColor(theme) },
+            "& code": {
+              bgcolor: "transparent",
+              color: "inherit",
+              overflowWrap: "anywhere",
+            },
             "& thead th, & td:not(:first-of-type)": { whiteSpace: "nowrap" },
             "& tfoot td": { fontWeight: 700, borderBottom: 0 },
           }}
@@ -112,7 +123,7 @@ export default function BackendFamilies({
               </th>
             </tr>
           </thead>
-          {group.families.map((family) => {
+          {families.map((family) => {
             const expandable = family.variants.some(
               (variant) => variant.name !== ""
             );
@@ -171,6 +182,30 @@ export default function BackendFamilies({
               </tbody>
             );
           })}
+          {hidden > 0 && (
+            <tbody>
+              <tr>
+                <td colSpan={5}>
+                  <ButtonBase
+                    aria-expanded={showMore}
+                    onClick={() => setShowMore(!showMore)}
+                    sx={{
+                      gap: 0.5,
+                      color: "text.secondary",
+                      "&.Mui-focusVisible": {
+                        outline: `2px solid ${theme.palette.primary.main}`,
+                      },
+                    }}
+                  >
+                    <span aria-hidden>{showMore ? "▾" : "▸"}</span>
+                    {showMore
+                      ? "Show fewer job families"
+                      : `${integer.format(hidden)} more job families`}
+                  </ButtonBase>
+                </td>
+              </tr>
+            </tbody>
+          )}
           <tfoot>
             <tr>
               <td>{group.backend} total</td>
